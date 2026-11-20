@@ -884,6 +884,98 @@ void run_guest_trapped(trt_image* img, char* detail, size_t cap) {
   g_guest_tid = 0;
 }
 
+// 0.2.2.96: seed the REAL process environment before the guest runs.
+// The guest real ucrtbase.dll (TRT_ROUTE_SYSTEM) binds its imports to the
+// real kernel32, not the bridge, so GoW _wgetenv/getenv reads the UWP host
+// env block, not the bridged guest block (0.2.2.95 expanded only the bridged
+// one). The Xbox UWP host env is minimal; a GoW static initializer calling
+// _wgetenv for a standard var gets NULL and strlen(NULL) faults at
+// GoW.exe+0x4b113b. Fill the gaps (set-if-missing) so the real CRT sees a
+// full standard Windows set. Values match the VFS layout the bridge presents.
+static void seed_real_env_for_guest() {
+  static const wchar_t* kRealEnv[][2] = {
+      {L"PATH", L"C:\\Windows\\System32;Z:\\"},
+      {L"SystemRoot", L"C:\\Windows"},
+      {L"SystemDrive", L"C:"},
+      {L"windir", L"C:\\Windows"},
+      {L"ComSpec", L"C:\\Windows\\System32\\cmd.exe"},
+      {L"TEMP", L"C:\\Temp"},
+      {L"TMP", L"C:\\Temp"},
+      {L"USERPROFILE", L"C:\\Users\\Player"},
+      {L"APPDATA", L"C:\\Users\\Player\\AppData\\Roaming"},
+      {L"LOCALAPPDATA", L"C:\\Users\\Player\\AppData\\Local"},
+      {L"ProgramFiles", L"C:\\Program Files"},
+      {L"ProgramFiles(x86)", L"C:\\Program Files (x86)"},
+      {L"ProgramData", L"C:\\ProgramData"},
+      {L"PUBLIC", L"C:\\Users\\Public"},
+      {L"ALLUSERSPROFILE", L"C:\\ProgramData"},
+      {L"HOMEDRIVE", L"C:"},
+      {L"HOMEPATH", L"\\Users\\Player"},
+      {L"OS", L"Windows_NT"},
+      {L"PATHEXT", L".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"},
+      {L"NUMBER_OF_PROCESSORS", L"8"},
+      {L"PROCESSOR_ARCHITECTURE", L"AMD64"},
+      {L"PROCESSOR_IDENTIFIER",
+       L"AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD"},
+      {L"PROCESSOR_LEVEL", L"25"},
+      {L"PROCESSOR_REVISION", L"2100"},
+      {L"COMPUTERNAME", L"TIRAMISU"},
+      {L"USERNAME", L"Player"},
+      {L"USERDOMAIN", L"TIRAMISU"},
+      {L"SESSIONNAME", L"Console"},
+      {L"LOGONSERVER", L"\\\\TIRAMISU"},
+  };
+  int before = 0;
+  {
+    LPWCH block = GetEnvironmentStringsW();
+    if (block) {
+      for (LPWCH p = block; *p;) {
+        ++before;
+        while (*p) ++p;
+        ++p;
+      }
+      FreeEnvironmentStringsW(block);
+    }
+  }
+  int added = 0, failed = 0;
+  for (const auto& kv : kRealEnv) {
+    wchar_t cur[2];
+    DWORD n = GetEnvironmentVariableW(kv[0], cur, 2);
+    if (n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+      if (SetEnvironmentVariableW(kv[0], kv[1])) {
+        ++added;
+      } else {
+        ++failed;
+      }
+    }
+  }
+  int after = 0;
+  {
+    LPWCH block = GetEnvironmentStringsW();
+    if (block) {
+      for (LPWCH p = block; *p;) {
+        ++after;
+        while (*p) ++p;
+        ++p;
+      }
+      FreeEnvironmentStringsW(block);
+    }
+  }
+  size_t cmdlen = 0;
+  {
+    const wchar_t* cmd = GetCommandLineW();
+    if (cmd) {
+      while (cmd[cmdlen]) ++cmdlen;
+    }
+  }
+  char line[192];
+  snprintf(line, sizeof(line),
+           "host: real-env seed: before=%d added=%d failed=%d after=%d "
+           "real-cmdlen=%zu",
+           before, added, failed, after, cmdlen);
+  longan::log_line(line);
+}
+
 guest_run_result run_game(const std::string& name, const std::string& exe,
                           const std::string& game_dir,
                           const std::string& image = std::string()) {
@@ -1058,6 +1150,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
     return r;
   }
   trt_images_register_main(img, exe.c_str());
+  seed_real_env_for_guest();
   for (int i = 0; i < img->tls_callback_count; ++i) {
     trt_call_guest_img((void*)(img->base + img->tls_callback_rvas[i]), img,
                        (u64)(uintptr_t)img->base, 1, 0, 0);
