@@ -1056,6 +1056,11 @@ extern "C" int trt_map_pe32(const trt_backend* be, const trt_resolver* rs,
   trt_image img;
   memset(&img, 0, sizeof(img));
   img.is_pe32 = 1;
+  // 32-bit PEs are LOAD-ONLY: Tiramisu has no x86 execution engine.
+  // Warn loudly so the user knows this game cannot run on Xbox.
+  trt_core_log("trt: WARNING — 32-bit (x86) PE detected. Tiramisu has no x86 "
+               "execution engine; this image can be mapped but NOT executed. "
+               "Only 64-bit (x86-64) games are supported on Xbox.");
 
   // ---- 1. DOS header ----
   const trt_dos_header* dos = (const trt_dos_header*)file;

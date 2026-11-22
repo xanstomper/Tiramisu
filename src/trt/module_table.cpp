@@ -15,6 +15,7 @@
 #include "pe_exports.h"
 
 #include <stdio.h>
+#include <ctype.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -47,7 +48,7 @@ struct builtin_mod {
 // The table must hold every module a game might import: the defaults
 // (70+) plus the builtin bridges. Overflow is a bug, not a shrug - it is
 // logged, because a dropped registration means an unresolved import.
-builtin_mod g_modules[384];
+builtin_mod g_modules[512];
 int g_module_count = 0;
 
 // host-installed binding for SYSTEM-route modules (UWP: LoadLibraryW +
@@ -207,6 +208,23 @@ void* resolve_through_table(void* user, const char* module,
       if (const char* alias2 = dll_alias_lookup(module))
         if (void* fn4 = g_system_load(alias2, symbol)) return fn4;
     }
+    // Universal fallback: register unknown DLLs as STUB so the game boots.
+    // Calls to their exports become fail-visible (logged, return 0) instead
+    // of hard-failing the import table. This is what lets "any" game load.
+    if (find_module(target) < 0 && g_module_count < (int)(sizeof(g_modules) / sizeof(g_modules[0]))) {
+      trt_module_register(target, TRT_ROUTE_STUB, nullptr, 0);
+      char line[256];
+      snprintf(line, sizeof(line), "trt: universal-stub registered %s (unknown DLL)", target);
+      trt_core_log(line);
+    }
+    // Now resolve through the stub thunk.
+    const int mi2 = find_module(target);
+    if (mi2 >= 0 && g_modules[mi2].route == TRT_ROUTE_STUB) {
+      char sym[128];
+      if (symbol) snprintf(sym, sizeof(sym), "%s", symbol);
+      else snprintf(sym, sizeof(sym), "#%u", (unsigned)ordinal);
+      return trt_thunk_make(trt_core_backend(), "STUB", target, sym);
+    }
     return nullptr;  // loader names module!symbol in its error
   }
   const builtin_mod& m = g_modules[mi];
@@ -246,6 +264,13 @@ void* resolve_through_table(void* user, const char* module,
             if (void* fn3 = g_system_load(alias, symbol)) return fn3;
         }
       }
+      // Universal fallback: stub the missing symbol fail-visibly instead of
+      // failing the import table. Game boots; calls are logged.
+      if (symbol) {
+        char sym[128];
+        snprintf(sym, sizeof(sym), "%s", symbol);
+        return trt_thunk_make(trt_core_backend(), "STUB", target, sym);
+      }
       return nullptr;                       // named failure in loader log
     case TRT_ROUTE_SYSTEM:
       if (g_system_load) {
@@ -258,6 +283,12 @@ void* resolve_through_table(void* user, const char* module,
       if (symbol) {
         for (int i = 0; i < m.fn_count; ++i)
           if (strcmp(m.fns[i].name, symbol) == 0) return (void*)m.fns[i].fn;
+      }
+      // Universal fallback: stub missing symbol fail-visibly.
+      if (symbol) {
+        char sym[128];
+        snprintf(sym, sizeof(sym), "%s", symbol);
+        return trt_thunk_make(trt_core_backend(), "STUB", target, sym);
       }
       return nullptr;
     default:
@@ -340,6 +371,25 @@ void trt_module_register(const char* name, trt_route route,
   // implementation classification is stale; re-apply on the next query.
   g_impl_applied = false;
   if (!name) return;
+  // Anti-cheat detection: warn when anti-cheat DLLs are loaded.
+  // These cannot run in UWP (kernel drivers) but single-player may work.
+  {
+    char lower[256];
+    size_t nl = strlen(name);
+    if (nl >= sizeof(lower)) nl = sizeof(lower) - 1;
+    for (size_t i = 0; i < nl; ++i) lower[i] = (char)tolower((unsigned char)name[i]);
+    lower[nl] = 0;
+    if (strstr(lower, "easyanticheat") || strstr(lower, "battleye") ||
+        strstr(lower, "vanguard") || strstr(lower, "punkbuster") ||
+        strstr(lower, "xigncode") || strstr(lower, "nprotect") ||
+        strstr(lower, "fairfight") || strstr(lower, "vac")) {
+      char warn[512];
+      snprintf(warn, sizeof(warn),
+               "trt: ANTI-CHEAT DLL detected: %s — multiplayer will not work. "
+               "Single-player may work if anti-cheat is optional.", name);
+      trt_core_log(warn);
+    }
+  }
   // last registration wins: a bridge registering "kernel32.dll" after the
   // defaults must REPLACE the default entry, not shadow it (find_module
   // returns the first match).

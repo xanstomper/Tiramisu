@@ -13,6 +13,7 @@
 #include "host_autopilot.h"
 #include "settings.h"
 #include "../trt/trt.h"
+#include <ctime>
 #include "../trt/mono_host.h"
 #include "../trt/fna_platform.h"
 #include "../trt/fna3d_host.h"
@@ -27,6 +28,11 @@
 #include "../trt/bridge_d3d.h"
 #include "../trt/bridge_openal.h"
 #include "../trt/bridge_reg.h"
+#include "../trt/bridge_dstorage.h"
+#include "../trt/bridge_bink.h"
+#include "../trt/bridge_oodle.h"
+#include "../trt/bridge_wwise.h"
+#include "../trt/bridge_steam.h"
 
 #include <winrt/base.h>
 #include <winrt/Windows.ApplicationModel.Core.h>
@@ -106,8 +112,6 @@ ULONGLONG g_last_rescan_ms = 0;   // GetTickCount64 of the last shelf rescan —
 std::string g_pending_launch;
 
 // In-console autopilot state owned by the host loop (see host_autopilot.h).
-// webxfer arms it on transfer; the launch handoff and its result drive the
-// transitions; the repair/retry itself is applied by webxfer's state machine.
 static longan::host_autopilot_state& g_host_ap = longan::host_ap_state();
 bool g_mouse_mode = false;
 bool g_kbd_mouse_mode = false;
@@ -139,6 +143,15 @@ std::string get_guest_status() {
 }
 
 // ---------------- helpers ----------------
+// FSB5 audio decode on console is off by default (it heap-corrupted on a
+// Series S). The gate lives in the trt layer, which settings.cpp must not
+// reference (the offline settings test links that file alone), so the host
+// applies the `fsb_decode` setting here after every ini load.
+extern "C" void trt_fsb5_set_console_decode(int on);
+void apply_fsb_decode_setting() {
+  trt_fsb5_set_console_decode(longan::trt_settings_fsb_decode() ? 1 : 0);
+}
+
 std::string ws2u8(winrt::hstring const& h) {
   const std::wstring w(h.c_str());
   std::string s;
@@ -465,6 +478,19 @@ void run_probes() {
              (unsigned long long)(ms.ullAvailPhys / (1024 * 1024)),
              (unsigned long long)(ms.ullTotalPhys / (1024 * 1024)));
     longan::log_line(line);
+    // Memory budget warning for UWP (Series S ~4GB, Series X ~16GB but UWP capped)
+    if (ms.ullTotalPhys < 8ULL * 1024 * 1024 * 1024) {
+      snprintf(line, sizeof(line), "probe: WARNING — total RAM %llu MB < 8 GB. "
+               "AAA games may OOM. UWP memory limit applies.",
+               (unsigned long long)(ms.ullTotalPhys / (1024 * 1024)));
+      longan::log_line(line);
+    }
+    if (ms.ullAvailPhys < 2ULL * 1024 * 1024 * 1024) {
+      snprintf(line, sizeof(line), "probe: WARNING — available RAM %llu MB < 2 GB. "
+               "Game may fail to allocate.",
+               (unsigned long long)(ms.ullAvailPhys / (1024 * 1024)));
+      longan::log_line(line);
+    }
   }
   // G3 JIT capability probes: direct RWX vs W->RX codeGeneration contract
   void* rwx = VirtualAllocFromApp(nullptr, 4096, MEM_COMMIT | MEM_RESERVE,
@@ -1203,6 +1229,24 @@ static int guest_seh_filter(EXCEPTION_POINTERS* ep) {
     snprintf(line, sizeof(line), "guest fault caller %d: %s", i, where);
     longan::log_line(line);
   }
+  // Always write a local crash log (opt-in only gates network POST).
+  {
+    char crash_path[512];
+    snprintf(crash_path, sizeof(crash_path), "%s\\crash.log", g_local_state.c_str());
+    FILE* f = fopen(crash_path, "a");
+    if (f) {
+      time_t now = time(nullptr);
+      struct tm* t = localtime(&now);
+      fprintf(f, "[%04d-%02d-%02d %02d:%02d:%02d] %s\n",
+              t->tm_year + 1900, t->tm_mon + 1, t->tm_mday,
+              t->tm_hour, t->tm_min, t->tm_sec, line);
+      for (int i = 1; i < count; ++i) {
+        describe_fault_pc(static_cast<uintptr_t>(frames[i]), where, sizeof(where));
+        fprintf(f, "  caller %d: %s\n", i, where);
+      }
+      fclose(f);
+    }
+  }
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -1263,6 +1307,11 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   // PE resources: FindResource/LoadResource/LockResource/LoadStringW walk
   // the game's own .rsrc directory (kernel32 surface, bridge_res.cpp)
   trt_bridge_register_res();
+  trt_bridge_register_dstorage();  // DirectStorage stubs (E_NOTIMPL, games fall back)
+  trt_bridge_register_bink();      // Bink video stubs (games skip video gracefully)
+  trt_bridge_register_oodle();     // Oodle compression stubs (games fall back)
+  trt_bridge_register_wwise();      // Wwise audio stubs (games proceed past audio init)
+  trt_bridge_register_steam();       // Steamworks stubs (Steam not available on console)
   // BUILTIN graphics/media/GDI/D3D11/DXGI bridges remain registered from
   // trt_bridge_boot; only bind ws2_32 and bcrypt to real SYSTEM UWP DLLs.
   trt_module_register("ws2_32.dll", TRT_ROUTE_SYSTEM, nullptr, 0);
@@ -1314,6 +1363,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
              "profile: %d keys applied from %s\\tiramisu.profile.ini",
              prof, game_dir.c_str());
     longan::log_line(pline);
+    apply_fsb_decode_setting();
   }
   // A game that ships on a disc image: mount it as D: (read-only, lazily
   // extracted) and run the exe out of the image, so every one of its path
@@ -2012,7 +2062,22 @@ struct tiramisu_host
   }
 
   void apply_web_controls() {
-    const auto events = longan::webxfer_control_events();
+    auto events = longan::webxfer_control_events();
+    const std::string inp_path = g_local_state + "\\input.txt";
+    FILE* inf = fopen(inp_path.c_str(), "rb");
+    if (inf) {
+      char line[256];
+      while (fgets(line, sizeof(line), inf)) {
+        char kind = 0;
+        int first = 0, second = 0;
+        if (sscanf(line, " %c %d %d", &kind, &first, &second) >= 2) {
+          longan::web_control_event e{kind, first, second};
+          events.push_back(e);
+        }
+      }
+      fclose(inf);
+      remove(inp_path.c_str());
+    }
     for (const auto& event : events) {
       const bool down = event.second != 0;
       switch (event.kind) {
@@ -2138,6 +2203,7 @@ struct tiramisu_host
     snprintf(line, sizeof(line), "settings: %d keys applied from settings.ini",
              applied);
     longan::log_line(line);
+    apply_fsb_decode_setting();
 
     // System specs for overlay (read once at boot)
     {
@@ -2858,6 +2924,34 @@ struct tiramisu_host
           for (const auto& ge : g_games)
             if (_stricmp(ge.name.c_str(), webname.c_str()) == 0) { found = true; break; }
           if (!found) rescan_games();
+        }
+        if (g_pending_launch.empty()) {
+          const std::string trig_path = g_local_state + "\\launch.txt";
+          FILE* tf = fopen(trig_path.c_str(), "rb");
+          if (tf) {
+            char tname[128] = {};
+            if (fgets(tname, sizeof(tname), tf)) {
+              char* p = tname;
+              while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
+              char* e = p + strlen(p);
+              while (e > p && (*(e - 1) == ' ' || *(e - 1) == '\t' || *(e - 1) == '\r' || *(e - 1) == '\n')) --e;
+              *e = '\0';
+              if (*p) {
+                g_pending_launch = p;
+                g_setup_active = false;
+                longan::ui_dismiss_first_run();
+                char trig_msg[192];
+                snprintf(trig_msg, sizeof(trig_msg), "host: launch.txt triggered -> %s", p);
+                longan::log_line(trig_msg);
+                bool found = false;
+                for (const auto& ge : g_games)
+                  if (_stricmp(ge.name.c_str(), p) == 0) { found = true; break; }
+                if (!found) rescan_games();
+              }
+            }
+            fclose(tf);
+            remove(trig_path.c_str());
+          }
         }
         if (!g_pending_launch.empty()) {
           const std::string want = g_pending_launch;
