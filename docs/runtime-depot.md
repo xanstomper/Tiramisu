@@ -43,7 +43,8 @@ The launch worker checks startup imports first, then delay imports and
 cataloged runtime hints. It fetches only missing catalog entries and verifies
 the DLL format, architecture and pinned SHA-256 digest before atomically
 publishing each file in `LocalState/runtime-depot`. HTTPS requests have a
-shared seven-second deadline and reject redirects. The actual loader also
+shared seven-second deadline and reject redirects. A rejected file in the
+local source can fall back to the configured HTTPS source. The loader also
 checks the file before mapping it. The report distinguishes a verified depot
 entry from one that still needs staging.
 

@@ -9,13 +9,16 @@ describes that circuit end to end. Code: `src/trt/engine_synthesizer.{h,cpp}`,
 
 ## Step 1 — Classify (the synthesizer)
 
-`trt_engine_synthesize()` reads the chosen exe's real PE import and
+`trt_synthesize_mounted_launch()` reads the chosen exe's real PE import and
 delay-import tables and classifies the engine: Unity IL2CPP, Unity Mono,
 Unreal, Godot, GameMaker, FNA/XNA, Source, Custom Native, Managed .NET,
 Universal, Adobe AIR. It also picks graphics/audio selection and probes
 import dependencies (bundled / runtime_resolution / invalid_image /
 wrong_architecture). Output: a profile written to
-`<game>/.tiramisu/profile.json` plus `shims.txt`.
+`LocalState/profiles/<title-key>/.tiramisu/profile.json` plus `shims.txt`.
+The dependency scan follows the DLLs beside the actual mounted executable,
+including executable replacements and materialized disc files. The report
+keeps the original guest-relative paths and title identity.
 
 ## Step 2 — Engine profile (step 9b head)
 
@@ -38,19 +41,18 @@ needed.
 
 ## Step 3 — Per-game record (exception layer, step 9b tail)
 
-`data/game-needs.json` is the source of truth for exceptions: 43 records
+`data/game-needs.json` is the source of truth for exceptions: 39 titles
 (mined from protonfixes / Lutris / PCGamingWiki, merged with telemetry).
 The generator emits the lookup table; `trt_game_needs_lookup()` matches
-by normalized game name (lowercase alnum) with an exe-stem fallback.
+by Steam AppID when available, or normalized title, alias and executable stem.
 A record merges ON TOP of the engine profile with dedup: runtimes union,
 servicing shims appended, engine detail recorded. A record can also flag
 anti-cheat — preflight blocks on database-known anti-cheat.
 
 `dll_overrides` and `env_flags` are wired end to end (0.2.42.0): a
-record's `module:bridge` pairs mount as shims and its `KEY=VALUE` flags
-are applied to the guest environment by the host before entry. The
-mined sources so far contain none for these titles (protonfixes for
-indie titles mostly declares nothing). The codebase's separate
+record's `module:bridge` pairs mount as shims. Its `KEY=VALUE` flags apply
+to the guest environment before entry and are restored when the launch
+ends. The current researched records leave these fields empty. The separate
 native-DLL override mechanism (a game-shipped DLL shadows a bridge for
 API modules only; core system modules are never shadowed) is unrelated
 and already exists.
@@ -62,9 +64,12 @@ The database is also a live feed. The app fetches
 same records as JSON with the derived shims included) from GitHub at
 startup into `LocalState/needs-feed.json`; `trt_game_needs_lookup`
 consults the live rows BEFORE the baked table, so new compatibility
-knowledge arrives without a rebuild. Any failure (missing file, bad
-JSON) falls back to the baked table silently. The feed URL is the
-`needs_feed_url` setting. Test-fixture records never ship in the feed.
+knowledge arrives without a rebuild. The background refresh runs with a
+seven-second deadline and a 2 MiB cap. It validates the complete catalog
+before atomically replacing the existing cache. A failed refresh retains
+the last valid cache. The baked table covers launches without a valid
+cache. Set `needs_feed_url` to an HTTPS URL, or leave it empty to disable
+refreshes. The release-notification toggle controls version checks.
 
 ## Step 4 — Mount composition (step 9c)
 
@@ -76,8 +81,9 @@ The synthesizer walks `imported_modules`. A module is left alone if:
   catalog route is BUILTIN/SYSTEM. (Do NOT use `trt_apiset_target` for
   this — it maps APISET CONTRACT names only; a plain DLL name returns
   null.)
-- or its basename appears in the install's file inventory (`all_files`)
-  — bundled DLLs load as guest code.
+- or the bounded import walk finds an architecture-matched bundled DLL.
+- or the hash-pinned runtime depot catalogs the module. See
+  [runtime-depot.md](runtime-depot.md) for source setup and verification.
 
 Otherwise the module gets `add_shim(module, "synth_stub")` plus a
 `profile.synthesized_modules` entry (written to profile.json). The loader
