@@ -19,6 +19,9 @@ wrong_architecture). Output: a profile written to
 The dependency scan follows the DLLs beside the actual mounted executable,
 including executable replacements and materialized disc files. The report
 keeps the original guest-relative paths and title identity.
+Disc overlays take precedence over original sibling DLLs. Materialized disc
+files are cached by the source path, modification time and image size so two
+disc installs can contain same-named files independently.
 
 ## Step 2 — Engine profile (step 9b head)
 

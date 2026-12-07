@@ -1507,6 +1507,20 @@ int main() {
               std::binary_search(mounted_profile.startup_modules.begin(),
                                  mounted_profile.startup_modules.end(), "d3dcompiler_42.dll"),
           "mounted disc follows materialized sibling DLL imports while keeping install identity");
+    const auto disc_base = overlay + "/disc-original";
+    std::filesystem::create_directories(disc_base);
+    make_pe_with_imports(altered, 0x10b, {"Helper.dll", "Other.dll"});
+    make_pe_with_imports(disc_base + "/Helper.dll", 0x10b, {"unused.dll"});
+    make_pe_with_imports(disc_base + "/Other.dll", 0x10b, {"dsound.dll"});
+    launch.disc_exe_dir = disc_base.c_str();
+    CHECK(trt_synthesize_mounted_launch(&launch, &mounted_profile) &&
+              std::binary_search(mounted_profile.startup_modules.begin(),
+                                 mounted_profile.startup_modules.end(), "d3dcompiler_42.dll") &&
+              std::binary_search(mounted_profile.startup_modules.begin(),
+                                 mounted_profile.startup_modules.end(), "dsound.dll") &&
+              !std::binary_search(mounted_profile.startup_modules.begin(),
+                                  mounted_profile.startup_modules.end(), "unused.dll"),
+          "disc overlays take precedence and retain access to original sibling DLLs");
 
     const std::string er = "tests/out/needs_games/Elden Ring";
     mkdir(er.c_str(), 0755);

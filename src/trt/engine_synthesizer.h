@@ -176,6 +176,7 @@ struct trt_mounted_launch {
   const char* report_dir;
   uint32_t steam_appid;
   bool disc_image;
+  const char* disc_exe_dir = nullptr;  // Materialized base siblings for a disc overlay.
 };
 
 struct trt_backend;

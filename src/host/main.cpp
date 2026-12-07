@@ -1885,7 +1885,17 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   std::string guest_cwd_root = "Z:\\";
   bool image_mounted = false;
   if (!image.empty()) {
-    const std::string cache_root = g_local_state + "\\iso-cache";
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExA(image.c_str(), GetFileExInfoStandard, &info)) {
+      r.map_rc = TRT_ERR_BAD_ARGS;
+      snprintf(r.detail, sizeof(r.detail), "Could not read the selected disc image");
+      return r;
+    }
+    const auto write_time = (uint64_t{info.ftLastWriteTime.dwHighDateTime} << 32) |
+                            info.ftLastWriteTime.dwLowDateTime;
+    const auto bytes = (uint64_t{info.nFileSizeHigh} << 32) | info.nFileSizeLow;
+    const std::string cache_root = titles_dir + "\\disc-" + std::to_string(write_time) +
+                                   '-' + std::to_string(bytes);
     trt_vfs_set_iso_cache_root(cache_root.c_str());
     if (trt_vfs_mount_image("d:", image.c_str())) {
       image_mounted = true;
@@ -1961,6 +1971,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   trt_resolver rs;
   trt_resolver_default(&rs);
   std::string exe_path = game_dir + "\\" + exe;
+  std::string disc_exe_dir;
   if (image_mounted) {
     // The loader reads the PE from the host, so the exe and the DLLs beside it
     // are materialized once from the image into the cache. Every other file the
@@ -1988,18 +1999,31 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
       return r;
     }
     exe_path = hexe;
+    const auto sep = exe_path.find_last_of("/\\");
+    if (sep != std::string::npos) disc_exe_dir = exe_path.substr(0, sep);
   }
   trt_engine_profile synth_prof;
   const std::string synth_override_exe =
-      (!image_mounted && armed_mods > 0)
+      armed_mods > 0
           ? longan::mod_mgr_resolve_guest_path(guest_exe, exe_path)
           : exe_path;
-  const trt_mounted_launch mounted{
+  trt_mounted_launch mounted{
       name.c_str(), game_dir.c_str(), exe.c_str(),
       image_mounted || synth_override_exe != exe_path ? synth_override_exe.c_str() : nullptr,
-      titles_dir.c_str(), app_id, image_mounted,
+      titles_dir.c_str(), app_id, image_mounted, disc_exe_dir.c_str(),
   };
-  const bool synth_ok = trt_synthesize_mounted_launch(&mounted, &synth_prof);
+  bool synth_ok = trt_synthesize_mounted_launch(&mounted, &synth_prof);
+  if (synth_ok && !image_mounted && armed_mods > 0 &&
+      synth_prof.main_exe_rel != exe) {
+    const std::string selected = synth_prof.main_exe_rel;
+    const std::string replacement = longan::mod_mgr_resolve_guest_path(
+        guest_cwd_root + selected, synth_prof.main_exe_abs);
+    if (replacement != synth_prof.main_exe_abs) {
+      mounted.relative_exe = selected.c_str();
+      mounted.mounted_exe = replacement.c_str();
+      synth_ok = trt_synthesize_mounted_launch(&mounted, &synth_prof);
+    }
+  }
   if (!synth_ok) {
     r.map_rc = TRT_ERR_BAD_PE;
     snprintf(r.detail, sizeof(r.detail),
@@ -2051,29 +2075,21 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
     longan::log_line(("host: needs-db guest env " + key).c_str());
   }
 
-  std::string effective_exe = exe;
-  // If the synthesizer selected an optimal executable in a subfolder (e.g. Binaries\Win64),
-  // update exe_path and guest working paths so the real game binary and its sibling DLLs run.
-  if (!image_mounted && !synth_prof.main_exe_abs.empty() && synth_prof.main_exe_abs != exe_path) {
-    DWORD attrs = GetFileAttributesA(synth_prof.main_exe_abs.c_str());
-    if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-      char ch_msg[512];
-      snprintf(ch_msg, sizeof(ch_msg),
-               "host: [ENGINE SYNTHESIZER] redirected executable: %s -> %s",
-               exe_path.c_str(), synth_prof.main_exe_abs.c_str());
-      longan::log_line(ch_msg);
-      exe_path = synth_prof.main_exe_abs;
-      std::string target_exe = synth_prof.main_exe_rel;
-      effective_exe = target_exe;
-      longan::telemetry_set_session_exe(effective_exe);
-      guest_exe = "Z:\\" + target_exe;
-      trt_bridge_set_exe_path(guest_exe.c_str());
-      const size_t rel_sl = target_exe.find_last_of("/\\");
-      const std::string guest_cwd =
-          (rel_sl == std::string::npos) ? guest_cwd_root
-                                        : (guest_cwd_root + target_exe.substr(0, rel_sl));
-      trt_bridge_set_cwd(guest_cwd.c_str());
-    }
+  const std::string& effective_exe = synth_prof.main_exe_rel;
+  if (synth_prof.main_exe_abs != exe_path) {
+    longan::log_line(("host: [ENGINE SYNTHESIZER] redirected executable: " +
+                      exe_path + " -> " + synth_prof.main_exe_abs).c_str());
+    exe_path = synth_prof.main_exe_abs;
+  }
+  if (effective_exe != exe) {
+    longan::telemetry_set_session_exe(effective_exe);
+    guest_exe = guest_cwd_root + effective_exe;
+    trt_bridge_set_exe_path(guest_exe.c_str());
+    const size_t rel_sl = effective_exe.find_last_of("/\\");
+    const std::string guest_cwd =
+        (rel_sl == std::string::npos) ? guest_cwd_root
+                                      : (guest_cwd_root + effective_exe.substr(0, rel_sl));
+    trt_bridge_set_cwd(guest_cwd.c_str());
   }
 
   std::string steam_args;
@@ -2149,10 +2165,13 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   const std::string exe_dir =
       (exe_sl == std::string::npos) ? game_dir : exe_path.substr(0, exe_sl);
   trt_runtime_init(&be, exe_dir.c_str());
-  if (image_mounted)
+  if (image_mounted) {
     trt_runtime_set_content_image_drive(guest_exe.front());
-  else if (_stricmp(exe_dir.c_str(), game_dir.c_str()) != 0)
+    if (!disc_exe_dir.empty() && _stricmp(exe_dir.c_str(), disc_exe_dir.c_str()) != 0)
+      trt_runtime_set_content_root(disc_exe_dir.c_str());
+  } else if (_stricmp(exe_dir.c_str(), game_dir.c_str()) != 0) {
     trt_runtime_set_content_root(game_dir.c_str());
+  }
   trt_runtime_set_depot((g_local_state + "\\runtime-depot").c_str(),
       synth_prof.is_pe32 ? TRT_PE_MACHINE_I386 : (synth_prof.is_pe64 ? TRT_PE_MACHINE_X64 : 0));
   longan::prepare_launch_depot(g_local_state, synth_prof);
@@ -2287,12 +2306,8 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
 
   trt_image* img = nullptr;
   checkpoint_phase(longan::launch_phase::native_mapping);
-  const std::string resolved_exe_path =
-      (armed_mods > 0)
-          ? longan::mod_mgr_resolve_guest_path(guest_exe, exe_path)
-          : exe_path;
   {
-    std::ifstream f(resolved_exe_path, std::ios::binary | std::ios::ate);
+    std::ifstream f(exe_path, std::ios::binary | std::ios::ate);
     if (!f) {
       r.map_rc = TRT_ERR_BAD_ARGS;
       snprintf(r.detail, sizeof(r.detail), "cannot open %s", exe_path.c_str());
@@ -2319,7 +2334,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
       return r;
     }
 
-    snprintf(line, sizeof(line), "trt: launching %s (%zu bytes)", resolved_exe_path.c_str(),
+    snprintf(line, sizeof(line), "trt: launching %s (%zu bytes)", exe_path.c_str(),
              buf.size());
     longan::log_line(line);
 #ifdef _WIN32
@@ -2366,7 +2381,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
     trt_unmap(&be, img);
     return r;
   }
-  trt_images_register_main_with_path(img, effective_exe.c_str(), resolved_exe_path.c_str());
+  trt_images_register_main_with_path(img, effective_exe.c_str(), exe_path.c_str());
   if (effective_exe != exe) {
     trt_images_register_alias(img, exe.c_str());
   }

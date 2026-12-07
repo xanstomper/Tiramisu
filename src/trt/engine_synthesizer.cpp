@@ -903,7 +903,8 @@ launch_imports collect_launch_imports(const std::string& game_dir,
                                       const pe_scan& main,
                                       const std::vector<std::string>& files,
                                       const std::string& mounted_directory,
-                                      bool disc_image) {
+                                      bool disc_image,
+                                      const char* disc_exe_dir) {
   const auto exe_dir = lower_str(parent_directory(executable));
   struct dll_path {
     std::string relative;
@@ -920,17 +921,20 @@ launch_imports collect_launch_imports(const std::string& game_dir,
     if (!added && file < existing->second.relative)
       existing->second = {file, path_join(game_dir, file)};
   }
-  if (!mounted_directory.empty()) {
+  const auto add_mounted_siblings = [&](const std::string& directory) {
     std::vector<std::string> siblings;
-    scan_dir_recursive(mounted_directory, {}, 0, 0, nullptr, &siblings);
-    std::sort(siblings.begin(), siblings.end(), std::greater<>());
+    scan_dir_recursive(directory, {}, 0, 0, nullptr, &siblings);
+    std::sort(siblings.rbegin(), siblings.rend());
     for (const auto& file : siblings) {
       if (!ends_with_ci(file, ".dll")) continue;
       const auto relative = path_join(parent_directory(executable), file);
       dll_paths.insert_or_assign(lower_str(relative),
-                                 dll_path{relative, path_join(mounted_directory, file)});
+                                 dll_path{relative, path_join(directory, file)});
     }
-  }
+  };
+  if (disc_exe_dir && disc_exe_dir[0] && mounted_directory != disc_exe_dir)
+    add_mounted_siblings(disc_exe_dir);
+  if (!mounted_directory.empty()) add_mounted_siblings(mounted_directory);
 
   launch_imports result;
   std::unordered_set<std::string> modules, startup_modules;
@@ -1290,7 +1294,7 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
   }
   auto imports = collect_launch_imports(base_dir, chosen.rel_path, scan, all_files,
       override_exe ? parent_directory(chosen.full_path) : std::string{},
-      mounted && mounted->disc_image);
+      mounted && mounted->disc_image, mounted ? mounted->disc_exe_dir : nullptr);
   out_profile->imported_modules = std::move(imports.all);
   out_profile->startup_modules = std::move(imports.startup);
   out_profile->dependencies = std::move(imports.dependencies);
