@@ -2837,6 +2837,7 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamAPI_ISteamClient_GetISteamInput", (void*)st_client_GetISteamInput},
     {"SteamAPI_ISteamClient_GetISteamParties", (void*)st_client_GetISteamParties},
     {"SteamAPI_ISteamClient_GetISteamRemotePlay", (void*)st_client_GetISteamRemotePlay},
+    {"SteamAPI_ISteamClient_GetISteamUnifiedMessages", (void*)st_client_GetISteamUnifiedMessages},
     {"SteamAPI_ISteamApps_BIsSubscribed", (void*)steam_apps_false},
     {"SteamAPI_ISteamApps_BIsSubscribedFromFreeWeekend", (void*)steam_apps_false},
     {"SteamAPI_ISteamApps_BIsSubscribedFromFamilySharing", (void*)steam_apps_false},

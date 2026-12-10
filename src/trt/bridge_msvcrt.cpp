@@ -4437,6 +4437,15 @@ static void TRT_GUEST_ABI msvcp_sb_init_empty(void* self) {
   const trt_msvcp140_env env = make_pe64_msvcp_env();
   trt_msvcp140_streambuf_init_empty(&env, as_va(self));
 }
+// basic_streambuf::_Init with the six area parameters (Geometry Dash run 63).
+// The mangled order (char**, char**, int*, char**, char**, int*) is exactly
+// (gf, gn, gc, pf, pn, pc) — forward in order, no reinterpretation.
+static void TRT_GUEST_ABI msvcp_sb_init(void* self, char** gf, char** gn, int* gc,
+                                        char** pf, char** pn, int* pc) {
+  const trt_msvcp140_env env = make_pe64_msvcp_env();
+  trt_msvcp140_streambuf_init(&env, as_va(self), as_va(gf), as_va(gn), as_va(gc),
+                              as_va(pf), as_va(pn), as_va(pc));
+}
 static void TRT_GUEST_ABI msvcp_sb_lock(void* self) {
   const trt_msvcp140_env env = make_pe64_msvcp_env();
   trt_msvcp140_streambuf_lock(&env, as_va(self));
@@ -5007,6 +5016,13 @@ static u8 TRT_GUEST_ABI msvcp_ios_base_fail(void* self) {
   if (!self) return 1;
   const msvcp140_abi_offsets off = get_abi_offsets(true);
   return (pe64_read_i32(nullptr, as_va(self) + off.ib_state) & (kIoFailbit | kIoBadbit)) ? 1u : 0u;
+}
+// ios_base::operator bool (Geometry Dash run 63): true iff !fail(). Null
+// self converts to false (0), unlike fail() which is true for null.
+static u8 TRT_GUEST_ABI msvcp_ios_base_op_bool(void* self) {
+  if (!self) return 0;
+  const msvcp140_abi_offsets off = get_abi_offsets(true);
+  return (pe64_read_i32(nullptr, as_va(self) + off.ib_state) & (kIoFailbit | kIoBadbit)) ? 0u : 1u;
 }
 static u8 TRT_GUEST_ABI msvcp_ios_base_good(void* self) {
   if (!self) return 0;
@@ -6727,6 +6743,10 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
       {"?_Gndec@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAPEADXZ", (void*)&msvcp_sb_gndec},
       {"?_Gninc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAPEADXZ", (void*)&msvcp_sb_gninc},
       {"?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXXZ", (void*)&msvcp_sb_init_empty},
+      // Geometry Dash (run 63): _Init(char**,char**,int*,char**,char**,int*)
+      // + basic_istream::_Ipfx (x64 form; the msvcp120 table had them only).
+      {"?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAPEAD0PEAH001@Z", (void*)&msvcp_sb_init},
+      {"?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z", (void*)&msvcp120_basic_istream_ipfx},
       {"?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ", (void*)&msvcp_sb_lock},
       {"?_Osfx@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ", (void*)&msvcp_basic_ostream_osfx},
       {"?_Pnavail@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBA_JXZ", (void*)&msvcp_sb_pnavail},
@@ -6753,6 +6773,8 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
       {"?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", (void*)&msvcp_basic_ios_setstate},
       {"?sgetc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ", (void*)&msvcp_sb_sgetc},
       {"?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JXZ", (void*)&msvcp_sb_showmanyc},
+      // Geometry Dash (run 63): basic_streambuf::snextc (x64 form).
+      {"?snextc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ", (void*)&msvcp_sb_snextc},
       {"?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHD@Z", (void*)&msvcp_sb_sputc},
       {"?sputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAA_JPEBD_J@Z", (void*)&msvcp_sb_sputn},
       {"?tie@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_ostream@DU?$char_traits@D@std@@@std@@XZ", (void*)&msvcp_basic_ios_tie},
@@ -6915,6 +6937,8 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
       {"?eof@ios_base@std@@QEBA_NXZ", (void*)&msvcp_ios_base_eof},
       {"?fail@ios_base@std@@QEBA_NXZ", (void*)&msvcp_ios_base_fail},
       {"?good@ios_base@std@@QEBA_NXZ", (void*)&msvcp_ios_base_good},
+      // Geometry Dash (run 63): ios_base::operator bool == !fail().
+      {"??Bios_base@std@@QEBA_NXZ", (void*)&msvcp_ios_base_op_bool},
       {"?flags@ios_base@std@@QEBAHXZ", (void*)&msvcp_ios_base_flags},
       {"?width@ios_base@std@@QEAA_J_J@Z", (void*)&msvcp_ios_base_width_set},
       {"?width@ios_base@std@@QEBA_JXZ", (void*)&msvcp_ios_base_width_get},

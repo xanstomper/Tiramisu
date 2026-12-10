@@ -1009,6 +1009,14 @@ static void test_game_api_resolutions() {
       {"Steamworks_x64.dll", "_steam_file_size@4"},
       {"rpcrt4.dll", "UuidCreate"},
       {"rpcrt4.dll", "UuidToStringW"},
+      // run63 (Pikuniku Unity self-exit + Geometry Dash msvcp140 gaps): the
+      // flat ISteamClient UnifiedMessages accessor + the 4 remaining GD
+      // 64-bit iostream symbols in k_msvcp140_fns.
+      {"steam_api64.dll", "SteamAPI_ISteamClient_GetISteamUnifiedMessages"},
+      {"msvcp140.dll", "??Bios_base@std@@QEBA_NXZ"},
+      {"msvcp140.dll", "?snextc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ"},
+      {"msvcp140.dll", "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z"},
+      {"msvcp140.dll", "?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAPEAD0PEAH001@Z"},
   };
   for (const auto& ms : k_must_resolve) {
     char lbl[128];
@@ -1821,6 +1829,75 @@ static void test_batch62_bl2_nidhogg() {
       "Steamworks_x64.dll", "steam_get_persona_name");
   check(persona != nullptr && persona() != nullptr && persona()[0] != 0,
         "run62: steam_get_persona_name is non-empty");
+}
+
+// run 63: Pikuniku (Unity Mono self-exit — the flat
+// SteamAPI_ISteamClient_GetISteamUnifiedMessages export was missing) +
+// Geometry Dash (4 MSVCP140 64-bit iostream symbols missing from
+// k_msvcp140_fns).
+static void test_batch63_pikuniku_gd() {
+  // ---- Pikuniku: flat vs vtable consistency for UnifiedMessages ----
+  auto um = resolve_fn<void*(TRT_GUEST_ABI*)(void*, int, int, const char*)>(
+      "steam_api64.dll", "SteamAPI_ISteamClient_GetISteamUnifiedMessages");
+  check(um != nullptr, "run63: flat GetISteamUnifiedMessages resolves");
+  auto steam_client = resolve_fn<void*(TRT_GUEST_ABI*)(void)>(
+      "steam_api64.dll", "SteamClient");
+  void* self = steam_client ? steam_client() : nullptr;
+  check(self != nullptr, "run63: SteamClient returns the client object");
+  if (um) {
+    void* flat = um(self, 1, 1, "SteamUnifiedMessages001");
+    check(flat != nullptr,
+          "run63: flat GetISteamUnifiedMessages returns an interface");
+    if (self) {
+      void** vt = *(void***)self;
+      auto getter = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*, int, int,
+                                                           const char*)>(
+          vt[25]);  // ISteamClient::GetISteamUnifiedMessages slot
+      void* via_vtable = getter(self, 1, 1, "SteamUnifiedMessages001");
+      check(via_vtable != nullptr && flat == via_vtable,
+            "run63: flat UnifiedMessages == ISteamClient vtable getter");
+    }
+  }
+
+  // ---- Geometry Dash: the 4 remaining msvcp140 iostream symbols ----
+  static const char* const k_gd_syms[] = {
+      "??Bios_base@std@@QEBA_NXZ",
+      "?snextc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ",
+      "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z",
+      "?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAPEAD0PEAH001@Z",
+  };
+  for (const char* s : k_gd_syms) {
+    char lbl[160];
+    snprintf(lbl, sizeof(lbl), "run63: msvcp140 resolves %s", s);
+    check(resolve_fn<void*>("msvcp140.dll", s) != nullptr, lbl);
+  }
+
+  // ios_base::operator bool: null self converts to 0 (unlike fail()).
+  auto op_bool = resolve_fn<u8(TRT_GUEST_ABI*)(void*)>(
+      "msvcp140.dll", "??Bios_base@std@@QEBA_NXZ");
+  check(op_bool != nullptr && op_bool(nullptr) == 0,
+        "run63: ios_base::operator bool(null self) is 0");
+
+  // basic_streambuf::_Init: run it on a constructed streambuf with all six
+  // areas null (the ctor helper pattern from test_wineport_msvcp140) — it
+  // must not crash.
+  auto sb_ctor = resolve_fn<void*(TRT_GUEST_ABI*)(void*)>(
+      "msvcp140.dll", "??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ");
+  auto sb_init = resolve_fn<void(TRT_GUEST_ABI*)(void*, char**, char**, int*,
+                                                 char**, char**, int*)>(
+      "msvcp140.dll",
+      "?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAPEAD0PEAH001@Z");
+  check(sb_ctor != nullptr && sb_init != nullptr,
+        "run63: streambuf ctor + _Init resolve");
+  if (sb_ctor && sb_init) {
+    alignas(8) u8 sb_mem[128]{};
+    const bool ctor_ok = sb_ctor(sb_mem) == sb_mem;
+    check(ctor_ok, "run63: streambuf ctor returns self");
+    if (ctor_ok) {
+      sb_init(sb_mem, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+      check(true, "run63: streambuf::_Init with null areas does not crash");
+    }
+  }
 }
 
 static void test_batch67_crt_d3dx() {
@@ -8039,6 +8116,7 @@ int main(int argc, char** argv) {
   test_batch3_small_sets();
   test_batch67_crt_d3dx();
   test_batch62_bl2_nidhogg();
+  test_batch63_pikuniku_gd();
   test_legacy_crt_and_dwm();
   test_volume_space();
   test_vc10_math_and_dde_lifetime();
