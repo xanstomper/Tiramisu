@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
+#include <cerrno>
 #include <initializer_list>
 
 extern "C" uint32_t x86_dispatch_import(x86_context* ctx, int trap_index,
@@ -123,6 +124,35 @@ int main() {
         CHECK(x86_mem_read32(&c, base + 0x324) == function_trap, "printf remains a call trap");
         x86_patch_pe32_data_imports(&c, base, 0x1000);
         CHECK(x86_mem_read32(&c, base + 0x320) == iob, "_iob stays stable on repatch");
+        x86_mem_free(&c);
+    }
+
+    printf("== PE32 _gmtime64_s ==\n");
+    {
+        x86_context c;
+        setup(&c);
+        constexpr uint32_t dest = 0x10100, source = 0x10200;
+        int nargs = 0, cdecl_call = 0;
+        auto convert = [&](uint32_t d, uint32_t t) {
+            x86_mem_write32(&c, c.regs.esp + 4, d);
+            x86_mem_write32(&c, c.regs.esp + 8, t);
+            return x86_dispatch_import(&c, -1, "MSVCR120.dll", "_gmtime64_s",
+                                       &nargs, &cdecl_call);
+        };
+        x86_mem_write32(&c, source, 0);
+        x86_mem_write32(&c, source + 4, 1);  // 2^32 seconds after the epoch
+        CHECK(convert(dest, source) == 0 && nargs == 2 && cdecl_call &&
+              x86_mem_read32(&c, dest) == 16 && x86_mem_read32(&c, dest + 20) == 206,
+              "_gmtime64_s consumes the full 64-bit source and writes a guest tm");
+        CHECK(convert(dest, 0) == EINVAL && x86_mem_read32(&c, dest) == UINT32_MAX &&
+              x86_mem_read32(&c, dest + 32) == UINT32_MAX,
+              "_gmtime64_s clears the guest tm to -1 on null input");
+        const auto err = x86_dispatch_import(&c, -1, "MSVCR120.dll", "_errno",
+                                             &nargs, &cdecl_call);
+        CHECK(err && x86_mem_read32(&c, err) == EINVAL,
+              "_gmtime64_s updates the guest CRT errno cell");
+        CHECK(convert(0, source) == EINVAL && x86_mem_read32(&c, source + 4) == 1,
+              "_gmtime64_s rejects a null destination without changing the source");
         x86_mem_free(&c);
     }
 

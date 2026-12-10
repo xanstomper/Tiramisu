@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -705,6 +706,8 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         else if (sym_eq(symbol, "CloseHandle") || sym_eq(symbol, "SetLastError")) launcher_arity = 1;
         else if (sym_eq(symbol, "GetLastError")) launcher_arity = 0;
         if (launcher_arity >= 0 && x86_kernel_module(module)) return launcher_arity;
+        if (sym_eq(symbol, "_gmtime64_s") && !mod_eq(module, "msvcrt") &&
+            strncasecmp(module, "msvcr", 5) == 0) return 2;
         if ((sym_eq(symbol, "strcpy") || sym_eq(symbol, "strcat")) && x86_ansi_crt(module)) return 2;
         if (sym_eq(symbol, "lstrcpyA") && x86_kernel_module(module)) return 2;
         if (x86_toolhelp_module_export(module, symbol)) return 2;
