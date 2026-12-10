@@ -5405,8 +5405,8 @@ static int x86_special_shlwapi_and_cef(x86_context* ctx, const char* module,
 #include "x86_crt_fileio.inc"
 #include "x86_msvcp140.inc"
 
-// Patch PE32 IAT trap sentinels targeting msvcp120 DATA exports (cout, cerr,
-// _Inf/_Nan/_FInf/_FNan, codecvt vtables/id) with their real guest VAs.
+// Patch PE32 IAT trap sentinels for supported CRT data with guest VAs.
+// Unlike function imports, these are dereferenced, never called.
 // Guarded with image-bounds + x86_span_mapped; idempotent and never clobbers
 // a non-trap slot.
 void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32_t img_size) {
@@ -5475,8 +5475,9 @@ void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32
 
         char mod_name[256];
         if (!read_guest_cstr(desc.name, mod_name, sizeof(mod_name))) continue;
-        if (strcasecmp(mod_name, "msvcp120.dll") != 0 && strcasecmp(mod_name, "msvcp120") != 0)
-            continue;
+        const bool legacy_crt = mod_eq(mod_name, "msvcrt");
+        if (!legacy_crt && strcasecmp(mod_name, "msvcp120.dll") != 0 &&
+            strcasecmp(mod_name, "msvcp120") != 0) continue;
 
         for (uint32_t off = 0;; off += 4u) {
             if (off > img_size) break;
@@ -5503,7 +5504,9 @@ void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32
                 if (ord != 0 || sym_name[0] == '\0') continue;
             }
 
-            const uint32_t data_va = x86_resolve_msvcp_data_export(ctx, mod_name, sym_name);
+            const uint32_t data_va = legacy_crt
+                ? (sym_eq(sym_name, "_iob") ? x86_crt_standard_iob(ctx) : 0u)
+                : x86_resolve_msvcp_data_export(ctx, mod_name, sym_name);
             if (data_va != 0) {
                 x86_mem_write32(ctx, img_guest_va + desc.first_thunk + off, data_va);
             }
