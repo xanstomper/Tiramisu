@@ -31,6 +31,8 @@ extern struct fake_steam_iface g_steam_userstats_obj;
 extern struct fake_steam_iface g_steam_matchmaking_obj;
 extern struct fake_steam_iface g_steam_networking_obj;
 extern struct fake_steam_iface g_steam_rs_obj;
+extern struct fake_steam_iface g_steam_rs_obj;
+extern struct fake_steam_iface g_steam_gameserver_obj;
 extern struct fake_steam_iface g_steam_input_obj;
 
 // Host <-> Bridge Friends & Achievement observation (for in-game overlay & UI)

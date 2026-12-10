@@ -401,6 +401,7 @@ static unsigned lookup_wide_mask(const char* module, const char* symbol) {
 static int module_is_cdecl(const char* module) {
     if (module && strncasecmp(module, "api-ms-win-crt-", 15) == 0) return 1;
     return mod_eq(module, "steam_api") || mod_eq(module, "steam_api64") ||
+           mod_eq(module, "steamworks_x64") ||
            mod_eq(module, "msvcrt") || mod_eq(module, "msvcr70") ||
            mod_eq(module, "msvcr71") || mod_eq(module, "msvcr80") ||
            mod_eq(module, "msvcr90") || mod_eq(module, "msvcr100") ||
@@ -2374,6 +2375,10 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"vcruntime140","__RTtypeid",1},{"vcruntime140","__RTCastToVoid",1},
         {"vcruntime140","__std_terminate",0},{"vcruntime140","__CxxFrameHandler3",4},
         {"vcruntime140","_CxxThrowException",2},{"vcruntime140","_purecall",0},
+        {"vcruntime140","_CxxThrowException",2},{"vcruntime140","_purecall",0},
+        // run62 (Borderlands 2): msvcr100 carries the same _CxxThrowException
+        // the vcruntime140 table above does - 2 args, __stdcall.
+        {"msvcr100","_CxxThrowException",2},
         {"vcruntime140","__vcrt_InitializeCriticalSectionEx",3},
         {"msvcp140","_Mtx_init_in_situ",2},{"msvcp140","_Mtx_destroy_in_situ",1},
         {"msvcp140","_Mtx_init",2},{"msvcp140","_Mtx_destroy",1},

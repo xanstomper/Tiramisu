@@ -794,6 +794,16 @@ i32   TRT_GUEST_ABI crt_strcpy_s(char* d, u64 sz, const char* s) {
   memcpy(d, s, l + 1);
   return 0;
 }
+
+i32   TRT_GUEST_ABI crt_strncpy_s(char* d, u64 sz, const char* s, u64 n) {
+  if (!d || !sz || !s) { set_errno_from_host(EINVAL); return EINVAL; }
+  size_t l = strlen(s);
+  if (l > (size_t)n) l = (size_t)n;
+  if (l >= sz) { d[0] = 0; set_errno_from_host(ERANGE); return ERANGE; }
+  memcpy(d, s, l);
+  d[l] = 0;
+  return 0;
+}
 char* TRT_GUEST_ABI crt_strncpy(char* d, const char* s, u64 n) { return strncpy(d, s, (size_t)n); }
 char* TRT_GUEST_ABI crt_strcat(char* d, const char* s) { return strcat(d, s); }
 i32   TRT_GUEST_ABI crt_strcat_s(char* d, u64 sz, const char* s) {
@@ -1053,6 +1063,41 @@ i32 TRT_GUEST_ABI crt___CppXcptFilter(u32 ex, void* ptrs) {
 // does not own type_info names (they point into static data), so there is
 // nothing to free — a no-op. Registered under both the x64 and x86 manglings.
 void TRT_GUEST_ABI crt__type_info_dtor(void* self) { (void)self; }
+
+// 32-bit std::exception object (MSVC 2010, 32-bit): vtable(4) _Mywhat(4)
+// _Mydofree(1) pad(3) = 12 bytes. These carry the PE32 manglings in
+// k_vc10_fns below (the x64 table carries the QEAA forms). The PE32 trap
+// lane answers runtime calls through x86_crt_fileio.inc / special_import;
+// these entries make the load-time bind succeed (Borderlands 2,
+// telemetry host_fault 0xc0000005 tiramisu.exe+0x4dc811, 0.2.51.0).
+struct vc10_exception32 {
+  u32 vtbl;
+  u32 what;
+  u8 do_free;
+  u8 pad[3];
+};
+static void* TRT_GUEST_ABI crt_exception_ctor_msg(void* self,
+                                                  const char* const* msgp) {
+  if (!self) return nullptr;
+  vc10_exception32* e = (vc10_exception32*)self;
+  e->vtbl = 0;
+  e->what = (u32)(uintptr_t)(msgp ? *msgp : nullptr);
+  e->do_free = 0;
+  memset(e->pad, 0, sizeof(e->pad));
+  return self;
+}
+static void* TRT_GUEST_ABI crt_exception_ctor_copy(void* self,
+                                                   const void* other) {
+  if (!self) return nullptr;
+  if (other) memcpy(self, other, sizeof(vc10_exception32));
+  else memset(self, 0, sizeof(vc10_exception32));
+  return self;
+}
+static const char* TRT_GUEST_ABI crt_exception_what(void* self) {
+  if (!self) return "Unknown exception";
+  const char* w = (const char*)(uintptr_t)((vc10_exception32*)self)->what;
+  return w ? w : "Unknown exception";
+}
 
 
 // Ported from Wine dlls/msvcrt/data.c (__p__* accessors, @ 42c95e676ec8).
@@ -1356,6 +1401,14 @@ i32 TRT_GUEST_ABI crt__wfopen_s(void** out, const u16* p, const u16* m) {
   *out = crt__wfopen(p, m);
   return *out ? 0 : (t_msvcrt_errno ? t_msvcrt_errno : ENOENT);
 }
+
+// Borderlands 2 (telemetry host_fault 0xc0000005 tiramisu.exe+0x4dc811,
+// 0.2.51.0): fopen_s — the narrow-char twin of crt__wfopen_s above.
+i32 TRT_GUEST_ABI crt_fopen_s(void** out, const char* p, const char* m) {
+  if (!out) return EINVAL;
+  *out = crt_fopen(p, m);
+  return *out ? 0 : (t_msvcrt_errno ? t_msvcrt_errno : ENOENT);
+}
 void* TRT_GUEST_ABI crt__wfsopen(const u16* p, const u16* m, i32 shflag) {
   (void)shflag;
   return crt__wfopen(p, m);
@@ -1475,6 +1528,10 @@ i32 TRT_GUEST_ABI crt_feof(void* gf) {
 i32 TRT_GUEST_ABI crt_ferror(void* gf) {
   FILE* osf = os_file_of(gf);
   return osf ? ferror(osf) : 1;
+}
+
+void TRT_GUEST_ABI crt_clearerr(void* gf) {
+  if (FILE* osf = os_file_of(gf)) clearerr(osf);
 }
 i32 TRT_GUEST_ABI crt_fseek(void* gf, i32 off, i32 whence) {
   FILE* osf = os_file_of(gf);
@@ -3207,6 +3264,8 @@ static void* TRT_GUEST_ABI crt_set_unexpected_handler(void* h) {
 
 // Forward: defined below the registration tables (after k_vc10_fns).
 static int TRT_GUEST_ABI crt__purecall(void);
+static void TRT_GUEST_ABI crt__CxxThrowException(void* obj, const void* info);
+static void TRT_GUEST_ABI crt___std_exception_destroy(void* exc);
 
 extern "C" int trt_bridge_register_msvcrt(void) {
   trt_set_ucrt_open_osfhandle((void*)&trt_ucrt_open_osfhandle);
@@ -3302,6 +3361,33 @@ extern "C" int trt_bridge_register_msvcrt(void) {
       {"qsort", (void*)&crt_qsort},
       {"_crt_debugger_hook", (void*)&crt_debugger_hook},
       {"_except_handler4_common", (void*)&trt_crt_C_specific_handler},
+      // Borderlands 2 (telemetry host_fault 0xc0000005 tiramisu.exe+0x4dc811,
+      // 0.2.51.0): the last 20 of its 25 MSVCR100 static imports (the other
+      // 5 land in their own bridges). All reuse the msvcrt core; the
+      // exception names carry their PE32 manglings — the x64 table carries
+      // the QEAA forms. Same compromise as Monaco's _except_handler4_common
+      // above: the PE32 trap lane answers runtime calls; these entries make
+      // the load-time bind succeed so the host never faults resolving them.
+      {"_vsnprintf_s", (void*)&crt__vsnprintf_s},
+      {"_CIsqrt", (void*)&crt__CIsqrt},
+      {"_CIsin", (void*)&crt__CIsin},
+      {"_CIpow", (void*)&crt__CIpow},
+      {"floor", (void*)&crt_floor},
+      {"feof", (void*)&crt_feof},
+      {"fwrite", (void*)&crt_fwrite},
+      {"ftell", (void*)&crt_ftell},
+      {"ferror", (void*)&crt_ferror},
+      {"clearerr", (void*)&crt_clearerr},
+      {"fopen_s", (void*)&crt_fopen_s},
+      {"strncpy_s", (void*)&crt_strncpy_s},
+      {"strcpy_s", (void*)&crt_strcpy_s},
+      {"??0exception@std@@QAE@ABQBD@Z", (void*)&crt_exception_ctor_msg},
+      {"??0exception@std@@QAE@ABV01@@Z", (void*)&crt_exception_ctor_copy},
+      {"??1exception@std@@UAE@XZ", (void*)&crt___std_exception_destroy},
+      {"?what@exception@std@@UBEPBDXZ", (void*)&crt_exception_what},
+      {"?_type_info_dtor_internal_method@type_info@@QAEXXZ", (void*)&crt__type_info_dtor},
+      {"_CxxThrowException", (void*)&crt__CxxThrowException},
+      {"__CxxFrameHandler3", (void*)&trt_CxxFrameHandler3},
   };
   trt_module_register("msvcr100.dll", TRT_ROUTE_BUILTIN, k_vc10_fns,
                       (int)(sizeof(k_vc10_fns) / sizeof(k_vc10_fns[0])));

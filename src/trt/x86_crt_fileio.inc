@@ -247,6 +247,22 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     x86_crt_out_double(ctx, out, trt_crt_floor(d));
     return 1;
   }
+  if (sym_eq(symbol, "_CIsqrt")) {
+    double d = x86_crt_read_double(ctx, ctx->regs.esp + 4);
+    x86_crt_out_double(ctx, out, std::sqrt(d));
+    return 1;
+  }
+  if (sym_eq(symbol, "_CIsin")) {
+    double d = x86_crt_read_double(ctx, ctx->regs.esp + 4);
+    x86_crt_out_double(ctx, out, std::sin(d));
+    return 1;
+  }
+  if (sym_eq(symbol, "_CIpow")) {
+    double x = x86_crt_read_double(ctx, ctx->regs.esp + 4);
+    double y = x86_crt_read_double(ctx, ctx->regs.esp + 4 + 8);
+    x86_crt_out_double(ctx, out, std::pow(x, y));
+    return 1;
+  }
   if (sym_eq(symbol, "ldexp")) {
     double d = x86_crt_read_double(ctx, ctx->regs.esp + 4);
     x86_crt_out_double(ctx, out, trt_crt_ldexp(d, (i32)args[2]));
@@ -300,6 +316,45 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     char* d = (char*)(ctx->mem.base + args[0]);
     trt_crt_strncat(d, buf_b, args[2]);
     *out = args[0];
+    return 1;
+  }
+  if (sym_eq(symbol, "strcpy_s")) {
+    // strcpy_s(dst, dstsz, src): 0 on success; 34 (ERANGE) + dst[0]=0
+    // when the source does not fit (including the NUL).
+    if (!args[0] || !args[1] ||
+        !x86_crt_read_str(ctx, args[2], buf_b, sizeof(buf_b))) {
+      *out = 22;  // EINVAL
+      return 1;
+    }
+    size_t l = strlen(buf_b);
+    if (l + 1 > (size_t)args[1]) {
+      if (x86_span_mapped(ctx, args[0], 1)) ctx->mem.base[args[0]] = 0;
+      *out = 34;  // ERANGE
+      return 1;
+    }
+    if (!x86_span_mapped(ctx, args[0], (uint32_t)l + 1)) { *out = 22; return 1; }
+    memcpy(ctx->mem.base + args[0], buf_b, l + 1);
+    *out = 0;
+    return 1;
+  }
+  if (sym_eq(symbol, "strncpy_s")) {
+    // strncpy_s(dst, dstsz, src, count): copies min(strlen, count) + NUL.
+    if (!args[0] || !args[1] ||
+        !x86_crt_read_str(ctx, args[2], buf_b, sizeof(buf_b))) {
+      *out = 22;  // EINVAL
+      return 1;
+    }
+    size_t l = strlen(buf_b);
+    if (l > (size_t)args[3]) l = (size_t)args[3];
+    if (l + 1 > (size_t)args[1]) {
+      if (x86_span_mapped(ctx, args[0], 1)) ctx->mem.base[args[0]] = 0;
+      *out = 34;  // ERANGE
+      return 1;
+    }
+    if (!x86_span_mapped(ctx, args[0], (uint32_t)l + 1)) { *out = 22; return 1; }
+    memcpy(ctx->mem.base + args[0], buf_b, l);
+    ctx->mem.base[args[0] + (uint32_t)l] = 0;
+    *out = 0;
     return 1;
   }
   if (sym_eq(symbol, "strcspn")) {
@@ -497,7 +552,8 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "??1type_info@@UAE@XZ") ||
-      sym_eq(symbol, "?_type_info_dtor_internal_method@type_info@@QEAAXXZ")) {
+      sym_eq(symbol, "?_type_info_dtor_internal_method@type_info@@QEAAXXZ") ||
+      sym_eq(symbol, "?_type_info_dtor_internal_method@type_info@@QAEXXZ")) {
     // type_info dtor: the bridge does not own type_info names — no-op.
     *out = 0;
     return 1;
@@ -534,6 +590,60 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     x86_crt_state& st = x86_crt_for(ctx);
     st.crt_host_stream[fd] = stream;
     *out = x86_crt_alloc_iobuf(ctx, fd);
+    return 1;
+  }
+  if (sym_eq(symbol, "fopen_s")) {
+    // (FILE** out, path, mode): 0 on success with *out = guest FILE* VA,
+    // errno on failure with *out = NULL. The mode string is translated to
+    // MSVC open flags (_O_RDONLY 0, _O_WRONLY 1, _O_RDWR 2, _O_APPEND
+    // 0x0008, _O_CREAT 0x0100, _O_TRUNC 0x0200, _O_EXCL 0x0400), then the
+    // file is opened and wrapped exactly like _open + _fdopen above.
+    uint32_t out_va = args[0];
+    if (!x86_crt_read_str(ctx, args[1], path, sizeof(path)) ||
+        !x86_crt_read_str(ctx, args[2], buf_a, sizeof(buf_a))) {
+      if (out_va && x86_span_mapped(ctx, out_va, 4)) x86_mem_write32(ctx, out_va, 0);
+      *out = 22;  // EINVAL
+      return 1;
+    }
+    i32 oflags = 0;
+    i32 tmode = 0x4000;  // _O_TEXT unless the mode says binary
+    const char* mp = buf_a;
+    if (mp[0] == 'r') oflags = 0;
+    else if (mp[0] == 'w') oflags = 1 | 0x0100 | 0x0200;
+    else if (mp[0] == 'a') oflags = 1 | 0x0100 | 0x0008;
+    else {
+      if (out_va && x86_span_mapped(ctx, out_va, 4)) x86_mem_write32(ctx, out_va, 0);
+      *out = 22;  // EINVAL
+      return 1;
+    }
+    for (const char* p = mp + 1; *p; ++p) {
+      if (*p == '+') oflags = (oflags & ~3) | 2;
+      else if (*p == 'b') tmode = 0x8000;  // _O_BINARY
+      else if (*p == 't') tmode = 0x4000;
+      else if (*p == 'x') oflags |= 0x0400;
+    }
+    int err = 0;
+    i32 tm = tmode;
+    int host_fd = trt_crt_open_vfs_fd(path, oflags, 0666, &tm, &err);
+    if (host_fd < 0) {
+      if (out_va && x86_span_mapped(ctx, out_va, 4)) x86_mem_write32(ctx, out_va, 0);
+      x86_crt_state& st = x86_crt_for(ctx);
+      if (st.errno_va) x86_mem_write32(ctx, st.errno_va, (uint32_t)err);
+      *out = (uint32_t)(err ? err : 2);  // ENOENT
+      return 1;
+    }
+    FILE* stream = trt_crt_fdopen_host(host_fd, buf_a, &err);
+    if (!stream) {
+      if (out_va && x86_span_mapped(ctx, out_va, 4)) x86_mem_write32(ctx, out_va, 0);
+      *out = (uint32_t)(err ? err : 2);
+      return 1;
+    }
+    int fd = x86_crt_alloc_fd(ctx, host_fd, tm);
+    x86_crt_state& st = x86_crt_for(ctx);
+    st.crt_host_stream[fd] = stream;
+    uint32_t va = x86_crt_alloc_iobuf(ctx, fd);
+    if (out_va && x86_span_mapped(ctx, out_va, 4)) x86_mem_write32(ctx, out_va, va);
+    *out = 0;
     return 1;
   }
   if (sym_eq(symbol, "_read")) {
@@ -633,6 +743,27 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     *out = (uint32_t)feof(stream);
     return 1;
   }
+  if (sym_eq(symbol, "ferror")) {
+    int fd = x86_crt_iobuf_fd(ctx, args[0]);
+    FILE* stream = x86_crt_host_stream(ctx, fd);
+    if (!stream) { *out = 0; return 1; }
+    *out = (uint32_t)ferror(stream);
+    return 1;
+  }
+  if (sym_eq(symbol, "clearerr")) {
+    int fd = x86_crt_iobuf_fd(ctx, args[0]);
+    FILE* stream = x86_crt_host_stream(ctx, fd);
+    if (stream) clearerr(stream);
+    *out = 0;
+    return 1;
+  }
+  if (sym_eq(symbol, "ftell")) {
+    int fd = x86_crt_iobuf_fd(ctx, args[0]);
+    FILE* stream = x86_crt_host_stream(ctx, fd);
+    if (!stream) { *out = (uint32_t)-1; return 1; }
+    *out = (uint32_t)ftell(stream);
+    return 1;
+  }
   if (sym_eq(symbol, "fgetc")) {
     int fd = x86_crt_iobuf_fd(ctx, args[0]);
     FILE* stream = x86_crt_host_stream(ctx, fd);
@@ -668,6 +799,17 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
       return 1;
     }
     *out = (uint32_t)fputs(buf_a, stream);
+    return 1;
+  }
+  if (sym_eq(symbol, "fwrite")) {
+    int fd = x86_crt_iobuf_fd(ctx, args[3]);
+    FILE* stream = x86_crt_host_stream(ctx, fd);
+    if (!stream || !args[0] || args[1] == 0 || args[2] == 0) { *out = 0; return 1; }
+    uint64_t total = (uint64_t)args[1] * (uint64_t)args[2];
+    if (total > 0xFFFFFFFFull ||
+        !x86_span_mapped(ctx, args[0], (uint32_t)total)) { *out = 0; return 1; }
+    *out = (uint32_t)fwrite(ctx->mem.base + args[0], (size_t)args[1],
+                            (size_t)args[2], stream);
     return 1;
   }
 
@@ -756,6 +898,51 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
           memcpy(ctx->mem.base + dst, text, (size_t)n + 1);
         *out = (uint32_t)n;
       }
+    } else {
+      if (x86_span_mapped(ctx, dst, (uint32_t)n + 1))
+        memcpy(ctx->mem.base + dst, text, (size_t)n + 1);
+      *out = (uint32_t)n;
+    }
+    return 1;
+  }
+  if (sym_eq(symbol, "_vsnprintf_s")) {
+    // (dst, cap, fmt, va): like _vsnprintf, but the secure form — on
+    // truncation it returns -1 AND empties the buffer (dst[0] = NUL).
+    uint32_t dst = args[0];
+    uint32_t cap = args[1];
+    uint32_t fmt_va = args[2];
+    if (!dst || !cap || !x86_crt_read_str(ctx, fmt_va, fmt, sizeof(fmt))) {
+      *out = (uint32_t)-1;
+      return 1;
+    }
+    uint64_t u64args[32];
+    uint32_t va_start = args[3];
+    size_t cnt = x86_crt_expand_va(ctx, fmt, va_start, u64args, 32);
+    x86_fmt_reader fr{ctx, u64args, cnt, 0};
+    const trt_crt_va_reader rd{&fr, false, &x86_fmt_next_u64,
+                               &x86_fmt_next_f64, &x86_fmt_map_cstr,
+                               &x86_fmt_map_wstr};
+    char tmp[8192];
+    i32 n = trt_crt_format_va(tmp, sizeof(tmp), fmt, true, &rd);
+    if (n < 0) { *out = (uint32_t)-1; return 1; }
+    const char* text = tmp;
+    std::unique_ptr<char[]> big;
+    if ((size_t)n >= sizeof(tmp)) {
+      big.reset(new (std::nothrow) char[(size_t)n + 1]);
+      if (!big) { *out = (uint32_t)-1; return 1; }
+      x86_fmt_reader fr2{ctx, u64args, cnt, 0};
+      const trt_crt_va_reader rd2{&fr2, false, &x86_fmt_next_u64,
+                                  &x86_fmt_next_f64, &x86_fmt_map_cstr,
+                                  &x86_fmt_map_wstr};
+      if (trt_crt_format_va(big.get(), (size_t)n + 1, fmt, true, &rd2) < 0) {
+        *out = (uint32_t)-1;
+        return 1;
+      }
+      text = big.get();
+    }
+    if ((size_t)n >= (size_t)cap) {
+      if (x86_span_mapped(ctx, dst, 1)) ctx->mem.base[dst] = 0;
+      *out = (uint32_t)-1;
     } else {
       if (x86_span_mapped(ctx, dst, (uint32_t)n + 1))
         memcpy(ctx->mem.base + dst, text, (size_t)n + 1);

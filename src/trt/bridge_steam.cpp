@@ -887,6 +887,39 @@ const void* g_steam_user_vtbl[64] = {
 };
 fake_steam_iface g_steam_user_obj = {g_steam_user_vtbl};
 
+// ---- ISteamGameServer (SteamGameServer015 layout; slots 0-4 are the
+// version-stable core). Borderlands 2 (telemetry host_fault 0xc0000005
+// tiramisu.exe+0x4dc811, 0.2.51.0) imports the flat SteamGameServer()
+// accessor, so the interface object has to exist; the rest of the vtable
+// is honest no-ops (a dedicated-server role has no Steam connection).
+static u64 TRT_GUEST_ABI st_gs_GetSteamID(void*) {
+  return trt_SteamGameServer_GetSteamID();
+}
+static int TRT_GUEST_ABI st_gs_BSecure(void*) {
+  return trt_SteamGameServer_BSecure();
+}
+static u32 TRT_GUEST_ABI st_gs_GetIPCCallCount(void*) {
+  return trt_SteamGameServer_GetIPCCallCount();
+}
+static int TRT_GUEST_ABI st_gs_GetHSteamPipe(void*) {
+  return trt_SteamGameServer_GetHSteamPipe();
+}
+static int TRT_GUEST_ABI st_gs_GetHSteamUser(void*) {
+  return trt_SteamGameServer_GetHSteamUser();
+}
+const void* g_steam_gameserver_vtbl[64] = {
+    (const void*)&st_gs_GetSteamID,       // 0 GetSteamID
+    (const void*)&st_gs_BSecure,          // 1 BSecure
+    (const void*)&st_gs_GetIPCCallCount,   // 2 GetIPCCallCount
+    (const void*)&st_gs_GetHSteamPipe,     // 3 GetHSteamPipe
+    (const void*)&st_gs_GetHSteamUser,     // 4 GetHSteamUser
+    Z16, Z16, Z16, Z8,                    // 5-60
+    (const void*)&steam_noop_zero,        // 61
+    (const void*)&steam_noop_zero,        // 62
+    (const void*)&steam_noop_zero,        // 63
+};
+fake_steam_iface g_steam_gameserver_obj = {g_steam_gameserver_vtbl};
+
 // ---- ISteamUtils ----
 u32 TRT_GUEST_ABI st_utils_GetSecondsSinceAppActive(void*) { return 1; }
 u32 TRT_GUEST_ABI st_utils_GetSecondsSinceComputerActive(void*) { return 1; }
@@ -2399,6 +2432,9 @@ void* TRT_GUEST_ABI trt_SteamInternal_CreateInterface(const char* version) {
       strncmp(version, "SteamController", 15) == 0 ||
       strncmp(version, "STEAMCONTROLLER_INTERFACE_VERSION", 33) == 0)
     return &g_steam_input_obj;
+  if (strncmp(version, "SteamGameServer", 15) == 0 ||
+      strncmp(version, "STEAMGAMESERVER_INTERFACE_VERSION", 33) == 0)
+    return &g_steam_gameserver_obj;
   char line[128];
   snprintf(line, sizeof(line),
            "trt: SteamInternal_CreateInterface('%s') -> auth-only iface",
@@ -2495,6 +2531,9 @@ static void* TRT_GUEST_ABI steam_input_obj_ptr(void) {
 static void* TRT_GUEST_ABI steam_client_obj_ptr(void) {
   return &g_steam_client_obj;
 }
+static void* TRT_GUEST_ABI steam_gameserver_obj_ptr(void) {
+  return &g_steam_gameserver_obj;
+}
 
 static int TRT_GUEST_ABI steam_internal_init(const char* /*ver*/, char* pOutErrMsg) {
   if (pOutErrMsg) pOutErrMsg[0] = '\0';
@@ -2526,6 +2565,24 @@ static u64 TRT_GUEST_ABI steam_user_get_steam_id(void*) {
 }
 static const char* TRT_GUEST_ABI steam_friends_get_persona_name(void*) {
   return trt_steam_current_persona();
+}
+
+// Nidhogg (telemetry guest_fault 0xc0000005, 0.2.51.0): the GameMaker
+// Steamworks wrapper calls these flat steam_* helpers. DLC ownership is
+// answered by the real BIsDlcInstalled (which honestly returns 0 — there
+// is no license server); language is the same "english" the ISteamApps
+// bridge already reports.
+static int TRT_GUEST_ABI steam_user_owns_dlc(u32 /*app_id*/, u32 dlc_id) {
+  return trt_SteamAPI_BIsDlcInstalled(dlc_id);
+}
+static int TRT_GUEST_ABI steam_user_installed_dlc(u32 /*app_id*/, u32 dlc_id) {
+  return trt_SteamAPI_BIsDlcInstalled(dlc_id);
+}
+static const char* TRT_GUEST_ABI steam_current_game_language(void) {
+  return "english";
+}
+static const char* TRT_GUEST_ABI steam_available_languages(void) {
+  return "english";
 }
 static int TRT_GUEST_ABI steam_friends_get_persona_state(void*) {
   return g_initialized ? 1 : 0;
@@ -2559,11 +2616,68 @@ static int steam_streq(const char* a, const char* b) {
   while (*a && *a == *b) { ++a; ++b; }
   return *a == *b;
 }
+// Nidhogg (telemetry guest_fault 0xc0000005, 0.2.51.0): the GameMaker
+// Steamworks wrapper (Steamworks_x64.dll) is a flat-C front end over
+// steam_api64 — same functions, same __cdecl ABI — so each export is
+// either a real delegate (DLC/language/persona above) or an honest
+// zero/empty (no overlay, no cloud storage on the console). Each name is
+// listed twice: the plain form and the _name@N stdcall-decorated form the
+// wrapper's import table also carries (the dispatcher derives the
+// decorated form's arity from @N).
+static const trt_named_fn k_steamworks_x64_fns[] = {
+    {"steam_user_owns_dlc", (void*)&steam_user_owns_dlc},
+    {"_steam_user_owns_dlc@8", (void*)&steam_user_owns_dlc},
+    {"steam_user_installed_dlc", (void*)&steam_user_installed_dlc},
+    {"_steam_user_installed_dlc@8", (void*)&steam_user_installed_dlc},
+    {"steam_current_game_language", (void*)&steam_current_game_language},
+    {"_steam_current_game_language@0", (void*)&steam_current_game_language},
+    {"steam_available_languages", (void*)&steam_available_languages},
+    {"_steam_available_languages@0", (void*)&steam_available_languages},
+    {"steam_activate_overlay", (void*)&steam_noop_zero},
+    {"_steam_activate_overlay@8", (void*)&steam_noop_zero},
+    {"steam_activate_overlay_browser", (void*)&steam_noop_zero},
+    {"_steam_activate_overlay_browser@4", (void*)&steam_noop_zero},
+    {"steam_activate_overlay_user", (void*)&steam_noop_zero},
+    {"_steam_activate_overlay_user@12", (void*)&steam_noop_zero},
+    {"steam_activate_overlay_store", (void*)&steam_noop_zero},
+    {"_steam_activate_overlay_store@8", (void*)&steam_noop_zero},
+    {"steam_get_persona_name", (void*)&steam_friends_get_persona_name},
+    {"_steam_get_persona_name@0", (void*)&steam_friends_get_persona_name},
+    {"steam_get_user_persona_name", (void*)&steam_friends_get_persona_name},
+    {"_steam_get_user_persona_name@8", (void*)&steam_friends_get_persona_name},
+    {"steam_is_overlay_enabled", (void*)&steam_noop_zero},
+    {"_steam_is_overlay_enabled@0", (void*)&steam_noop_zero},
+    {"steam_is_overlay_activated", (void*)&steam_noop_zero},
+    {"_steam_is_overlay_activated@0", (void*)&steam_noop_zero},
+    {"steam_is_cloud_enabled_for_app", (void*)&steam_noop_zero},
+    {"_steam_is_cloud_enabled_for_app@0", (void*)&steam_noop_zero},
+    {"steam_is_cloud_enabled_for_account", (void*)&steam_noop_zero},
+    {"_steam_is_cloud_enabled_for_account@0", (void*)&steam_noop_zero},
+    {"steam_file_persisted", (void*)&steam_noop_zero},
+    {"_steam_file_persisted@4", (void*)&steam_noop_zero},
+    {"steam_get_quota_total", (void*)&steam_noop_zero},
+    {"_steam_get_quota_total@0", (void*)&steam_noop_zero},
+    {"steam_get_quota_free", (void*)&steam_noop_zero},
+    {"_steam_get_quota_free@0", (void*)&steam_noop_zero},
+    {"steam_file_write", (void*)&steam_noop_zero},
+    {"_steam_file_write@16", (void*)&steam_noop_zero},
+    {"steam_file_write_file", (void*)&steam_noop_zero},
+    {"_steam_file_write_file@8", (void*)&steam_noop_zero},
+    {"steam_file_read", (void*)&steam_noop_zero},
+    {"_steam_file_read@4", (void*)&steam_noop_zero},
+    {"steam_file_delete", (void*)&steam_noop_zero},
+    {"_steam_file_delete@4", (void*)&steam_noop_zero},
+    {"steam_file_exists", (void*)&steam_noop_zero},
+    {"_steam_file_exists@4", (void*)&steam_noop_zero},
+    {"steam_file_size", (void*)&steam_noop_zero},
+    {"_steam_file_size@4", (void*)&steam_noop_zero},
+};
 
 static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamInternal_SteamAPI_Init", (void*)steam_internal_init},
     {"SteamAPI_ReleaseCurrentThreadMemory", (void*)steam_release_current_thread_memory},
     {"SteamClient", (void*)steam_client_obj_ptr},
+    {"SteamGameServer", (void*)steam_gameserver_obj_ptr},
     {"SteamGameServerClient", (void*)steam_client_obj_ptr},
     {"g_pSteamClientGameServer", (void*)&g_pSteamClientGameServer},
     {"_g_pSteamClientGameServer", (void*)&g_pSteamClientGameServer},
@@ -3577,6 +3691,24 @@ int trt_bridge_register_steam(void) {
   }
   trt_module_register("steam_api64.dll", TRT_ROUTE_BUILTIN, g_all_fns, n);
   trt_module_register("steam_api.dll", TRT_ROUTE_BUILTIN, g_all_fns, n);
+  // Nidhogg: the GameMaker wrapper gets the steam_api64 surface plus its
+  // own flat steam_* exports (deduped — a few names overlap).
+  static trt_named_fn g_sw_fns[2048];
+  int m = 0;
+  for (int i = 0; i < n; ++i) g_sw_fns[m++] = g_all_fns[i];
+  for (int i = 0;
+       i < (int)(sizeof(k_steamworks_x64_fns) / sizeof(k_steamworks_x64_fns[0]));
+       ++i) {
+    bool dup = false;
+    for (int j = 0; j < m; ++j) {
+      if (steam_streq(g_sw_fns[j].name, k_steamworks_x64_fns[i].name)) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup && m < 2048) g_sw_fns[m++] = k_steamworks_x64_fns[i];
+  }
+  trt_module_register("Steamworks_x64.dll", TRT_ROUTE_BUILTIN, g_sw_fns, m);
   static const trt_named_fn k_steamclient_fns[] = {
       {"CreateInterface", (void*)&trt_SteamInternal_CreateInterface},
       {"SteamClient", (void*)&trt_SteamClient},

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string>
 #include <string.h>
 #include <vector>
@@ -2847,6 +2848,53 @@ static int TRT_STDCALL sysx_ReportFault(void* exception_info, u32 dwMode) {
   return 1;  // TRUE: the fault was "reported"
 }
 
+// run62 (Nidhogg): rpcrt4.dll UuidCreate / UuidToStringW. The GameMaker
+// Steamworks wrapper mints a UUID for its session/lobby id. A real v4
+// UUID (xorshift seeded from the wall clock), not the TIRA-shaped stub
+// ole_CoCreateGuid returns — a session id has to be unique per run.
+static u32 sysx_uuid_seed = 0;
+static u32 sysx_uuid_next(void) {
+  if (!sysx_uuid_seed) {
+    sysx_uuid_seed = (u32)(time(nullptr) ^ (uintptr_t)&sysx_uuid_seed);
+    if (!sysx_uuid_seed) sysx_uuid_seed = 0x9E3779B9u;
+  }
+  u32 x = sysx_uuid_seed;
+  x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+  sysx_uuid_seed = x;
+  return x;
+}
+static int TRT_STDCALL sysx_UuidCreate(void* out) {
+  if (!out) return 87;  // ERROR_INVALID_PARAMETER
+  u8* g = (u8*)out;
+  for (int i = 0; i < 16; i += 4) {
+    u32 r = sysx_uuid_next();
+    g[i] = (u8)(r & 0xFF); g[i + 1] = (u8)((r >> 8) & 0xFF);
+    g[i + 2] = (u8)((r >> 16) & 0xFF); g[i + 3] = (u8)((r >> 24) & 0xFF);
+  }
+  g[6] = (u8)((g[6] & 0x0F) | 0x40);  // version 4
+  g[8] = (u8)((g[8] & 0x3F) | 0x80);  // variant 10xx
+  return 0;  // RPC_S_OK
+}
+static int TRT_STDCALL sysx_UuidToStringW(const void* guid, u16** out) {
+  if (!guid || !out) return 87;
+  const u8* g = (const u8*)guid;
+  char ascii[37];
+  snprintf(ascii, sizeof(ascii),
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+           "%02x%02x%02x%02x%02x%02x",
+           g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7],
+           g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+  // The real UuidToString allocates the string (freed by RpcStringFree);
+  // the game never imports RpcStringFree, so a heap allocation the caller
+  // keeps is the honest shape here.
+  u16* w = (u16*)malloc(37 * sizeof(u16));
+  if (!w) return 8;  // ERROR_NOT_ENOUGH_MEMORY
+  for (int i = 0; i < 37; ++i) w[i] = (u16)(unsigned char)ascii[i];
+  w[36] = 0;
+  *out = w;
+  return 0;  // RPC_S_OK
+}
+
 extern "C" int trt_bridge_register_sys_extras(void) {
   static const trt_named_fn k_pwr[] = {
       {"PowerCreateRequest", (void*)&pwr_PowerCreateRequest},
@@ -3551,6 +3599,13 @@ extern "C" int trt_bridge_register_sys_extras(void) {
       {"cef_api_hash", (void*)&cef_api_hash_fn},
       {"cef_log", (void*)&cef_log_fn},
   };
+  // run62 (Nidhogg): rpcrt4.dll (UuidCreate / UuidToStringW).
+  static const trt_named_fn k_rpcrt4[] = {
+      {"UuidCreate", (void*)&sysx_UuidCreate},
+      {"UuidToStringW", (void*)&sysx_UuidToStringW},
+  };
+  trt_module_register("rpcrt4.dll", TRT_ROUTE_BUILTIN, k_rpcrt4,
+                      (int)(sizeof(k_rpcrt4) / sizeof(k_rpcrt4[0])));
   trt_module_register("libcef.dll", TRT_ROUTE_BUILTIN, k_libcef,
                       (int)(sizeof(k_libcef) / sizeof(k_libcef[0])));
   return 0;

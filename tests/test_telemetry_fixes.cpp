@@ -932,6 +932,83 @@ static void test_game_api_resolutions() {
       {"opengl32.dll", "glGetTexLevelParameterfv"},
       {"opengl32.dll", "glAreTexturesResident"},
       {"opengl32.dll", "glPrioritizeTextures"},
+      // run62 (Borderlands 2, host_fault 0xc0000005 tiramisu.exe+0x4dc811,
+      // 0.2.51.0): the 25 static imports the host faulted resolving.
+      {"msvcr100.dll", "_vsnprintf_s"},
+      {"msvcr100.dll", "_CIsqrt"},
+      {"msvcr100.dll", "_CIsin"},
+      {"msvcr100.dll", "_CIpow"},
+      {"msvcr100.dll", "floor"},
+      {"msvcr100.dll", "feof"},
+      {"msvcr100.dll", "fwrite"},
+      {"msvcr100.dll", "ftell"},
+      {"msvcr100.dll", "ferror"},
+      {"msvcr100.dll", "clearerr"},
+      {"msvcr100.dll", "fopen_s"},
+      {"msvcr100.dll", "strncpy_s"},
+      {"msvcr100.dll", "strcpy_s"},
+      {"msvcr100.dll", "??0exception@std@@QAE@ABQBD@Z"},
+      {"msvcr100.dll", "??0exception@std@@QAE@ABV01@@Z"},
+      {"msvcr100.dll", "??1exception@std@@UAE@XZ"},
+      {"msvcr100.dll", "?what@exception@std@@UBEPBDXZ"},
+      {"msvcr100.dll", "?_type_info_dtor_internal_method@type_info@@QAEXXZ"},
+      {"msvcr100.dll", "_CxxThrowException"},
+      {"msvcr100.dll", "__CxxFrameHandler3"},
+      {"d3dx9_43.dll", "D3DXCheckVersion"},
+      {"d3dx9_43.dll", "D3DXDebugMute"},
+      {"d3dx9_43.dll", "D3DXPreprocessShader"},
+      {"d3dx9_43.dll", "D3DXVec2TransformCoord"},
+      {"steam_api.dll", "SteamGameServer"},
+      // run62 (Nidhogg, guest_fault 0xc0000005, 0.2.51.0): the 46
+      // Steamworks_x64.dll flat exports + the 2 rpcrt4.dll UUID exports.
+      {"Steamworks_x64.dll", "steam_user_owns_dlc"},
+      {"Steamworks_x64.dll", "_steam_user_owns_dlc@8"},
+      {"Steamworks_x64.dll", "steam_user_installed_dlc"},
+      {"Steamworks_x64.dll", "_steam_user_installed_dlc@8"},
+      {"Steamworks_x64.dll", "steam_current_game_language"},
+      {"Steamworks_x64.dll", "_steam_current_game_language@0"},
+      {"Steamworks_x64.dll", "steam_available_languages"},
+      {"Steamworks_x64.dll", "_steam_available_languages@0"},
+      {"Steamworks_x64.dll", "steam_activate_overlay"},
+      {"Steamworks_x64.dll", "_steam_activate_overlay@8"},
+      {"Steamworks_x64.dll", "steam_activate_overlay_browser"},
+      {"Steamworks_x64.dll", "_steam_activate_overlay_browser@4"},
+      {"Steamworks_x64.dll", "steam_activate_overlay_user"},
+      {"Steamworks_x64.dll", "_steam_activate_overlay_user@12"},
+      {"Steamworks_x64.dll", "steam_activate_overlay_store"},
+      {"Steamworks_x64.dll", "_steam_activate_overlay_store@8"},
+      {"Steamworks_x64.dll", "steam_get_persona_name"},
+      {"Steamworks_x64.dll", "_steam_get_persona_name@0"},
+      {"Steamworks_x64.dll", "steam_get_user_persona_name"},
+      {"Steamworks_x64.dll", "_steam_get_user_persona_name@8"},
+      {"Steamworks_x64.dll", "steam_is_overlay_enabled"},
+      {"Steamworks_x64.dll", "_steam_is_overlay_enabled@0"},
+      {"Steamworks_x64.dll", "steam_is_overlay_activated"},
+      {"Steamworks_x64.dll", "_steam_is_overlay_activated@0"},
+      {"Steamworks_x64.dll", "steam_is_cloud_enabled_for_app"},
+      {"Steamworks_x64.dll", "_steam_is_cloud_enabled_for_app@0"},
+      {"Steamworks_x64.dll", "steam_is_cloud_enabled_for_account"},
+      {"Steamworks_x64.dll", "_steam_is_cloud_enabled_for_account@0"},
+      {"Steamworks_x64.dll", "steam_file_persisted"},
+      {"Steamworks_x64.dll", "_steam_file_persisted@4"},
+      {"Steamworks_x64.dll", "steam_get_quota_total"},
+      {"Steamworks_x64.dll", "_steam_get_quota_total@0"},
+      {"Steamworks_x64.dll", "steam_get_quota_free"},
+      {"Steamworks_x64.dll", "_steam_get_quota_free@0"},
+      {"Steamworks_x64.dll", "steam_file_write"},
+      {"Steamworks_x64.dll", "_steam_file_write@16"},
+      {"Steamworks_x64.dll", "steam_file_write_file"},
+      {"Steamworks_x64.dll", "_steam_file_write_file@8"},
+      {"Steamworks_x64.dll", "steam_file_read"},
+      {"Steamworks_x64.dll", "_steam_file_read@4"},
+      {"Steamworks_x64.dll", "steam_file_delete"},
+      {"Steamworks_x64.dll", "_steam_file_delete@4"},
+      {"Steamworks_x64.dll", "steam_file_exists"},
+      {"Steamworks_x64.dll", "_steam_file_exists@4"},
+      {"Steamworks_x64.dll", "steam_file_size"},
+      {"Steamworks_x64.dll", "_steam_file_size@4"},
+      {"rpcrt4.dll", "UuidCreate"},
+      {"rpcrt4.dll", "UuidToStringW"},
   };
   for (const auto& ms : k_must_resolve) {
     char lbl[128];
@@ -1607,6 +1684,145 @@ static void test_batch3_small_sets() {
 
 // Batch 6/7: PE64 CRT tails resolve (vc10 C++ surface, vcruntime handler
 // slots) and the d3dx9_29 gap set lands with correct math.
+// run62: Borderlands 2 (host_fault 0xc0000005 tiramisu.exe+0x4dc811,
+// 0.2.51.0) + Nidhogg (guest_fault 0xc0000005, 0.2.51.0). Behavioural
+// checks for the new bridge functions, not just resolution.
+static void test_batch62_bl2_nidhogg() {
+  // d3dx9_43: the four new functions behave like D3DX.
+  auto check_ver = resolve_fn<int(TRT_GUEST_ABI*)(u32)>(
+      "d3dx9_43.dll", "D3DXCheckVersion");
+  check(check_ver != nullptr, "run62: D3DXCheckVersion resolves");
+  if (check_ver) {
+    check(check_ver(43) == 1 && check_ver(39) == 1 && check_ver(44) == 0,
+          "run62: D3DXCheckVersion serves 43 and below only");
+  }
+  auto mute = resolve_fn<int(TRT_GUEST_ABI*)(int)>(
+      "d3dx9_43.dll", "D3DXDebugMute");
+  check(mute != nullptr, "run62: D3DXDebugMute resolves");
+  if (mute) {
+    check(mute(1) == 0 && mute(0) == 1 && mute(0) == 0,
+          "run62: D3DXDebugMute returns the previous state");
+  }
+  auto vec2 = resolve_fn<void(TRT_GUEST_ABI*)(float*, const float*,
+                                             const float*)>(
+      "d3dx9_43.dll", "D3DXVec2TransformCoord");
+  check(vec2 != nullptr, "run62: D3DXVec2TransformCoord resolves");
+  if (vec2) {
+    const float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0,
+                             0, 0, 1, 0, 0, 0, 0, 1};
+    const float v[2] = {3.0f, 4.0f};
+    float out[2] = {0, 0};
+    vec2(out, v, ident);
+    check(out[0] == 3.0f && out[1] == 4.0f,
+          "run62: Vec2TransformCoord is identity under identity");
+    float tr[16];
+    memcpy(tr, ident, sizeof(tr));
+    tr[12] = 10.0f; tr[13] = 20.0f;
+    vec2(out, v, tr);
+    check(out[0] == 13.0f && out[1] == 24.0f,
+          "run62: Vec2TransformCoord applies the translation row");
+  }
+  auto pre = resolve_fn<int(TRT_GUEST_ABI*)(const char*, u32, const void*,
+                                            const void*, void**, void**)>(
+      "d3dx9_43.dll", "D3DXPreprocessShader");
+  check(pre != nullptr, "run62: D3DXPreprocessShader resolves");
+  if (pre) {
+    const char* src_txt = "float4 main() : SV_Target { return 1; }";
+    void* code = nullptr;
+    void* errors = nullptr;
+    check(pre(src_txt, (u32)strlen(src_txt), nullptr, nullptr, &code,
+              &errors) == 0 && code != nullptr && errors == nullptr,
+          "run62: D3DXPreprocessShader succeeds with no errors");
+    if (code) {
+      void** vt = *(void***)code;
+      auto get_ptr = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*)>(vt[3]);
+      auto get_size = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[4]);
+      check(get_size(code) == (u32)strlen(src_txt) &&
+                memcmp(get_ptr(code), src_txt, strlen(src_txt)) == 0,
+            "run62: D3DXPreprocessShader returns the source unchanged");
+      auto rel = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[2]);
+      check(rel(code) == 0, "run62: PreprocessShader buffer releases");
+    }
+  }
+  // d3dx9_43 + rpcrt4 ABI entries (the conformance ratchet needs them).
+  check(trt_abi_arg_count("d3dx9_43.dll", "D3DXCheckVersion") == 1 &&
+            trt_abi_arg_count("d3dx9_43.dll", "D3DXDebugMute") == 1 &&
+            trt_abi_arg_count("d3dx9_43.dll", "D3DXPreprocessShader") == 6 &&
+            trt_abi_arg_count("d3dx9_43.dll", "D3DXVec2TransformCoord") == 3,
+        "run62: d3dx9_43 ABI");
+  check(trt_abi_arg_count("rpcrt4.dll", "UuidCreate") == 1 &&
+            trt_abi_arg_count("rpcrt4.dll", "UuidToStringW") == 2,
+        "run62: rpcrt4 ABI");
+  // SteamGameServer: the flat accessor returns the interface object, and
+  // Init + the first vtable slots answer like a dedicated server.
+  auto gs = resolve_fn<void*(TRT_GUEST_ABI*)(void)>(
+      "steam_api64.dll", "SteamGameServer");
+  check(gs != nullptr, "run62: SteamGameServer resolves");
+  if (gs) {
+    void* obj = gs();
+    check(obj != nullptr, "run62: SteamGameServer returns an object");
+    if (obj) {
+      void** vt = *(void***)obj;
+      auto init = resolve_fn<int(TRT_GUEST_ABI*)(u32, u16, u16, u16, int,
+                                                 const char*)>(
+          "steam_api64.dll", "SteamGameServer_Init");
+      check(init != nullptr, "run62: SteamGameServer_Init resolves");
+      if (init) {
+        check(init(0, 27015, 27016, 27017, 3, "1.0.0.0") == 1,
+              "run62: SteamGameServer_Init succeeds");
+        auto get_id = reinterpret_cast<u64(TRT_GUEST_ABI*)(void*)>(vt[0]);
+        auto secure = reinterpret_cast<int(TRT_GUEST_ABI*)(void*)>(vt[1]);
+        auto pipe = reinterpret_cast<int(TRT_GUEST_ABI*)(void*)>(vt[3]);
+        check(get_id(obj) != 0, "run62: ISteamGameServer GetSteamID is set");
+        check(secure(obj) == 1,
+              "run62: ISteamGameServer BSecure follows the init mode");
+        check(pipe(obj) != 0,
+              "run62: ISteamGameServer GetHSteamPipe is set");
+        auto shut = resolve_fn<void(TRT_GUEST_ABI*)(void)>(
+            "steam_api64.dll", "SteamGameServer_Shutdown");
+        if (shut) shut();
+      }
+    }
+  }
+  // rpcrt4: a real v4 UUID, and its string form.
+  auto uuid_create = resolve_fn<int(TRT_STDCALL*)(void*)>(
+      "rpcrt4.dll", "UuidCreate");
+  auto uuid_str = resolve_fn<int(TRT_STDCALL*)(const void*, u16**)>(
+      "rpcrt4.dll", "UuidToStringW");
+  check(uuid_create != nullptr && uuid_str != nullptr,
+        "run62: rpcrt4 UuidCreate/UuidToStringW resolve");
+  if (uuid_create && uuid_str) {
+    u8 g[16] = {};
+    check(uuid_create(g) == 0, "run62: UuidCreate succeeds");
+    check((g[6] >> 4) == 4 && (g[8] >> 6) == 2,
+          "run62: UuidCreate mints a version-4 UUID");
+    u16* s = nullptr;
+    check(uuid_str(g, &s) == 0 && s != nullptr,
+          "run62: UuidToStringW succeeds");
+    if (s) {
+      size_t len = 0;
+      while (s[len]) ++len;
+      check(len == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' &&
+                s[23] == '-',
+            "run62: UuidToStringW formats 8-4-4-4-12");
+    }
+  }
+  // Steamworks_x64.dll flat helpers: honest answers, no crash.
+  auto owns = resolve_fn<int(TRT_GUEST_ABI*)(u32, u32)>(
+      "Steamworks_x64.dll", "steam_user_owns_dlc");
+  check(owns != nullptr && owns(0, 0) == 0,
+        "run62: steam_user_owns_dlc is honestly 0");
+  auto lang = resolve_fn<const char*(TRT_GUEST_ABI*)(void)>(
+      "Steamworks_x64.dll", "steam_current_game_language");
+  check(lang != nullptr && lang() != nullptr &&
+            strcmp(lang(), "english") == 0,
+        "run62: steam_current_game_language is english");
+  auto persona = resolve_fn<const char*(TRT_GUEST_ABI*)(void)>(
+      "Steamworks_x64.dll", "steam_get_persona_name");
+  check(persona != nullptr && persona() != nullptr && persona()[0] != 0,
+        "run62: steam_get_persona_name is non-empty");
+}
+
 static void test_batch67_crt_d3dx() {
   check(trt_resolve_export("msvcr100.dll", "??3@YAXPEAX@Z", 0) != nullptr,
         "batch6: msvcr100 operator delete resolves");
@@ -7822,6 +8038,7 @@ int main(int argc, char** argv) {
   test_ldr_get_procedure_address();
   test_batch3_small_sets();
   test_batch67_crt_d3dx();
+  test_batch62_bl2_nidhogg();
   test_legacy_crt_and_dwm();
   test_volume_space();
   test_vc10_math_and_dde_lifetime();

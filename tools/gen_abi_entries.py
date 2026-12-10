@@ -76,6 +76,23 @@ SPEC_FOR_MODULE = {
     # Wine implements the D3DX runtime as d3dx9_36; every 9_30..9_43 build
     # exports the same 26 helpers, and likewise for 10/11.
     "d3dx9_30": "d3dx9_36",
+    # Wine implements the D3DX runtime as d3dx9_36; every 9_24..9_43 build
+    # exports the same 26 helpers, and likewise for 10/11.
+    # NOTE (run62): Wine's d3dx9_36.spec lists D3DXCheckVersion as
+    # (long long) = 2 slots, but the real DirectX SDK signature is BOOL
+    # D3DXCheckVersion(DWORD) = 1 slot, and the bridge takes u32. A PE32
+    # guest pushes one DWORD; popping 2 would eat its return address.
+    # The .inc therefore carries 1 for every d3dx9_N (corrected by hand
+    # after generation); the generator preserves non-gap entries via
+    # load_previous, so a regeneration keeps the correction as long as
+    # the symbol stays covered. Do not "fix" it back to 2 from the spec.
+    "d3dx9_24": "d3dx9_36",
+    "d3dx9_25": "d3dx9_36",
+    "d3dx9_26": "d3dx9_36",
+    "d3dx9_27": "d3dx9_36",
+    "d3dx9_28": "d3dx9_36",
+    "d3dx9_29": "d3dx9_36",
+    "d3dx9_30": "d3dx9_36",
     "d3dx9_31": "d3dx9_36",
     "d3dx9_32": "d3dx9_36",
     "d3dx9_33": "d3dx9_36",
@@ -424,6 +441,14 @@ PINNED_MOD: dict[tuple[str, str], tuple[str, int, int, str]] = {
         "cdecl", 1, 0, "src/trt/bridge_steam.h:133 (trt_SteamInternal_CreateInterface(version))"),
     ("steamclient64", "SteamClient"): (
         "cdecl", 0, 0, "src/trt/bridge_steam.h:134 (trt_SteamClient(void))"),
+    ("steamclient64", "SteamClient"): (
+        "cdecl", 0, 0, "src/trt/bridge_steam.h:134 (trt_SteamClient(void))"),
+    ("rpcrt4", "UuidCreate"): (
+        "stdcall", 1, 0,
+        "src/trt/bridge_sys_extras.cpp (sysx_UuidCreate(void*))"),
+    ("rpcrt4", "UuidToStringW"): (
+        "stdcall", 2, 0,
+        "src/trt/bridge_sys_extras.cpp (sysx_UuidToStringW(const void*, u16**))"),
 }
 
 # A parameter of one of these types occupies two 32-bit stack slots (or, for

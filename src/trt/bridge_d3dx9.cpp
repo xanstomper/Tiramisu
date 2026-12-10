@@ -752,6 +752,54 @@ int TRT_GUEST_ABI dx_AssembleShader(const char* src, u32 len,
   return 0;
 }
 
+// D3DXVec2TransformCoord(out, v, m): row-vector transform with w-divide,
+// mirroring dx_Vec3TransformCoord above (D3DXMATRIX is row-major).
+void TRT_GUEST_ABI dx_Vec2TransformCoord(vec4 out, const vec4 v, const mat4 m) {
+  if (!out || !v || !m) return;
+  float x = v[0]*m[0] + v[1]*m[4] + m[12];
+  float y = v[0]*m[1] + v[1]*m[5] + m[13];
+  float w = v[0]*m[3] + v[1]*m[7] + m[15];
+  if (w != 0.0f && w != 1.0f) { x /= w; y /= w; }
+  out[0] = x; out[1] = y;
+}
+
+// D3DXDebugMute(mute): silence D3DX debug output; returns the previous state.
+static int g_d3dx_debug_mute = 0;
+int TRT_GUEST_ABI dx_DebugMute(int mute) {
+  const int prev = g_d3dx_debug_mute;
+  g_d3dx_debug_mute = mute ? 1 : 0;
+  return prev;
+}
+
+// D3DXCheckVersion(version): TRUE when the requested D3DX SDK version is one
+// this DLL (June 2010, version 43) can serve.
+int TRT_GUEST_ABI dx_CheckVersion(u32 version) {
+  return version <= 43 ? 1 : 0;
+}
+
+// D3DXPreprocessShader(src, len, defines, include, code, errors): same
+// passthrough shape as dx_AssembleShader above — the d3dx9 bridge hands
+// HLSL text to the console's real compiler, which applies the
+// #define/#include directives itself, so the preprocessed text is the
+// source unchanged, wrapped in the same ID3DXBuffer.
+int TRT_GUEST_ABI dx_PreprocessShader(const char* src, u32 len,
+                                      const void*, const void*,
+                                      void** code_out, void** errors_out) {
+  if (errors_out) *errors_out = nullptr;
+  if (!code_out) return E_NOTIMPL_DX;
+  if (!src || !len) return (int)0x80070057;
+  dxbuf* b = (dxbuf*)malloc(sizeof(dxbuf) + len);
+  b->vtbl = g_dxbuf_vtbl;
+  b->ref = 1;
+  b->bytes = len;
+  memcpy(b + 1, src, len);
+  *code_out = b;
+  char line[80];
+  snprintf(line, sizeof(line), "d3dx9: PreprocessShader %u bytes", len);
+  log_line(line);
+  return 0;
+}
+
 // ---- sprite (ID3DXSprite, SDK order per Wine's d3dx9core.h: 14 slots) ----
 // QI AR Rel GetDevice GetTransform SetTransform SetWorldViewRH
 // SetWorldViewLH Begin Draw Flush End OnLostDevice OnResetDevice
@@ -1553,6 +1601,7 @@ int trt_bridge_register_d3dx9(void) {
        (void*)&dx_MatrixAffineTransformation},
       {"D3DXVec4Transform", (void*)&dx_Vec4Transform},
       {"D3DXVec3TransformCoord", (void*)&dx_Vec3TransformCoord},
+      {"D3DXVec2TransformCoord", (void*)&dx_Vec2TransformCoord},
       {"D3DXVec4Normalize", (void*)&dx_Vec4Normalize},
       {"D3DXPlaneTransform", (void*)&dx_PlaneTransform},
       {"D3DXPlaneNormalize", (void*)&dx_PlaneNormalize},
@@ -1567,8 +1616,11 @@ int trt_bridge_register_d3dx9(void) {
        (void*)&dx_CreateTextureFromFileInMemory},
       {"D3DXCreateTexture", (void*)&dx_CreateTexture},
       {"D3DXAssembleShader", (void*)&dx_AssembleShader},
+      {"D3DXPreprocessShader", (void*)&dx_PreprocessShader},
       {"D3DXGetShaderVersion", (void*)&dx_GetShaderVersion},
+      {"D3DXCheckVersion", (void*)&dx_CheckVersion},
       {"D3DXCompileShader", (void*)&dx_CompileShader},
+      {"D3DXDebugMute", (void*)&dx_DebugMute},
       {"D3DXCreateMatrixStack", (void*)&dx_CreateMatrixStack},
       {"D3DXCreateSprite", (void*)&dx_CreateSprite},
       {"D3DXCreateTextureFromFileInMemoryEx",
