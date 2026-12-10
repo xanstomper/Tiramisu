@@ -8235,6 +8235,46 @@ static bool cxx_resolve(u64 rva, u64 image_base, u64* out) {
   return false;
 }
 
+// Read a TypeDescriptor's mangled type name (the NUL-terminated string
+// at TD+16; MSVC names start with ".?A"). `td` may be the TD address
+// itself or an IAT slot holding a pointer to the TD (imported TDs resolve
+// to the slot); try the direct read first, then one dereference.
+// Returns true when a plausible name was read into `buf`.
+static bool cxx_read_td_name(u64 td, char* buf, size_t bufsz) {
+  if (!td || !buf || bufsz < 5) return false;
+  // Candidate base addresses for the TD: itself, then what it points to.
+  u64 bases[2] = {td, 0};
+  {
+    u64 ptr = 0;
+    if (cxx_read_u64(td, &ptr) && ptr) bases[1] = ptr;
+  }
+  for (int b = 0; b < 2; ++b) {
+    if (!bases[b]) continue;
+    const u64 addr = bases[b] + 16;
+    // Read the name byte by byte (qword-at-a-time through the guarded
+    // read); stop at NUL or the buffer end. A failed qword read ends
+    // this candidate.
+    size_t n = 0;
+    bool ok = false;
+    for (; n + 1 < bufsz; ++n) {
+      u64 qw = 0;
+      const u64 qaddr = addr + (n & ~7ull);
+      if (!cxx_read_u64(qaddr, &qw)) break;
+      const char c = (char)(qw >> ((n & 7) * 8));
+      buf[n] = c;
+      if (c == 0) {
+        ok = true;
+        break;
+      }
+    }
+    buf[n] = 0;
+    if (ok && n >= 4 && buf[0] == '.' && buf[1] == '?' && buf[2] == 'A')
+      return true;
+  }
+  buf[0] = 0;
+  return false;
+}
+
 // Does catch `clause` match the thrown object described by `throw_info`
 // (ThrowInfo pointer, absolute) and `throw_image` (the throwing module's
 // image base, 0 when unknown)? On match, `catchable_out` receives the
@@ -8289,7 +8329,23 @@ static bool cxx_catch_matches(const cxx_catch_clause& clause, u64 throw_info,
         continue;
       }
     }
-    if (ct_td != catch_td) continue;
+    if (ct_td != catch_td) {
+      // Pointer equality missed: the thrown type's TD and the catch
+      // clause's TD can be different objects for the same type (cross-DLL
+      // copies, e.g. std::exception in msvcp140 vs a local copy in the
+      // throwing module). Fall back to the mangled type name, which is
+      // the true type identity. (Blasphemous #20: Galaxy64's
+      // gog::RuntimeError bases did not pointer-match the catch.)
+      char catch_name[128];
+      char ct_name[128];
+      if (!cxx_read_td_name(catch_td, catch_name, sizeof(catch_name)) ||
+          !cxx_read_td_name(ct_td, ct_name, sizeof(ct_name)))
+        continue;
+      size_t cn = 0;
+      while (catch_name[cn] && ct_name[cn] && catch_name[cn] == ct_name[cn])
+        ++cn;
+      if (catch_name[cn] != ct_name[cn]) continue;
+    }
     // Qualifier compatibility: a const catchable type needs a const catch;
     // a volatile catchable needs a volatile catch. A non-const thrown
     // object may be caught by a const (or non-const) catch.
@@ -8476,9 +8532,36 @@ static u32 trt_cxx_frame_handler_impl(u64 rec_p, u64 frame, u64 ctx_p,
   if (rec->code != kCxxExceptCode) return 0;
   if (rec->num_params < 3) return 0;
   if (rec->info[0] != 0x19930520ull) return 0;  // not a C++ throw
+  // FuncInfo lookup. RtlVirtualUnwind hands us the INLINE address
+  // (tail+4). For C++ the FuncInfo is a separate structure referenced by
+  // an RVA stored there (eh_probe.dll: RVA 0x20f0 at tail+4, FuncInfo at
+  // 0x20f0); for C the scope table is inline and this personality is never
+  // entered. Try the FuncInfo directly first (inline layout), then the
+  // RVA indirection (separate FuncInfo). Reading the magic is the
+  // discriminator: only a real FuncInfo has EH3/EH4 magic.
   cxx_func_info fi{};
-  if (!cxx_read_bytes(dc->handler_data, &fi, sizeof(fi))) return 0;
-  if (fi.magic != CXX_EH_MAGIC_EH3 && fi.magic != CXX_EH_MAGIC_EH4) return 0;
+  bool fi_ok = false;
+  if (cxx_read_bytes(dc->handler_data, &fi, sizeof(fi)) &&
+      (fi.magic == CXX_EH_MAGIC_EH3 || fi.magic == CXX_EH_MAGIC_EH4)) {
+    fi_ok = true;
+  } else {
+    u32 fi_rva = 0;
+    if (cxx_read_u32(dc->handler_data, &fi_rva) && fi_rva != 0) {
+      const u64 fi_addr = dc->image_base + (u64)fi_rva;
+      if (cxx_read_bytes(fi_addr, &fi, sizeof(fi)) &&
+          (fi.magic == CXX_EH_MAGIC_EH3 || fi.magic == CXX_EH_MAGIC_EH4))
+        fi_ok = true;
+    }
+  }
+  if (!fi_ok) {
+    char dl[192];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++ handler frame=0x%llx pc=0x%llx: no FuncInfo (direct+RVA) -> ContinueSearch",
+             (unsigned long long)frame,
+             (unsigned long long)dc->control_pc);
+    boot_log(dl);
+    return 0;
+  }
   const u64 image = dc->image_base;
   const u32 pc_rva = (u32)(dc->control_pc - image);
   const i32 state = trt_cxx_state_for_pc(image, fi.ip_map, pc_rva);
@@ -8504,10 +8587,24 @@ static u32 trt_cxx_frame_handler_impl(u64 rec_p, u64 frame, u64 ctx_p,
   cxx_catch_clause clause{};
   cxx_catchable_type ct{};
   if (!cxx_find_catch_inner(fi, image, state, throw_info, throw_image,
-                            &clause, &ct))
+                            &clause, &ct)) {
+    char dl[224];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++ handler frame=0x%llx pc_rva=0x%x state=%d: no catch -> ContinueSearch",
+             (unsigned long long)frame, pc_rva, state);
+    boot_log(dl);
     return 0;  // no catch here: keep walking outward
+  }
   // Found it: set up the catch object and unwind to the handler. On the
   // console RtlUnwindEx resumes at the catch and never returns.
+  {
+    char dl[224];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++ handler frame=0x%llx pc_rva=0x%x state=%d: catch found handler=0x%x -> unwind to catch",
+             (unsigned long long)frame, pc_rva, state,
+             clause.handler_rva);
+    boot_log(dl);
+  }
   u8* ctx = (u8*)(uintptr_t)ctx_p;
   cxx_transfer_to_catch(frame, image, clause, ct, object, throw_image, rec,
                         ctx);

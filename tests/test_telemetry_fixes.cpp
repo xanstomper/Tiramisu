@@ -6906,6 +6906,203 @@ static void test_blasphemous_cxx_frame_handler() {
   free(img);
 }
 
+// Issue #20: the __CxxFrameHandler fix (09e13d8) did not stop the
+// Blasphemous Galaxy64 worker-thread death. Three gaps, each covered here:
+//  (a) trt_RtlVirtualUnwind handed the personality the ADDRESS of the
+//      HandlerData RVA field instead of the resolved FuncInfo address, so
+//      the personality's magic check failed and it ContinueSearched every
+//      frame through the Linux unwinder.
+//  (b) catch matching compared type descriptors by pointer equality only,
+//      so a catch whose TD is a different object for the same type
+//      (cross-DLL copy) never matched.
+//  (c) nothing proved the personality end-to-end. Call trt_CxxFrameHandler3
+//      on a synthetic Galaxy64-style frame and verify it sets up the catch
+//      object (the Linux gate's RtlUnwindEx is a no-op, so the return is
+//      ContinueSearch after the transfer -- the catch-object write is the
+//      proof the catch was found).
+extern "C" u64 TRT_STDCALL trt_RtlVirtualUnwind(u32 handler_type,
+                                                u64 image_base, u64 ctrl_pc,
+                                                void* fn_entry, void* ctx,
+                                                void** handler_data,
+                                                u64* establisher,
+                                                void* ctx_ptrs);
+static void test_blasphemous_issue20_eh_dispatch() {
+  // ---- (a) RtlVirtualUnwind handler_data ----
+  // UnwindInfo: version 1, flags EHANDLER (0x01), prolog 0, 0 codes.
+  // byte0 = 0x01 | (0x01 << 3) = 0x09. Then handler RVA 0x2000,
+  // then a DWORD (0x3000). RtlVirtualUnwind returns *handler_data as the
+  // INLINE address of that DWORD (tail+4): for C the scope table lives
+  // there; for C++ the DWORD is an RVA the PERSONALITY resolves
+  // (guest_eh.exe vs eh_probe.dll). It must NOT be image_base+RVA here.
+  static u8 eh_ui[12] = {0x09, 0x00, 0x00, 0x00,
+                         0x00, 0x20, 0x00, 0x00,  // handler rva 0x2000
+                         0x00, 0x30, 0x00, 0x00}; // DWORD at tail+4
+  static u8 eh_rf[16] = {0x00, 0x00, 0x00, 0x00,  // begin rva 0
+                         0xFF, 0xFF, 0x00, 0x00,  // end rva 0xFFFF
+                         0x00, 0x10, 0x00, 0x00,  // unwind rva 0x1000 -> eh_ui
+                         0x00, 0x00, 0x00, 0x00};
+  const u64 eh_base = (u64)(uintptr_t)eh_ui - 0x1000ull;
+  static u8 eh_ctx[0x4d0];
+  memset(eh_ctx, 0, sizeof(eh_ctx));
+  u64 eh_rsp_slot = 0;
+  *(u64*)(eh_ctx + 0x98) = (u64)(uintptr_t)&eh_rsp_slot;  // rsp
+  void* eh_handler_data = (void*)0xdeadbeef;
+  u64 eh_establisher = 0;
+  const u64 eh_ret = trt_RtlVirtualUnwind(1u /*UNW_FLAG_EHANDLER*/, eh_base,
+                                          eh_base + 0x800, eh_rf, eh_ctx,
+                                          &eh_handler_data, &eh_establisher,
+                                          nullptr);
+  check(eh_ret == eh_base + 0x2000,
+        "issue20: RtlVirtualUnwind returns the EHANDLER address");
+  // tail = eh_ui+4 (0 codes), tail+4 = eh_ui+8: the inline address.
+  check(eh_handler_data == (void*)((u64)(uintptr_t)eh_ui + 8),
+        "issue20: RtlVirtualUnwind handler_data is the inline address (tail+4)");
+
+  // ---- (b) + (c): synthetic image, same layout as the #18 test ----
+  //   0x0000 TD std::exception ".?AVexception@std@@"
+  //   0x0040 TD gog::RuntimeError ".?AVRuntimeError@gog_1_125_1@@"
+  //   0x0080 CatchableTypeArray [RuntimeError, std::exception]
+  //   0x00a0 CatchableType RuntimeError
+  //   0x00c0 CatchableType std::exception (base)
+  //   0x0100 ThrowInfo -> CatchableTypeArray @0x0080
+  //   0x0200 FuncInfo (EH3), ip_map @0x0500, try_map @0x0400, unwind @0x0300
+  //   0x0300 UnwindMap, 0x0400 TryBlockMap, 0x0500 IP map
+  //   0x0600 HandlerType[1]: const std::exception&, handler @0x2000
+  //   0x0740 TD std::exception (SECOND copy, same name, different address)
+  constexpr size_t kImgSize = 0x1000;
+  u8* img = (u8*)calloc(1, kImgSize);
+  check(img != nullptr, "issue20: synthetic EH image allocates");
+  if (!img) return;
+  const u64 base = (u64)(uintptr_t)img;
+  auto put32 = [&](u64 off, u32 v) { memcpy(img + off, &v, 4); };
+  auto put_i32 = [&](u64 off, i32 v) { memcpy(img + off, &v, 4); };
+  auto put_str = [&](u64 off, const char* s) {
+    memcpy(img + off, s, strlen(s) + 1);
+  };
+  put_str(0x0000 + 16, ".?AVexception@std@@");
+  put_str(0x0040 + 16, ".?AVRuntimeError@gog_1_125_1@@");
+  put_str(0x0740 + 16, ".?AVexception@std@@");  // second copy, same name
+  put_i32(0x0080, 2);
+  put32(0x0080 + 4, 0x00a0);
+  put32(0x0080 + 8, 0x00c0);
+  put32(0x00a0 + 0, 0);
+  put32(0x00a0 + 4, 0x0040);
+  put_i32(0x00a0 + 20, 16);
+  put32(0x00c0 + 0, 0);
+  put32(0x00c0 + 4, 0x0000);
+  put_i32(0x00c0 + 20, 16);
+  put32(0x0100 + 12, 0x0080);
+  put32(0x0200 + 0, CXX_EH_MAGIC_EH3);
+  put_i32(0x0200 + 4, 10);
+  put32(0x0200 + 8, 0x0300);
+  put32(0x0200 + 12, 0x0400);
+  put32(0x0200 + 16, 0x0500);
+  for (int s = 0; s <= 10; ++s) {
+    put_i32(0x0300 + (u64)s * 8 + 0, s - 1);
+    put32(0x0300 + (u64)s * 8 + 4, 0);
+  }
+  put_i32(0x0400 + 0, 5);
+  put_i32(0x0400 + 4, 5);
+  put_i32(0x0400 + 8, 5);
+  put_i32(0x0400 + 12, 1);
+  put32(0x0400 + 16, 0x0600);
+  put_i32(0x0400 + 20, -1);
+  put32(0x0500 + 0, 0x1000);
+  put_i32(0x0500 + 4, 5);
+  put32(0x0500 + 8, 0xFFFFFFFFu);
+  put32(0x0600 + 0, CXX_CATCH_CONST | CXX_CATCH_REFERENCE);
+  put32(0x0600 + 4, 0x0000);
+  put_i32(0x0600 + 8, 0x20);
+  put32(0x0600 + 12, 0x2000);
+
+  cxx_func_info fi{};
+  memcpy(&fi, img + 0x0200, sizeof(fi));
+  const u64 throw_info = base + 0x0100;
+
+  // ---- (b) type-name fallback: catch TD is a DIFFERENT object ----
+  // Point the catch clause at the second std::exception TD (0x0740).
+  // The CatchableTypeArray still names the first TD (0x0000), so pointer
+  // equality fails; only the mangled-name fallback can match.
+  put32(0x0600 + 4, 0x0740);
+  cxx_catch_clause clause{};
+  cxx_catchable_type ct{};
+  const int found_name = trt_cxx_find_catch(&fi, base, 5, throw_info, base,
+                                            &clause, &ct);
+  check(found_name == 1,
+        "issue20: catch matches via type name when TDs differ (cross-DLL)");
+  check(clause.handler_rva == 0x2000,
+        "issue20: name-fallback catch targets handler 0x2000");
+  put32(0x0600 + 4, 0x0000);  // restore
+
+  // ---- (c) full personality: trt_CxxFrameHandler3 sets up the catch ----
+  // Point the catch at the duplicate std::exception TD @0x0740 (nonzero
+  // RVA, same name): clause.type_rva must be nonzero or
+  // cxx_transfer_to_catch skips the catch-object write (type_rva 0 means
+  // catch(...)). The match then goes through the type-name fallback.
+  // Guest EXCEPTION_RECORD (152 bytes) + DISPATCHER_CONTEXT (88 bytes)
+  // + a frame buffer the catch object is written into.
+  struct guest_ex_record {
+    u32 code;
+    u32 flags;
+    u64 record;
+    u64 address;
+    u32 num_params;
+    u32 pad;
+    u64 info[15];
+  };
+  static_assert(sizeof(guest_ex_record) == 152, "Win64 EXCEPTION_RECORD");
+  struct guest_disp_ctx {
+    u64 control_pc;
+    u64 image_base;
+    u64 function_entry;
+    u64 establisher_frame;
+    u64 target_pc;
+    u64 context_record;
+    u64 language_handler;
+    u64 handler_data;
+    u64 history_table;
+    u32 scope_index;
+    u8 control_pc_is_unwound;
+    u8 pad[3];
+    u64 non_volatile_regs;
+  };
+  static_assert(sizeof(guest_disp_ctx) == 88, "Win64 DISPATCHER_CONTEXT");
+  const u64 throw_obj = base + 0x0800;  // fake thrown RuntimeError object
+  guest_ex_record rec{};
+  rec.code = 0xE06D7363u;
+  rec.num_params = 4;
+  rec.info[0] = 0x19930520ull;
+  rec.info[1] = throw_obj;
+  rec.info[2] = throw_info;
+  rec.info[3] = base;  // throwing image base (throw_image for TD resolve)
+  // Real lld C++ layout: handler_data points at a DWORD holding the
+  // FuncInfo RVA (0x0200); the personality must resolve it. (Direct
+  // FuncInfo-at-handler_data is the fallback; the #18 test covers the
+  // direct find_catch path.)
+  put32(0x0600 + 4, 0x0740);  // catch std::exception via the duplicate TD
+  put32(0x0900, 0x0200);  // FuncInfo RVA slot
+  guest_disp_ctx dc{};
+  dc.control_pc = base + 0x1000;  // throw PC, in state 5
+  dc.image_base = base;
+  dc.handler_data = base + 0x0900;  // RVA field -> FuncInfo @0x0200
+  static u8 frame_buf[256];
+  memset(frame_buf, 0, sizeof(frame_buf));
+  static u8 pctx[0x4d0];
+  memset(pctx, 0, sizeof(pctx));
+  const u64 frame = (u64)(uintptr_t)frame_buf;
+  const u32 pret = trt_CxxFrameHandler3((u64)(uintptr_t)&rec, frame,
+                                        (u64)(uintptr_t)pctx,
+                                        (u64)(uintptr_t)&dc);
+  check(pret == 0,
+        "issue20: personality returns ContinueSearch on Linux after transfer");
+  u64 catch_obj = 0;
+  memcpy(&catch_obj, frame_buf + 0x20, sizeof(catch_obj));
+  check(catch_obj == throw_obj,
+        "issue20: personality writes the catch object to frame+disp_catch_obj");
+
+  free(img);
+}
+
 static void test_vcruntime_destruct_exception_object() {
   using DestructFn = void(TRT_GUEST_ABI*)(u64);
   auto destruct = resolve_fn<DestructFn>("vcruntime140.dll",
@@ -7850,6 +8047,7 @@ int main(int argc, char** argv) {
   test_vc10_jvm_gap();
   test_vcruntime_destruct_exception_object();
   test_blasphemous_cxx_frame_handler();
+  test_blasphemous_issue20_eh_dispatch();
   test_csgo_wsprintf_variadic_arity();
   test_cuphead_watchdog_flag_lifetime();
   test_sorrv52_strftime_high_va();
