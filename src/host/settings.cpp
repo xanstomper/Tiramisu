@@ -112,6 +112,7 @@ constexpr dashboard_setting<bool> dashboard_flags[] = {
     {"startup_animation", &host_settings::startup_animation},
     {"tfx_upscale", &host_settings::tfx_upscale},
     {"record_enabled", &host_settings::record_enabled},
+    {"dev_drive_games", &host_settings::dev_drive_games},
 };
 constexpr dashboard_setting<int> dashboard_numbers[] = {
     {"mouse_speed", &host_settings::mouse_speed},
@@ -441,6 +442,7 @@ std::string host_settings::to_ini() const {
            tfx_mode.c_str(), tfx_internal_width, tfx_internal_height, tfx_sharpness);
   s += buf;
   s += record_enabled ? "record_enabled=1\n" : "record_enabled=0\n";
+  s += dev_drive_games ? "dev_drive_games=1\n" : "dev_drive_games=0\n";
   snprintf(buf, sizeof(buf),
            "record_bitrate_bps=%d\nrecord_width=%d\nrecord_height=%d\nrecord_fps=%d\n",
            record_bitrate_bps, record_width, record_height, record_fps);
@@ -572,6 +574,8 @@ int host_settings::apply_ini(const std::string& text) {
       tfx_frame_gen = norm;
     } else if (key == "record_enabled") {
       record_enabled = (val == "1" || val == "true");
+    } else if (key == "dev_drive_games") {
+      dev_drive_games = (val == "1" || val == "true");
     } else if (key == "record_bitrate_bps") {
       record_bitrate_bps = clampi(atoi(val.c_str()), 1000000, 50000000);
     } else if (key == "record_width") {

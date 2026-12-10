@@ -82,6 +82,8 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/host/main.cpp src/host/dashboard_shelf.cpp src/host/game_library.cpp src/host/usb_storage.cpp src/host/portal_drop.cpp \
   src/host/host_log.cpp src/host/swapchain.cpp \
   src/host/ui.cpp src/host/webxfer.cpp src/host/audio.cpp src/host/settings.cpp \
+  src/host/dev_drive.cpp \
+  src/host/record_core.cpp src/host/record_encoder.cpp src/host/record_fmp4.cpp \
   src/host/mod_manager.cpp src/host/mod_manager_vfs.cpp \
   src/host/crash_report.cpp src/host/launch_failure.cpp src/host/launch_stage.cpp src/host/launch_verdict.cpp src/host/telemetry.cpp src/host/runtime_depot_source.cpp src/host/bounded_https.cpp src/host/update_check.cpp src/host/steam_client.cpp src/host/steam_dashboard.cpp src/host/steam_install.cpp src/host/cover_art.cpp \
   src/host/boot_anim.cpp src/host/console_detect.cpp \

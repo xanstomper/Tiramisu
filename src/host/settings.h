@@ -28,6 +28,11 @@ struct host_settings {
   // Optional UNC or mounted-directory root for game folders streamed from a
   // PC share; scanned alongside LocalState and packaged network-games.
   std::string network_games_root;
+  // Dev Mode D: drive (issue #21): store new games on the Xbox Dev Mode
+  // D: (Developer Scratch) partition when it is available, instead of
+  // the small LocalState (U:) pool. Off: keep installing into
+  // LocalState\games. Read at boot after settings.ini loads.
+  bool dev_drive_games = true;
   int mouse_speed = 50;                // gamepad-as-mouse speed, 1..100
   int wheel_speed = 50;                // pad dpad wheel speed, 1..100
   bool pad_vibration = true;           // let guests rumble the pad

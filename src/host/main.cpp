@@ -24,6 +24,7 @@
 #include "portal_drop.h"
 #include "webxfer.h"
 #include "host_autopilot.h"
+#include "dev_drive.h"
 #include "settings.h"
 #include "tfx_hotkey.h"
 #include "crash_report.h"
@@ -140,6 +141,9 @@ namespace {
 
 std::string g_local_state;
 std::string g_games_dir;
+std::string g_local_games_dir;  // LocalState\games (U:, always scanned)
+std::string g_dev_games_dir;    // D:\DevelopmentFiles\TiramisuGames
+                              // (issue #21; empty when D: unavailable)
 std::string g_portal_games_dir;
 std::string g_package_games_dir;
 std::string g_network_games_dir;
@@ -756,9 +760,14 @@ int g_selected = 0;
 uint64_t g_games_revision = 0;
 
 void refresh_storage_stats() {
-  if (g_local_state.empty()) return;
+  // Dev Mode D: drive (issue #21): the games live on D: when it is the
+  // install root, so report that volume -- U: free space would hide a
+  // full D: (or vice versa). Falls back to LocalState when unset.
+  const std::string& vol =
+      !g_games_dir.empty() ? g_games_dir : g_local_state;
+  if (vol.empty()) return;
   ULARGE_INTEGER avail{}, total{}, free_b{};
-  if (GetDiskFreeSpaceExA(g_local_state.c_str(), &avail, &total, &free_b) &&
+  if (GetDiskFreeSpaceExA(vol.c_str(), &avail, &total, &free_b) &&
       total.QuadPart > 0) {
     const double total_gb = static_cast<double>(total.QuadPart) / 1e9;
     const double used_gb =
@@ -854,6 +863,25 @@ void rescan_games(const char* reason) {
   g_games.clear();
   longan::scan_games_root(g_games, g_games_dir, 0, prev_choice);
   longan::scan_games_root(g_games, g_portal_games_dir, 0, prev_choice);
+  // Dev Mode D: drive (issue #21): the install root may be D:, but games
+  // already on U: stay visible -- scan the local root as well. D: games
+  // get a "D: - Dev" label so the user can tell where a game lives.
+  if (!g_local_games_dir.empty() && g_local_games_dir != g_games_dir) {
+    const size_t before = g_games.size();
+    longan::scan_games_root(g_games, g_local_games_dir, 0, prev_choice);
+    for (size_t i = before; i < g_games.size(); ++i)
+      g_games[i].source_label = "U: - Local";
+  }
+  if (!g_dev_games_dir.empty() && g_dev_games_dir != g_games_dir) {
+    const size_t before = g_games.size();
+    longan::scan_games_root(g_games, g_dev_games_dir, 0, prev_choice);
+    for (size_t i = before; i < g_games.size(); ++i)
+      g_games[i].source_label = "D: - Dev";
+  }
+  if (!g_dev_games_dir.empty() && g_games_dir == g_dev_games_dir) {
+    for (auto& ge : g_games)
+      if (longan::under_dev_drive(ge.dir)) ge.source_label = "D: - Dev";
+  }
   if (!g_package_games_dir.empty() && g_package_games_dir != g_games_dir)
     longan::scan_games_root(g_games, g_package_games_dir, 0, prev_choice);
   if (!g_network_games_dir.empty() && g_network_games_dir != g_games_dir &&
@@ -952,6 +980,8 @@ void rescan_games_root_only(const char* reason) {
   for (auto& ge : g_games) {
     if (!under_root(ge.dir, g_games_dir) &&
         !under_root(ge.dir, g_portal_games_dir) &&
+        !under_root(ge.dir, g_local_games_dir) &&
+        !under_root(ge.dir, g_dev_games_dir) &&
         !under_root(ge.dir, g_package_games_dir) &&
         !under_root(ge.dir, g_network_games_dir)) {
       external_games.push_back(std::move(ge));
@@ -960,6 +990,10 @@ void rescan_games_root_only(const char* reason) {
   g_games.clear();
   longan::scan_games_root(g_games, g_games_dir, 0, prev_choice);
   longan::scan_games_root(g_games, g_portal_games_dir, 0, prev_choice);
+  if (!g_local_games_dir.empty() && g_local_games_dir != g_games_dir)
+    longan::scan_games_root(g_games, g_local_games_dir, 0, prev_choice);
+  if (!g_dev_games_dir.empty() && g_dev_games_dir != g_games_dir)
+    longan::scan_games_root(g_games, g_dev_games_dir, 0, prev_choice);
   if (!g_package_games_dir.empty() && g_package_games_dir != g_games_dir)
     longan::scan_games_root(g_games, g_package_games_dir, 0, prev_choice);
   if (!g_network_games_dir.empty() && g_network_games_dir != g_games_dir &&
@@ -4309,8 +4343,15 @@ struct tiramisu_host
                   .Path());
     // Managed (FNA) games save under LocalState.
     trt_fna_set_storage_root(g_local_state.c_str());
-    g_games_dir = g_local_state + "\\games";
-    CreateDirectoryA(g_games_dir.c_str(), nullptr);
+    g_local_games_dir = g_local_state + "\\games";
+    CreateDirectoryA(g_local_games_dir.c_str(), nullptr);
+    // Dev Mode D: drive (issue #21): probe now (settings are not loaded
+    // yet, so the install root starts on U: and is resolved to D: after
+    // settings_load below when the user has not opted out).
+    g_dev_games_dir.clear();
+    if (longan::dev_drive_available())
+      g_dev_games_dir = longan::dev_drive_games_dir();
+    g_games_dir = g_local_games_dir;
     g_portal_games_dir = g_local_state + "\\" + longan::kPortalGamesFolder;
     CreateDirectoryW(u82ws(g_portal_games_dir).c_str(), nullptr);
     CreateDirectoryA((g_local_state + "\\incoming").c_str(), nullptr);
@@ -4349,6 +4390,17 @@ struct tiramisu_host
     longan::motion::read_config(0, longan::motion::session.applied);
     update_system_motion_setting();
     const int applied = longan::settings_load(g_local_state);
+    // Dev Mode D: drive (issue #21): new installs go to D: when the
+    // user has not opted out and the probe above found it writable.
+    // usb_storage captured g_games_dir before settings loaded, so
+    // re-init it with the resolved root (plain global assignment).
+    g_games_dir = longan::pick_games_root(
+        longan::settings_get().dev_drive_games, !g_dev_games_dir.empty(),
+        g_dev_games_dir, g_local_games_dir);
+    CreateDirectoryA(g_games_dir.c_str(), nullptr);
+    longan::usb_storage::init(g_local_state, g_games_dir, install);
+    if (!g_dev_games_dir.empty() && g_games_dir == g_dev_games_dir)
+      longan::log_line("games: install root is D:\\DevelopmentFiles\\TiramisuGames");
     // Live needs feed: the synthesizer reads the cached feed (if any)
     // before the baked table; the update-check thread refreshes it.
     trt_needs_live_set_cache_path((g_local_state + "\\needs-feed.json").c_str());

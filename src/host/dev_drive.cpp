@@ -1,0 +1,74 @@
+// tiramisu/src/host/dev_drive.cpp
+// Xbox Dev Mode D: storage (issue #21). See dev_drive.h.
+#include "dev_drive.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <string>
+
+namespace longan {
+
+namespace {
+// D:\DevelopmentFiles is the Dev Mode "Development Files" known folder:
+// the Device Portal File Explorer serves it, and a Dev Mode app can read
+// and write it with plain Win32 file I/O (no broker, no special ACL).
+// The games live in a TiramisuGames subfolder, mirroring the LocalState
+// portal folder name so the user recognises it in the File Explorer.
+constexpr char kDevDriveGames[] = "D:\\DevelopmentFiles\\TiramisuGames";
+#ifdef _WIN32
+constexpr char kDevDriveRoot[] = "D:\\DevelopmentFiles";
+#endif
+}  // namespace
+
+std::string dev_drive_games_dir() { return std::string(kDevDriveGames); }
+
+bool under_dev_drive(const std::string& path) {
+  const size_t n = sizeof(kDevDriveGames) - 1;
+  if (path.size() < n || path.compare(0, n, kDevDriveGames) != 0) return false;
+  // The match must end on a path boundary: TiramisuGames2 is a sibling
+  // folder, not a game under TiramisuGames. (Same rule as the under_root
+  // lambda in main.cpp's rescan_games_root_only.)
+  if (path.size() == n) return true;
+  const char c = path[n];
+  return c == '\\' || c == '/';
+}
+
+std::string pick_games_root(bool dev_drive_on, bool dev_drive_ok,
+                            const std::string& dev_games_dir,
+                            const std::string& local_games_dir) {
+  if (dev_drive_on && dev_drive_ok && !dev_games_dir.empty())
+    return dev_games_dir;
+  return local_games_dir;
+}
+
+bool dev_drive_available() {
+#ifdef _WIN32
+  // Create the root and the games folder (parents first: the Device Portal
+  // does not create them). CreateDirectoryA is a no-op when the directory
+  // already exists. Then verify the games folder is a directory.
+  CreateDirectoryA(kDevDriveRoot, nullptr);
+  CreateDirectoryA(kDevDriveGames, nullptr);
+  const DWORD attrs = GetFileAttributesA(kDevDriveGames);
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+    return false;
+  // Prove writability with a probe file (removed immediately). A directory
+  // that exists but is read-only must not be chosen as the games root.
+  const std::string probe =
+      std::string(kDevDriveGames) + "\\.tiramisu_write_probe";
+  HANDLE h = CreateFileA(probe.c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  CloseHandle(h);
+  DeleteFileA(probe.c_str());
+  return true;
+#else
+  // No D: drive off Windows (Linux gate host). Never probe the filesystem
+  // here: "D:\DevelopmentFiles\..." is a legal relative filename on Linux
+  // and creating it would pollute the working directory.
+  return false;
+#endif
+}
+
+}  // namespace longan

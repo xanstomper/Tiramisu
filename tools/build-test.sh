@@ -1321,3 +1321,16 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         Windows-only, so the guard parses the real driver source.
 clang++ -std=c++20 -O2 -Wall -no-pie   tests/test_fna3d_host_persist.cpp   -o "$out/test_fna3d_host_persist"
 "$out/test_fna3d_host_persist" third_party/fna3d-src/src/FNA3D_Driver_D3D11.c third_party/fna3d-src/include/FNA3D.h
+
+# --- 63. Dev Mode D: drive games storage (issue #21): the D: games root
+#         is D:\DevelopmentFiles\TiramisuGames, pick_games_root prefers
+#         it when the user wants it and the probe found it writable and
+#         falls back to the LocalState games root otherwise, the probe is
+#         false off Windows (it must never create a "D:..." directory on
+#         Linux), and the dev_drive_games setting defaults on and
+#         round-trips through settings.ini. The actual D: drive is
+#         Windows-only and is NOT faked here.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_dev_drive.cpp src/host/dev_drive.cpp src/host/settings.cpp \
+  -o "$out/test_dev_drive"
+"$out/test_dev_drive"
