@@ -3,6 +3,7 @@
 // words a player can read, the first blocker must be the one the badge shows,
 // and the stored verdict in <game_dir>/.tiramisu/profile.json must be read back
 // exactly as launch wrote it (including the "never checked" null case).
+#include "../src/host/launch_failure.h"
 #include "../src/host/launch_verdict.h"
 #include "../src/trt/engine_synthesizer.h"
 
@@ -205,6 +206,150 @@ int main() {
   CHECK(!hollow.empty() && !longan::launch_verdict_read(hollow, &v) &&
             v.state == launch_verdict_state::unknown,
         "an empty preflight object is unknown");
+
+  // --- the reason: named preflight line, crash history, honest generic ---
+  using longan::launch_verdict_history;
+  const std::string named_body =
+      "{\n  \"preflight\": {\n"
+      "    \"runnable\": false,\n"
+      "    \"blockers\": " + std::to_string(TRT_PRE_UNMET_NEEDS) + ",\n"
+      "    \"codes\": [\"unmet_needs\"],\n"
+      "    \"lines\": [\"unmet_needs: game-needs database: no provider candidates for required runtimes (d3dx9_41.dll)\"],\n"
+      "    \"notes\": []\n"
+      "  }\n}\n";
+  const std::string named_dir = game_dir_with_profile(named_body.c_str());
+  launch_verdict named;
+  CHECK(!named_dir.empty() && longan::launch_verdict_read(named_dir, &named) &&
+            named.state == launch_verdict_state::may_not_boot,
+        "named-blocker profile reads as may not boot");
+  CHECK(contains(named.detail, "d3dx9_41.dll"),
+        "the detail names the missing import");
+  CHECK(contains(longan::launch_verdict_why(named, launch_verdict_history()),
+                 "d3dx9_41.dll"),
+        "reason names the missing import from the preflight line");
+
+  // Preflight with a blocker but no lines array: the honest generic line,
+  // never a fake specific reason.
+  const std::string noline_body =
+      "{\n  \"preflight\": {\n"
+      "    \"runnable\": false,\n"
+      "    \"blockers\": " + std::to_string(TRT_PRE_STUB_MODULES) + ",\n"
+      "    \"codes\": [\"stub_modules\"],\n"
+      "    \"lines\": [],\n"
+      "    \"notes\": []\n"
+      "  }\n}\n";
+  const std::string noline_dir = game_dir_with_profile(noline_body.c_str());
+  launch_verdict noline;
+  CHECK(!noline_dir.empty() && longan::launch_verdict_read(noline_dir, &noline) &&
+            noline.state == launch_verdict_state::may_not_boot,
+        "no-lines profile reads as may not boot");
+  CHECK(noline.detail.empty(), "no lines means no named detail");
+  CHECK(contains(longan::launch_verdict_why(noline, launch_verdict_history()),
+                 "no specific reason recorded yet"),
+        "no named blocker gives the honest generic line, never a fake reason");
+
+  // Crash history fills the gap when the preflight names nothing.
+  launch_verdict_history crashed;
+  crashed.same_game_failed = true;
+  crashed.last_code = 127;
+  CHECK(contains(longan::launch_verdict_why(noline, crashed),
+                 "Crashed on launch the last time here"),
+        "crash history is the reason when the preflight names nothing");
+  CHECK(contains(longan::launch_verdict_why(noline, crashed), "127"),
+        "crash history names the exit code");
+
+  // No profile at all: unknown, and no reason line.
+  launch_verdict unk;
+  CHECK(!longan::launch_verdict_read(empty_root, &unk) &&
+            unk.state == launch_verdict_state::unknown,
+        "no profile is unknown (reason setup)");
+  CHECK(longan::launch_verdict_why(unk, launch_verdict_history()).empty(),
+        "unknown verdict has no reason line");
+  CHECK(longan::launch_verdict_why(boot, launch_verdict_history()).empty(),
+        "should boot has no reason line without evidence");
+
+  // --- the support status: pure decision, tested directly ------------------
+  using longan::launch_support_evidence;
+  using longan::launch_support_status;
+  {
+    launch_support_evidence ev;
+    ev.preflight = launch_verdict_state::may_not_boot;
+    ev.same_fault_before = true;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::not_supported,
+          "may_not_boot + same fault before is NOT SUPPORTED");
+    CHECK(contains(longan::launch_support_line(
+                       longan::launch_support_decide(ev), ev),
+                   "Not supported"),
+          "not-supported line says Not supported");
+  }
+  {
+    launch_support_evidence ev;
+    ev.ran_clean_before = true;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::supported,
+          "prior clean run + one-off fault is SUPPORTED");
+    CHECK(contains(longan::launch_support_line(
+                       longan::launch_support_decide(ev), ev),
+                   "booted clean before"),
+          "supported line names the clean run");
+  }
+  {
+    launch_support_evidence ev;
+    ev.preflight = launch_verdict_state::should_boot;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::supported,
+          "should_boot + one-off fault is SUPPORTED");
+  }
+  {
+    launch_support_evidence ev;
+    ev.missing_import = true;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::not_supported,
+          "never clean + missing-import fault is NOT SUPPORTED");
+  }
+  {
+    launch_support_evidence ev;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::probably_supported,
+          "no evidence is PROBABLY SUPPORTED");
+    CHECK(contains(longan::launch_support_line(
+                       longan::launch_support_decide(ev), ev),
+                   "no history yet"),
+          "no-evidence line says no history yet");
+  }
+  {
+    // A clean run outranks a stale may_not_boot preflight: the game can boot.
+    launch_support_evidence ev;
+    ev.preflight = launch_verdict_state::may_not_boot;
+    ev.same_fault_before = true;
+    ev.ran_clean_before = true;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::supported,
+          "clean run outranks a stale may_not_boot preflight");
+  }
+  {
+    // Probably supported when there is a fault but no known blocker.
+    launch_support_evidence ev;
+    ev.preflight = launch_verdict_state::may_not_boot;
+    CHECK(longan::launch_support_decide(ev) == launch_support_status::probably_supported,
+          "may_not_boot alone (new fault, no match) is PROBABLY SUPPORTED");
+  }
+
+  // --- the support status survives a round trip through the record --------
+  {
+    const std::string dir = game_dir_with_profile("{\n}\n");
+    CHECK(!dir.empty(), "temp dir for failure record");
+    longan::launch_failure f;
+    f.game = "Celeste";
+    f.detail = "guest ExitProcess(127)";
+    f.code = 127;
+    f.support = launch_support_status::not_supported;
+    f.support_why = "Not supported — a file it needs isn't here.";
+    CHECK(longan::launch_failure_store(dir, longan::launch_failure_state::failed, f),
+          "failure record with support status stores");
+    longan::launch_failure_state st = longan::launch_failure_state::none;
+    longan::launch_failure back;
+    CHECK(longan::launch_failure_load(dir, &st, &back) &&
+              st == longan::launch_failure_state::failed &&
+              back.support == launch_support_status::not_supported &&
+              back.support_why == f.support_why && back.code == 127,
+          "support status and reason survive the on-disk record");
+  }
 
   printf("\n%d checks, %d failure(s)\n", checks, failures);
   return failures == 0 ? 0 : 1;

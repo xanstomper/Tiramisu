@@ -33,8 +33,12 @@ class dashboard_shelf {
   void refresh_badge(const std::string& state_dir, const game_entry& game,
                      uint64_t now_ms, bool changed, bool dirty);
   void refresh_verdict(const std::vector<game_entry>& games, int selected,
-                       bool force, uint64_t now_ms);
-  void publish_verdict(const launch_verdict& verdict);
+                       const std::string& state_dir, bool force,
+                       uint64_t now_ms);
+  void publish_verdict(const launch_verdict& verdict, const std::string& reason);
+  // The one-line reason for the selected game (see launch_verdict_why).
+  std::string verdict_reason(const std::vector<game_entry>& games, int selected,
+                           const std::string& state_dir);
 
  public:
   void update(const std::vector<game_entry>& games, uint64_t games_revision, int selected,

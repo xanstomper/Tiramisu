@@ -312,6 +312,7 @@ struct launch_failure_card_state {
   std::string detail;
   uint32_t code = 0;
   bool host_fault = false;
+  std::string support_why;  // "Supported — ..." / "Not supported — ..." line
 };
 launch_failure_card_state g_launch_card;
 
@@ -333,6 +334,7 @@ launch_loader_state g_loader;
 // line here, so no frame ever touches profile.json.
 launch_verdict_state g_verdict_state = launch_verdict_state::unknown;
 std::wstring g_verdict_line;
+std::wstring g_verdict_reason;  // plain-words reason under the badge; empty when none
 
 // Crash report viewer opened by the card's View log button.
 struct crash_log_state {
@@ -1651,6 +1653,13 @@ void draw_home_screen() {
                           DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
             // Will it boot? The verdict the launch preflight already stored.
             draw_verdict_badge(hp_x, top_y + sy(232.0f), sy(30.0f));
+            // The reason, in plain words, under the badge. Empty when there
+            // is nothing to explain (unknown / should boot without evidence).
+            if (!g_verdict_reason.empty())
+              text_out_line(g_f_small, hp_x,
+                            top_y + sy(232.0f) + sy(30.0f) + sy(8.0f),
+                            title_max_w, sy(24.0f), g_verdict_reason.c_str(),
+                            g_br_sub);
           } else {
             text_out_line(g_f_hero, hp_x, top_y + sy(108.0f), hero_w * 0.72f, sy(74.0f),
                           L"Tiramisu", g_br_white, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -4147,6 +4156,7 @@ void draw_launch_failure_card() {
   const std::wstring what = utf8_to_wstring(launch_failure_explanation(f));
   const std::wstring advice = utf8_to_wstring(launch_failure_advice(f));
   const std::wstring code_line = utf8_to_wstring(launch_failure_code_line(f));
+  const std::wstring support = utf8_to_wstring(g_launch_card.support_why);
 
   winrt::com_ptr<ID2D1SolidColorBrush> danger;
   g_ctx->CreateSolidColorBrush(D2D1::ColorF(0.898f, 0.282f, 0.302f, 1.0f),
@@ -4172,6 +4182,11 @@ void draw_launch_failure_card() {
                 g_br_sub);
   text_out_line(g_f_mono, tx, l.y + sy(134.0f), tw, sy(22.0f), code_line.c_str(),
                 g_br_dim);
+  // Supported / Probably supported / Not supported, from real evidence.
+  // Fits between the code line (ends ~156) and the buttons (y+184).
+  if (!support.empty())
+    text_out_line(g_f_small, tx, l.y + sy(160.0f), tw, sy(22.0f),
+                  support.c_str(), g_br_sub);
 
   draw_primary_control(l.retry_x, l.retry_y, l.retry_w, l.retry_h);
   text_out(g_f_nav, l.retry_x, l.retry_y, l.retry_w, l.retry_h, L"Retry", g_br_ink,
@@ -4575,13 +4590,15 @@ void draw_vector_cursor() {
 // Persistent failed-launch card and its crash-report reader. These live here,
 // outside the file-local namespace above, because ui.h declares them.
 void ui_launch_failure_show(const std::string& game, const std::string& detail,
-                            uint32_t code, bool host_fault) {
+                            uint32_t code, bool host_fault,
+                            const std::string& support_why) {
   g_launch_card.visible = true;
   g_launch_card.dismissed = false;
   g_launch_card.game = game;
   g_launch_card.detail = detail;
   g_launch_card.code = code;
   g_launch_card.host_fault = host_fault;
+  g_launch_card.support_why = support_why;
 }
 
 void ui_launch_failure_dismiss() {
@@ -5552,6 +5569,7 @@ void ui_set_game_selection(int selected) {
     // publishes the new one on the same frame, this only avoids a stale badge.
     g_verdict_state = launch_verdict_state::unknown;
     g_verdict_line.clear();
+    g_verdict_reason.clear();
   }
   if (!g_games.empty() && g_selected >= 0 && g_selected < (int)g_games.size()) {
     const std::string& next_key = g_games[g_selected].key_utf8;
@@ -5572,9 +5590,11 @@ void ui_set_selected_mod_badge(std::wstring badge) {
     g_games[g_selected].mod_badge = std::move(badge);
 }
 
-void ui_set_launch_verdict(launch_verdict_state state, std::wstring line) {
+void ui_set_launch_verdict(launch_verdict_state state, std::wstring line,
+                           std::wstring reason) {
   g_verdict_state = state;
   g_verdict_line = std::move(line);
+  g_verdict_reason = std::move(reason);
 }
 void ui_set_setup(const std::vector<std::wstring>& steps, int done_count,
                   bool finished) {

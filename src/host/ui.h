@@ -119,7 +119,8 @@ void ui_toast(std::wstring message, float duration_sec = 3.2f);
 // means the whole app died with the game. ui_launch_failure_take_dismissed()
 // is consumed once by main.cpp to persist the dismissal.
 void ui_launch_failure_show(const std::string& game, const std::string& detail,
-                            uint32_t code, bool host_fault);
+                            uint32_t code, bool host_fault,
+                            const std::string& support_why = std::string());
 void ui_launch_failure_dismiss();
 void ui_launch_failure_clear();  // next launch: hide, do not record a dismissal
 bool ui_launch_failure_visible();
@@ -189,7 +190,8 @@ void ui_set_selected_mod_badge(std::wstring badge);
 // boot — <reason>" / "Unknown — not checked yet". The line comes from
 // launch_verdict_line(); dashboard_shelf.cpp reads the stored verdict once per
 // selection and pushes it here. Warn-only: the badge never blocks a launch.
-void ui_set_launch_verdict(launch_verdict_state state, std::wstring line);
+void ui_set_launch_verdict(launch_verdict_state state, std::wstring line,
+                           std::wstring reason);
 void ui_set_qr(const std::string& qr_text);  // empty = hide QR
 void ui_set_setup(const std::vector<std::wstring>& steps, int done_count,
                   bool finished);

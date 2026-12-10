@@ -4,7 +4,9 @@
 #include "settings.h"
 #include "ui.h"
 #include "usb_storage.h"
+#include "launch_failure.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -98,17 +100,52 @@ void dashboard_shelf::refresh_badge(const std::string& state_dir, const game_ent
   }
 }
 
-void dashboard_shelf::publish_verdict(const launch_verdict& verdict) {
-  ui_set_launch_verdict(verdict.state, host_u82ws(launch_verdict_line(verdict)));
+void dashboard_shelf::publish_verdict(const launch_verdict& verdict,
+                                      const std::string& reason) {
+  ui_set_launch_verdict(verdict.state, host_u82ws(launch_verdict_line(verdict)),
+                        host_u82ws(reason));
 }
 
 // The badge is warn-only and must cost one small file read per selection, not
 // one per frame: the stored verdict in <game_dir>/.tiramisu/profile.json is
 // read only when the selected game changes. `force` republishes the cached
 // verdict after the UI rebuilt or reordered the shelf.
+// Portable case-insensitive name compare (no _stricmp: this file is
+// compiled on Linux by the gate too).
+bool verdict_name_equals(const std::string& a, const std::string& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i])))
+      return false;
+  }
+  return true;
+}
+
+// The one-line reason for the selected game. Reads launch_failure.txt
+// from LocalState once per selection (the same synchronous, launch-safe
+// read the verdict itself does). No background thread, no bridge calls.
+std::string dashboard_shelf::verdict_reason(const std::vector<game_entry>& games,
+                                            int selected,
+                                            const std::string& state_dir) {
+  launch_verdict_history history;
+  if (selected >= 0 && selected < static_cast<int>(games.size()) &&
+      !state_dir.empty()) {
+    launch_failure_state fstate = launch_failure_state::none;
+    launch_failure failure;
+    if (launch_failure_load(state_dir, &fstate, &failure) &&
+        fstate == launch_failure_state::failed &&
+        verdict_name_equals(failure.game, games[selected].name)) {
+      history.same_game_failed = true;
+      history.last_code = failure.code;
+    }
+  }
+  return launch_verdict_why(verdict_, history);
+}
+
 void dashboard_shelf::refresh_verdict(const std::vector<game_entry>& games,
-                                      int selected, bool force,
-                                      uint64_t now_ms) {
+                                      int selected, const std::string& state_dir,
+                                      bool force, uint64_t now_ms) {
   const bool has_game =
       selected >= 0 && selected < static_cast<int>(games.size());
   const std::string dir = has_game ? games[selected].dir : std::string();
@@ -117,9 +154,9 @@ void dashboard_shelf::refresh_verdict(const std::vector<game_entry>& games,
     verdict_dir_ = dir;
     verdict_ = {};
     if (!dir.empty()) launch_verdict_read(dir, &verdict_);
-    publish_verdict(verdict_);
+    publish_verdict(verdict_, verdict_reason(games, selected, state_dir));
   } else if (force) {
-    publish_verdict(verdict_);
+    publish_verdict(verdict_, verdict_reason(games, selected, state_dir));
   }
 
   // No on-selection compute: synthesizing + provisioning on a worker thread
@@ -155,7 +192,8 @@ void dashboard_shelf::update(const std::vector<game_entry>& games, uint64_t game
     ui_set_game_selection(selected);
   }
   selected_ = selected;
-  refresh_verdict(games, selected, games_changed || selection_changed, now_ms);
+  refresh_verdict(games, selected, state_dir,
+                  games_changed || selection_changed, now_ms);
 
   if (show_inspector && selected >= 0 && selected < static_cast<int>(games.size())) {
     refresh_badge(state_dir, games[selected], now_ms,

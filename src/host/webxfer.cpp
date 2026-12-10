@@ -26,6 +26,7 @@
 #include "settings.h"
 #include "update_check.h"
 #include "mod_manager.h"
+#include "launch_verdict.h"
 #ifdef TIRAMISU_UWP_HOST
   #include "cover_art.h"
   #include "telemetry.h"
@@ -1405,6 +1406,8 @@ std::string games_json() {
       std::string input = read_small_text(gdir + sep + "tiramisu_input.txt");
       if (input.empty()) input = "auto";
       const pe_compat_info compat = inspect_pe_compat(gdir, exe);
+      longan::launch_verdict verdict;
+      longan::launch_verdict_read(gdir, &verdict);
       const bool is_int = (root.location == "internal") ||
                           (internal_names.count(xfer_lower(d.name)) > 0);
       std::string usb_id;
@@ -1429,6 +1432,8 @@ std::string games_json() {
            json_escape(input) + "\",\"arch\":\"" + json_escape(compat.arch) +
            "\",\"compat\":\"" + json_escape(compat.badge) + "\",\"compat_ok\":" +
            (compat.ok ? "true" : "false") +
+           ",\"verdict\":\"" + std::string(longan::launch_verdict_state_name(verdict.state)) + "\",\"verdict_text\":\"" +
+           json_escape(longan::launch_verdict_line(verdict)) + "\"" +
            ",\"location\":\"" + json_escape(root.location) + "\"" +
            ",\"drive\":\"" + json_escape(root.drive) + "\"" +
            ",\"fs\":\"" + json_escape(root.fs) + "\"" +
@@ -1473,6 +1478,10 @@ std::string games_json() {
         std::string inp = read_small_text(item.path + sep + "tiramisu_input.txt");
         if (!inp.empty()) input = inp;
       }
+      longan::launch_verdict verdict;
+      if (item.win32_readable && item.kind == "folder" && !item.path.empty() &&
+          dir_exists(item.path))
+        longan::launch_verdict_read(item.path, &verdict);
       if (!first) j += ",";
       first = false;
       j += "{\"name\":\"" + json_escape(item.name) + "\",\"exe\":\"" +
@@ -1481,6 +1490,8 @@ std::string games_json() {
            json_escape(input) + "\",\"arch\":\"" + json_escape(compat.arch) +
            "\",\"compat\":\"" + json_escape(compat.badge) + "\",\"compat_ok\":" +
            (compat.ok ? "true" : "false") +
+           ",\"verdict\":\"" + std::string(longan::launch_verdict_state_name(verdict.state)) + "\",\"verdict_text\":\"" +
+           json_escape(longan::launch_verdict_line(verdict)) + "\"" +
            ",\"location\":\"usb\",\"drive\":\"" + json_escape(drv) +
            "\",\"fs\":\"" + json_escape(vol.fs.empty() ? item.fs : vol.fs) +
            "\",\"usb_id\":\"" + json_escape(item.id) +

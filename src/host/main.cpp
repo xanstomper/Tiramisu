@@ -28,6 +28,7 @@
 #include "tfx_hotkey.h"
 #include "crash_report.h"
 #include "launch_failure.h"
+#include "launch_verdict.h"
 #include "launch_stage.h"
 #include "telemetry.h"
 #include "runtime_depot_source.h"
@@ -3910,6 +3911,40 @@ struct tiramisu_host
   // Home/Library shows afterwards, and the file on disk is what lets a
   // launch that took the whole app down explain itself on the next boot.
   longan::launch_failure g_last_failure;
+  // The failed record on disk when the current launch started. Starting a
+  // launch overwrites that record with "running", so the support decision
+  // needs the previous failure saved aside first (see note_launch_started).
+  longan::launch_failure g_prev_failure;
+
+  // Evidence for the crash support status, from real data only. The
+  // preflight (may_not_boot / should_boot) and the missing-import blockers
+  // come from the game's own profile.json; same-fault-before comes from
+  // the failure record that was on disk when this launch started
+  // (g_prev_failure). ran_clean_before is false: the app does not yet
+  // track a clean run, so that branch of the decision stays dormant
+  // until clean-run tracking lands.
+  longan::launch_support_evidence support_evidence_for(const std::string& game,
+                                                       uint32_t code) {
+    longan::launch_support_evidence ev;
+    for (const auto& gm : g_games) {
+      if (_stricmp(gm.name.c_str(), game.c_str()) != 0) continue;
+      longan::launch_verdict verdict;
+      if (longan::launch_verdict_read(gm.dir, &verdict)) {
+        ev.preflight = verdict.state;
+        if (verdict.blockers &
+            (TRT_PRE_UNMET_NEEDS | TRT_PRE_STUB_MODULES | TRT_PRE_PAYLOAD_MISSING))
+          ev.missing_import = true;
+      }
+      break;
+    }
+    if (code == 127) ev.missing_import = true;
+    ev.same_fault_before =
+        !g_prev_failure.game.empty() &&
+        _stricmp(g_prev_failure.game.c_str(), game.c_str()) == 0 &&
+        g_prev_failure.code == code;
+    ev.ran_clean_before = false;
+    return ev;
+  }
 
   void remember_launch_failure(const std::string& game, const std::string& detail,
                                uint32_t code, bool host_fault) {
@@ -3918,19 +3953,37 @@ struct tiramisu_host
     g_last_failure.detail = detail;
     g_last_failure.code = code;
     g_last_failure.host_fault = host_fault;
+    // The support status, decided from real evidence and stored with the
+    // record so the card shows it after a reboot too.
+    const longan::launch_support_evidence ev = support_evidence_for(game, code);
+    g_last_failure.support = longan::launch_support_decide(ev);
+    g_last_failure.support_why = longan::launch_support_line(g_last_failure.support, ev);
     if (!longan::trt_settings_crash_report()) {
       // No privacy opt-in means nothing about this launch goes to disk; the
       // card still explains the session that is still in memory.
-      longan::ui_launch_failure_show(game, detail, code, host_fault);
+      longan::ui_launch_failure_show(game, detail, code, host_fault,
+                                     g_last_failure.support_why);
       return;
     }
     longan::launch_failure_store(g_local_state, longan::launch_failure_state::failed,
                                  g_last_failure);
-    longan::ui_launch_failure_show(game, detail, code, host_fault);
+    longan::ui_launch_failure_show(game, detail, code, host_fault,
+                                   g_last_failure.support_why);
   }
 
   void note_launch_started(const std::string& game) {
     longan::ui_launch_failure_clear();  // the next launch replaces the card
+    // Save the failure this launch replaces before the "running" store
+    // below overwrites it; the support decision reads it back.
+    {
+      longan::launch_failure_state prev_state = longan::launch_failure_state::none;
+      longan::launch_failure prev;
+      if (longan::launch_failure_load(g_local_state, &prev_state, &prev) &&
+          prev_state == longan::launch_failure_state::failed)
+        g_prev_failure = prev;
+      else
+        g_prev_failure = {};
+    }
     g_last_failure = {};
     g_last_failure.game = game;
     if (!longan::trt_settings_crash_report()) return;
@@ -3946,16 +3999,33 @@ struct tiramisu_host
     if (!longan::launch_failure_load(g_local_state, &state, &failure)) return;
     if (state == longan::launch_failure_state::running) {
       failure.host_fault = true;
+      // The host died with the game: decide the support status now, from
+      // the same evidence remember_launch_failure would have used.
+      const longan::launch_support_evidence ev =
+          support_evidence_for(failure.game, failure.code);
+      failure.support = longan::launch_support_decide(ev);
+      failure.support_why = longan::launch_support_line(failure.support, ev);
       if (longan::trt_settings_crash_report())
         longan::launch_failure_store(g_local_state, longan::launch_failure_state::failed,
                                      failure);
       g_last_failure = failure;
-      longan::ui_launch_failure_show(failure.game, failure.detail, failure.code, true);
+      longan::ui_launch_failure_show(failure.game, failure.detail, failure.code, true,
+                                     failure.support_why);
       longan::log_line("launch: previous session ended with the host (failure card restored)");
     } else if (state == longan::launch_failure_state::failed) {
       g_last_failure = failure;
+      std::string support_why = failure.support_why;
+      if (support_why.empty()) {
+        // A record written before the support status landed: re-derive
+        // it from the evidence we can still gather.
+        const longan::launch_support_evidence ev =
+            support_evidence_for(failure.game, failure.code);
+        const longan::launch_support_status status =
+            longan::launch_support_decide(ev);
+        support_why = longan::launch_support_line(status, ev);
+      }
       longan::ui_launch_failure_show(failure.game, failure.detail, failure.code,
-                                     failure.host_fault);
+                                     failure.host_fault, support_why);
     }
   }
 

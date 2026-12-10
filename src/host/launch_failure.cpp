@@ -78,6 +78,60 @@ std::string launch_failure_advice(const launch_failure& f) {
   return "Retry, and check that the game is supported. The log names the last thing it asked for.";
 }
 
+launch_support_status launch_support_decide(const launch_support_evidence& ev) {
+  // A clean run is direct evidence the game can boot; it outranks a stale
+  // preflight that says otherwise.
+  if (ev.ran_clean_before) return launch_support_status::supported;
+  // Not supported: the same fault repeats under a may_not_boot preflight, or
+  // the game never ran clean and the crash is a missing-import / engine blocker.
+  if (ev.same_fault_before &&
+      ev.preflight == launch_verdict_state::may_not_boot)
+    return launch_support_status::not_supported;
+  if (!ev.ran_clean_before && ev.missing_import)
+    return launch_support_status::not_supported;
+  // Supported: the preflight says it should boot and this crash is a one-off.
+  if (ev.preflight == launch_verdict_state::should_boot && !ev.same_fault_before)
+    return launch_support_status::supported;
+  // Everything else, including no evidence at all, is probably supported.
+  return launch_support_status::probably_supported;
+}
+
+std::string launch_support_line(launch_support_status status,
+                                const launch_support_evidence& ev) {
+  switch (status) {
+    case launch_support_status::supported:
+      if (ev.ran_clean_before)
+        return "Supported — it has booted clean before, this crash looks like a one-off.";
+      return "Supported — the preflight says it should boot and this crash is new.";
+    case launch_support_status::not_supported:
+      if (ev.same_fault_before &&
+          ev.preflight == launch_verdict_state::may_not_boot)
+        return "Not supported — it has crashed this same way before.";
+      return "Not supported — a file it needs isn't here.";
+    case launch_support_status::probably_supported:
+    default:
+      if (ev.preflight == launch_verdict_state::unknown && !ev.ran_clean_before &&
+          !ev.same_fault_before && !ev.missing_import)
+        return "Probably supported — no history yet.";
+      return "Probably supported — no known blocker, this crash isn't a known pattern.";
+  }
+}
+
+const char* launch_support_name(launch_support_status status) {
+  switch (status) {
+    case launch_support_status::supported: return "supported";
+    case launch_support_status::not_supported: return "not_supported";
+    case launch_support_status::probably_supported: break;
+  }
+  return "probably_supported";
+}
+
+launch_support_status launch_support_from_name(const std::string& name) {
+  if (name == "supported") return launch_support_status::supported;
+  if (name == "not_supported") return launch_support_status::not_supported;
+  return launch_support_status::probably_supported;
+}
+
 std::string launch_failure_code_line(const launch_failure& f) {
   if (!f.detail.empty()) return f.detail;
   char buf[48];
@@ -102,6 +156,9 @@ bool launch_failure_store(const std::string& local_state,
   if (!game.empty()) fprintf(file, "game=%s\n", game.c_str());
   const std::string detail = one_line(failure.detail);
   if (!detail.empty()) fprintf(file, "detail=%s\n", detail.c_str());
+  fprintf(file, "support=%s\n", launch_support_name(failure.support));
+  const std::string why = one_line(failure.support_why);
+  if (!why.empty()) fprintf(file, "support_why=%s\n", why.c_str());
   const bool ok = fflush(file) == 0 && ferror(file) == 0;
   fclose(file);
   return ok;
@@ -132,6 +189,9 @@ bool launch_failure_load(const std::string& local_state,
       failure->code = static_cast<uint32_t>(strtoul(value.c_str(), nullptr, 16));
     else if (key == "game" && failure) failure->game = value;
     else if (key == "detail" && failure) failure->detail = value;
+    else if (key == "support" && failure)
+      failure->support = launch_support_from_name(value);
+    else if (key == "support_why" && failure) failure->support_why = value;
   }
   fclose(file);
   return saw_version && state && *state != launch_failure_state::none;

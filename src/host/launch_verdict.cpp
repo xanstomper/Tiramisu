@@ -214,6 +214,15 @@ bool launch_verdict_read(const std::string& game_dir, launch_verdict* out) {
   const bool has_blockers = member_uint(text, "blockers", value, region_end, &blockers);
   std::vector<std::string> codes;
   member_string_array(text, "codes", value, region_end, &codes);
+  std::vector<std::string> lines;
+  member_string_array(text, "lines", value, region_end, &lines);
+  // The first line names the specific missing piece. Strip the "name: "
+  // prefix; the reason already says which blocker it is.
+  for (const auto& line : lines) {
+    const size_t colon = line.find(": ");
+    out->detail = (colon == std::string::npos) ? line : line.substr(colon + 2);
+    if (!out->detail.empty()) break;
+  }
 
   out->blockers = blockers;
   if (has_runnable)
@@ -240,6 +249,30 @@ bool launch_verdict_read(const std::string& game_dir, launch_verdict* out) {
   return true;
 }
 
+std::string launch_verdict_why(const launch_verdict& verdict,
+                               const launch_verdict_history& history) {
+  if (verdict.state == launch_verdict_state::unknown) return std::string();
+  if (verdict.state == launch_verdict_state::should_boot) return std::string();
+  // may_not_boot: name the piece, else the crash history, else the honest generic.
+  if (!verdict.detail.empty()) return verdict.detail;
+  if (history.same_game_failed) {
+    if (history.last_code != 0) {
+      char buf[160];
+      if (history.last_code < 256)
+        snprintf(buf, sizeof(buf),
+                 "Crashed on launch the last time here (exit code %u).",
+                 static_cast<unsigned>(history.last_code));
+      else
+        snprintf(buf, sizeof(buf),
+                 "Crashed on launch the last time here (code 0x%08x).",
+                 static_cast<unsigned>(history.last_code));
+      return buf;
+    }
+    return "Crashed on launch the last time here.";
+  }
+  return "May not boot — no specific reason recorded yet. Launching will test it.";
+}
+
 std::string launch_verdict_line(const launch_verdict& v) {
   switch (v.state) {
     case launch_verdict_state::should_boot:
@@ -251,6 +284,18 @@ std::string launch_verdict_line(const launch_verdict& v) {
       break;
   }
   return "Unknown \xE2\x80\x94 not checked yet";
+}
+
+const char* launch_verdict_state_name(launch_verdict_state state) {
+  switch (state) {
+    case launch_verdict_state::should_boot:
+      return "should_boot";
+    case launch_verdict_state::may_not_boot:
+      return "may_not_boot";
+    case launch_verdict_state::unknown:
+      break;
+  }
+  return "unknown";
 }
 
 }  // namespace longan
