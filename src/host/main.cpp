@@ -2417,11 +2417,13 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
       (armed_mods > 0)
           ? longan::mod_mgr_resolve_guest_path(guest_exe, exe_path)
           : exe_path;
+  snprintf(line, sizeof(line), "trt: opening executable %s", resolved_exe_path.c_str());
+  longan::log_line(line);
   {
     std::ifstream f(resolved_exe_path, std::ios::binary | std::ios::ate);
     if (!f) {
       r.map_rc = TRT_ERR_BAD_ARGS;
-      snprintf(r.detail, sizeof(r.detail), "cannot open %s", exe_path.c_str());
+      snprintf(r.detail, sizeof(r.detail), "cannot open %s", resolved_exe_path.c_str());
       return r;
     }
     const std::streamoff size = f.tellg();

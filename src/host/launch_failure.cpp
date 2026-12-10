@@ -21,6 +21,12 @@ bool detail_mentions(const std::string& detail, const char* needle) {
   return !detail.empty() && detail.find(needle) != std::string::npos;
 }
 
+// This detail comes from trt_map_seh_error; keep its code/address unchanged.
+bool is_mapping_fault(const std::string& detail) {
+  return detail.rfind("host exception 0x", 0) == 0 &&
+         detail.ends_with(" during PE mapping");
+}
+
 const char* state_name(launch_failure_state state) {
   switch (state) {
     case launch_failure_state::running: return "running";
@@ -57,6 +63,8 @@ std::string one_line(const std::string& in) {
 std::string launch_failure_explanation(const launch_failure& f) {
   // A host fault outranks the code: from the user's side the app vanished.
   if (f.host_fault) return "The game took the whole app down.";
+  if (is_mapping_fault(f.detail))
+    return "Tiramisu stopped while loading the executable. The game did not start.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
     return "The game needed a file that wasn't found.";
   if (f.code == 0xC0000005u || detail_mentions(f.detail, "0xc0000005"))
@@ -69,6 +77,8 @@ std::string launch_failure_explanation(const launch_failure& f) {
 std::string launch_failure_advice(const launch_failure& f) {
   if (f.host_fault)
     return "Retry. If the app closes again, check that the game is supported.";
+  if (is_mapping_fault(f.detail))
+    return "Use View log to save this attempt before trying again.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
     return "Retry. If it stops again, check that the game is supported and read the log.";
   if (f.code == 0xC0000005u || f.code == 0xC0000094u ||
