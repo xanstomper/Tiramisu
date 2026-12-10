@@ -55,6 +55,12 @@ rm -f "$out/tiramisu_host.lib"
 "$LLD_LINK" "$out/guest_hello.obj" "$out/guest_data.obj" "$out/tiramisu_host.lib" \
   /NODEFAULTLIB /ENTRY:guest_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_hello_reloc.exe"
+# fixed-base guest (GameMaker shape, issue #22): no /DYNAMICBASE, no relocs
+# — it MUST load at its preferred base 0x140000000; a backend that ignores
+# the preferred base must fail it with TRT_ERR_NO_BASE.
+"$LLD_LINK" "$out/guest_hello.obj" "$out/guest_data.obj" "$out/tiramisu_host.lib" \
+  /NODEFAULTLIB /ENTRY:guest_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /FIXED /BASE:0x140000000 /OUT:"$out/guest_hello_fixed.exe"
 file "$out/guest_hello.exe"
 
 # --- 3. host-side loader test on Linux ---
@@ -62,7 +68,7 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_pe_loader.cpp "$out/libtrt.a" \
   -o "$out/test_pe_loader"
 
-"$out/test_pe_loader" "$out/guest_hello.exe" "$out/guest_hello_reloc.exe"
+"$out/test_pe_loader" "$out/guest_hello.exe" "$out/guest_hello_reloc.exe" "$out/guest_hello_fixed.exe"
 
 # --- 3b. PE32 guest + loader test (M7 Phase 1: load-only, no execution) ---
 # x86 import libs from the .def files (kernel32.def lists the same names

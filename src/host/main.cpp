@@ -264,12 +264,24 @@ std::string package_install_path() {
 
 // ---------------- UWP memory backend (W^X: no RWX, ever) ----------------
 void* uwp_alloc(size_t bytes, u64 preferred_base) {
-  (void)preferred_base;  // AppContainer cannot honor fixed bases
+  // Fixed-base guests (GameMaker, etc. — issue #22) MUST load at their
+  // preferred base (usually 0x140000000); VirtualAllocFromApp can honor a
+  // free address, so try it first and fall back to anywhere if occupied.
+  // Ignoring it here used to force every fixed-base image to NO_BASE.
+  if (preferred_base) {
+    void* p = VirtualAllocFromApp((void*)(uintptr_t)preferred_base, bytes,
+                                  MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (p) return p;
+  }
   return VirtualAllocFromApp(nullptr, bytes, MEM_COMMIT | MEM_RESERVE,
                              PAGE_READWRITE);
 }
 void* uwp_reserve(size_t bytes, u64 preferred_base) {
-  (void)preferred_base;
+  if (preferred_base) {
+    void* p = VirtualAllocFromApp((void*)(uintptr_t)preferred_base, bytes,
+                                  MEM_RESERVE, PAGE_NOACCESS);
+    if (p) return p;
+  }
   return VirtualAllocFromApp(nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS);
 }
 int uwp_commit(void* base, size_t bytes, unsigned prot) {

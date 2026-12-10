@@ -203,8 +203,8 @@ int run_case(const char* label, const u8* file, size_t size, bool ignore_preferr
 
 int main(int argc, char** argv) {
   setvbuf(stdout, NULL, _IONBF, 0);  // survive SIGSEGV with logs intact
-  if (argc < 3) {
-    fprintf(stderr, "usage: %s <guest_hello.exe> <guest_hello_reloc.exe>\n", argv[0]);
+  if (argc < 4) {
+    fprintf(stderr, "usage: %s <guest_hello.exe> <guest_hello_reloc.exe> <guest_hello_fixed.exe>\n", argv[0]);
     return 2;
   }
   size_t size = 0;
@@ -225,6 +225,37 @@ int main(int argc, char** argv) {
   // reloc guest: linked /BASE:0x1A00000 (internally consistent fixups);
   // backend ignores preferred -> delta != 0 -> DIR64 pass must run
   run_case("relocated base (delta != 0, full reloc pass)", file2, size2, true);
+
+  // fixed-base guest (GameMaker shape, issue #22): /FIXED, no .reloc, no
+  // /DYNAMICBASE — it MUST load at its preferred base (0x140000000).
+  // Backend honoring preferred -> delta == 0 -> loads and runs.
+  size_t size3 = 0;
+  u8* file3 = read_file(argv[3], &size3);
+  if (!file3) {
+    fprintf(stderr, "cannot read %s\n", argv[3]);
+    return 2;
+  }
+  run_case("fixed base at preferred (delta == 0, no reloc pass)", file3, size3, false);
+
+  // negative: same fixed-base guest, backend ignoring preferred -> the
+  // loader must refuse it with TRT_ERR_NO_BASE (delta != 0, no relocs),
+  // not map it at the wrong base where its absolute addresses would be
+  // wrong. This is the vivid/stasis failure mode (issue #22).
+  {
+    trt_backend be = {&linux_alloc, &linux_protect, &linux_release, &capture_log, nullptr};
+    trt_resolver rs = {nullptr, &test_resolve};
+    trt_image* img = nullptr;
+    g_cap_log[0] = 0;
+    g_ignore_preferred = true;
+    const int rc = trt_map_pe(&be, &rs, file3, size3, &img);
+    g_ignore_preferred = false;
+    CHECK(rc == TRT_ERR_NO_BASE, "fixed-base guest + backend ignoring preferred -> TRT_ERR_NO_BASE");
+    CHECK(img == nullptr, "no image leaked on NO_BASE error");
+    CHECK(strstr(g_cap_log, "NO_BASE") != nullptr,
+          "NO_BASE failure names the fixed-base problem in the log");
+    CHECK(strstr(trt_errstr(rc), "NO_BASE") != nullptr,
+          "trt_errstr names TRT_ERR_NO_BASE");
+  }
 
   {
     trt_backend be = {&linux_alloc, &linux_protect, &linux_release, &capture_log, nullptr};
@@ -319,6 +350,7 @@ int main(int argc, char** argv) {
           "plain PE32 failure keeps the size detail");
   }
 
+  free(file3);
   free(file2);
   free(file);
   printf(failures ? "\nRESULT: %d FAILURES\n" : "\nRESULT: ALL PASS\n",

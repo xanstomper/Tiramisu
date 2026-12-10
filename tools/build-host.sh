@@ -142,6 +142,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   --link-arg wmcodecdspuuid.lib --link-arg strmiids.lib \
   --link-arg bcrypt.lib --link-arg "$MONO_LIB" \
   --link-arg /STACK:0x800000 \
+  --link-arg /BASE:0x180000000 \
   --link-arg "/DEF:$PWD/third_party/mono-bridges/host-bridges.def" \
   -- /MT /O2 /EHsc /DNDEBUG /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN \
      /D_CRT_SECURE_NO_WARNINGS /DWINRT_NOCRASH_ON_UNHANDLED \
