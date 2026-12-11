@@ -703,11 +703,13 @@ int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32 cchMax,
       const u32 len = (u32)strlen(v->name) + 1;
       if (lpcchName) *lpcchName = len;
       if (type) *type = v->type;
+      const u32 cap = cbData ? *cbData : 0;  // caller capacity, before we overwrite it
       if (cbData) *cbData = v->size;
       if (!name) return REG_SUCCESS;
       if (cchMax < len) return REG_ERROR_MORE_DATA;
       for (u32 i = 0; i < len; ++i) name[i] = (u16)(u8)v->name[i];
-      if (data && cbData && *cbData >= v->size) memcpy(data, v->data, v->size);
+      if (data && cbData && cap < v->size) return REG_ERROR_MORE_DATA;
+      if (data && cbData) memcpy(data, v->data, v->size);
       return REG_SUCCESS;
     }
     ++n;
