@@ -24,6 +24,11 @@ struct record_stats {
   uint64_t frames_encoded = 0;
   uint64_t bytes_sent = 0;
   std::string error;
+  // --- audio (slice 2) ------------------------------------------------------
+  bool audio_active = false;  // the AAC encoder is up and encoding
+  uint32_t audio_bitrate_bps = 0;  // rolling 1 s window, like video
+  uint64_t audio_frames_encoded = 0;  // AAC frames (1024 samples each)
+  std::string audio_error;  // last audio failure, "" when none
 };
 
 // Off -> active -> off. A failed start stays failed (with the reason) until the
@@ -58,9 +63,18 @@ class record_core {
   // One encoded sample: frames_encoded, fps and bitrate are derived from a
   // rolling 1 s window, which is what the dashboard shows.
   void note_encoded(uint64_t bytes, uint64_t now_us);
+  // One encoded AAC frame (1024 samples). Same rolling-window accounting as
+  // video; audio_frames_encoded counts frames, not bytes.
+  void note_audio_encoded(uint64_t bytes, uint64_t now_us);
+  // The AAC encoder's liveness and last failure. Audio is allowed to fail
+  // without failing the stream: video keeps going, the dashboard shows the
+  // audio error, and the init segment simply has no audio track.
+  void set_audio_active(bool active);
+  void set_audio_error(const std::string& why);
   record_stats stats() const;
   uint32_t bitrate_bps() const;
   double fps() const;
+  uint32_t audio_bitrate_bps() const;
 
   // --- subscribers (HTTP stream clients) --------------------------------
   // The init segment (ftyp+moov) is kept so a client that connects mid-stream
@@ -105,6 +119,14 @@ class record_core {
   uint64_t window_frames_ = 0;
   double fps_ = 0.0;
   uint32_t bitrate_bps_ = 0;
+  // --- audio (slice 2) ------------------------------------------------------
+  bool audio_active_ = false;
+  std::string audio_error_;
+  uint64_t audio_frames_encoded_ = 0;
+  uint64_t audio_window_start_us_ = 0;
+  uint64_t audio_window_bytes_ = 0;
+  uint64_t audio_window_frames_ = 0;
+  uint32_t audio_bitrate_bps_ = 0;
   uint64_t bytes_sent_ = 0;
   uint64_t bytes_dropped_ = 0;
   std::string init_;

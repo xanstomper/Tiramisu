@@ -8,6 +8,12 @@
 //   stsd/avc1/avcC and empty stts/stsc/stsz/stco, mvex/mehd+trex)
 //   then one moof+mdat per fragment, each fragment starting on a keyframe or
 //   closing after ~1 s of samples.
+// Slice 2 adds an optional second track (audio): moov gains a trak with
+// mdhd timescale 48,000, hdlr "soun", minf/smhd, stsd/mp4a+esds carrying
+// the AAC AudioSpecificConfig, and a second trex. Each fragment then carries
+// a second traf (track_ID 2) whose samples are the AAC frames whose time
+// falls inside the fragment's video window, and the mdat holds the video
+// payload followed by the audio payload.
 //
 // The byte stream is what a browser <video> element fed through Media Source
 // Extensions plays, and what an OBS browser source records.
@@ -23,6 +29,9 @@ namespace longan {
 
 // Track configuration. timescale 10,000,000 matches the 100 ns capture clock,
 // so fragment decode times are exact present timestamps with no rounding.
+// The audio track (slice 2) uses its own timescale, the AAC sample rate
+// (48,000), and its decode times are AAC sample counts on the same base as
+// the video decode times, so the player aligns the two tracks.
 struct fmp4_config {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -30,7 +39,30 @@ struct fmp4_config {
   uint32_t bitrate_bps = 12000000;
   std::vector<uint8_t> sps;  // one NAL unit, NAL header included
   std::vector<uint8_t> pps;
+  // --- audio track (slice 2): present only when has_audio -----------------
+  bool has_audio = false;
+  uint32_t audio_timescale = 48000;  // AAC sample rate
+  uint32_t audio_channels = 2;
+  uint32_t audio_bitrate_bps = 128000;
+  std::vector<uint8_t> audio_config;  // AudioSpecificConfig, e.g. {0x11, 0x90}
 };
+
+// --- AAC helpers (slice 2) -------------------------------------------------
+
+// Build the 2-byte AudioSpecificConfig for an AAC stream: profile (2 = AAC
+// LC), sample rate, channel count. Returns false for an unsupported rate
+// (the table covers the rates the MF AAC encoder can be configured for).
+bool fmp4_aac_config(uint32_t profile, uint32_t sample_rate,
+                     uint32_t channels, std::vector<uint8_t>* out);
+
+// "mp4a.40.2" for AAC LC (object type 2), "" when the config is not 2 bytes.
+std::string fmp4_audio_codec_string(const std::vector<uint8_t>& config);
+
+// 100 ns clock <-> AAC sample counts, rounded to the nearest sample. The
+// mixer submits 10 ms PCM chunks (480 samples at 48 kHz), so the conversion
+// is exact at chunk boundaries and at most half a sample off anywhere else.
+uint64_t fmp4_100ns_to_samples(uint64_t t_100ns, uint32_t sample_rate);
+uint64_t fmp4_samples_to_100ns(uint64_t samples, uint32_t sample_rate);
 
 // --- Annex B helpers (the MF H.264 encoder emits Annex B access units) -----
 
@@ -78,13 +110,37 @@ class fmp4_writer {
   bool add_sample(const uint8_t* sample, size_t len, uint64_t dts,
                   uint32_t duration, bool keyframe, std::string* fragment);
 
+  // Buffer one encoded AAC sample (raw AAC frame, no ADTS header). dts and
+  // duration are in the AUDIO timescale (48,000) and on the same base as the
+  // video dts, so the player aligns the tracks. Audio never closes a
+  // fragment on its own: fragments are video-driven, and the audio samples
+  // whose time falls inside a fragment's video window ride in that
+  // fragment's second traf. Returns false when the writer is not inited or
+  // has no audio track. An audio sample submitted before init (or before any
+  // video) is refused, never silently dropped into the wrong fragment.
+  bool add_audio_sample(const uint8_t* sample, size_t len, uint64_t dts,
+                        uint32_t duration);
+
   // Close the buffered run whatever its length (recorder stop, final flush).
+  // The final fragment carries every audio sample still buffered, even ones
+  // past the last video sample, so the tail of the audio is not lost.
   bool flush(std::string* fragment);
 
   size_t pending_samples() const { return pending_data_.size(); }
+  size_t pending_audio_samples() const { return audio_pending_data_.size(); }
+  bool has_audio() const { return cfg_.has_audio; }
+  uint32_t audio_timescale() const { return cfg_.audio_timescale; }
+
+  // "mp4a.40.2" once init() built an audio track, "" without one.
+  std::string audio_codec_string() const;
 
  private:
-  bool build_fragment(std::string* out);
+  // Build one moof+mdat from the buffered video run. final_flush takes every
+  // audio sample still buffered (recorder stop); otherwise only the audio
+  // samples whose time falls inside the video window are included, and
+  // *audio_used reports how many were consumed.
+  bool build_fragment(std::string* out, bool final_flush, size_t* audio_used);
+  bool flush_internal(std::string* fragment, bool final_flush);
 
   fmp4_config cfg_;
   std::string init_;
@@ -92,6 +148,12 @@ class fmp4_writer {
   std::vector<uint64_t> pending_dts_;
   std::vector<uint32_t> pending_duration_;
   std::vector<bool> pending_key_;
+  // Audio samples buffered for the fragment currently being built. Their dts
+  // is in the audio timescale; the 100 ns time of a sample is
+  // fmp4_samples_to_100ns(dts, audio_timescale).
+  std::vector<std::vector<uint8_t>> audio_pending_data_;
+  std::vector<uint64_t> audio_pending_dts_;
+  std::vector<uint32_t> audio_pending_duration_;
   uint32_t sequence_ = 0;
   bool inited_ = false;
 };

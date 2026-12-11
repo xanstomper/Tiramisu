@@ -124,6 +124,11 @@ typedef struct trt_record_stats {
   u64 frames_encoded;
   u64 bytes_sent;       // fMP4 bytes handed to stream clients
   char error[160];      // last encoder failure, "" when none
+  // --- audio (slice 2) ------------------------------------------------------
+  u32 audio_active;     // the AAC encoder is up and encoding
+  u32 audio_bitrate_bps;  // rolling 1 s window, like video
+  u64 audio_frames_encoded;  // AAC frames (1024 samples each)
+  char audio_error[160];  // last audio failure, "" when none
 } trt_record_stats;
 
 void trt_gpu_set_record_stats(const trt_record_stats* stats);

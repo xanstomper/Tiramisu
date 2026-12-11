@@ -51,6 +51,14 @@ constexpr uint32_t kNominalFps = 60;   // MFT nominal rate when record_fps = 0
 constexpr uint64_t kOneSecond100ns = 10000000ull;
 constexpr uint32_t kGopFrames = 60;    // keyframe every ~1 s at 60 fps
 
+// --- audio (slice 2) --------------------------------------------------------
+constexpr uint32_t kAudioRate = 48000;        // mixer output rate (Hz)
+constexpr uint32_t kAudioChannels = 2;        // mixer output is stereo
+constexpr uint32_t kAudioFrameSamples = 1024;  // one AAC frame
+constexpr uint32_t kAudioBitrateBps = 128000;   // AAC LC, stereo
+constexpr size_t kMaxAudioChunks = 240;    // 2.4 s of 10 ms mixer chunks
+constexpr size_t kMaxPendingAudio = 128;   // ~2.7 s of AAC frames pre-base
+
 // Hot-path flag: false means the Present hook does nothing but this load.
 std::atomic<bool> g_live{false};
 // Serializes capture against teardown (taken only while recording is on).
@@ -139,6 +147,27 @@ struct encoder_state {
   bool base_set = false;
   uint64_t capture_ts = 0;   // last captured frame (record_fps pacing)
   uint64_t last_stats_100ns = 0;
+
+  // --- audio (slice 2) ------------------------------------------------------
+  winrt::com_ptr<IMFTransform> aac_mft;
+  bool audio_enabled = false;  // settings record_audio, AAC encoder is up
+  bool audio_failed = false;   // AAC setup or encode failed: video-only
+  // PCM chunks from the mixer thread + their 100 ns timestamps. Guarded by
+  // q_mu (shared with the video ready queue); the worker wakes on either.
+  std::deque<std::vector<int16_t>> audio_in;
+  std::deque<uint64_t> audio_in_ts;
+  // Encoded AAC frames waiting for the video time base (first_ts). The muxer
+  // needs the base to compute audio decode times, so frames encoded before
+  // the first video sample are held here, not dropped.
+  std::vector<std::vector<uint8_t>> pending_audio;
+  std::vector<uint64_t> pending_audio_ts;  // absolute 100 ns timestamps
+  // Fallback timing when the AAC MFT does not stamp its output samples: the
+  // steady-clock time of the first fed chunk, plus one AAC frame per emitted
+  // frame. Computed from the frame count, never accumulated, so it cannot
+  // drift.
+  uint64_t audio_first_ts = 0;
+  bool audio_first_ts_set = false;
+  uint64_t audio_frames_out = 0;
 };
 
 std::unique_ptr<encoder_state> g_state;
@@ -152,6 +181,11 @@ void publish_stats() {
   out.frames_encoded = s.frames_encoded;
   out.bytes_sent = s.bytes_sent;
   snprintf(out.error, sizeof(out.error), "%s", s.error.c_str());
+  out.audio_active = s.audio_active ? 1u : 0u;
+  out.audio_bitrate_bps = s.audio_bitrate_bps;
+  out.audio_frames_encoded = s.audio_frames_encoded;
+  snprintf(out.audio_error, sizeof(out.audio_error), "%s",
+           s.audio_error.c_str());
   trt_gpu_set_record_stats(&out);
 }
 
@@ -170,6 +204,35 @@ void fail_state(encoder_state& st, const char* what, HRESULT hr) {
   log_msg(buf);
   record_shared().fail(buf);
   publish_stats();
+}
+
+// An audio-side failure is logged and kept in record_audio_error, but it
+// never fails the stream: the video keeps going and the init segment simply
+// has no audio track (or the audio track stops receiving samples). The game
+// keeps running untouched, exactly as a video failure leaves it.
+void fail_audio(encoder_state& st, const char* what, HRESULT hr) {
+  if (st.audio_failed) return;
+  st.audio_failed = true;
+  char buf[224];
+  if (hr == E_FAIL) {
+    snprintf(buf, sizeof(buf), "audio: %s", what);
+  } else {
+    snprintf(buf, sizeof(buf), "audio: %s (hr=0x%08lx)", what,
+             static_cast<unsigned long>(hr));
+  }
+  log_msg(buf);
+  record_shared().set_audio_error(buf);
+  publish_stats();
+  // The AAC MFT is done; drop the queued audio so the mixer thread keeps
+  // flowing and the worker stops waking for it.
+  st.aac_mft = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.q_mu);
+    st.audio_in.clear();
+    st.audio_in_ts.clear();
+  }
+  st.pending_audio.clear();
+  st.pending_audio_ts.clear();
 }
 
 void release_targets(encoder_state& st) {
@@ -378,6 +441,27 @@ bool read_sequence_header(encoder_state& st, std::vector<uint8_t>* sps,
   return fmp4_annexb_split_ps(blob.data(), blob.size(), sps, pps);
 }
 
+// Move the AAC frames encoded before the video time base existed into the
+// muxer now that first_ts is known. Called on the worker thread, after the
+// base is set, so the decode times are on the same base as the video.
+void flush_pending_audio(encoder_state& st) {
+  if (st.pending_audio.empty() || !st.init_sent || !st.base_set) return;
+  for (size_t i = 0; i < st.pending_audio.size(); ++i) {
+    const uint64_t ts = st.pending_audio_ts[i];
+    const uint64_t dts = fmp4_100ns_to_samples(
+        ts >= st.first_ts ? ts - st.first_ts : 0, kAudioRate);
+    if (!st.muxer.add_audio_sample(st.pending_audio[i].data(),
+                                   st.pending_audio[i].size(), dts,
+                                   kAudioFrameSamples)) {
+      break;
+    }
+    record_shared().note_audio_encoded(st.pending_audio[i].size(),
+                                       now_100ns() / 10);
+  }
+  st.pending_audio.clear();
+  st.pending_audio_ts.clear();
+}
+
 // Hold-back logic: the previous sample's duration is the delta to this one.
 void hand_sample_to_muxer(encoder_state& st, uint32_t duration) {
   if (!st.have_pending) return;
@@ -392,6 +476,8 @@ void hand_sample_to_muxer(encoder_state& st, uint32_t duration) {
     record_shared().broadcast(fragment);
   }
   st.have_pending = false;
+  // The time base now exists: any AAC frames held for it can join the muxer.
+  flush_pending_audio(st);
 }
 
 void on_encoded_sample(encoder_state& st, const uint8_t* data, size_t len,
@@ -411,6 +497,20 @@ void on_encoded_sample(encoder_state& st, const uint8_t* data, size_t len,
     cfg.bitrate_bps = st.bitrate_bps;
     cfg.sps = std::move(sps);
     cfg.pps = std::move(pps);
+    // Audio track (slice 2): only when the AAC encoder is actually up. If it
+    // failed at start, the init segment is video-only and the stream still
+    // plays, silently — the audio failure is in record_audio_error.
+    if (st.audio_enabled && !st.audio_failed) {
+      cfg.has_audio = true;
+      cfg.audio_timescale = kAudioRate;
+      cfg.audio_channels = kAudioChannels;
+      cfg.audio_bitrate_bps = kAudioBitrateBps;
+      if (!fmp4_aac_config(2, kAudioRate, kAudioChannels, &cfg.audio_config)) {
+        // Cannot happen for AAC LC / 48 kHz / stereo, but never build a bad
+        // init segment: fall back to video-only rather than a broken track.
+        cfg.has_audio = false;
+      }
+    }
     if (!st.muxer.init(cfg)) {
       fail_state(st, "could not build the fMP4 init segment", E_FAIL);
       return;
@@ -534,12 +634,246 @@ void encode_frame(encoder_state& st, int slot, uint64_t ts) {
   drain_output(st, ts);
 }
 
+// --- audio (slice 2) ------------------------------------------------------
+
+// The AAC encoder (CLSID_CMSAACEncoderMFT): 48 kHz stereo 16-bit PCM in,
+// raw AAC LC frames out (MF_MT_AAC_PAYLOAD_TYPE 0, no ADTS headers — the
+// fMP4 muxer carries raw frames). Returns false with *error filled when the
+// MFT or the media types cannot be set up; the caller then runs video-only
+// instead of refusing the stream.
+bool create_aac_encoder(encoder_state& st, std::string* error) {
+  HRESULT hr = CoCreateInstance(CLSID_CMSAACEncoderMFT, nullptr,
+                                CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(st.aac_mft.put()));
+  if (FAILED(hr) || !st.aac_mft) {
+    log_hr("CoCreateInstance(CLSID_CMSAACEncoderMFT)", hr);
+    if (error) *error = "the AAC encoder (CLSID_CMSAACEncoderMFT) is not available";
+    return false;
+  }
+
+  winrt::com_ptr<IMFMediaType> in_type;
+  hr = MFCreateMediaType(in_type.put());
+  if (SUCCEEDED(hr)) {
+    in_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    in_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+    in_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, kAudioChannels);
+    in_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kAudioRate);
+    in_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    in_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, kAudioChannels * 2);
+    in_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                       kAudioRate * kAudioChannels * 2);
+    hr = st.aac_mft->SetInputType(0, in_type.get(), 0);
+  }
+  if (FAILED(hr)) {
+    log_hr("SetInputType(AAC PCM)", hr);
+    if (error) *error = "the AAC encoder refused PCM input";
+    return false;
+  }
+
+  winrt::com_ptr<IMFMediaType> out_type;
+  hr = MFCreateMediaType(out_type.put());
+  if (SUCCEEDED(hr)) {
+    out_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    out_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
+    out_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, kAudioChannels);
+    out_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kAudioRate);
+    out_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    out_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                        kAudioBitrateBps / 8);
+    out_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 1);
+    // Raw AAC frames (payload type 0): the MP4 muxer carries raw frames,
+    // not ADTS. The encoder's default profile is AAC LC, which is what the
+    // muxer's AudioSpecificConfig declares.
+    out_type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
+    hr = st.aac_mft->SetOutputType(0, out_type.get(), 0);
+  }
+  if (FAILED(hr)) {
+    log_hr("SetOutputType(AAC)", hr);
+    if (error) *error = "the AAC encoder refused the AAC output type";
+    return false;
+  }
+
+  st.aac_mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+  st.aac_mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+  return true;
+}
+
+void on_encoded_audio_sample(encoder_state& st, const uint8_t* data,
+                             size_t len, uint64_t ts) {
+  if (!len) return;
+  if (!st.init_sent || !st.base_set) {
+    // No time base yet (no video frame has established first_ts): hold the
+    // frame until the base exists. Bounded, oldest dropped, so a game that
+    // never presents cannot grow this without limit.
+    if (st.pending_audio.size() >= kMaxPendingAudio) {
+      st.pending_audio.erase(st.pending_audio.begin());
+      st.pending_audio_ts.erase(st.pending_audio_ts.begin());
+    }
+    st.pending_audio.emplace_back(data, data + len);
+    st.pending_audio_ts.push_back(ts);
+    return;
+  }
+  const uint64_t dts = fmp4_100ns_to_samples(
+      ts >= st.first_ts ? ts - st.first_ts : 0, kAudioRate);
+  if (!st.muxer.add_audio_sample(data, len, dts, kAudioFrameSamples)) {
+    if (throttle_log(&g_drop_log_ms, 1000))
+      log_msg("dropping an AAC frame the muxer would not take");
+    return;
+  }
+  record_shared().note_audio_encoded(len, now_100ns() / 10);
+}
+
+// Pull every available AAC output sample. Timestamps come from the MFT when
+// it stamps them (it propagates the input sample times); otherwise they are
+// derived from the first fed chunk plus one AAC frame per emitted frame,
+// computed from the frame count so the timing cannot drift.
+void drain_aac_output(encoder_state& st) {
+  if (!st.aac_mft || st.audio_failed) return;
+  MFT_OUTPUT_STREAM_INFO info{};
+  if (FAILED(st.aac_mft->GetOutputStreamInfo(0, &info))) {
+    fail_audio(st, "GetOutputStreamInfo(AAC)", E_FAIL);
+    return;
+  }
+  for (;;) {
+    MFT_OUTPUT_DATA_BUFFER out{};
+    out.dwStreamID = 0;
+    winrt::com_ptr<IMFSample> own;
+    if (!(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
+      if (FAILED(MFCreateSample(own.put()))) {
+        fail_audio(st, "MFCreateSample(AAC output)", E_FAIL);
+        return;
+      }
+      winrt::com_ptr<IMFMediaBuffer> buf;
+      if (FAILED(MFCreateMemoryBuffer(info.cbSize, buf.put())) ||
+          FAILED(own->AddBuffer(buf.get()))) {
+        fail_audio(st, "allocating an AAC output buffer", E_FAIL);
+        return;
+      }
+      out.pSample = own.get();
+    }
+    DWORD status = 0;
+    HRESULT hr = st.aac_mft->ProcessOutput(0, 1, &out, &status);
+    IMFSample* got = out.pSample;
+    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+      if (out.pEvents) out.pEvents->Release();
+      break;
+    }
+    if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+      if (out.pEvents) out.pEvents->Release();
+      // The AAC encoder does not renegotiate mid-stream in practice; if it
+      // asks, the audio track ends rather than the stream.
+      fail_audio(st, "the AAC encoder changed its output type", E_FAIL);
+      return;
+    }
+    if (FAILED(hr)) {
+      if (out.pEvents) out.pEvents->Release();
+      if (got && !own) got->Release();
+      fail_audio(st, "ProcessOutput(AAC)", hr);
+      return;
+    }
+    if (got) {
+      uint64_t ts = 0;
+      LONGLONG sample_time = 0;
+      if (SUCCEEDED(got->GetSampleTime(&sample_time)) && sample_time >= 0) {
+        ts = static_cast<uint64_t>(sample_time);
+      } else if (st.audio_first_ts_set) {
+        ts = st.audio_first_ts +
+             (st.audio_frames_out * kAudioFrameSamples * kOneSecond100ns) /
+                 kAudioRate;
+      }
+      ++st.audio_frames_out;
+      winrt::com_ptr<IMFMediaBuffer> contiguous;
+      if (SUCCEEDED(got->ConvertToContiguousBuffer(contiguous.put()))) {
+        BYTE* bytes = nullptr;
+        DWORD len = 0;
+        if (SUCCEEDED(contiguous->Lock(&bytes, nullptr, &len)) && bytes && len) {
+          on_encoded_audio_sample(st, bytes, len, ts);
+          contiguous->Unlock();
+        }
+      }
+      if (!own) got->Release();
+    }
+    if (out.pEvents) out.pEvents->Release();
+    if (st.audio_failed) return;
+  }
+}
+
+// Feed queued mixer chunks to the AAC encoder. One 10 ms chunk is 480
+// frames; the MFT buffers internally until it has a full 1024-sample frame.
+void feed_audio(encoder_state& st) {
+  if (!st.aac_mft || st.audio_failed) return;
+  for (;;) {
+    std::vector<int16_t> chunk;
+    uint64_t ts = 0;
+    {
+      std::lock_guard<std::mutex> lock(st.q_mu);
+      if (st.audio_in.empty()) return;
+      chunk = std::move(st.audio_in.front());
+      st.audio_in.pop_front();
+      ts = st.audio_in_ts.front();
+      st.audio_in_ts.pop_front();
+    }
+    if (chunk.empty()) continue;
+    const uint64_t frames = chunk.size() / kAudioChannels;
+    if (!st.audio_first_ts_set) {
+      st.audio_first_ts = ts;
+      st.audio_first_ts_set = true;
+    }
+    winrt::com_ptr<IMFSample> sample;
+    HRESULT hr = MFCreateSample(sample.put());
+    if (FAILED(hr)) {
+      fail_audio(st, "MFCreateSample(audio)", hr);
+      return;
+    }
+    winrt::com_ptr<IMFMediaBuffer> buffer;
+    const DWORD bytes = static_cast<DWORD>(chunk.size() * sizeof(int16_t));
+    hr = MFCreateMemoryBuffer(bytes, buffer.put());
+    if (FAILED(hr)) {
+      fail_audio(st, "allocating an audio input buffer", hr);
+      return;
+    }
+    BYTE* dst = nullptr;
+    if (FAILED(buffer->Lock(&dst, nullptr, nullptr)) || !dst) {
+      fail_audio(st, "locking an audio input buffer", E_FAIL);
+      return;
+    }
+    memcpy(dst, chunk.data(), bytes);
+    buffer->Unlock();
+    buffer->SetCurrentLength(bytes);
+    if (FAILED(sample->AddBuffer(buffer.get()))) {
+      fail_audio(st, "adding an audio input buffer", E_FAIL);
+      return;
+    }
+    sample->SetSampleTime(static_cast<LONGLONG>(ts));
+    sample->SetSampleDuration(static_cast<LONGLONG>(frames * kOneSecond100ns /
+                                                    kAudioRate));
+    hr = st.aac_mft->ProcessInput(0, sample.get(), 0);
+    if (hr == MF_E_NOTACCEPTING) {
+      drain_aac_output(st);
+      if (st.audio_failed) return;
+      hr = st.aac_mft->ProcessInput(0, sample.get(), 0);
+    }
+    if (FAILED(hr)) {
+      fail_audio(st, "ProcessInput(AAC)", hr);
+      return;
+    }
+  }
+}
+
 // Recorder stop: drain the pipeline and close the last fragment so a recording
 // made from the stream ends on a complete sample.
 void finish_stream(encoder_state& st) {
   if (st.mft) {
     st.mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
     drain_output(st, st.pending_ts);
+  }
+  // Audio drains after the video so the base (first_ts) already exists when
+  // the last AAC frames arrive; they join the muxer directly instead of the
+  // pre-base hold. The final muxer flush takes every audio sample left.
+  if (st.aac_mft && !st.audio_failed) {
+    feed_audio(st);
+    st.aac_mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+    drain_aac_output(st);
   }
   if (st.failed) return;
   if (st.have_pending) hand_sample_to_muxer(st, static_cast<uint32_t>(st.last_duration));
@@ -554,10 +888,11 @@ void worker_main() {
     int slot = -1;
     uint64_t ts = 0;
     bool done = false;
+    bool have_audio = false;
     {
       std::unique_lock<std::mutex> lock(st->q_mu);
       st->q_cv.wait_for(lock, std::chrono::milliseconds(100), [&]() {
-        return !st->ready.empty() || st->stopping;
+        return !st->ready.empty() || !st->audio_in.empty() || st->stopping;
       });
       if (!st->ready.empty()) {
         slot = st->ready.front();
@@ -567,10 +902,15 @@ void worker_main() {
       } else if (st->stopping) {
         done = true;
       }
+      have_audio = !st->audio_in.empty();
     }
     if (slot >= 0) {
       encode_frame(*st, slot, ts);
       record_shared().release_slot(slot);
+    }
+    if (have_audio && !st->audio_failed) {
+      feed_audio(*st);
+      drain_aac_output(*st);
     }
     const uint64_t now = now_100ns();
     if (now - st->last_stats_100ns >= kOneSecond100ns) {
@@ -727,6 +1067,7 @@ void teardown_locked() {
     g_state->q_cv.notify_all();
     if (g_state->worker.joinable()) g_state->worker.join();
     g_state->mft = nullptr;
+    g_state->aac_mft = nullptr;
     g_state->dev_mgr = nullptr;
     release_targets(*g_state);
     const bool mf_started = g_state->mf_started;
@@ -816,11 +1157,28 @@ bool record_start(std::string* error) {
 
   core.start();
   g_state = std::move(st);
+  // Audio (slice 2): the AAC encoder is an enhancement to a working video
+  // stream, never a reason to refuse the stream. If it cannot be created,
+  // log it, report it in record_audio_error, and keep the video going.
+  if (settings_get().record_audio) {
+    std::string aac_err;
+    if (create_aac_encoder(*g_state, &aac_err)) {
+      g_state->audio_enabled = true;
+      core.set_audio_active(true);
+    } else {
+      g_state->audio_enabled = false;
+      g_state->audio_failed = true;
+      core.set_audio_error(aac_err.empty()
+                               ? std::string("the AAC encoder is unavailable")
+                               : aac_err);
+    }
+  }
   g_state->last_stats_100ns = now_100ns();
   g_live.store(true, std::memory_order_release);
   g_state->worker = std::thread(worker_main);
   publish_stats();
-  log_msg("recorder started (video only; audio is slice 2)");
+  log_msg(g_state->audio_enabled ? "recorder started (video + audio)"
+                                 : "recorder started (video only)");
   return true;
 }
 
@@ -838,6 +1196,39 @@ std::string record_codec_string() {
   std::lock_guard<std::mutex> lock(g_capture_mu);
   if (!g_state) return std::string();
   return g_state->muxer.codec_string();
+}
+
+std::string record_audio_codec_string() {
+  std::lock_guard<std::mutex> lock(g_capture_mu);
+  if (!g_state) return std::string();
+  return g_state->muxer.audio_codec_string();
+}
+
+void record_audio_pcm(const uint8_t* pcm, size_t bytes, uint64_t ts_100ns) {
+  // Hot path when the recorder is off: one atomic load, nothing else.
+  if (!g_live.load(std::memory_order_acquire)) return;
+  if (!pcm || !bytes) return;
+  std::lock_guard<std::mutex> lock(g_capture_mu);
+  if (!g_live.load(std::memory_order_relaxed) || !g_state) return;
+  encoder_state& st = *g_state;
+  if (!st.audio_enabled || st.audio_failed || !st.aac_mft) return;
+  {
+    std::lock_guard<std::mutex> q_lock(st.q_mu);
+    if (st.audio_in.size() >= kMaxAudioChunks) {
+      // The encoder is behind the mixer: drop the oldest chunk, never wait.
+      st.audio_in.pop_front();
+      st.audio_in_ts.pop_front();
+      if (throttle_log(&g_drop_log_ms, 1000))
+        log_msg("dropping mixed audio: the AAC encoder is behind the mixer");
+    }
+    const size_t frames = bytes / (kAudioChannels * sizeof(int16_t));
+    if (!frames) return;
+    std::vector<int16_t> chunk(frames * kAudioChannels);
+    memcpy(chunk.data(), pcm, frames * kAudioChannels * sizeof(int16_t));
+    st.audio_in.push_back(std::move(chunk));
+    st.audio_in_ts.push_back(ts_100ns);
+  }
+  st.q_cv.notify_one();
 }
 
 void record_capture_present() {
