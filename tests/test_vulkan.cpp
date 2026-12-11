@@ -923,6 +923,87 @@ int main(int argc, char** argv) {
     CHECK(g_obs.draws == draws_before2 + 1 && g_obs.last_binding_count == 0u,
           "binding a descriptor set replaces the pushed set");
 
+
+    // --- Format contract, exact memory, sync and timestamp queries ---
+    {
+      using Fmt_t=void(TRT_GUEST_ABI*)(void*,u32,u32*);
+      using ImgFmt_t=i32(TRT_GUEST_ABI*)(void*,u32,u32,u32,u32,u32,void*);
+      auto fmtp=(Fmt_t)gipa(inst,"vkGetPhysicalDeviceFormatProperties");
+      u32 fp[3]={9,9,9}; fmtp(gpu,37,fp);
+      CHECK(fp[0]==0 && (fp[1]&0x1u) && (fp[1]&0x80u) && (fp[1]&0x4000u) && !(fp[1]&0xC00u) && !(fp[1]&0x2000u) && fp[2]==0x40u,
+            "RGBA8: sampled/color/transfer-dst/vertex, no linear/blit/transfer-src/texel");
+      fmtp(gpu,109,fp); CHECK((fp[1]&0x80u) && !(fp[1]&0x100u), "RGBA32F color but no blend");
+      fmtp(gpu,41,fp); CHECK((fp[1]&0x80u) && !(fp[1]&0x100u) && !(fp[1]&0x1000u), "integer: no blend/linear filter");
+      fmtp(gpu,129,fp); CHECK(fp[1]==(0x1u|0x200u) && fp[2]==0, "D24S8 depth+sampled only");
+      fmtp(gpu,145,fp); CHECK((fp[1]&0x1u) && !(fp[1]&0x82u) && fp[2]==0, "BC7 sampled, no color/storage/vertex");
+      fmtp(gpu,106,fp); CHECK(fp[2]==0x40u && !(fp[1]&0x80u), "RGB32F vertex, no color attachment");
+      fmtp(gpu,121,fp); CHECK(fp[0]==0&&fp[1]==0&&fp[2]==0, "RGBA64F unsupported, not everything");
+      fmtp(gpu,127,fp); CHECK(fp[1]==0, "S8_UINT unmapped unsupported");
+      struct IFP{u32 w,h,d,mips,layers,samples;u64 size;} ifp{};
+      auto ifn=(ImgFmt_t)gipa(inst,"vkGetPhysicalDeviceImageFormatProperties");
+      CHECK(ifn(gpu,37,1,0,0x16,0,&ifp)==0 && ifp.samples==1 && ifp.w==16384, "image props: real 1-sample RGBA8");
+      CHECK(ifn(gpu,37,1,1,0x4,0,&ifp)==-11, "linear tiling rejected");
+      CHECK(ifn(gpu,37,1,0,0x1,0,&ifp)==-11, "transfer-src usage rejected in query");
+      CHECK(ifn(gpu,145,2,0,0x4,0,&ifp)==-11, "BC 3D rejected");
+      CHECK(ifn(gpu,121,1,0,0x4,0,&ifp)==-11, "unknown format image props -11");
+      CHECK(ifn(gpu,37,1,0,0x4,0x1,&ifp)==-11, "mutable-format flag rejected");
+      // unsupported / MSAA create fail visibly
+      auto bad_ci=img_ci; bad_ci.fmt=121; u64 bad_img=77;
+      CHECK(((VkCreateImg_t)fn("vkCreateImage"))(dev,&bad_ci,nullptr,&bad_img)==-11 && bad_img==0,
+            "vkCreateImage rejects unmapped format instead of RGBA8 fake");
+      bad_ci=img_ci; bad_ci.samples=4;
+      CHECK(((VkCreateImg_t)fn("vkCreateImage"))(dev,&bad_ci,nullptr,&bad_img)==-11, "MSAA create rejected (backend is 1 sample)");
+      // Exact memory: RGBA16F 64x32, 2 mips, 2 layers = (16384+4096)*2
+      auto mem_ci=img_ci; mem_ci.fmt=97; mem_ci.w=64; mem_ci.h=32; mem_ci.mips=2; mem_ci.layers=2; mem_ci.usage=0x6;
+      u64 mem_img=0; ((VkCreateImg_t)fn("vkCreateImage"))(dev,&mem_ci,nullptr,&mem_img);
+      struct MR{u64 size,align;u32 bits;} mr{};
+      using MR_t=void(TRT_GUEST_ABI*)(void*,u64,void*);
+      ((MR_t)gdpa(dev,"vkGetImageMemoryRequirements"))(dev,mem_img,&mr);
+      CHECK(mr.size==40960, "image memory reqs use format+mips+layers");
+      auto bc_ci=img_ci; bc_ci.fmt=145; bc_ci.w=65; bc_ci.h=33; bc_ci.usage=0x6; u64 bc_img=0;
+      ((VkCreateImg_t)fn("vkCreateImage"))(dev,&bc_ci,nullptr,&bc_img);
+      ((MR_t)gdpa(dev,"vkGetImageMemoryRequirements"))(dev,bc_img,&mr);
+      CHECK(mr.size==4096, "BC7 memory reqs use 4x4 16B blocks (17x9x16=2448 -> 4096)");
+      // Fence + timeline: unsignaled is NOT_READY/TIMEOUT; submit signals both.
+      using CreateH_t=i32(TRT_GUEST_ABI*)(void*,const void*,const void*,u64*);
+      struct FCI{u32 s;const void* n;u32 flags;} fci{8u,nullptr,0}; u64 fence=0;
+      ((CreateH_t)gdpa(dev,"vkCreateFence"))(dev,&fci,nullptr,&fence);
+      using Status_t=i32(TRT_GUEST_ABI*)(void*,u64);
+      CHECK(((Status_t)gdpa(dev,"vkGetFenceStatus"))(dev,fence)==1, "unsignaled fence NOT_READY");
+      using WaitF_t=i32(TRT_GUEST_ABI*)(void*,u32,const u64*,u32,u64);
+      CHECK(((WaitF_t)gdpa(dev,"vkWaitForFences"))(dev,1,&fence,1,0)==2, "fence wait timeout is real");
+      struct SemType{u32 s;const void* n;u32 type;u64 init;} st{1000207002u,nullptr,1,3};
+      struct SCI{u32 s;const void* n;u32 flags;} sci{9u,&st,0}; u64 sem=0;
+      ((CreateH_t)gdpa(dev,"vkCreateSemaphore"))(dev,&sci,nullptr,&sem);
+      struct WaitI{u32 s;const void* n;u32 flags,cnt;const u64* sems;const u64* vals;};
+      u64 want=7; WaitI wi{1000207004u,nullptr,0,1,&sem,&want};
+      using WaitS_t=i32(TRT_GUEST_ABI*)(void*,const void*,u64);
+      CHECK(((WaitS_t)gdpa(dev,"vkWaitSemaphores"))(dev,&wi,0)==2, "timeline wait checks counter");
+      // timestamp recorded in cb, then one submit signals timeline=7 + fence
+      struct QCI{u32 s;const void* n;u32 flags,type,count,stats;} qci{11u,nullptr,0,2,2,0}; u64 qp=0;
+      ((CreateH_t)gdpa(dev,"vkCreateQueryPool"))(dev,&qci,nullptr,&qp);
+      u64 qres[2]={99,99};
+      using QRes_t=i32(TRT_GUEST_ABI*)(void*,u64,u32,u32,size_t,void*,u64,u32);
+      CHECK(((QRes_t)gdpa(dev,"vkGetQueryPoolResults"))(dev,qp,0,1,16,qres,16,0x5)==1 && qres[1]==0,
+            "unwritten query NOT_READY + unavailable");
+      ((VkBeginCb_t)fn("vkBeginCommandBuffer"))(cb,&cbbi);
+      using Stamp_t=void(TRT_GUEST_ABI*)(void*,u32,u64,u32);
+      ((Stamp_t)gdpa(dev,"vkCmdWriteTimestamp"))(cb,0x800u,qp,0);
+      ((VkEndCb_t)fn("vkEndCommandBuffer"))(cb);
+      u64 sigval=7;
+      struct TL{u32 s;const void* n;u32 wc;const u64* wv;u32 sc;const u64* sv;} tl{1000207003u,nullptr,0,nullptr,1,&sigval};
+      struct SI{u32 s;const void* n;u32 wc;const void* pw;const void* ps;u32 cbc;void* const* pcb;u32 sc;const u64* psig;}
+        si{4u,&tl,0,nullptr,nullptr,1,&cb,1,&sem};
+      ((VkSubmit_t)fn("vkQueueSubmit"))(q,1,&si,fence);
+      CHECK(((Status_t)gdpa(dev,"vkGetFenceStatus"))(dev,fence)==0, "submit signals fence");
+      CHECK(((WaitS_t)gdpa(dev,"vkWaitSemaphores"))(dev,&wi,0)==0, "submit signals timeline value");
+      CHECK(((QRes_t)gdpa(dev,"vkGetQueryPoolResults"))(dev,qp,0,1,16,qres,16,0x5)==0 && qres[0]>0 && qres[1]==1,
+            "timestamp query real nonzero + available");
+      using ResetF_t=i32(TRT_GUEST_ABI*)(void*,u32,const u64*);
+      ((ResetF_t)gdpa(dev,"vkResetFences"))(dev,1,&fence);
+      CHECK(((Status_t)gdpa(dev,"vkGetFenceStatus"))(dev,fence)==1, "reset fence unsignals");
+    }
+
     ((VkDestroyDev_t)fn("vkDestroyDevice"))(dev, nullptr);
     ((VkDestroyInst_t)fn("vkDestroyInstance"))(inst, nullptr);
   }

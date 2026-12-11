@@ -157,6 +157,17 @@ struct trt_vk_hooks {
                           u64 byte_len, void* user);
   void (*present)(u64 swapchain_id, u32 image_index, void* user);
   void (*flush)(void* user);  // .245: Flush per submit
+  // Optional live-host narrowing for the bridge format table. Returns
+  // nonzero and writes TRT_VK_FMT_HOST_* bits only when a real device
+  // answered; offline tests leave it null and use the implemented baseline.
+  u32 (*format_support)(u32 vk_format, u32* support, void* user);
+};
+enum {
+  TRT_VK_FMT_HOST_COLOR = 1u << 0,
+  TRT_VK_FMT_HOST_BLEND = 1u << 1,
+  TRT_VK_FMT_HOST_STORAGE = 1u << 2,
+  TRT_VK_FMT_HOST_FILTER_LINEAR = 1u << 3,
+  TRT_VK_FMT_HOST_VERTEX = 1u << 4,
 };
 
 int trt_bridge_register_vulkan(void);

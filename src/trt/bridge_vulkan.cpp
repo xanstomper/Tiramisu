@@ -199,6 +199,13 @@ static void spirv_cache_store(const u32* words, u32 wc, spirv_stage st,
   // Persist so the next launch skips this translation entirely.
   spirv_cache_save(spirv_cache_key(words, wc, st, name, specs, spec_n), cr);
 }
+#include <chrono>
+#include <initializer_list>
+#include <functional>
+#include <initializer_list>
+#include <condition_variable>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -209,6 +216,7 @@ static void spirv_cache_store(const u32* words, u32 wc, spirv_stage st,
 namespace {
 
 static std::mutex g_vk_mu;
+static std::condition_variable g_vk_sync_cv;
 static trt_vk_hooks g_vk_hooks = {};
 static bool g_vk_hooks_set = false;
 
@@ -229,16 +237,18 @@ static void vk_logf(const char* fmt, ...) {
 }
 
 static constexpr i32 VK_SUCCESS_V = 0;
-[[maybe_unused]] static constexpr i32 VK_NOT_READY_V = 1;
+static constexpr i32 VK_NOT_READY_V = 1;
+static constexpr i32 VK_TIMEOUT_V = 2;
 static constexpr i32 VK_EVENT_SET_V = 3;
 static constexpr i32 VK_EVENT_RESET_V = 4;
 static constexpr i32 VK_INCOMPLETE_V = 5;
 static constexpr i32 VK_ERROR_OUT_OF_HOST_MEMORY_V = -1;
 static constexpr i32 VK_ERROR_OUT_OF_DEVICE_MEMORY_V = -2;
-static constexpr i32 VK_ERROR_MEMORY_MAP_FAILED_V = -8;
+static constexpr i32 VK_ERROR_MEMORY_MAP_FAILED_V = -5;
 static constexpr i32 VK_ERROR_INITIALIZATION_FAILED_V = -3;
 static constexpr i32 VK_ERROR_EXTENSION_NOT_PRESENT_V = -7;
 static constexpr i32 VK_ERROR_FEATURE_NOT_PRESENT_V = -8;
+static constexpr i32 VK_ERROR_FORMAT_NOT_SUPPORTED_V = -11;
 
 static constexpr u32 VK_MAKE_VER(u32 maj, u32 min, u32 pat) {
   return (maj << 22) | (min << 12) | pat;
@@ -431,6 +441,10 @@ struct vk_write_desc_set {
   const vk_desc_buf_info* pBufferInfo; const u64* pTexelBufferView;
 };
 
+struct vk_copy_desc_set {
+  u32 sType; const void* pNext; u64 srcSet; u32 srcBinding; u32 srcArrayElement;
+  u64 dstSet; u32 dstBinding; u32 dstArrayElement; u32 descriptorCount;
+};
 struct vk_att_desc {
   u32 flags, format, samples, loadOp, storeOp, stencilLoadOp, stencilStoreOp, initialLayout, finalLayout;
 };
@@ -531,6 +545,14 @@ struct vk_desc_set_layout_support { u32 sType; void* pNext; u32 supported; };
 struct vk_sem_type_ci { u32 sType; const void* pNext; u32 semaphoreType; u64 initialValue; };
 struct vk_sem_wait_info { u32 sType; const void* pNext; u32 flags; u32 semaphoreCount; const u64* pSemaphores; const u64* pValues; };
 struct vk_sem_signal_info { u32 sType; const void* pNext; u64 semaphore; u64 value; };
+struct vk_timeline_submit_info {
+  u32 sType; const void* pNext; u32 waitSemaphoreValueCount; const u64* pWaitSemaphoreValues;
+  u32 signalSemaphoreValueCount; const u64* pSignalSemaphoreValues;
+};
+struct vk_sem_submit_info {
+  u32 sType; const void* pNext; u64 semaphore; u64 value; u64 stageMask; u32 deviceIndex;
+};
+struct vk_query_pool_ci { u32 sType; const void* pNext; u32 flags; u32 queryType; u32 queryCount; u32 pipelineStatistics; };
 struct vk_buf_dev_addr_info { u32 sType; const void* pNext; u64 buffer; };
 struct vk_cb_submit_info { u32 sType; const void* pNext; void* commandBuffer; u32 deviceMask; };
 struct vk_submit_info2 {
@@ -620,7 +642,8 @@ struct vk_cmd_op {
     OP_DRAW_INDIRECT = 17, OP_DRAW_IDX_INDIRECT = 18, OP_DRAW_INDIRECT_COUNT = 19,
     OP_DRAW_IDX_INDIRECT_COUNT = 20, OP_DISPATCH_INDIRECT = 21,
     OP_UPDATE_BUF = 22, OP_FILL_BUF = 23, OP_SET_EVENT = 24, OP_RESET_EVENT = 25,
-    OP_EXEC_CMDS = 26, OP_PUSH_DS = 27,
+    OP_EXEC_CMDS = 26, OP_PUSH_DS = 27, OP_WRITE_TIMESTAMP = 28,
+    OP_RESET_QUERY = 29, OP_COPY_QUERY = 30,
   } kind{};
   trt_vk_rp_begin rp{};
   u32 bind_point = 0;
@@ -675,6 +698,8 @@ struct vk_device_obj {
   std::map<u64, bool> fences;
   std::map<u64, bool> events;
   std::map<u64, u64> semaphores;
+  struct query_pool { u32 type = 0; std::vector<u64> values; std::vector<u8> available; };
+  std::map<u64, query_pool> query_pools;
   std::map<u64, std::vector<u8>> pipe_caches;
 };
 struct vk_phys_dev_obj {
@@ -1061,6 +1086,40 @@ static void exec_cmdbuf_state(vk_device_obj* d, const vk_cmdbuf_obj* cb,
       } break;
       case vk_cmd_op::OP_SET_EVENT: d->events[op.handle] = true; break;
       case vk_cmd_op::OP_RESET_EVENT: d->events[op.handle] = false; break;
+      case vk_cmd_op::OP_WRITE_TIMESTAMP: {
+        auto it = d->query_pools.find(op.handle);
+        if (it != d->query_pools.end() && it->second.type == 2u &&
+            op.a0 < it->second.values.size()) {
+          // Submits execute synchronously and timestampPeriod is 1ns, so a
+          // steady-clock stamp at execution is the real completion time.
+          it->second.values[op.a0] = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now().time_since_epoch()).count();
+          it->second.available[op.a0] = 1;
+        }
+      } break;
+      case vk_cmd_op::OP_RESET_QUERY: {
+        auto it = d->query_pools.find(op.handle);
+        if (it != d->query_pools.end())
+          for (u32 i = op.a0; i < op.a0 + op.a1 && i < it->second.available.size(); ++i)
+            it->second.available[i] = 0;
+      } break;
+      case vk_cmd_op::OP_COPY_QUERY: {
+        auto it = d->query_pools.find(op.handle);
+        if (it != d->query_pools.end()) {
+          const u64 elem = (op.a2 & 1u) ? 8ull : 4ull;
+          const u64 stride = op.vb_offs[1] ? op.vb_offs[1] : elem * ((op.a2 & 4u) ? 2ull : 1ull);
+          for (u32 i = 0; i < op.a1 && op.a0 + i < it->second.values.size(); ++i) {
+            u64 vals[2] = {it->second.available[op.a0+i] ? it->second.values[op.a0+i] : 0,
+                           it->second.available[op.a0+i] ? 1ull : 0ull};
+            u8 tmp[16] = {};
+            if (elem == 8) memcpy(tmp, vals, 16);
+            else { u32 v[2] = {(u32)vals[0], (u32)vals[1]}; memcpy(tmp, v, 8); }
+            write_buf_mem(d, op.dst_handle, op.vb_offs[0] + i * stride, tmp,
+                          (size_t)(elem * ((op.a2 & 4u) ? 2ull : 1ull)));
+          }
+          sync_buf_mem(d, op.dst_handle);
+        }
+      } break;
       case vk_cmd_op::OP_EXEC_CMDS:
         for (void* scb : op.sec_cbs) {
           exec_cmdbuf_state(d, (const vk_cmdbuf_obj*)scb, st, depth + 1);
@@ -1177,7 +1236,7 @@ static void fill_phys_dev_limits(VkPhysicalDeviceLimits* L) {
   L->maxDescriptorSetStorageImages = 72;
   L->maxDescriptorSetInputAttachments = 72;
   L->maxVertexInputAttributes = 32;
-  L->maxVertexInputBindings = 32;
+  L->maxVertexInputBindings = 8;  // command/backend VB slots
   L->maxVertexInputAttributeOffset = 2047;   // D3D11: 4GB-1 really, keep sane
   L->maxVertexInputBindingStride = 2048;     // D3D11: 4096 for 11.1; conservative
   L->maxVertexOutputComponents = 128;        // D3D11: 32x4-vs-out
@@ -1214,7 +1273,7 @@ static void fill_phys_dev_limits(VkPhysicalDeviceLimits* L) {
   L->maxDrawIndirectCount = 65535;
   L->maxSamplerLodBias = 16.0f;
   L->maxSamplerAnisotropy = 16.0f;
-  L->maxViewports = 16;
+  L->maxViewports = 1;  // one viewport is recorded/applied
   L->maxViewportDimensions[0] = 16384;
   L->maxViewportDimensions[1] = 16384;
   L->viewportBoundsRange[0] = -32768.0f;
@@ -1234,16 +1293,16 @@ static void fill_phys_dev_limits(VkPhysicalDeviceLimits* L) {
   L->maxFramebufferWidth = 16384;
   L->maxFramebufferHeight = 16384;
   L->maxFramebufferLayers = 2048;
-  L->framebufferColorSampleCounts = 0x7F;    // 1|2|4|8|16|32|64
-  L->framebufferDepthSampleCounts = 0x7F;
-  L->framebufferStencilSampleCounts = 0x7F;
-  L->framebufferNoAttachmentsSampleCounts = 0x7F;
+  L->framebufferColorSampleCounts = 1;  // backend creates SampleDesc.Count=1 only
+  L->framebufferDepthSampleCounts = 1;
+  L->framebufferStencilSampleCounts = 1;
+  L->framebufferNoAttachmentsSampleCounts = 1;
   L->maxColorAttachments = 8;
-  L->sampledImageColorSampleCounts = 0x7F;
-  L->sampledImageIntegerSampleCounts = 0x7F;
-  L->sampledImageDepthSampleCounts = 0x7F;
-  L->sampledImageStencilSampleCounts = 0x7F;
-  L->storageImageSampleCounts = 0x3F;
+  L->sampledImageColorSampleCounts = 1;
+  L->sampledImageIntegerSampleCounts = 1;
+  L->sampledImageDepthSampleCounts = 1;
+  L->sampledImageStencilSampleCounts = 1;
+  L->storageImageSampleCounts = 1;
   L->maxSampleMaskWords = 1;
   L->timestampComputeAndGraphics = VK_TRUE;
   L->timestampPeriod = 1.0f;                 // 1 ns (D3D11 Query timestamp)
@@ -1506,26 +1565,112 @@ void TRT_GUEST_ABI trt_vkGetPhysicalDeviceFeatures2(void* pd, VkPhysicalDeviceFe
     fill_feature_struct(p->sType, (void*)p);
   }
 }
-void TRT_GUEST_ABI trt_vkGetPhysicalDeviceFormatProperties(void*, u32, vk_fmt_props* p) {
-  if (p) {
-    p->linearTilingFeatures = 0x1FFFFu;
-    p->optimalTilingFeatures = 0x1FFFFu;
-    p->bufferFeatures = 0x1FFFFu;
+// ---- Format capability model ------------------------------------------------
+// Single bridge-side contract, derived from the formats vk_backend.hpp maps
+// to DXGI and the operations this bridge actually executes. Deliberately
+// absent everywhere: linear tiling (guest image memory is never uploaded),
+// transfer-src/blit/resolve (empty commands), texel buffers (buffer views
+// carry no state), atomics and MSAA. A live host hook can only narrow
+// color/blend/storage/filter/vertex candidates via D3D11 CheckFormatSupport.
+enum : u32 {
+  VFF_SAMPLED = 1u<<0, VFF_STORAGE = 1u<<1, VFF_VERTEX = 1u<<6,
+  VFF_COLOR = 1u<<7, VFF_BLEND = 1u<<8, VFF_DEPTH = 1u<<9,
+  VFF_LINEAR = 1u<<12, VFF_TRANSFER_DST = 1u<<14,
+};
+struct vk_format_caps { u32 optimal=0, buffer=0; u32 bytes=0; bool bc=false, depth=false; };
+static bool vk_fmt_in(u32 f, std::initializer_list<u32> xs) {
+  for (u32 x: xs) if (f==x) return true; return false;
+}
+static bool vk_format_capabilities(u32 f, vk_format_caps* out) {
+  vk_format_caps c{};
+  auto bytes=[&]{
+    if (vk_fmt_in(f,{9,10,13,14})) return 1u;
+    if (vk_fmt_in(f,{16,17,20,21,70,71,74,75,76,124})) return 2u;
+    if (vk_fmt_in(f,{77,78,81,82,83,98,99,100,126,129})) return 4u;
+    if (vk_fmt_in(f,{91,92,95,96,97,101,102,103,130})) return 8u;
+    if (vk_fmt_in(f,{104,105,106})) return 12u;
+    if (vk_fmt_in(f,{107,108,109})) return 16u;
+    return 4u;
+  };
+  c.bytes=bytes();
+  const u32 sampled=VFF_SAMPLED|VFF_TRANSFER_DST;
+  if (f>=133 && f<=146) { // BC1 RGBA..BC7; 131/132 BC1_RGB excluded (alpha inexact)
+    c.bc=true; c.bytes=(f<=134||f==139||f==140)?8u:16u;
+    c.optimal=sampled|VFF_LINEAR;
+  } else if (vk_fmt_in(f,{124,126,129,130})) {
+    c.depth=true; c.optimal=VFF_SAMPLED|VFF_DEPTH; // depth aspect; no stencil sample/compare
+  } else if (vk_fmt_in(f,{104,105,106})) {
+    c.optimal=sampled; c.buffer=VFF_VERTEX; // image upload expands to RGBA32
+  } else if (f==123) {
+    c.optimal=sampled|VFF_LINEAR; // E5B9G9R9 sampled only
+  } else if (vk_fmt_in(f,{43,50})) {
+    c.optimal=sampled|VFF_COLOR|VFF_BLEND|VFF_LINEAR;
+  } else if (vk_fmt_in(f,{10,17,38,71,78,92})) {
+    c.optimal=sampled|VFF_LINEAR; c.buffer=VFF_VERTEX; // SNORM: no RT/UAV claim
+  } else if (vk_fmt_in(f,{13,14,20,21,41,42,68,74,75,81,82,95,96,98,99,101,102,107,108})) {
+    c.optimal=sampled|VFF_COLOR|VFF_STORAGE; c.buffer=VFF_VERTEX;
+    if (f==68) c.optimal &= ~VFF_STORAGE;
+  } else if (vk_fmt_in(f,{9,16,37,44,64,70,76,77,83,91,97,100,103,109,122})) {
+    c.optimal=sampled|VFF_COLOR|VFF_LINEAR|VFF_STORAGE|VFF_BLEND;
+    c.buffer=VFF_VERTEX;
+    if (vk_fmt_in(f,{100,103,109})) c.optimal &= ~VFF_BLEND; // 32F RTs do not blend in D3D11
+    if (f==64) c.optimal &= ~VFF_STORAGE;
+    if (f==122) { c.optimal &= ~VFF_STORAGE; c.buffer=0; }
+    if (f==44) c.buffer=0;
+  } else return false;
+  u32 host=0;
+  if (g_vk_hooks_set && g_vk_hooks.format_support &&
+      g_vk_hooks.format_support(f,&host,g_vk_hooks.user)) {
+    if (!(host&TRT_VK_FMT_HOST_COLOR)) c.optimal &= ~(VFF_COLOR|VFF_BLEND);
+    if (!(host&TRT_VK_FMT_HOST_BLEND)) c.optimal &= ~VFF_BLEND;
+    if (!(host&TRT_VK_FMT_HOST_STORAGE)) c.optimal &= ~VFF_STORAGE;
+    if (!(host&TRT_VK_FMT_HOST_FILTER_LINEAR) && !c.bc) c.optimal &= ~VFF_LINEAR;
+    if (!(host&TRT_VK_FMT_HOST_VERTEX)) c.buffer &= ~VFF_VERTEX;
   }
+  if (out) *out=c;
+  return true;
+}
+static u64 vk_image_subresource_bytes(const vk_format_caps& c,u32 w,u32 h,u32 depth) {
+  if (c.bc) return (u64)std::max(1u,(w+3)/4)*std::max(1u,(h+3)/4)*c.bytes*std::max(1u,depth);
+  return (u64)std::max(1u,w)*std::max(1u,h)*std::max(1u,depth)*c.bytes;
+}
+static u64 vk_image_total_bytes(u32 fmt,u32 w,u32 h,u32 depth,u32 mips,u32 layers) {
+  vk_format_caps c{}; if (!vk_format_capabilities(fmt,&c)) return 0;
+  u64 one=0;
+  for (u32 m=0;m<std::max(1u,mips);++m)
+    one+=vk_image_subresource_bytes(c,std::max(1u,w>>m),std::max(1u,h>>m),std::max(1u,depth>>m));
+  return one*std::max(1u,layers);
+}
+void TRT_GUEST_ABI trt_vkGetPhysicalDeviceFormatProperties(void*, u32 fmt, vk_fmt_props* p) {
+  if (!p) return;
+  vk_format_caps c{};
+  *p={};
+  if (vk_format_capabilities(fmt,&c)) { p->optimalTilingFeatures=c.optimal; p->bufferFeatures=c.buffer; }
 }
 void TRT_GUEST_ABI trt_vkGetPhysicalDeviceFormatProperties2(void* pd, u32 fmt, vk_fmt_props2* p2) {
   if (p2) trt_vkGetPhysicalDeviceFormatProperties(pd, fmt, &p2->formatProperties);
 }
 i32 TRT_GUEST_ABI trt_vkGetPhysicalDeviceImageFormatProperties(
-    void*, u32, u32 type, u32, u32, u32, vk_img_fmt_props* p) {
-  if (p) {
-    u32 max_dim = (type == 2) ? 2048u : 16384u;
-    p->maxExtent = {max_dim, (type == 0) ? 1u : max_dim, (type == 2) ? 2048u : 1u};
-    p->maxMipLevels = (type == 2) ? 12u : 15u;
-    p->maxArrayLayers = (type == 2) ? 1u : 2048u;
-    p->sampleCounts = 0xFu;
-    p->maxResourceSize = 1024ull * 1024ull * 1024ull;
-  }
+    void*, u32 fmt, u32 type, u32 tiling, u32 usage, u32 flags, vk_img_fmt_props* p) {
+  vk_format_caps c{};
+  if (!p || !vk_format_capabilities(fmt,&c) || tiling != 0 /*OPTIMAL only*/ || type > 2 || type == 0)
+    return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  if ((c.bc || c.depth) && type != 1) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  // Only cube-compatible 2D sampled color is implemented. Mutable format,
+  // sparse, alias, protected, disjoint etc. are ignored by view/backend code.
+  if (flags & ~0x10u) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  if ((flags & 0x10u) && (type != 1 || c.depth || !(c.optimal & VFF_SAMPLED)))
+    return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  const struct { u32 use, feat; } req[] = {
+    {0x2,VFF_TRANSFER_DST},{0x4,VFF_SAMPLED},{0x8,VFF_STORAGE},
+    {0x10,VFF_COLOR},{0x20,VFF_DEPTH}};
+  u32 known=0x40; // transient, checked below
+  for (auto r: req) { known|=r.use; if ((usage&r.use) && !(c.optimal&r.feat)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; }
+  if (usage & ~known) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; // transfer-src/input/video/...
+  if ((usage&0x40u) && !(usage&0x30u)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  if (type==2 && (usage&0x32u)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; // 3D: sampled/storage only; upload is one slice
+  if (type==2) *p={{2048,2048,2048},12,1,1,1024ull*1024*1024};
+  else *p={{16384,16384,1},15,(flags&0x10u)?6u:2048u,1,1024ull*1024*1024};
   return VK_SUCCESS_V;
 }
 i32 TRT_GUEST_ABI trt_vkGetPhysicalDeviceImageFormatProperties2(
@@ -1733,6 +1878,11 @@ i32 TRT_GUEST_ABI trt_vkCreateDevice(void*, const vk_dev_ci* ci, const void*, vo
       return VK_ERROR_FEATURE_NOT_PRESENT_V;
     }
   }
+  for (u32 i=0;i<ci->queueCreateInfoCount;++i) {
+    if (!ci->pQueueCreateInfos || ci->pQueueCreateInfos[i].queueFamilyIndex != 0 ||
+        ci->pQueueCreateInfos[i].queueCount == 0 || ci->pQueueCreateInfos[i].queueCount > 4)
+      return VK_ERROR_INITIALIZATION_FAILED_V;
+  }
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = new vk_device_obj();
   d->main_queue.device = d;
@@ -1804,7 +1954,7 @@ i32 TRT_GUEST_ABI trt_vkGetSwapchainImagesKHR(void* dev_v, u64 sc, u32* pCount, 
   if (pCount) *pCount = cp;
   return VK_SUCCESS_V;
 }
-i32 TRT_GUEST_ABI trt_vkAcquireNextImageKHR(void* dev_v, u64 sc, u64, u64, u64, u32* pIdx) {
+i32 TRT_GUEST_ABI trt_vkAcquireNextImageKHR(void* dev_v, u64 sc, u64, u64 sem, u64 fence, u32* pIdx) {
   gap_trace_record("vkAcquireNextImageKHR");
   // .216 DIAG: frame-loop trace -- log every acquire with tid.
   vk_logf("vulkan: vkAcquireNextImageKHR ENTRY tid=%u sc=%llu",
@@ -1819,6 +1969,9 @@ i32 TRT_GUEST_ABI trt_vkAcquireNextImageKHR(void* dev_v, u64 sc, u64, u64, u64, 
   auto& s = d->swapchains[sc];
   *pIdx = s.next_img % (u32)s.images.size();
   s.next_img++;
+  if (sem) d->semaphores[sem] = std::max<u64>(d->semaphores[sem], 1);
+  if (fence && d->fences.count(fence)) d->fences[fence] = true;
+  g_vk_sync_cv.notify_all();
   vk_logf("vulkan: vkAcquireNextImageKHR rc=%d idx=%u tid=%u",
           VK_SUCCESS_V, *pIdx, trt_GetCurrentThreadId());
   return VK_SUCCESS_V;
@@ -1974,7 +2127,7 @@ i32 TRT_GUEST_ABI trt_vkFlushMappedMemoryRanges(void*, u32, const vk_mapped_rang
 i32 TRT_GUEST_ABI trt_vkInvalidateMappedMemoryRanges(void*, u32, const vk_mapped_range*) { return VK_SUCCESS_V; }
 
 i32 TRT_GUEST_ABI trt_vkCreateBuffer(void* dev_v, const vk_buf_ci* ci, const void*, u64* pBuf) {
-  if (!ci || !pBuf) return VK_ERROR_OUT_OF_DEVICE_MEMORY_V;
+  if (!ci || !pBuf || ci->size == 0) return VK_ERROR_OUT_OF_DEVICE_MEMORY_V;
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
   u64 id = d->next_h++;
@@ -2038,6 +2191,16 @@ u64 TRT_GUEST_ABI trt_vkGetDeviceMemoryOpaqueCaptureAddress(void*, const vk_buf_
 
 i32 TRT_GUEST_ABI trt_vkCreateImage(void* dev_v, const vk_img_ci* ci, const void*, u64* pImg) {
   if (!ci || !pImg) return VK_ERROR_OUT_OF_DEVICE_MEMORY_V;
+  *pImg = 0;
+  vk_format_caps fcaps{};
+  if (!vk_format_capabilities(ci->format,&fcaps)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  if (ci->imageType > 2 || ci->tiling != 0 || ci->samples != 1 || !ci->extent.width ||
+      !ci->extent.height || !ci->extent.depth || !ci->mipLevels || !ci->arrayLayers)
+    return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  if ((fcaps.bc || fcaps.depth) && ci->imageType != 1) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  // Usage is intentionally not rejected here: engines commonly request
+  // transfer-src pro forma, and the query above already gives the honest
+  // contract. Rejecting it at create would break otherwise-working textures.
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
   u64 id = d->next_h++;
@@ -2095,12 +2258,12 @@ void TRT_GUEST_ABI trt_vkDestroyImage(void* dev_v, u64 img, const void*) {
 void TRT_GUEST_ABI trt_vkGetImageMemoryRequirements(void* dev_v, u64 img, vk_mem_reqs* mr) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
-  u64 sz = 65536u;
+  u64 sz = 0;
   if (d && d->imgs.count(img)) {
     const auto& ds = d->imgs[img].desc;
-    sz = (u64)ds.w * ds.h * std::max(1u, ds.depth) * std::max(1u, ds.layers) * 4ull;
+    sz = vk_image_total_bytes(ds.vk_format,ds.w,ds.h,ds.depth,ds.mips,ds.layers);
   }
-  if (mr) *mr = {((sz + 4095ull) & ~4095ull), 4096, 0x3u};
+  if (mr) *mr = {sz ? ((sz + 4095ull) & ~4095ull) : 0, 4096, 0x3u};
 }
 void TRT_GUEST_ABI trt_vkGetImageMemoryRequirements2(
     void* dev_v, const vk_img_mem_reqs_info2* info, vk_mem_reqs2* mr2) {
@@ -2124,21 +2287,25 @@ i32 TRT_GUEST_ABI trt_vkBindImageMemory2(void* dev_v, u32 cnt, const vk_bind_img
 void TRT_GUEST_ABI trt_vkGetImageSubresourceLayout(
     void* dev_v, u64 img, const vk_img_subres* sr, vk_subres_layout* out) {
   if (!out) return;
+  *out = {};
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
-  u32 w = 64, h = 64, depth = 1, mip = sr ? sr->mipLevel : 0;
-  if (d && d->imgs.count(img)) {
-    w = std::max(1u, d->imgs[img].desc.w >> mip);
-    h = std::max(1u, d->imgs[img].desc.h >> mip);
-    depth = std::max(1u, d->imgs[img].desc.depth >> mip);
+  if (!d || !d->imgs.count(img) || !sr) return;
+  const auto& ds = d->imgs[img].desc;
+  vk_format_caps c{}; if (!vk_format_capabilities(ds.vk_format,&c)) return;
+  const u32 mip=std::min(sr->mipLevel, ds.mips-1), layer=std::min(sr->arrayLayer, ds.layers-1);
+  u64 layer_bytes=0, off=0;
+  for (u32 m=0;m<ds.mips;++m) {
+    u64 n=vk_image_subresource_bytes(c,std::max(1u,ds.w>>m),std::max(1u,ds.h>>m),std::max(1u,ds.depth>>m));
+    if (m<mip) off+=n;
+    layer_bytes+=n;
   }
-  u64 row = (u64)w * 4ull;
-  u64 slice = row * h;
-  out->offset = 0;
-  out->rowPitch = row;
-  out->arrayPitch = slice;
-  out->depthPitch = slice;
-  out->size = slice * depth;
+  const u32 w=std::max(1u,ds.w>>mip), h=std::max(1u,ds.h>>mip), depth=std::max(1u,ds.depth>>mip);
+  out->offset=layer*layer_bytes+off;
+  out->rowPitch=c.bc ? (u64)std::max(1u,(w+3)/4)*c.bytes : (u64)w*c.bytes;
+  out->depthPitch=c.bc ? out->rowPitch*std::max(1u,(h+3)/4) : out->rowPitch*h;
+  out->arrayPitch=layer_bytes;
+  out->size=out->depthPitch*depth;
 }
 void TRT_GUEST_ABI trt_vkGetImageSparseMemoryRequirements(
     void*, u64, u32* pCount, vk_sparse_img_mem_reqs*) {
@@ -2306,14 +2473,23 @@ static void apply_desc_write(std::map<u32, vk_desc_binding_val>& entries,
 }
 
 void TRT_GUEST_ABI trt_vkUpdateDescriptorSets(void* dev_v, u32 writeCnt,
-                                              const vk_write_desc_set* writes, u32, const void*) {
-  if (!writes) return;
+                                              const vk_write_desc_set* writes, u32 copyCnt,
+                                              const vk_copy_desc_set* copies) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
-  for (u32 i = 0; i < writeCnt; ++i) {
+  if (!d) return;
+  for (u32 i = 0; writes && i < writeCnt; ++i) {
     const auto& w = writes[i];
-    if (!d->dsets.count(w.dstSet)) continue;
-    apply_desc_write(d->dsets[w.dstSet].entries, w);
+    if (d->dsets.count(w.dstSet)) apply_desc_write(d->dsets[w.dstSet].entries, w);
+  }
+  for (u32 i = 0; copies && i < copyCnt; ++i) {
+    const auto& c = copies[i];
+    auto src=d->dsets.find(c.srcSet), dst=d->dsets.find(c.dstSet);
+    if (src==d->dsets.end() || dst==d->dsets.end()) continue;
+    // Entries are binding-keyed (descriptor arrays are not implemented), so
+    // a copy can faithfully move the represented element of each binding.
+    auto e=src->second.entries.find(c.srcBinding);
+    if (e!=src->second.entries.end()) dst->second.entries[c.dstBinding]=e->second;
   }
 }
 
@@ -2357,8 +2533,13 @@ i32 TRT_GUEST_ABI trt_vkCreateGraphicsPipelines(void* dev_v, u64, u32 count,
     std::vector<spirv_spec_entry> specs;
     bool stage_failed = false;
 
-    for (u32 s = 0; s < ci.stageCount; ++s) {
+    if (ci.stageCount && !ci.pStages) stage_failed = true;
+    for (u32 s = 0; !stage_failed && s < ci.stageCount; ++s) {
       const auto& st = ci.pStages[s];
+      if (st.stage != 0x1u && st.stage != 0x10u) {
+        vk_logf("vulkan: vkCreateGraphicsPipelines FAILED - unsupported stage %s", vk_stage_name(st.stage));
+        stage_failed = true; break;
+      }
       if (!d->shaders.count(st.module)) {
         // Fail-visible: a stage whose module does not exist used to be
         // silently skipped, producing a pipeline with a missing stage.
@@ -2637,6 +2818,14 @@ void TRT_GUEST_ABI trt_vkDestroyFramebuffer(void* dev_v, u64 fb, const void*) {
 }
 
 // ---- Sync Objects & Queries ------------------------------------------------
+static i32 vk_wait_locked(std::unique_lock<std::mutex>& lk, u64 timeout_ns,
+                          const std::function<bool()>& ready) {
+  if (ready()) return VK_SUCCESS_V;
+  if (timeout_ns == 0) return VK_TIMEOUT_V;
+  if (timeout_ns == ~0ull) { g_vk_sync_cv.wait(lk, ready); return VK_SUCCESS_V; }
+  return g_vk_sync_cv.wait_for(lk, std::chrono::nanoseconds(timeout_ns), ready)
+             ? VK_SUCCESS_V : VK_TIMEOUT_V;
+}
 i32 TRT_GUEST_ABI trt_vkCreateFence(void* dev_v, const u32* ci, const void*, u64* pF) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
@@ -2649,20 +2838,29 @@ void TRT_GUEST_ABI trt_vkDestroyFence(void* dev_v, u64 f, const void*) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   if (vk_device_obj* d = dev_from(dev_v)) d->fences.erase(f);
 }
-i32 TRT_GUEST_ABI trt_vkResetFences(void*, u32, const u64*) { return VK_SUCCESS_V; }
-i32 TRT_GUEST_ABI trt_vkWaitForFences(void*, u32 cnt, const u64*, u32, u64) {
-  gap_trace_record("vkWaitForFences");
-  // .216 DIAG: frame-loop trace -- fence waits are the other half of the
-  // present loop (acquire -> submit -> wait -> present).
-  static u64 s_fence_waits = 0;
-  const u64 n = ++s_fence_waits;
-  if (n <= 20 || n % 60 == 0) {
-    vk_logf("vulkan: vkWaitForFences ENTRY tid=%u count=%u",
-            trt_GetCurrentThreadId(), cnt);
-  }
+i32 TRT_GUEST_ABI trt_vkResetFences(void* dev_v, u32 cnt, const u64* fences) {
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_device_obj* d=dev_from(dev_v);
+  if (d && fences) for (u32 i=0;i<cnt;++i) if (d->fences.count(fences[i])) d->fences[fences[i]]=false;
   return VK_SUCCESS_V;
 }
-i32 TRT_GUEST_ABI trt_vkGetFenceStatus(void*, u64) { return VK_SUCCESS_V; }
+i32 TRT_GUEST_ABI trt_vkWaitForFences(void* dev_v, u32 cnt, const u64* fences, u32 wait_all, u64 timeout) {
+  gap_trace_record("vkWaitForFences");
+  std::unique_lock<std::mutex> lk(g_vk_mu);
+  vk_device_obj* d=dev_from(dev_v);
+  if (!d || !cnt || !fences) return VK_SUCCESS_V;
+  auto ready=[&]{
+    u32 n=0; for (u32 i=0;i<cnt;++i) { auto it=d->fences.find(fences[i]); if (it==d->fences.end()||it->second) ++n; }
+    return wait_all ? n==cnt : n>0;
+  };
+  return vk_wait_locked(lk,timeout,ready);
+}
+i32 TRT_GUEST_ABI trt_vkGetFenceStatus(void* dev_v, u64 f) {
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_device_obj* d=dev_from(dev_v);
+  auto it=d?d->fences.find(f):std::map<u64,bool>::iterator{};
+  return (!d || it==d->fences.end() || it->second) ? VK_SUCCESS_V : VK_NOT_READY_V;
+}
 i32 TRT_GUEST_ABI trt_vkCreateSemaphore(void* dev_v, const vk_sem_type_ci* ci, const void*, u64* pS) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
@@ -2689,10 +2887,26 @@ i32 TRT_GUEST_ABI trt_vkGetSemaphoreCounterValue(void* dev_v, u64 s, u64* pVal) 
   if (pVal) *pVal = (d && d->semaphores.count(s)) ? d->semaphores[s] : 0;
   return VK_SUCCESS_V;
 }
-i32 TRT_GUEST_ABI trt_vkWaitSemaphores(void*, const vk_sem_wait_info*, u64) { return VK_SUCCESS_V; }
+i32 TRT_GUEST_ABI trt_vkWaitSemaphores(void* dev_v, const vk_sem_wait_info* wi, u64 timeout) {
+  if (!wi || !wi->semaphoreCount) return VK_SUCCESS_V;
+  std::unique_lock<std::mutex> lk(g_vk_mu);
+  vk_device_obj* d=dev_from(dev_v);
+  if (!d || !wi->pSemaphores || !wi->pValues) return VK_ERROR_INITIALIZATION_FAILED_V;
+  auto ready=[&]{
+    u32 n=0;
+    for (u32 i=0;i<wi->semaphoreCount;++i) {
+      auto it=d->semaphores.find(wi->pSemaphores[i]);
+      if (it!=d->semaphores.end() && it->second>=wi->pValues[i]) ++n;
+    }
+    return (wi->flags&1u) ? n>0 : n==wi->semaphoreCount;
+  };
+  return vk_wait_locked(lk,timeout,ready);
+}
 i32 TRT_GUEST_ABI trt_vkSignalSemaphore(void* dev_v, const vk_sem_signal_info* si) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
-  if (vk_device_obj* d = dev_from(dev_v); d && si) d->semaphores[si->semaphore] = si->value;
+  if (vk_device_obj* d = dev_from(dev_v); d && si)
+    d->semaphores[si->semaphore] = std::max(d->semaphores[si->semaphore], si->value);
+  g_vk_sync_cv.notify_all();
   return VK_SUCCESS_V;
 }
 i32 TRT_GUEST_ABI trt_vkCreateEvent(void* dev_v, const void*, const void*, u64* pE) {
@@ -2722,16 +2936,46 @@ i32 TRT_GUEST_ABI trt_vkResetEvent(void* dev_v, u64 e) {
   if (vk_device_obj* d = dev_from(dev_v)) d->events[e] = false;
   return VK_SUCCESS_V;
 }
-i32 TRT_GUEST_ABI trt_vkCreateQueryPool(void* dev_v, const void*, const void*, u64* pQ) {
+i32 TRT_GUEST_ABI trt_vkCreateQueryPool(void* dev_v, const vk_query_pool_ci* ci, const void*, u64* pQ) {
+  if (!ci || !pQ || !ci->queryCount) return VK_ERROR_INITIALIZATION_FAILED_V;
   std::lock_guard<std::mutex> lk(g_vk_mu);
-  if (pQ) *pQ = dev_from(dev_v)->next_h++;
-  return VK_SUCCESS_V;
+  vk_device_obj* d=dev_from(dev_v); u64 id=d->next_h++;
+  auto& q=d->query_pools[id]; q.type=ci->queryType;
+  q.values.assign(ci->queryCount,0); q.available.assign(ci->queryCount,0);
+  *pQ=id; return VK_SUCCESS_V;
 }
-void TRT_GUEST_ABI trt_vkDestroyQueryPool(void*, u64, const void*) {}
-void TRT_GUEST_ABI trt_vkResetQueryPool(void*, u64, u32, u32) {}
-i32 TRT_GUEST_ABI trt_vkGetQueryPoolResults(void*, u64, u32, u32, size_t ds, void* pD, u64, u32) {
-  if (pD && ds) memset(pD, 0, ds);
-  return VK_SUCCESS_V;
+void TRT_GUEST_ABI trt_vkDestroyQueryPool(void* dev_v, u64 q, const void*) {
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  if (vk_device_obj* d=dev_from(dev_v)) d->query_pools.erase(q);
+}
+void TRT_GUEST_ABI trt_vkResetQueryPool(void* dev_v, u64 pool, u32 first, u32 count) {
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_device_obj* d=dev_from(dev_v);
+  if (d && d->query_pools.count(pool)) {
+    auto& q=d->query_pools[pool];
+    for (u32 i=first;i<first+count && i<q.available.size();++i) q.available[i]=0;
+  }
+}
+i32 TRT_GUEST_ABI trt_vkGetQueryPoolResults(void* dev_v, u64 pool, u32 first, u32 count,
+                                            size_t ds, void* pD, u64 stride, u32 flags) {
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_device_obj* d=dev_from(dev_v);
+  if (!d || !d->query_pools.count(pool) || !pD || !count) return VK_NOT_READY_V;
+  auto& q=d->query_pools[pool];
+  const u64 elem=(flags&1u)?8ull:4ull, rec=elem*((flags&4u)?2ull:1ull);
+  if (!stride) stride=rec;
+  if (stride<rec || (u64)(count-1)*stride+rec>ds || first+count>q.values.size()) return VK_NOT_READY_V;
+  bool all=true;
+  for (u32 i=0;i<count;++i) {
+    bool av=q.available[first+i]!=0; all=all&&av;
+    u64 vals[2]={av?q.values[first+i]:0, av?1ull:0ull};
+    u8* dst=(u8*)pD+i*stride;
+    if (elem==8) memcpy(dst,vals,(size_t)rec);
+    else { u32 v[2]={(u32)vals[0],(u32)vals[1]}; memcpy(dst,v,(size_t)rec); }
+  }
+  // Occlusion/pipeline queries never become available (no D3D11 query is
+  // issued); VK_NOT_READY + availability=0 is honest, unlike zero success.
+  return all ? VK_SUCCESS_V : VK_NOT_READY_V;
 }
 
 // ---- Command Pools, Buffers, Recording, Submit -----------------------------
@@ -3027,21 +3271,24 @@ void TRT_GUEST_ABI trt_vkCmdResetEvent2(void* cb_v, u64 ev, u64) {
 void TRT_GUEST_ABI trt_vkCmdWaitEvents2(void*, u32, const u64*, const void*) {}
 void TRT_GUEST_ABI trt_vkCmdBeginQuery(void*, u64, u32, u32) {}
 void TRT_GUEST_ABI trt_vkCmdEndQuery(void*, u64, u32) {}
-void TRT_GUEST_ABI trt_vkCmdResetQueryPoolCmd(void*, u64, u32, u32) {}
-void TRT_GUEST_ABI trt_vkCmdWriteTimestamp(void*, u32, u64, u32) {}
-void TRT_GUEST_ABI trt_vkCmdWriteTimestamp2(void*, u64, u64, u32) {}
+void TRT_GUEST_ABI trt_vkCmdResetQueryPoolCmd(void* cb_v, u64 pool, u32 first, u32 count) {
+  if (!cb_v) return; std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_cmd_op op{}; op.kind=vk_cmd_op::OP_RESET_QUERY; op.handle=pool; op.a0=first; op.a1=count;
+  ((vk_cmdbuf_obj*)cb_v)->ops.push_back(op);
+}
+void TRT_GUEST_ABI trt_vkCmdWriteTimestamp(void* cb_v, u32, u64 pool, u32 query) {
+  if (!cb_v) return; std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_cmd_op op{}; op.kind=vk_cmd_op::OP_WRITE_TIMESTAMP; op.handle=pool; op.a0=query;
+  ((vk_cmdbuf_obj*)cb_v)->ops.push_back(op);
+}
+void TRT_GUEST_ABI trt_vkCmdWriteTimestamp2(void* cb, u64, u64 pool, u32 q) { trt_vkCmdWriteTimestamp(cb,0,pool,q); }
 void TRT_GUEST_ABI trt_vkCmdCopyQueryPoolResults(
-    void* cb_v, u64, u32, u32 count, u64 dstBuf, u64 dstOff, u64 stride, u32 flags) {
+    void* cb_v, u64 pool, u32 first, u32 count, u64 dstBuf, u64 dstOff, u64 stride, u32 flags) {
   if (!cb_v || !dstBuf || !count) return;
-  const u64 elem = ((flags & 1u) ? 8ull : 4ull) * ((flags & 4u) ? 2ull : 1ull);
-  const u64 total = stride ? ((u64)count * stride) : ((u64)count * elem);
-  if (total == 0 || total > 65536u) return;
   std::lock_guard<std::mutex> lk(g_vk_mu);
-  if (vk_cmdbuf_obj* cb = (vk_cmdbuf_obj*)cb_v) {
-    vk_cmd_op op{}; op.kind = vk_cmd_op::OP_FILL_BUF;
-    op.handle = dstBuf; op.vb_offs[0] = dstOff; op.vb_offs[1] = total; op.a0 = 0;
-    cb->ops.push_back(op);
-  }
+  vk_cmd_op op{}; op.kind=vk_cmd_op::OP_COPY_QUERY; op.handle=pool; op.dst_handle=dstBuf;
+  op.a0=first; op.a1=count; op.a2=flags; op.vb_offs[0]=dstOff; op.vb_offs[1]=stride;
+  ((vk_cmdbuf_obj*)cb_v)->ops.push_back(op);
 }
 void TRT_GUEST_ABI trt_vkCmdDrawIndirect(void* cb_v, u64 buf, u64 off, u32 cnt, u32 stride) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
@@ -3119,7 +3366,7 @@ void TRT_GUEST_ABI trt_vkCmdExecuteCommands(void* cb_v, u32 cnt, void* const* pC
   }
 }
 
-i32 TRT_GUEST_ABI trt_vkQueueSubmit(void* q_v, u32 cnt, const vk_submit_info* subs, u64) {
+i32 TRT_GUEST_ABI trt_vkQueueSubmit(void* q_v, u32 cnt, const vk_submit_info* subs, u64 fence) {
   gap_trace_record("vkQueueSubmit");
   // .216 DIAG: frame-loop trace (first 20 + every 60th).
   static u64 s_submits = 0;
@@ -3138,14 +3385,25 @@ i32 TRT_GUEST_ABI trt_vkQueueSubmit(void* q_v, u32 cnt, const vk_submit_info* su
         exec_cmdbuf(d, cb);
       }
     }
+    const vk_timeline_submit_info* tl=nullptr;
+    for (const vk_pnext_hdr* p=(const vk_pnext_hdr*)subs[i].pNext;p;p=(const vk_pnext_hdr*)p->pNext)
+      if (p->sType==1000207003u) tl=(const vk_timeline_submit_info*)p;
+    for (u32 n=0; subs[i].pSignalSemaphores && n<subs[i].signalSemaphoreCount; ++n) {
+      u64 v=(tl && tl->pSignalSemaphoreValues && n<tl->signalSemaphoreValueCount)
+                ? tl->pSignalSemaphoreValues[n] : 1;
+      u64 id=subs[i].pSignalSemaphores[n];
+      d->semaphores[id]=std::max(d->semaphores[id],v);
+    }
   }
+  if (fence && d->fences.count(fence)) d->fences[fence]=true;
+  g_vk_sync_cv.notify_all();
   // .245 EXPERIMENT: Flush per submit (the bridge NEVER called
   // Flush, so D3D12 work was only submitted on Present). Under
   // g_vk_mu, like the submit translation above.
   if (g_vk_hooks_set && g_vk_hooks.flush) g_vk_hooks.flush(g_vk_hooks.user);
   return VK_SUCCESS_V;
 }
-i32 TRT_GUEST_ABI trt_vkQueueSubmit2(void* q_v, u32 cnt, const vk_submit_info2* subs, u64) {
+i32 TRT_GUEST_ABI trt_vkQueueSubmit2(void* q_v, u32 cnt, const vk_submit_info2* subs, u64 fence) {
   // .216 DIAG: frame-loop trace (first 20 + every 60th).
   static u64 s_submits2 = 0;
   const u64 n = ++s_submits2;
@@ -3163,7 +3421,12 @@ i32 TRT_GUEST_ABI trt_vkQueueSubmit2(void* q_v, u32 cnt, const vk_submit_info2* 
         exec_cmdbuf(d, cb);
       }
     }
+    const vk_sem_submit_info* sig=(const vk_sem_submit_info*)subs[i].pSignalSemaphoreInfos;
+    for (u32 n=0; sig && n<subs[i].signalSemaphoreInfoCount; ++n)
+      d->semaphores[sig[n].semaphore]=std::max(d->semaphores[sig[n].semaphore], sig[n].value?sig[n].value:1);
   }
+  if (fence && d->fences.count(fence)) d->fences[fence]=true;
+  g_vk_sync_cv.notify_all();
   // .245 EXPERIMENT: Flush per submit (see trt_vkQueueSubmit).
   if (g_vk_hooks_set && g_vk_hooks.flush) g_vk_hooks.flush(g_vk_hooks.user);
   return VK_SUCCESS_V;

@@ -279,7 +279,9 @@ inline DXGI_FORMAT vk_to_dxgi_fmt(uint32_t vk_fmt, bool typeless_depth = false) 
     case 44u: return DXGI_FORMAT_B8G8R8A8_UNORM;
     case 50u: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     case 64u: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case 68u: return DXGI_FORMAT_R10G10B10A2_UINT;
     case 70u: return DXGI_FORMAT_R16_UNORM;
+    case 71u: return DXGI_FORMAT_R16_SNORM;
     case 74u: return DXGI_FORMAT_R16_UINT;
     case 75u: return DXGI_FORMAT_R16_SINT;
     case 76u: return DXGI_FORMAT_R16_FLOAT;
@@ -306,6 +308,7 @@ inline DXGI_FORMAT vk_to_dxgi_fmt(uint32_t vk_fmt, bool typeless_depth = false) 
     case 108u: return DXGI_FORMAT_R32G32B32A32_SINT;
     case 109u: return DXGI_FORMAT_R32G32B32A32_FLOAT;
     case 122u: return DXGI_FORMAT_R11G11B10_FLOAT;
+    case 123u: return DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
     case 124u: return typeless_depth ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_D16_UNORM;
     case 126u: return typeless_depth ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_D32_FLOAT;
     case 129u: return typeless_depth ? DXGI_FORMAT_R24G8_TYPELESS : DXGI_FORMAT_D24_UNORM_S8_UINT;
@@ -324,9 +327,21 @@ inline DXGI_FORMAT vk_to_dxgi_fmt(uint32_t vk_fmt, bool typeless_depth = false) 
     case 144u: return DXGI_FORMAT_BC6H_SF16;
     case 145u: return DXGI_FORMAT_BC7_UNORM;
     case 146u: return DXGI_FORMAT_BC7_UNORM_SRGB;
-    default: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    default: return DXGI_FORMAT_UNKNOWN;  // bridge rejects unmapped; never fake RGBA8
   }
 }
+
+inline DXGI_FORMAT vk_vertex_to_dxgi_fmt(uint32_t vk_fmt) {
+  // Images 104-106 expand to RGBA32 on upload, but a vertex attribute must
+  // read exactly 12 bytes, not 16.
+  switch (vk_fmt) {
+    case 104u: return DXGI_FORMAT_R32G32B32_UINT;
+    case 105u: return DXGI_FORMAT_R32G32B32_SINT;
+    case 106u: return DXGI_FORMAT_R32G32B32_FLOAT;
+    default: return vk_to_dxgi_fmt(vk_fmt);
+  }
+}
+inline u32 hk_format_support(u32 vk_fmt, u32* out, void*);
 
 inline DXGI_FORMAT depth_srv_fmt(uint32_t vk_fmt) {
   switch (vk_fmt) {
@@ -807,7 +822,7 @@ inline u32 hk_create_pipeline(const trt_vk_pipeline_desc* desc, void*) {
       D3D11_INPUT_ELEMENT_DESC e{};
       e.SemanticName = "TEXCOORD";
       e.SemanticIndex = a.location;
-      e.Format = vk_to_dxgi_fmt(a.vk_format);
+      e.Format = vk_vertex_to_dxgi_fmt(a.vk_format);
       e.InputSlot = a.binding;
       e.AlignedByteOffset = a.offset;
       e.InputSlotClass = (inst_rates[a.binding] == 1u)
@@ -1035,6 +1050,25 @@ inline void hk_destroy_buffer(u64 buf_id, void*) {
   }
   // .223 DIAG: publish the new buf_live total.
   d3d_buf_live_refresh();
+}
+
+inline u32 hk_format_support(u32 vk_fmt, u32* out, void*) {
+  if (!g_vkrt.initialized || !g_vkrt.dev || !out) return 0;
+  DXGI_FORMAT fmt = vk_to_dxgi_fmt(vk_fmt);
+  if (fmt == DXGI_FORMAT_UNKNOWN) { *out = 0; return 1; }
+  UINT support = 0;
+  if (FAILED(g_vkrt.dev->CheckFormatSupport(fmt, &support))) { *out = 0; return 1; }
+  UINT vertex_support = support;
+  DXGI_FORMAT vfmt = vk_vertex_to_dxgi_fmt(vk_fmt);
+  if (vfmt != fmt && FAILED(g_vkrt.dev->CheckFormatSupport(vfmt, &vertex_support)))
+    vertex_support = 0;
+  *out = 0;
+  if (support & D3D11_FORMAT_SUPPORT_RENDER_TARGET) *out |= TRT_VK_FMT_HOST_COLOR;
+  if (support & D3D11_FORMAT_SUPPORT_BLENDABLE) *out |= TRT_VK_FMT_HOST_BLEND;
+  if (support & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) *out |= TRT_VK_FMT_HOST_STORAGE;
+  if (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) *out |= TRT_VK_FMT_HOST_FILTER_LINEAR;
+  if (vertex_support & D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER) *out |= TRT_VK_FMT_HOST_VERTEX;
+  return 1;
 }
 
 inline u32 hk_sync_image(u64 img_id, const trt_vk_image_desc* desc, const void* data,
@@ -1958,6 +1992,7 @@ inline void bind(ID3D11Device1* dev, ID3D11DeviceContext1* ctx,
   hk.copy_buf_to_img = &hk_copy_buf_to_img;
   hk.present = &hk_present;
   hk.flush = &hk_flush;  // .245 DIAG: Flush per submit
+  hk.format_support = &hk_format_support;
   trt_vk_set_hooks(&hk);
 }
 
