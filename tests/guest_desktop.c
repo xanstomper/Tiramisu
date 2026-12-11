@@ -287,7 +287,9 @@ u32 GSTD desktop_main(u64 a, u64 b, u64 c) {
   while (hwnd && GetMessageW(msg, 0, 0, 0) > 0) {
     TranslateMessage(msg);
     DispatchMessageW(msg);
-    if (++dispatched >= 4) g_bits |= 0x40u;
+    // WM_NCPAINT + WM_ERASEBKGND + WM_PAINT are queued; WM_SHOWWINDOW is
+    // sent synchronously by ShowWindow, so it is not a pumped message.
+    if (++dispatched >= 3) g_bits |= 0x40u;
   }
   return g_bits;
 }

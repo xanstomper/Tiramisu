@@ -451,8 +451,6 @@ class native_gameinput {
 
   void apply_keyboard_repeat() {
     const ULONGLONG now = GetTickCount64();
-    const bool ctrl = keys_[0xa2].down || keys_[0xa3].down;
-    const bool alt = keys_[0xa4].down || keys_[0xa5].down;
     for (unsigned vk = 8; vk < keys_.size(); ++vk) {
       auto& k = keys_[vk];
       if (!k.down || (vk >= 0xA0 && vk <= 0xA5) || vk == 0x10 || vk == 0x11 ||
@@ -461,11 +459,7 @@ class native_gameinput {
       if (now - k.pressed_at < 450 || now - k.repeated_at < 35) continue;
       k.repeated_at = now;
       trt_input_key_event2(static_cast<u16>(vk), true, k.scan, k.extended, 1);
-      if (!ctrl && !alt) {
-        const u32 ch = trt_vk_to_char_ex(vk, nullptr);
-        if (ch == '\b' || ch == '\t' || ch == '\r' || ch >= 32)
-          trt_input_char_event(ch);
-      }
+      // WM_CHAR comes from the guest's TranslateMessage now (see H1).
     }
   }
 
@@ -500,8 +494,6 @@ class native_gameinput {
                   prev.down ? prev.repeated_at : now};
       if (!state.isDeadKey && state.codePoint >= 32) text[vk] = state.codePoint;
     }
-    const bool shortcut = next[0xa2].down || next[0xa3].down ||
-                          next[0xa4].down || next[0xa5].down;
     const bool interceptor_on = interceptor_seen_.load();
     for (unsigned vk = 8; vk < next.size(); ++vk) {
       if (keys_[vk].down == next[vk].down) continue;
@@ -526,12 +518,9 @@ class native_gameinput {
       if (!recently_handled && trt_key_down(static_cast<u16>(vk)) != next[vk].down) {
         trt_input_key_event2(static_cast<u16>(vk), next[vk].down, state.scan,
                              state.extended, false);
-        if (next[vk].down && !shortcut) {
-          u32 ch = text[vk];
-          if (!ch) ch = trt_vk_to_char_ex(vk, nullptr);
-          if (ch == '\b' || ch == '\t' || ch == '\r' || ch >= 32)
-            trt_input_char_event(ch);
-        }
+        // WM_CHAR comes from the guest's TranslateMessage now (see H1).
+        // text[vk] still records the layout-accurate char for a future
+        // TranslateMessage improvement; it is no longer posted here.
       }
     }
     keys_ = next;

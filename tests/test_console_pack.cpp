@@ -322,12 +322,15 @@ int main() {
 
     { trt_msg m{}; while (trt_msg_peek(&m, true)) {} }
     u64 magic_param = 0xCAFEBABE12345678ULL;
-    static const u16 k_cls[] = {'T', 'e', 's', 't', 'C', 'l', 's', 0};
+    static const u16 k_cls[] = {'S', 'T', 'A', 'T', 'I', 'C', 0};
     static const u16 k_title[] = {'T', 'e', 's', 't', 'T', 'i', 't', 'l', 'e', 0};
     void* hwnd = fn_cw(0, k_cls, k_title, 0x10CF0000u, 0, 0, 1280, 720,
                        nullptr, nullptr, nullptr, &magic_param);
     trt_msg wm_create{};
-    bool got_msg = trt_msg_peek(&wm_create, true);
+    bool got_msg = false;
+    for (int i = 0; i < 16 && trt_msg_peek(&wm_create, true); ++i) {
+      if (wm_create.message == 0x0001) { got_msg = true; break; }
+    }
     CHECK(got_msg && wm_create.message == 0x0001 && wm_create.lparam != 0 &&
               *(void**)(uintptr_t)wm_create.lparam == &magic_param,
           "CreateWindowExW posts WM_CREATE with CREATESTRUCTW* whose lpCreateParams == param");

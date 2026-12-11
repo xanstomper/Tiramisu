@@ -134,6 +134,7 @@ dc_selection* dc_sel(void* hdc, bool create) {
       g_sel[i].pen = (void*)(uintptr_t)STOCK_PEN_BLACK;
       g_sel[i].brush = (void*)(uintptr_t)STOCK_BRUSH_WHITE;
       g_sel[i].font = (void*)(uintptr_t)STOCK_FONT_SYSTEM;
+      g_sel[i].palette = (void*)(uintptr_t)0x8000001Fu;  // DEFAULT_PALETTE
       // Real GDI hands a fresh memory DC a 1x1 monochrome bitmap, so
       // SelectObject(bitmap) has a non-NULL previous object.
       g_sel[i].bitmap = (void*)(uintptr_t)0x80000026u;
@@ -150,6 +151,7 @@ dc_selection* dc_sel(void* hdc, bool create) {
   g_sel[0].pen = (void*)(uintptr_t)STOCK_PEN_BLACK;
   g_sel[0].brush = (void*)(uintptr_t)STOCK_BRUSH_WHITE;
   g_sel[0].font = (void*)(uintptr_t)STOCK_FONT_SYSTEM;
+  g_sel[0].palette = (void*)(uintptr_t)0x8000001Fu;  // DEFAULT_PALETTE
   g_sel[0].bitmap = (void*)(uintptr_t)0x80000026u;
   g_sel[0].brush_color = 0x00FFFFFFu;
   return &g_sel[0];
@@ -1133,13 +1135,38 @@ void* TRT_GUEST_ABI trt_SelectObject(void* hdc, void* hobj) {
     log_line(line);
     return nullptr;
   }
-  // Object type: from the record, or from the stock ordinal.
+  // Object type: from the record, or from the stock ordinal. These are
+  // the handles GetStockObject actually returns (0x80000010+ordinal for
+  // most, 0x80000005/06/08 for NULL_BRUSH/WHITE_PEN/NULL_PEN).
   u32 type = o ? o->type : 0;
   if (!o) {
     const u32 ord = h & 0xFFFFu;
-    if (ord >= 0x10u && ord <= 0x14u) type = TRT_GDI_OBJ_BRUSH;
-    else if (ord == 6u || ord == 0x17u || ord == 0x18u) type = TRT_GDI_OBJ_PEN;
-    else if (ord >= 0x19u && ord <= 0x21u) type = TRT_GDI_OBJ_FONT;
+    switch (ord) {
+      case 0x10u: case 0x11u: case 0x12u: case 0x13u: case 0x14u:  // *_BRUSH
+      case 0x05u:  // NULL_BRUSH (HOLLOW_BRUSH)
+      case 0x22u:  // DC_BRUSH
+        type = TRT_GDI_OBJ_BRUSH;
+        break;
+      case 0x06u: case 0x17u: case 0x18u:  // WHITE/BLACK/NULL_PEN
+      case 0x23u:  // DC_PEN
+        type = TRT_GDI_OBJ_PEN;
+        break;
+      case 0x1Fu:  // DEFAULT_PALETTE
+        type = TRT_GDI_OBJ_PALETTE;
+        break;
+      case 0x19u: case 0x1Bu: case 0x1Cu: case 0x1Du: case 0x1Eu:
+      case 0x20u: case 0x21u:  // *_FONT (0x19 is OEM_FIXED_FONT's handle)
+        type = TRT_GDI_OBJ_FONT;
+        break;
+      default: {
+        char line[128];
+        snprintf(line, sizeof(line),
+                 "gdi32: SelectObject no stock object for ordinal 0x%x -> NULL",
+                 ord);
+        log_line(line);
+        return nullptr;
+      }
+    }
   }
   void* prev = nullptr;
   {

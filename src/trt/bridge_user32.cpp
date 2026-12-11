@@ -154,6 +154,12 @@ i64 dispatch(u64 hwnd, u32 msg, u64 wp, i64 lp) {
 
 extern "C" {
 
+// Forward declarations: defined later in this file but used by the
+// creation path (H7: trt_GetDC) and TranslateMessage (H1).
+void* TRT_STDCALL trt_GetDC(void* hwnd);
+int TRT_STDCALL trt_GetKeyboardState(u8* state);
+u32 trt_vk_to_char_ex(u32 vk, const u8* ks);
+
 static u32 g_quit_code = 0;
 static bool g_quit_posted = false;
 static bool g_quit_pending = false;
@@ -213,6 +219,34 @@ static u64 class_atom_from_arg(const wchar_t* cls) {
   return (u64)((h & 0x3FFF) | 0xC000);
 }
 
+// Windows predefined window classes exist without RegisterClass. Guest
+// strings are UTF-16; host tests on Linux pass 32-bit wchar_t, so accept
+// both layouts (a 32-bit string has a zero second UTF-16 unit).
+static bool is_builtin_class(const wchar_t* cls) {
+  const uintptr_t pv = (uintptr_t)cls;
+  if (pv >= 0x8000u && pv <= 0x8004u) return true;  // #32768..#32772
+  if (!cls || pv <= 0xFFFFu) return false;
+  char name[32] = {};
+  size_t n = 0;
+  const u16* p16 = (const u16*)cls;
+  if (p16[0] && p16[1] == 0 && p16[2] != 0) {
+    for (; cls[n] && n < sizeof(name) - 1; ++n) name[n] = (char)(cls[n] & 0x7F);
+    if (cls[n]) return false;
+  } else {
+    for (; p16[n] && n < sizeof(name) - 1; ++n) name[n] = (char)(p16[n] & 0x7F);
+    if (p16[n]) return false;
+  }
+  for (size_t i = 0; i < n; ++i)
+    if (name[i] >= 'A' && name[i] <= 'Z') name[i] = (char)(name[i] + 32);
+  static const char* const kBuiltin[] = {
+      "button", "combobox", "combolbox", "ddemlevent", "edit", "listbox",
+      "mdiclient", "message", "scrollbar", "static", "#32768", "#32769",
+      "#32770", "#32771", "#32772"};
+  for (const char* b : kBuiltin)
+    if (strcmp(name, b) == 0) return true;
+  return false;
+}
+
 void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
                                       const wchar_t* title, u32 style,
                                       int x, int y, int w, int h,
@@ -247,15 +281,25 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
     bool exact_class = false;
     for (size_t i = g_wins.size(); i > 0; --i) {
       const guest_window& gw = g_wins[i - 1];
-      if (gw.handle == 0 && gw.proc &&
-          (target_atom == 0 || gw.class_atom == target_atom)) {
+      if (gw.handle == 0 &&
+          (target_atom != 0 ? gw.class_atom == target_atom : gw.proc != 0)) {
         found_proc = gw.proc;
         found_atom = gw.class_atom;
         exact_class = (target_atom != 0 && gw.class_atom == target_atom);
         break;
       }
     }
-    if (!found_proc) {
+    if (!found_proc && !exact_class) {
+      if (target_atom != 0 && !is_builtin_class(cls)) {
+        // No class record matches the requested name/atom: Windows fails
+        // with ERROR_CLASS_DOES_NOT_EXIST (1407). The old fallback to ANY
+        // registered class ran the wrong WndProc.
+        extern void TRT_STDCALL trt_SetLastError(u32);
+        trt_SetLastError(1407);
+        return nullptr;
+      }
+      // No class specified (NULL class name): keep the historical fallback
+      // to any registered class (CreateDialogParamW relies on it).
       for (size_t i = g_wins.size(); i > 0; --i) {
         const guest_window& gw = g_wins[i - 1];
         if (gw.handle == 0 && gw.proc) {
@@ -339,13 +383,15 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
       return nullptr;
     }
   } else {
+    trt_msg_post_to(hwnd, 0x0081, 0, (i64)(uintptr_t)cs_ptr);  // WM_NCCREATE
     trt_msg_post_to(hwnd, 0x0001, 0, (i64)(uintptr_t)cs_ptr);  // WM_CREATE
   }
   if (activate) {
     std::lock_guard<std::mutex> lock(g_win_mu);
     g_focus_window = reinterpret_cast<void*>(hwnd);
   }
-  if (!is_message_only) trt_msg_post_to(hwnd, 0x0018, 1, 0);                        // WM_SHOWWINDOW
+  if (!is_message_only && initially_visible)
+    trt_msg_post_to(hwnd, 0x0018, 1, 0);  // WM_SHOWWINDOW
   if (!is_message_only && style != 0 && !parent && !(style & 0x40000000u /*WS_CHILD*/)) {
     // The paint cycle every desktop window receives after being shown:
     // WM_MOVE, WM_SIZE, WM_NCPAINT, WM_ERASEBKGND, WM_PAINT. Without these a
@@ -373,7 +419,11 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
       trt_msg_post_to(hwnd, 0x0005u /*WM_SIZE*/, 0 /*SIZE_RESTORED*/, size);
     }
     trt_msg_post_to(hwnd, 0x0085u /*WM_NCPAINT*/, 1, 0);
-    trt_msg_post_to(hwnd, 0x0014u /*WM_ERASEBKGND*/, 0, (i64)(uintptr_t)hwnd);
+    // WM_ERASEBKGND: wParam is the window DC, lParam is 0 (was swapped).
+    // GetDC returns the window's persistent DC; it is not released here
+    // (the WndProc draws with it; BeginPaint/EndPaint own the release).
+    trt_msg_post_to(hwnd, 0x0014u /*WM_ERASEBKGND*/,
+                    (u64)(uintptr_t)trt_GetDC((void*)(uintptr_t)hwnd), 0);
     trt_user32_invalidate((void*)(uintptr_t)hwnd,
                           nullptr);  // WM_PAINT owes the whole client
     trt_msg_post_to(hwnd, 0x000Fu /*WM_PAINT*/, 0, 0);
@@ -421,6 +471,9 @@ int TRT_STDCALL trt_ShowWindow(void* hwnd, int cmd) {
                             ? ((u32)old_style & ~0x10000000u)
                             : ((u32)old_style | 0x10000000u);
   trt_SetWindowLongPtrW(hv, -16 /*GWL_STYLE*/, (i64)(i32)new_style);
+  const int now_visible = (new_style & 0x10000000u) ? 1 : 0;
+  if (now_visible != was_visible)
+    dispatch(hv, 0x0018u /*WM_SHOWWINDOW*/, (u64)now_visible, 0);
   if (cmd == 0 /*SW_HIDE*/) {
     if (trt_GetFocus() == hwnd) trt_SetFocus(nullptr);
   } else if (cmd != 4 /*SW_SHOWNOACTIVATE*/ && cmd != 7 /*SW_SHOWMINNOACTIVE*/ &&
@@ -537,7 +590,6 @@ static bool fill_msg(guest_msg* m, void* filter_hwnd, u32 min, u32 max,
     }
     return true;
   }
-  if (fill_timer_msg(m, filter_hwnd, min, max, remove)) return true;
   if (g_quit_pending && msg_in_range(0x0012u, min, max)) {
     if (remove) {
       g_quit_pending = false;
@@ -557,6 +609,33 @@ static bool fill_msg(guest_msg* m, void* filter_hwnd, u32 min, u32 max,
     }
     return true;
   }
+  // Synthesised WM_PAINT: when the queue is empty but a window owes a
+  // repaint, GetMessage/PeekMessage fabricate WM_PAINT (low priority, like
+  // Windows). The region stays owed until BeginPaint validates it.
+  if (msg_in_range(0x000Fu /*WM_PAINT*/, min, max)) {
+    const u64 fhv = (u64)(uintptr_t)filter_hwnd;
+    std::lock_guard<std::mutex> lk(g_win_mu);
+    for (size_t i = 0; i < g_wins.size(); ++i) {
+      const guest_window& w = g_wins[i];
+      if (!w.handle) continue;
+      if (fhv && w.handle != fhv) continue;
+      if (w.upd_r <= w.upd_l || w.upd_b <= w.upd_t) continue;
+      if (m) {
+        int px = 0, py = 0;
+        trt_mouse_pos(&px, &py);
+        m->hwnd = w.handle;
+        m->message = 0x000Fu;
+        m->_pad = 0;
+        m->wParam = 0;
+        m->lParam = 0;
+        m->time = now_ticks();
+        m->pt[0] = px;
+        m->pt[1] = py;
+      }
+      return true;
+    }
+  }
+  if (fill_timer_msg(m, filter_hwnd, min, max, remove)) return true;
   return false;
 }
 
@@ -606,7 +685,27 @@ int TRT_STDCALL trt_PostMessageW(void* hwnd, u32 msg, u64 wp, i64 lp) {
   return trt_msg_post_to(target, msg, wp, lp);
 }
 
-int TRT_STDCALL trt_TranslateMessage(const void*) { return 1; }
+int TRT_STDCALL trt_TranslateMessage(const void* lpMsg) {
+  // Real TranslateMessage: a WM_KEYDOWN/WM_SYSKEYDOWN produces a WM_CHAR/
+  // WM_SYSCHAR for the same window, carrying the keydown lParam (repeat
+  // count, scan code, extended flag). The host no longer synthesises
+  // WM_CHAR on keydown (that doubled every character once this ran);
+  // CharacterReceived / web text injection still post chars directly for
+  // input that has no WM_KEYDOWN behind it.
+  if (!lpMsg) return 0;
+  const guest_msg* m = static_cast<const guest_msg*>(lpMsg);
+  if (m->message != 0x0100u /*WM_KEYDOWN*/ &&
+      m->message != 0x0104u /*WM_SYSKEYDOWN*/)
+    return 0;
+  u8 ks[256];
+  trt_GetKeyboardState(ks);
+  const u32 ch = trt_vk_to_char_ex((u32)m->wParam, ks);
+  if (!ch) return 0;
+  const u32 out_msg =
+      (m->message == 0x0104u) ? 0x0106u /*WM_SYSCHAR*/ : 0x0102u /*WM_CHAR*/;
+  trt_msg_post_to(m->hwnd, out_msg, ch, m->lParam);
+  return 1;
+}
 
 i64 TRT_STDCALL trt_DispatchMessageW(const guest_msg* m) {
   if (!m) return 0;
@@ -1284,10 +1383,10 @@ int trt_user32_client_size(void* hwnd, i32* w, i32* h) {
 int TRT_STDCALL trt_GetClientRect(void* hwnd, void* rect) {
   if (!rect) return 0;
   auto* r = static_cast<int*>(rect);
+  if (!hwnd || !window_client_size((u64)(uintptr_t)hwnd, &r[2], &r[3]))
+    return 0;  // invalid handle: fail without writing the rect
   r[0] = 0;
   r[1] = 0;
-  if (hwnd && window_client_size((u64)(uintptr_t)hwnd, &r[2], &r[3])) return 1;
-  trt_display_size(&r[2], &r[3]);
   return 1;
 }
 

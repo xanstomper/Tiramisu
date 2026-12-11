@@ -7,6 +7,7 @@
 // window properties, touch/pointer stubs, menus, paint/rect helpers, DPI
 // awareness, and ANSI/Wide wrappers.
 #include "bridge_gdi.h"
+#include "bridge_msvcrt.h"
 #include "bridge_user32.h"
 #include "gdi_raster.h"
 #include "thunk.h"
@@ -752,13 +753,7 @@ int TRT_STDCALL trt_MapWindowPoints(void* hWndFrom, void* hWndTo, void* lpPoints
 }
 int TRT_STDCALL trt_GetWindowRect(void* hwnd, void* lpRect) {
   if (!lpRect) return 0;
-  if (trt_user32_window_rect(hwnd, static_cast<i32*>(lpRect))) return 1;
-  int w = 1920, h = 1080;
-  trt_display_size(&w, &h);
-  rect_i32* r = (rect_i32*)lpRect;
-  r->l = 0; r->t = 0;
-  r->r = w > 0 ? w : 1920;
-  r->b = h > 0 ? h : 1080;
+  if (!trt_user32_window_rect(hwnd, static_cast<i32*>(lpRect))) return 0;
   return 1;
 }
 int TRT_STDCALL trt_GetWindowPlacement(void* hwnd, void* lpwndpl) {
@@ -1562,7 +1557,13 @@ int TRT_STDCALL trt_ValidateRect(void* hwnd, const void* lpRect) {
   return 1;
 }
 int TRT_STDCALL trt_InvalidateRgn(void* hwnd, void* hRgn, int bErase) {
-  (void)hwnd; (void)hRgn; (void)bErase;
+  (void)bErase;
+  if (!hwnd || !hRgn) return 0;
+  i32 rc[4] = {0, 0, 0, 0};
+  const int kind = trt_GetRgnBox(hRgn, rc);
+  if (kind == 0) return 0;  // invalid region handle
+  if (kind == 1) return 1;  // NULLREGION: nothing to invalidate
+  trt_user32_invalidate(hwnd, rc);
   return 1;
 }
 int TRT_STDCALL trt_ValidateRgn(void* hwnd, void* hRgn) {
@@ -1571,7 +1572,29 @@ int TRT_STDCALL trt_ValidateRgn(void* hwnd, void* hRgn) {
 }
 int TRT_STDCALL trt_RedrawWindow(void* hwnd, const void* lprcUpdate,
                                  void* hrgnUpdate, u32 flags) {
-  (void)hwnd; (void)lprcUpdate; (void)hrgnUpdate; (void)flags;
+  // RDW_INVALIDATE 0x0001, RDW_ERASE 0x0004, RDW_VALIDATE 0x0008,
+  // RDW_UPDATENOW 0x0100, RDW_ERASENOW 0x0200.
+  if (!hwnd) return 0;
+  if (flags & 0x0008u /*RDW_VALIDATE*/) {
+    trt_user32_validate(hwnd, (const i32*)lprcUpdate);
+    return 1;
+  }
+  if (flags & 0x0001u /*RDW_INVALIDATE*/) {
+    if (hrgnUpdate) {
+      i32 rc[4] = {0, 0, 0, 0};
+      if (trt_GetRgnBox(hrgnUpdate, rc) > 1) trt_user32_invalidate(hwnd, rc);
+    } else {
+      trt_user32_invalidate(hwnd, (const i32*)lprcUpdate);
+    }
+  }
+  if (flags & 0x0200u /*RDW_ERASENOW*/) {
+    void* hdc = trt_GetDC(hwnd);
+    trt_SendMessageW(hwnd, 0x0014u /*WM_ERASEBKGND*/, (u64)(uintptr_t)hdc, 0);
+    trt_ReleaseDC(hwnd, hdc);
+  }
+  if (flags & 0x0100u /*RDW_UPDATENOW*/) {
+    trt_SendMessageW(hwnd, 0x000Fu /*WM_PAINT*/, 0, 0);
+  }
   return 1;
 }
 void* TRT_STDCALL trt_BeginPaint(void* hwnd, void* lpPaint) {
@@ -1615,16 +1638,9 @@ int TRT_STDCALL trt_GetUpdateRect(void* hwnd, void* lpRect, int bErase) {
   (void)bErase;
   i32 rc[4] = {0, 0, 0, 0};
   const int owed = hwnd ? trt_user32_update_rect(hwnd, rc) : 0;
-  if (!owed && hwnd) {
-    // No explicit invalidation: a window that owes a paint owes its client.
-    i32 cw = 0, ch = 0;
-    trt_user32_client_size(hwnd, &cw, &ch);
-    rc[0] = rc[1] = 0;
-    rc[2] = cw;
-    rc[3] = ch;
-  }
+  if (!owed) return 0;  // nothing owed: leave lpRect untouched
   if (lpRect) memcpy(lpRect, rc, sizeof(rc));
-  return owed || hwnd ? 1 : 0;
+  return 1;
 }
 int TRT_STDCALL trt_GetUpdateRgn(void* hwnd, void* hRgn, int bErase) {
   (void)hwnd; (void)hRgn; (void)bErase;
@@ -2535,27 +2551,350 @@ int TRT_STDCALL trt_IsCharAlphaW(u16 ch) {
 int TRT_STDCALL trt_IsCharAlphaNumericW(u16 ch) {
   return (trt_IsCharAlphaW(ch) || (ch >= '0' && ch <= '9')) ? 1 : 0;
 }
+// ---- wsprintf (H4): real MSVC-compatible formatting ----
+// Wine (dlls/user32/wsprintf.c): wsprintf/wvsprintf format into a 1024-char
+// buffer and return 1024 on truncation. The narrow path reuses the shared
+// CRT format core; the wide path is a compact local formatter (the CRT wide
+// core is a template internal to bridge_msvcrt.cpp and cannot be linked).
+namespace {
+// Reader over Win64 vararg slots (wvsprintf's va_list is a char* pointing
+// at stacked 64-bit slots, exactly like the CRT _vsnprintf bridge).
+struct ws_slots_ctx {
+  const u64* va;
+  size_t idx;
+};
+u64 ws_slots_next_u64(void* user, bool /*is_64*/) {
+  auto* ctx = static_cast<ws_slots_ctx*>(user);
+  return ctx->va ? ctx->va[ctx->idx++] : 0;
+}
+u64 ws_slots_next_f64(void* user) {
+  auto* ctx = static_cast<ws_slots_ctx*>(user);
+  return ctx->va ? ctx->va[ctx->idx++] : 0;
+}
+// Reader over a live __builtin_ms_va_list (wsprintf's own ...).
+struct ws_msva_ctx {
+  __builtin_ms_va_list* ap;
+};
+u64 ws_msva_next_u64(void* user, bool /*is_64*/) {
+  auto* ctx = static_cast<ws_msva_ctx*>(user);
+  return va_arg(*ctx->ap, u64);
+}
+u64 ws_msva_next_f64(void* user) {
+  auto* ctx = static_cast<ws_msva_ctx*>(user);
+  double d = va_arg(*ctx->ap, double);
+  u64 bits;
+  memcpy(&bits, &d, sizeof(bits));
+  return bits;
+}
+const char* ws_identity_cstr(void*, u64 v) {
+  return (const char*)(uintptr_t)v;
+}
+const u16* ws_identity_wstr(void*, u64 v) {
+  return (const u16*)(uintptr_t)v;
+}
+
+// Wide formatter: %d %i %u %x %X %o %c %C %s %S %p %%, width, precision,
+// -, +, space, 0, # flags, h/l/ll length modifiers. (Windows long is
+// 32-bit: %ld reads a 32-bit slot; %lld reads 64-bit.) Args come from a
+// next_u64 callback returning the next 64-bit vararg slot (a template
+// cannot live inside this file's extern "C" block, so the reader is a
+// plain function pointer + context). Returns the would-be length
+// (snprintf-style); the caller clamps to 1024.
+int ws_wformat_impl(u16* out, size_t cap, const u16* wfmt,
+                    u64 (*next_u64)(void*, bool), void* ctx) {
+  size_t pos = 0;  // would-be length
+  auto putc_w = [&](u16 c) {
+    if (out && pos + 1 < cap) out[pos] = c;
+    ++pos;
+  };
+  auto puts_w = [&](const u16* s, size_t n) {
+    if (!s) {
+      static const u16 nullw[] = {u'(', u'n', u'u', u'l', u'l', u')', 0};
+      s = nullw;
+      n = 6;
+    }
+    for (size_t i = 0; i < n && s[i]; ++i) putc_w(s[i]);
+  };
+  auto puts_a = [&](const char* s, size_t n) {
+    if (!s) {
+      static const char nulla[] = "(null)";
+      s = nulla;
+      n = 6;
+    }
+    for (size_t i = 0; i < n && s[i]; ++i) putc_w((u16)(u8)s[i]);
+  };
+  // Format an unsigned value into tmp (reversed), returns digit count.
+  auto utoa = [&](u64 v, unsigned base, bool upper, u16* tmp) {
+    static const char digits_l[] = "0123456789abcdef";
+    static const char digits_u[] = "0123456789ABCDEF";
+    const char* digits = upper ? digits_u : digits_l;
+    size_t n = 0;
+    if (v == 0) tmp[n++] = u'0';
+    while (v) {
+      tmp[n++] = (u16)(u8)digits[v % base];
+      v /= base;
+    }
+    return n;  // digits are reversed in tmp
+  };
+  auto emit_num = [&](bool neg, u64 mag, unsigned base, bool upper,
+                      int width, int prec, bool flag_minus, bool flag_plus,
+                      bool flag_space, bool flag_zero, u16 prefix2) {
+    // prefix2: second char of a 0x/0X/0 prefix ('x', 'X', '0', or 0).
+    u16 digits[32];
+    size_t nd = utoa(mag, base, upper, digits);
+    // Precision: minimum digit count (zero-pad). A precision of 0 with
+    // value 0 prints nothing (MSVC behaviour).
+    size_t zeros = 0;
+    if (prec >= 0) {
+      if (prec == 0 && mag == 0) nd = 0;
+      else if ((size_t)prec > nd) zeros = (size_t)prec - nd;
+    }
+    const size_t sign_len = neg ? 1 : (flag_plus || flag_space) ? 1 : 0;
+    const size_t prefix_len = prefix2 ? (prefix2 == u'0' ? 1 : 2) : 0;
+    const size_t num_len = sign_len + prefix_len + zeros + nd;
+    const bool pad_zero = flag_zero && !flag_minus && prec < 0;
+    size_t pad = 0;
+    if (width > 0 && (size_t)width > num_len) pad = (size_t)width - num_len;
+    if (!flag_minus && !pad_zero)
+      for (size_t i = 0; i < pad; ++i) putc_w(u' ');
+    if (neg) putc_w(u'-');
+    else if (flag_plus) putc_w(u'+');
+    else if (flag_space) putc_w(u' ');
+    if (prefix_len == 2) {
+      putc_w(u'0');
+      putc_w(prefix2);
+    } else if (prefix_len == 1) {
+      putc_w(u'0');
+    }
+    if (!flag_minus && pad_zero)
+      for (size_t i = 0; i < pad; ++i) putc_w(u'0');
+    for (size_t i = 0; i < zeros; ++i) putc_w(u'0');
+    for (size_t i = nd; i > 0; --i) putc_w(digits[i - 1]);
+    if (flag_minus)
+      for (size_t i = 0; i < pad; ++i) putc_w(u' ');
+  };
+  for (const u16* p = wfmt; p && *p; ++p) {
+    if (*p != u'%') {
+      putc_w(*p);
+      continue;
+    }
+    ++p;
+    if (*p == u'%') {
+      putc_w(u'%');
+      continue;
+    }
+    bool flag_minus = false, flag_plus = false, flag_space = false;
+    bool flag_zero = false, flag_hash = false;
+    bool more = true;
+    while (more) {
+      switch (*p) {
+        case u'-': flag_minus = true; ++p; break;
+        case u'+': flag_plus = true; ++p; break;
+        case u' ': flag_space = true; ++p; break;
+        case u'0': flag_zero = true; ++p; break;
+        case u'#': flag_hash = true; ++p; break;
+        default: more = false; break;
+      }
+    }
+    int width = 0;
+    bool width_star = false;
+    if (*p == u'*') {
+      width_star = true;
+      ++p;
+    } else {
+      while (*p >= u'0' && *p <= u'9') {
+        width = width * 10 + (*p - u'0');
+        ++p;
+      }
+    }
+    int prec = -1;
+    if (*p == u'.') {
+      ++p;
+      prec = 0;
+      if (*p == u'*') {
+        prec = (int)next_u64(ctx, false);
+        ++p;
+      } else {
+        while (*p >= u'0' && *p <= u'9') {
+          prec = prec * 10 + (*p - u'0');
+          ++p;
+        }
+      }
+    }
+    int length = 0;  // 0 none, 1 h, 2 l, 3 ll, 4 w
+    if (*p == u'h') {
+      length = 1;
+      ++p;
+      if (*p == u'h') ++p;
+    } else if (*p == u'l') {
+      length = 2;
+      ++p;
+      if (*p == u'l') {
+        length = 3;
+        ++p;
+      }
+    } else if (*p == u'w') {
+      length = 4;
+      ++p;
+    } else if (*p == u'I') {
+      ++p;
+      if (p[0] == u'6' && p[1] == u'4') {
+        length = 3;
+        p += 2;
+      } else if (p[0] == u'3' && p[1] == u'2') {
+        length = 2;
+        p += 2;
+      }
+    }
+    if (width_star) {
+      const int w = (int)(i32)(u32)next_u64(ctx, false);
+      if (w < 0) {
+        flag_minus = true;
+        width = -w;
+      } else {
+        width = w;
+      }
+    }
+    const u16 spec = *p;
+    const u64 arg = (spec == 0) ? 0 : next_u64(ctx, false);
+    switch (spec) {
+      case u'd':
+      case u'i': {
+        const i64 v = (length == 3)
+                          ? (i64)arg
+                          : (i64)(i32)(u32)arg;
+        emit_num(v < 0, v < 0 ? (u64)(-v) : (u64)v, 10, false, width, prec,
+                 flag_minus, flag_plus, flag_space, flag_zero, 0);
+        break;
+      }
+      case u'u': {
+        const u64 v = (length == 3) ? arg : (u64)(u32)arg;
+        emit_num(false, v, 10, false, width, prec, flag_minus, flag_plus,
+                 flag_space, flag_zero, 0);
+        break;
+      }
+      case u'x':
+      case u'X': {
+        const u64 v = (length == 3) ? arg : (u64)(u32)arg;
+        emit_num(false, v, 16, spec == u'X', width, prec, flag_minus,
+                 flag_plus, flag_space, flag_zero,
+                 (flag_hash && v != 0) ? spec : (u16)0);
+        break;
+      }
+      case u'o': {
+        const u64 v = (length == 3) ? arg : (u64)(u32)arg;
+        emit_num(false, v, 8, false, width, prec, flag_minus, flag_plus,
+                 flag_space, flag_zero,
+                 (flag_hash && v != 0) ? u'0' : (u16)0);
+        break;
+      }
+      case u'c': {
+        const u16 c = (u16)(arg & 0xFFFFu);
+        if (!flag_minus)
+          for (int i = 1; i < width; ++i) putc_w(u' ');
+        putc_w(c);
+        if (flag_minus)
+          for (int i = 1; i < width; ++i) putc_w(u' ');
+        break;
+      }
+      case u'C': {
+        const u16 c = (u16)(u8)(arg & 0xFFu);
+        if (!flag_minus)
+          for (int i = 1; i < width; ++i) putc_w(u' ');
+        putc_w(c);
+        if (flag_minus)
+          for (int i = 1; i < width; ++i) putc_w(u' ');
+        break;
+      }
+      case u's': {
+        const u16* s = (const u16*)(uintptr_t)arg;
+        size_t len = 0;
+        if (s)
+          while (s[len]) ++len;
+        if (prec >= 0 && len > (size_t)prec) len = (size_t)prec;
+        if (!flag_minus)
+          for (size_t i = len; (int)i < width; ++i) putc_w(u' ');
+        puts_w(s, len);
+        if (flag_minus)
+          for (size_t i = len; (int)i < width; ++i) putc_w(u' ');
+        break;
+      }
+      case u'S': {
+        const char* s = (const char*)(uintptr_t)arg;
+        size_t len = 0;
+        if (s)
+          while (s[len]) ++len;
+        if (prec >= 0 && len > (size_t)prec) len = (size_t)prec;
+        if (!flag_minus)
+          for (size_t i = len; (int)i < width; ++i) putc_w(u' ');
+        puts_a(s, len);
+        if (flag_minus)
+          for (size_t i = len; (int)i < width; ++i) putc_w(u' ');
+        break;
+      }
+      case u'p': {
+        putc_w(u'0');
+        putc_w(u'x');
+        u16 digits[32];
+        size_t nd = utoa(arg, 16, false, digits);
+        for (size_t i = nd; i > 0; --i) putc_w(digits[i - 1]);
+        break;
+      }
+      case 0:
+        --p;  // trailing '%' with nothing after it: stop
+        break;
+      default:
+        // Unknown specifier: emit it literally so the output stays
+        // visible instead of silently dropping the argument.
+        putc_w(u'%');
+        putc_w(spec);
+        break;
+    }
+  }
+  if (out && cap > 0) out[pos < cap ? pos : cap - 1] = 0;
+  return (int)pos;
+}
+}  // namespace
+
 int TRT_STDCALL trt_wsprintfA(char* out, const char* fmt, ...) {
   if (!out || !fmt) return 0;
-  strcpy(out, fmt);
-  return (int)strlen(out);
+  __builtin_ms_va_list ap;
+  __builtin_ms_va_start(ap, fmt);
+  ws_msva_ctx ctx{&ap};
+  const trt_crt_va_reader rd{&ctx, true, &ws_msva_next_u64,
+                             &ws_msva_next_f64, &ws_identity_cstr,
+                             &ws_identity_wstr};
+  const int n = trt_crt_format_va(out, 1025, fmt, true, &rd);
+  __builtin_ms_va_end(ap);
+  if (n < 0) return 0;
+  return n > 1024 ? 1024 : n;
 }
 int TRT_STDCALL trt_wsprintfW(u16* out, const u16* fmt, ...) {
   if (!out || !fmt) return 0;
-  int i = 0;
-  for (; fmt[i]; ++i) out[i] = fmt[i];
-  out[i] = 0;
-  return i;
+  __builtin_ms_va_list ap;
+  __builtin_ms_va_start(ap, fmt);
+  ws_msva_ctx ctx{&ap};
+  const int n = ws_wformat_impl(out, 1025, fmt, &ws_msva_next_u64, &ctx);
+  __builtin_ms_va_end(ap);
+  if (n < 0) return 0;
+  return n > 1024 ? 1024 : n;
 }
 int TRT_STDCALL trt_wvsprintfA(char* out, const char* fmt, void* arglist) {
-  (void)arglist;
   if (!out || !fmt) return 0;
-  strcpy(out, fmt);
-  return (int)strlen(out);
+  ws_slots_ctx ctx{(const u64*)arglist, 0};
+  const trt_crt_va_reader rd{&ctx, true, &ws_slots_next_u64,
+                             &ws_slots_next_f64, &ws_identity_cstr,
+                             &ws_identity_wstr};
+  const int n = trt_crt_format_va(out, 1025, fmt, true, &rd);
+  if (n < 0) return 0;
+  return n > 1024 ? 1024 : n;
 }
 int TRT_STDCALL trt_wvsprintfW(u16* out, const u16* fmt, void* arglist) {
-  (void)arglist;
-  return trt_wsprintfW(out, fmt);
+  if (!out || !fmt) return 0;
+  ws_slots_ctx ctx{(const u64*)arglist, 0};
+  const int n = ws_wformat_impl(out, 1025, fmt, &ws_slots_next_u64, &ctx);
+  if (n < 0) return 0;
+  return n > 1024 ? 1024 : n;
 }
 
 // ---- Hooks & HotKeys ----
