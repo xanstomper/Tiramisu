@@ -941,6 +941,46 @@ int main() {
           "observer harvests LdrGetProcedureAddress 0xc0000135 into missing_imports");
   }
 
+  // 6. e127log: Mono unhandled-exception lines ship in last_events, and
+  //     the launch record carries the exit-GPA tail (the bridge ring
+  //     still holds section 5's live unknown-handle misses).
+  {
+    longan::telemetry_begin_session("MonoGame", "mono.exe");
+    longan::telemetry_observe_log(
+        "mono: unhandled exception System.NullReferenceException: Object reference not set");
+    longan::telemetry_observe_log(
+        "mono: unhandled exception (object unreadable at 0x1234)");
+    const auto events = longan::telemetry_session_last_events();
+    bool has_mono = false, has_unreadable = false;
+    for (const auto& e : events) {
+      if (e.find("mono:System.NullReferenceException: Object reference not set") !=
+          std::string::npos)
+        has_mono = true;
+      if (e.find("mono:(object unreadable at 0x1234)") != std::string::npos)
+        has_unreadable = true;
+    }
+    CHECK(has_mono, "mono unhandled-exception line ships in last_events");
+    CHECK(has_unreadable, "mono unreadable-object line ships in last_events");
+
+    longan::telemetry_launch_input li;
+    li.game = "MonoGame";
+    li.exe = "mono.exe";
+    li.phase = longan::launch_phase::native_entry;
+    li.outcome = longan::launch_outcome::guest_exit;
+    li.code = 127;
+    CHECK(longan::telemetry_record_launch(local_state, true, li),
+          "e127 launch record queued");
+    const auto files = longan::telemetry_queue_files(local_state);
+    CHECK(!files.empty(), "e127 launch record file exists");
+    const std::string launch_json = slurp(files.back());
+    CHECK(launch_json.find("\"exit_gpa\":[") != std::string::npos &&
+              launch_json.find("handle=0x1000!MuckDelayMissing") != std::string::npos &&
+              launch_json.find("handle=0x1000!MuckLdrMissing") != std::string::npos,
+          "launch JSON exit_gpa carries the failed-lookup tail");
+    CHECK(launch_json.find("\"code\":127") != std::string::npos,
+          "launch JSON carries the exit-127 code");
+  }
+
   system((std::string("rm -rf ") + root_tmpl).c_str());
   printf("%s: %d checks, %d failed\n",
          g_failures ? "RESULT: FAIL" : "RESULT: ALL PASS", g_checks, g_failures);

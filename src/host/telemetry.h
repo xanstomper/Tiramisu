@@ -28,6 +28,7 @@ inline constexpr size_t k_telemetry_max_progress = 16;
 inline constexpr size_t k_telemetry_max_last_events = 10;
 inline constexpr size_t k_telemetry_max_exc_seen = 12;
 inline constexpr size_t k_telemetry_max_loaded_modules = 48;
+inline constexpr size_t k_telemetry_max_exit_gpa = 8;  // e127log: exit-GPA tail
 inline constexpr size_t k_telemetry_max_backtrace = 16;
 inline constexpr size_t k_telemetry_max_settings_bytes = 512;
 
@@ -162,6 +163,8 @@ std::vector<std::string> telemetry_session_failed_loads(
     size_t max_items = k_telemetry_max_failed_loads);
 std::vector<std::string> telemetry_session_gfx_errors(
     size_t max_items = k_telemetry_max_gfx_errors);
+// e127log: last failed GetProcAddress resolutions before the exit.
+std::vector<std::string> telemetry_session_exit_gpa();
 
 // Random per-install UUID v4 at LocalState\telemetry\anon_id.txt.
 // Returns empty when opted_in is false or local_state is empty.
