@@ -790,22 +790,19 @@ i32   TRT_GUEST_ABI crt__stricmp(const char* a, const char* b) {
 }
 char* TRT_GUEST_ABI crt_strcpy(char* d, const char* s) { return strcpy(d, s); }
 i32   TRT_GUEST_ABI crt_strcpy_s(char* d, u64 sz, const char* s) {
-  if (!d || !sz || !s) { set_errno_from_host(EINVAL); return EINVAL; }
-  size_t l = strlen(s);
-  if (l >= sz) { d[0] = 0; set_errno_from_host(ERANGE); return ERANGE; }
-  memcpy(d, s, l + 1);
-  return 0;
+  const i32 result = trt_crt_copy_secure(d, sz, s, SIZE_MAX, false);
+  return result ? set_errno_from_host(result) : 0;
+}
+static i32 TRT_GUEST_ABI crt_strncpy_s(char* d, u64 sz, const char* s, u64 count) {
+  if (!count) {
+    if (d && sz) d[0] = 0;
+    return 0;
+  }
+  const i32 result = trt_crt_copy_secure(d, sz, s, count, count == SIZE_MAX);
+  if (result == EINVAL || result == ERANGE) set_errno_from_host(result);
+  return result;
 }
 
-i32   TRT_GUEST_ABI crt_strncpy_s(char* d, u64 sz, const char* s, u64 n) {
-  if (!d || !sz || !s) { set_errno_from_host(EINVAL); return EINVAL; }
-  size_t l = strlen(s);
-  if (l > (size_t)n) l = (size_t)n;
-  if (l >= sz) { d[0] = 0; set_errno_from_host(ERANGE); return ERANGE; }
-  memcpy(d, s, l);
-  d[l] = 0;
-  return 0;
-}
 char* TRT_GUEST_ABI crt_strncpy(char* d, const char* s, u64 n) { return strncpy(d, s, (size_t)n); }
 char* TRT_GUEST_ABI crt_strcat(char* d, const char* s) { return strcat(d, s); }
 i32   TRT_GUEST_ABI crt_strcat_s(char* d, u64 sz, const char* s) {
@@ -1100,6 +1097,7 @@ static const char* TRT_GUEST_ABI crt_exception_what(void* self) {
   const char* w = (const char*)(uintptr_t)((vc10_exception32*)self)->what;
   return w ? w : "Unknown exception";
 }
+static void TRT_GUEST_ABI crt_exception_dtor(void* self) { (void)self; }
 
 
 // Ported from Wine dlls/msvcrt/data.c (__p__* accessors, @ 42c95e676ec8).
@@ -1393,6 +1391,15 @@ msvcrt_FILE* open_vfs_file(const char* p8, const u16* p16, const char* m) {
 void* TRT_GUEST_ABI crt_fopen(const char* p, const char* m) {
   return open_vfs_file(p, nullptr, m);
 }
+// Wine dlls/msvcrt/file.c, fopen_s (42c95e676ec8).
+static i32 TRT_GUEST_ABI crt_fopen_s(void** out, const char* path, const char* mode) {
+  if (!out) return set_errno_from_host(EINVAL);
+  *out = nullptr;
+  if (!path || !mode || !mode[0] || !strchr("rwa", mode[0])) return set_errno_from_host(EINVAL);
+  *out = crt_fopen(path, mode);
+  return *out ? 0 : t_msvcrt_errno;
+}
+
 void* TRT_GUEST_ABI crt__wfopen(const u16* p, const u16* m) {
   char m8[32];
   u16_to_ascii(m, m8, sizeof(m8));
@@ -1404,13 +1411,6 @@ i32 TRT_GUEST_ABI crt__wfopen_s(void** out, const u16* p, const u16* m) {
   return *out ? 0 : (t_msvcrt_errno ? t_msvcrt_errno : ENOENT);
 }
 
-// Borderlands 2 (telemetry host_fault 0xc0000005 tiramisu.exe+0x4dc811,
-// 0.2.51.0): fopen_s — the narrow-char twin of crt__wfopen_s above.
-i32 TRT_GUEST_ABI crt_fopen_s(void** out, const char* p, const char* m) {
-  if (!out) return EINVAL;
-  *out = crt_fopen(p, m);
-  return *out ? 0 : (t_msvcrt_errno ? t_msvcrt_errno : ENOENT);
-}
 void* TRT_GUEST_ABI crt__wfsopen(const u16* p, const u16* m, i32 shflag) {
   (void)shflag;
   return crt__wfopen(p, m);
@@ -1531,10 +1531,10 @@ i32 TRT_GUEST_ABI crt_ferror(void* gf) {
   FILE* osf = os_file_of(gf);
   return osf ? ferror(osf) : 1;
 }
-
 void TRT_GUEST_ABI crt_clearerr(void* gf) {
   if (FILE* osf = os_file_of(gf)) clearerr(osf);
 }
+
 i32 TRT_GUEST_ABI crt_fseek(void* gf, i32 off, i32 whence) {
   FILE* osf = os_file_of(gf);
   return osf ? fseek(osf, off, whence) : -1;
@@ -2233,10 +2233,14 @@ static i32 TRT_GUEST_ABI crt_vc10_vsnprintf(char* buf, u64 count, const char* fm
 
 i32 TRT_GUEST_ABI crt__vsnprintf_s(char* buf, u64 sz, u64 maxcnt,
                                    const char* fmt, const u64* va) {
-  if (!buf || sz == 0 || !fmt) return -1;
-  size_t lim = (maxcnt == ~(u64)0 || maxcnt + 1 > sz) ? (size_t)sz : (size_t)maxcnt + 1;
-  int n = format_ms_va_ptr(buf, lim, fmt, va);
-  return (n < 0 || ((size_t)n >= lim && maxcnt != ~(u64)0)) ? -1 : n;
+  u64_va_format_ctx ctx{va, 0};
+  const trt_crt_va_reader reader{
+      &ctx, true, &u64_fmt_next_u64, &u64_fmt_next_f64,
+      &host_identity_cstr, &host_identity_wstr};
+  i32 error = 0;
+  const i32 written = trt_crt_format_secure(buf, sz, maxcnt, fmt, &reader, &error);
+  if (error) set_errno_from_host(error);
+  return written;
 }
 
 i32 TRT_GUEST_ABI crt__vscprintf(const char* fmt, const u64* va) {
@@ -2973,6 +2977,7 @@ const trt_named_fn k_msvcrt_fns[] = {
     {"_stricmp",           (void*)&crt__stricmp},
     {"strcpy",             (void*)&crt_strcpy},
     {"strcpy_s",           (void*)&crt_strcpy_s},
+    {"strncpy_s",          (void*)&crt_strncpy_s},
     {"strncpy",            (void*)&crt_strncpy},
     {"strcat",             (void*)&crt_strcat},
     {"strcat_s",           (void*)&crt_strcat_s},
@@ -3267,7 +3272,6 @@ static void* TRT_GUEST_ABI crt_set_unexpected_handler(void* h) {
 // Forward: defined below the registration tables (after k_vc10_fns).
 static int TRT_GUEST_ABI crt__purecall(void);
 static void TRT_GUEST_ABI crt__CxxThrowException(void* obj, const void* info);
-static void TRT_GUEST_ABI crt___std_exception_destroy(void* exc);
 
 extern "C" int trt_bridge_register_msvcrt(void) {
   trt_set_ucrt_open_osfhandle((void*)&trt_ucrt_open_osfhandle);
@@ -3277,6 +3281,26 @@ extern "C" int trt_bridge_register_msvcrt(void) {
   // Keep the allocator family together. Do not alias FILE, object layout,
   // C++ exception or exported data symbols to a different CRT generation.
   static const trt_named_fn k_vc10_fns[] = {
+    {"_byteswap_ushort", (void*)&trt_crt_byteswap16},
+    {"_byteswap_ulong", (void*)&trt_crt_byteswap32},
+    {"_byteswap_uint64", (void*)&trt_crt_byteswap64},
+    {"_rotl", (void*)&trt_crt_rotl32},
+    {"_rotr", (void*)&trt_crt_rotr32},
+    {"_lrotl", (void*)&trt_crt_rotl32},
+    {"_lrotr", (void*)&trt_crt_rotr32},
+    {"_rotl64", (void*)&trt_crt_rotl64},
+    {"_rotr64", (void*)&trt_crt_rotr64},
+    {"clearerr", (void*)&crt_clearerr},
+    {"ferror", (void*)&crt_ferror},
+    {"fopen_s", (void*)&crt_fopen_s},
+    {"fread", (void*)&crt_fread},
+    {"ftell", (void*)&crt_ftell},
+    {"fwrite", (void*)&crt_fwrite},
+    {"floor", (void*)&crt_floor},
+    {"feof", (void*)&crt_feof},
+    {"_vsnprintf_s", (void*)&crt__vsnprintf_s},
+    {"strcpy_s", (void*)&crt_strcpy_s},
+    {"strncpy_s", (void*)&crt_strncpy_s},
     {"__iob_func", (void*)&crt___iob_func},
     {"_amsg_exit", (void*)&crt__amsg_exit},
     {"_chmod", (void*)&crt__chmod},
@@ -3370,22 +3394,12 @@ extern "C" int trt_bridge_register_msvcrt(void) {
       // the QEAA forms. Same compromise as Monaco's _except_handler4_common
       // above: the PE32 trap lane answers runtime calls; these entries make
       // the load-time bind succeed so the host never faults resolving them.
-      {"_vsnprintf_s", (void*)&crt__vsnprintf_s},
       {"_CIsqrt", (void*)&crt__CIsqrt},
       {"_CIsin", (void*)&crt__CIsin},
       {"_CIpow", (void*)&crt__CIpow},
-      {"floor", (void*)&crt_floor},
-      {"feof", (void*)&crt_feof},
-      {"fwrite", (void*)&crt_fwrite},
-      {"ftell", (void*)&crt_ftell},
-      {"ferror", (void*)&crt_ferror},
-      {"clearerr", (void*)&crt_clearerr},
-      {"fopen_s", (void*)&crt_fopen_s},
-      {"strncpy_s", (void*)&crt_strncpy_s},
-      {"strcpy_s", (void*)&crt_strcpy_s},
       {"??0exception@std@@QAE@ABQBD@Z", (void*)&crt_exception_ctor_msg},
       {"??0exception@std@@QAE@ABV01@@Z", (void*)&crt_exception_ctor_copy},
-      {"??1exception@std@@UAE@XZ", (void*)&crt___std_exception_destroy},
+      {"??1exception@std@@UAE@XZ", (void*)&crt_exception_dtor},
       {"?what@exception@std@@UBEPBDXZ", (void*)&crt_exception_what},
       {"?_type_info_dtor_internal_method@type_info@@QAEXXZ", (void*)&crt__type_info_dtor},
       {"_CxxThrowException", (void*)&crt__CxxThrowException},
@@ -3423,6 +3437,31 @@ extern "C" int trt_bridge_register_msvcrt(void) {
                       (int)(sizeof(k_vc80_fns) / sizeof(k_vc80_fns[0])));
   // Wine forwarder pattern: msvcr120.dll forwards to the one msvcrt core.
   static const trt_named_fn k_vc12_fns[] = {
+    {"_byteswap_ushort", (void*)&trt_crt_byteswap16},
+    {"_byteswap_ulong", (void*)&trt_crt_byteswap32},
+    {"_byteswap_uint64", (void*)&trt_crt_byteswap64},
+    {"_rotl", (void*)&trt_crt_rotl32},
+    {"_rotr", (void*)&trt_crt_rotr32},
+    {"_lrotl", (void*)&trt_crt_rotl32},
+    {"_lrotr", (void*)&trt_crt_rotr32},
+    {"_rotl64", (void*)&trt_crt_rotl64},
+    {"_rotr64", (void*)&trt_crt_rotr64},
+    {"clearerr", (void*)&crt_clearerr},
+    {"ferror", (void*)&crt_ferror},
+    {"fopen_s", (void*)&crt_fopen_s},
+    {"fread", (void*)&crt_fread},
+    {"ftell", (void*)&crt_ftell},
+    {"fwrite", (void*)&crt_fwrite},
+    {"__iob_func", (void*)&crt___iob_func},
+    {"fclose", (void*)&crt_fclose},
+    {"feof", (void*)&crt_feof},
+    {"fflush", (void*)&crt_fflush},
+    {"fgetc", (void*)&crt_fgetc},
+    {"fopen", (void*)&crt_fopen},
+    {"fseek", (void*)&crt_fseek},
+    {"_vsnprintf_s", (void*)&crt__vsnprintf_s},
+    {"strcpy_s", (void*)&crt_strcpy_s},
+    {"strncpy_s", (void*)&crt_strncpy_s},
     {"_amsg_exit", (void*)&crt__amsg_exit},
     {"_errno", (void*)&crt__errno},
     {"atof", (void*)&crt_atof},
@@ -3452,8 +3491,8 @@ static int TRT_GUEST_ABI crt___std_type_info_compare(const void* lhs,
   if (lhs == rhs) return 0;
   if (!lhs) return -1;
   if (!rhs) return 1;
-  const char* a = (const char*)lhs + 8;
-  const char* b = (const char*)rhs + 8;
+  const char* a = static_cast<const char*>(lhs) + sizeof(void*) + 1;
+  const char* b = static_cast<const char*>(rhs) + sizeof(void*) + 1;
   return strcmp(a, b);
 }
 
@@ -3486,12 +3525,24 @@ static void TRT_GUEST_ABI crt___std_terminate(void) {
   crt_abort();
 }
 
-static void* TRT_GUEST_ABI crt___std_exception_copy(void* exc) {
-  return exc;
+// VC14 exception data is a pointer followed by a one-byte ownership flag.
+// The caller provides the destination record (Wine msvcrt/except.c, 42c95e676ec8).
+struct crt_exception_message {
+  char* what;
+  u8 owned;
+};
+
+static void TRT_GUEST_ABI crt___std_exception_copy(const crt_exception_message* src,
+                                                  crt_exception_message* dst) {
+  const bool owns = src->owned && src->what;
+  dst->what = owns ? crt__strdup(src->what) : src->what;
+  dst->owned = owns;
 }
 
-static void TRT_GUEST_ABI crt___std_exception_destroy(void* exc) {
-  (void)exc;
+static void TRT_GUEST_ABI crt___std_exception_destroy(crt_exception_message* message) {
+  if (message->owned) crt_free(message->what);
+  message->what = nullptr;
+  message->owned = 0;
 }
 
 static const char* TRT_GUEST_ABI crt___std_type_info_name(
@@ -3499,20 +3550,25 @@ static const char* TRT_GUEST_ABI crt___std_type_info_name(
   return type_info ? (const char*)type_info + 8 : nullptr;
 }
 
-// run53 (Spider-Man): __std_type_info_hash — MSVC hashes the type_info name
-// with _Hash_bytes (FNV-1a, 64-bit). The name is stored inline at offset 8
-// in the type_info object (see crt___std_type_info_name above). The hash only
-// needs to be stable per name (unordered containers of type_index); FNV-1a
-// over the name bytes is exactly what the CRT computes.
-static u64 TRT_GUEST_ABI crt___std_type_info_hash(const void* type_info) {
-  if (!type_info) return 0;
-  const char* name = (const char*)type_info + 8;
-  u64 hash = 14695981039346656037ULL;  // FNV-1a offset basis
-  for (size_t i = 0; i < 1024 && name[i]; ++i) {
-    hash ^= (u64)(unsigned char)name[i];
-    hash *= 1099511628211ULL;  // FNV-1a prime
+// Wine msvcrt/cpp.c (42c95e676ec8): hash the full name after its prefix.
+template<class UInt>
+static UInt crt_type_hash(const char* name, UInt hash, UInt prime) {
+  for (; *name; ++name) {
+    hash ^= static_cast<UInt>(static_cast<signed char>(*name));
+    hash *= prime;
   }
   return hash;
+}
+
+extern "C" u32 trt_crt_type_hash32(const char* name) {
+  return crt_type_hash<u32>(name, 0x811c9dc5u, 0x01000193u);
+}
+
+static u64 TRT_GUEST_ABI crt___std_type_info_hash(const void* type_info) {
+  if (!type_info) return 0;
+  const char* name = static_cast<const char*>(type_info) + sizeof(void*) + 1;
+  const u64 hash = crt_type_hash<u64>(name, 0xcbf29ce484222325ull, 0x100000001b3ull);
+  return hash ^ (hash >> 32);
 }
 
 static void* TRT_GUEST_ABI crt___current_exception(void) {
@@ -6726,8 +6782,48 @@ static void* TRT_GUEST_ABI msvcp_time_get_get(void* self, void* ret,
   return ret;
 }
 
+// Wine dlls/msvcp90/math.c (42c95e676ec8), with the numeric values from
+// Wine's Windows CRT math.h. The host FP_* values differ.
+static i16 msvcp_fp_class(int host_class) {
+  switch (host_class) {
+    case FP_NAN: return 2;
+    case FP_INFINITE: return 1;
+    case FP_ZERO: return 0;
+    case FP_SUBNORMAL: return -2;
+    default: return -1;
+  }
+}
+
+extern "C" i16 TRT_GUEST_ABI trt_msvcp_dtest(const double* value) {
+  return msvcp_fp_class(std::fpclassify(*value));
+}
+extern "C" i16 TRT_GUEST_ABI trt_msvcp_fdtest(const float* value) {
+  return msvcp_fp_class(std::fpclassify(*value));
+}
+extern "C" double TRT_GUEST_ABI trt_msvcp_cosh(double value, double scale) {
+  return scale * cosh(value);
+}
+extern "C" double TRT_GUEST_ABI trt_msvcp_sinh(double value, double scale) {
+  return scale * sinh(value);
+}
+extern "C" float TRT_GUEST_ABI trt_msvcp_fcosh(float value, float scale) {
+  return static_cast<float>(scale * cosh(static_cast<double>(value)));
+}
+extern "C" float TRT_GUEST_ABI trt_msvcp_fsinh(float value, float scale) {
+  return static_cast<float>(scale * sinh(static_cast<double>(value)));
+}
+
 extern "C" int trt_bridge_register_msvcp140_fallback(void) {
   static const trt_named_fn k_msvcp140_fns[] = {
+      {"_Dtest", (void*)&trt_msvcp_dtest},
+      {"_FDtest", (void*)&trt_msvcp_fdtest},
+      {"_LDtest", (void*)&trt_msvcp_dtest},
+      {"_Cosh", (void*)&trt_msvcp_cosh},
+      {"_FCosh", (void*)&trt_msvcp_fcosh},
+      {"_LCosh", (void*)&trt_msvcp_cosh},
+      {"_Sinh", (void*)&trt_msvcp_sinh},
+      {"_FSinh", (void*)&trt_msvcp_fsinh},
+      {"_LSinh", (void*)&trt_msvcp_sinh},
       // Upgraded iostream + _Cnd_* entries (_Fiopen, _Xbad_function_call kept)
       {"??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ", (void*)&msvcp_basic_ios_ctor},
       {"??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@std@@@Z", (void*)&msvcp_basic_iostream_ctor},

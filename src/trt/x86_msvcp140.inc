@@ -805,6 +805,40 @@ static int x86_special_msvcp140(x86_context* ctx, const char* module,
   const bool is_msvcp140 = strncasecmp(module, "msvcp140", 8) == 0;
   const bool is_msvcp120 = strncasecmp(module, "msvcp120", 8) == 0;
   if (!is_msvcp140 && !is_msvcp120 && symbol[0] != '?') return 0;
+  const int math_args = x86_msvcp_math_arg_count(module, symbol);
+  if (math_args == 1) {
+    const bool single = sym_eq(symbol, "_FDtest");
+    const u32 size = single ? sizeof(float) : sizeof(double);
+    if (!x86_nt_span(ctx, args[0], size)) {
+      const u32 params[] = {0, args[0]};
+      x86_raise_guest_or_halt(ctx, 0xC0000005u, 0, 2, params, symbol);
+      *out = 0;
+    } else if (single) {
+      float value;
+      memcpy(&value, ctx->mem.base + args[0], sizeof(value));
+      *out = u32(trt_msvcp_fdtest(&value));
+    } else {
+      double value = x86_crt_read_double(ctx, args[0]);
+      *out = u32(trt_msvcp_dtest(&value));
+    }
+    return 1;
+  }
+  if (math_args == 2) {
+    float value, scale;
+    memcpy(&value, &args[0], sizeof(value));
+    memcpy(&scale, &args[1], sizeof(scale));
+    x86_crt_out_double(ctx, out, sym_eq(symbol, "_FCosh")
+        ? trt_msvcp_fcosh(value, scale) : trt_msvcp_fsinh(value, scale));
+    return 1;
+  }
+  if (math_args == 4) {
+    const bool cosine = sym_eq(symbol, "_Cosh") || sym_eq(symbol, "_LCosh");
+    const u32 stack = ctx->regs.esp + 4;
+    const double value = x86_crt_read_double(ctx, stack);
+    const double scale = x86_crt_read_double(ctx, stack + 8);
+    x86_crt_out_double(ctx, out, cosine ? trt_msvcp_cosh(value, scale) : trt_msvcp_sinh(value, scale));
+    return 1;
+  }
   const u32 ver = is_msvcp120 ? 120u : 140u;
 
   const uint32_t self = ctx->regs.ecx;

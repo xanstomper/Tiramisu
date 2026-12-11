@@ -67,6 +67,28 @@ static void trt_crt_civil_from_days(i64 z, i32* y_out, u32* m_out, u32* d_out,
   }
 }
 
+// Wine dlls/msvcrt/misc.c and math.c (42c95e676ec8). Mask both shift
+// distances so a zero count never shifts by an entire word.
+extern "C" u16 TRT_GUEST_ABI trt_crt_byteswap16(u16 value) { return __builtin_bswap16(value); }
+extern "C" u32 TRT_GUEST_ABI trt_crt_byteswap32(u32 value) { return __builtin_bswap32(value); }
+extern "C" u64 TRT_GUEST_ABI trt_crt_byteswap64(u64 value) { return __builtin_bswap64(value); }
+extern "C" u32 TRT_GUEST_ABI trt_crt_rotl32(u32 value, i32 shift) {
+  const u32 count = u32(shift);
+  return (value << (count & 31u)) | (value >> ((0u - count) & 31u));
+}
+extern "C" u32 TRT_GUEST_ABI trt_crt_rotr32(u32 value, i32 shift) {
+  const u32 count = u32(shift);
+  return (value >> (count & 31u)) | (value << ((0u - count) & 31u));
+}
+extern "C" u64 TRT_GUEST_ABI trt_crt_rotl64(u64 value, i32 shift) {
+  const u32 count = u32(shift);
+  return (value << (count & 63u)) | (value >> ((0u - count) & 63u));
+}
+extern "C" u64 TRT_GUEST_ABI trt_crt_rotr64(u64 value, i32 shift) {
+  const u32 count = u32(shift);
+  return (value >> (count & 63u)) | (value << ((0u - count) & 63u));
+}
+
 // ---- scalar / errno / time -------------------------------------------------
 extern "C" i32 trt_crt_errno_get(void) { return t_msvcrt_errno; }
 extern "C" void trt_crt_errno_set(i32 err) { t_msvcrt_errno = err; }
@@ -472,11 +494,11 @@ extern "C" i32 trt_crt_localtime64_fill(const i64* secs, trt_crt_tm* out, int* e
 // src/trt/bridge_msvcrt.cpp), with its u64-array reader replaced by the
 // trt_crt_va_reader interface. Same behavior: width/prec/*, I64/ll/l/h/z,
 // %s/%S/%c/%C/%f/%e/%g/%p/%d/%i/%u/%x/%X/%o, %% and unknown-conversion passthrough.
-extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool terminate,
-                                 const trt_crt_va_reader* rd) {
+static i32 crt_format_va(char* out, size_t cap, const char* fmt, bool terminate,
+                         const trt_crt_va_reader* rd, bool secure) {
   if (!rd || !fmt) return -1;
   size_t pos = 0;
-  auto next_u64 = [&]() -> u64 { return rd->next_u32_or_u64(rd->user, true); };
+  auto next_arg = [&](bool wide = false) -> u64 { return rd->next_u32_or_u64(rd->user, wide); };
   auto putc_out = [&](char c) {
     if (out && pos < cap && (!terminate || pos + 1 < cap)) out[pos] = c;
     ++pos;
@@ -522,7 +544,7 @@ extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool te
     }
     int width = -1, prec = -1;
     if (*p == '*') {
-      width = (int)(i32)next_u64();
+      width = (int)(i32)next_arg();
       ++p;
       if (si + 12 < sizeof(spec)) si += (size_t)snprintf(spec + si, sizeof(spec) - si, "%d", width);
     } else {
@@ -537,7 +559,7 @@ extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool te
       if (si + 1 < sizeof(spec)) spec[si++] = '.';
       ++p;
       if (*p == '*') {
-        prec = (int)(i32)next_u64();
+        prec = (int)(i32)next_arg();
         ++p;
         if (si + 12 < sizeof(spec)) si += (size_t)snprintf(spec + si, sizeof(spec) - si, "%d", prec);
       } else {
@@ -555,12 +577,17 @@ extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool te
     else if (p[0] == 'l' && p[1] == 'l') { len_mod = 2; p += 2; }
     else if (*p == 'l') { len_mod = 1; ++p; }
     else if (*p == 'h') { ++p; if (*p == 'h') ++p; }
-    else if (*p == 'z' || *p == 't' || *p == 'j' || *p == 'I') { len_mod = 3; ++p; }
+    else if (*p == 'j') { len_mod = 2; ++p; }
+    else if (*p == 'z' || *p == 't' || *p == 'I') { len_mod = 3; ++p; }
     char conv = *p;
-    if (!conv) break;
+    if (secure && !strchr("sScCdiuxXopfFeEgG", conv)) return -1;
+    if (!conv) {
+      if (secure) return -1;
+      break;
+    }
 
     if (conv == 's' || conv == 'S') {
-      u64 ptrv = next_u64();
+      u64 ptrv = next_arg(rd->ptr_64);
       const bool wide = (conv == 'S' || len_mod == 1);
       if (wide) {
         const u16* ws = rd->map_wstr(rd->user, ptrv);
@@ -584,7 +611,7 @@ extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool te
       continue;
     }
     if (conv == 'c' || conv == 'C') {
-      putc_out((char)(u8)next_u64());
+      putc_out((char)(u8)next_arg());
       continue;
     }
     if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
@@ -596,17 +623,17 @@ extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool te
       spec[si] = conv; spec[si + 1] = 0;
       if (!format_number(spec, d)) return -1;
     } else if (conv == 'p') {
-      void* vp = (void*)(uintptr_t)next_u64();
+      void* vp = (void*)(uintptr_t)next_arg(rd->ptr_64);
       if (!format_number("%p", vp)) return -1;
     } else if (conv == 'd' || conv == 'i') {
-      u64 raw = next_u64();
-      i64 v = (len_mod >= 2) ? (i64)raw : (i64)(i32)raw;
+      u64 raw = next_arg(len_mod == 2 || (len_mod == 3 && rd->ptr_64));
+      i64 v = (len_mod == 2 || (len_mod == 3 && rd->ptr_64)) ? (i64)raw : (i64)(i32)raw;
       if (si + 3 >= sizeof(spec)) return -1;
       spec[si++] = 'l'; spec[si++] = 'l'; spec[si++] = conv; spec[si] = 0;
       if (!format_number(spec, (long long)v)) return -1;
     } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
-      u64 raw = next_u64();
-      u64 v = (len_mod >= 2) ? raw : (u64)(u32)raw;
+      u64 raw = next_arg(len_mod == 2 || (len_mod == 3 && rd->ptr_64));
+      u64 v = (len_mod == 2 || (len_mod == 3 && rd->ptr_64)) ? raw : (u64)(u32)raw;
       if (si + 3 >= sizeof(spec)) return -1;
       spec[si++] = 'l'; spec[si++] = 'l'; spec[si++] = conv; spec[si] = 0;
       if (!format_number(spec, (unsigned long long)v)) return -1;
@@ -617,6 +644,62 @@ extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool te
   if (out && pos < cap) out[pos] = 0;
   else if (out && cap && terminate) out[cap - 1] = 0;
   return pos <= INT_MAX ? (int)pos : -1;
+}
+
+extern "C" i32 trt_crt_format_va(char* out, size_t cap, const char* fmt, bool terminate,
+                                 const trt_crt_va_reader* rd) {
+  return crt_format_va(out, cap, fmt, terminate, rd, false);
+}
+
+// Wine dlls/msvcrt/wcs.c, vsnprintf_s_l_opt (42c95e676ec8).
+extern "C" i32 trt_crt_format_secure(char* out, size_t size, size_t count, const char* fmt,
+                                     const trt_crt_va_reader* rd, i32* error) {
+  if (!fmt || (!out && (size || count)) || (out && !size)) {
+    if (out && size) out[0] = 0;
+    *error = EINVAL;
+    return -1;
+  }
+  if (!out) return 0;
+  const bool truncate = count == SIZE_MAX;
+  const size_t limit = truncate ? size : std::min(size, count + 1);
+  const i32 written = crt_format_va(out, limit, fmt, true, rd, true);
+  if (written < 0) {
+    out[0] = 0;
+    *error = EINVAL;
+    return -1;
+  }
+  if (static_cast<size_t>(written) < limit) return written;
+  if (!truncate && count >= size) {
+    memset(out, 0, size);
+    *error = ERANGE;
+  }
+  return -1;
+}
+
+// Wine dlls/msvcrt/string.c, strcpy_s and strncpy_s (42c95e676ec8).
+extern "C" i32 trt_crt_copy_secure(char* out, size_t size, const char* source,
+                                   size_t count, bool truncate) {
+  if (!out || !size) return EINVAL;
+  if (!source) {
+    out[0] = 0;
+    return EINVAL;
+  }
+  const size_t limit = std::min(size, count);
+  size_t offset = 0;
+  while (offset < limit && source[offset]) {
+    out[offset] = source[offset];
+    ++offset;
+  }
+  if (offset < size) {
+    out[offset] = 0;
+    return 0;
+  }
+  if (truncate) {
+    out[size - 1] = 0;
+    return 80;  // STRUNCATE
+  }
+  out[0] = 0;
+  return ERANGE;
 }
 
 // ---- scanf ---------------------------------------------------------------
