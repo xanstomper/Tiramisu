@@ -570,6 +570,17 @@ int main(int argc, char** argv) {
         "glMultiTexCoord4i", "glMultiTexCoord4iv", "glMultiTexCoord4s", "glMultiTexCoord4sv",
         "glGetTexParameterfv", "glGetTexLevelParameterfv",
         "glAreTexturesResident", "glPrioritizeTextures",
+        "glRectd", "glRectdv", "glRectf", "glRectfv",
+        "glRecti", "glRectiv", "glRects", "glRectsv",
+        "glTexCoord1d", "glTexCoord1dv", "glTexCoord1f", "glTexCoord1fv",
+        "glTexCoord1i", "glTexCoord1iv", "glTexCoord1s", "glTexCoord1sv",
+        "glTexCoord2dv", "glTexCoord2i", "glTexCoord2iv", "glTexCoord2s", "glTexCoord2sv",
+        "glTexCoord3d", "glTexCoord3dv", "glTexCoord3f", "glTexCoord3fv",
+        "glTexCoord3i", "glTexCoord3iv", "glTexCoord3s", "glTexCoord3sv",
+        "glTexSubImage1D",
+        "glVertexAttrib2sv", "glVertexAttrib3d", "glVertexAttrib3dv",
+        "glVertexAttrib3fv", "glVertexAttrib3s", "glVertexAttrib3sv",
+        "glVertexAttrib4Nbv", "glVertexAttrib4Niv", "glVertexAttrib4Nsv", "glVertexAttrib4Nub",
       };
       bool all_ok = true;
       for (const char* nm : legacy_names) {
@@ -653,6 +664,356 @@ int main(int argc, char** argv) {
       CHECK(w_out >= 0.0f, "glGetTexLevelParameterfv returns width");
     }
 
+    // OpenGL gap closure: functional tests for the 43 new entry points and
+    // the audit fixes (getters, validation, uniform/attrib types, copy
+    // context, pixel-format attrs, dispatch error, timer queries).
+    {
+      using p_tc1f = void (TRT_GUEST_ABI*)(float);
+      using p_tc1d = void (TRT_GUEST_ABI*)(double);
+      using p_tc1fv = void (TRT_GUEST_ABI*)(const float*);
+      using p_tc1i = void (TRT_GUEST_ABI*)(i32);
+      using p_tc1iv = void (TRT_GUEST_ABI*)(const i32*);
+      using p_tc1s = void (TRT_GUEST_ABI*)(i16);
+      using p_tc1sv = void (TRT_GUEST_ABI*)(const i16*);
+      using p_tc2dv = void (TRT_GUEST_ABI*)(const double*);
+      using p_tc2i = void (TRT_GUEST_ABI*)(i32, i32);
+      using p_tc2iv = void (TRT_GUEST_ABI*)(const i32*);
+      using p_tc2s = void (TRT_GUEST_ABI*)(i16, i16);
+      using p_tc2sv = void (TRT_GUEST_ABI*)(const i16*);
+      using p_tc3f = void (TRT_GUEST_ABI*)(float, float, float);
+      using p_tc3d = void (TRT_GUEST_ABI*)(double, double, double);
+      using p_tc3dv = void (TRT_GUEST_ABI*)(const double*);
+      using p_tc3fv = void (TRT_GUEST_ABI*)(const float*);
+      using p_tc3i = void (TRT_GUEST_ABI*)(i32, i32, i32);
+      using p_tc3iv = void (TRT_GUEST_ABI*)(const i32*);
+      using p_tc3s = void (TRT_GUEST_ABI*)(i16, i16, i16);
+      using p_tc3sv = void (TRT_GUEST_ABI*)(const i16*);
+      using p_rectf = void (TRT_GUEST_ABI*)(float, float, float, float);
+      using p_rectd = void (TRT_GUEST_ABI*)(double, double, double, double);
+      using p_rectdv = void (TRT_GUEST_ABI*)(const double*, const double*);
+      using p_rectfv = void (TRT_GUEST_ABI*)(const float*, const float*);
+      using p_recti = void (TRT_GUEST_ABI*)(i32, i32, i32, i32);
+      using p_rectiv = void (TRT_GUEST_ABI*)(const i32*, const i32*);
+      using p_rects = void (TRT_GUEST_ABI*)(i16, i16, i16, i16);
+      using p_rectsv = void (TRT_GUEST_ABI*)(const i16*, const i16*);
+      using p_va2sv = void (TRT_GUEST_ABI*)(u32, const i16*);
+      using p_va3d = void (TRT_GUEST_ABI*)(u32, double, double, double);
+      using p_va3dv = void (TRT_GUEST_ABI*)(u32, const double*);
+      using p_va3fv = void (TRT_GUEST_ABI*)(u32, const float*);
+      using p_va3s = void (TRT_GUEST_ABI*)(u32, i16, i16, i16);
+      using p_va3sv = void (TRT_GUEST_ABI*)(u32, const i16*);
+      using p_va4Nbv = void (TRT_GUEST_ABI*)(u32, const int8_t*);
+      using p_va4Niv = void (TRT_GUEST_ABI*)(u32, const i32*);
+      using p_va4Nsv = void (TRT_GUEST_ABI*)(u32, const i16*);
+      using p_va4Nub = void (TRT_GUEST_ABI*)(u32, u8, u8, u8, u8);
+      using p_geterr = u32 (TRT_GUEST_ABI*)();
+      using p_getiv = void (TRT_GUEST_ABI*)(u32, int*);
+      using p_getbv = void (TRT_GUEST_ABI*)(u32, u8*);
+      using p_getdv = void (TRT_GUEST_ABI*)(u32, double*);
+      using p_getfv = void (TRT_GUEST_ABI*)(u32, float*);
+      using p_getstr = const u8* (TRT_GUEST_ABI*)(u32);
+      using p_usepr = void (TRT_GUEST_ABI*)(u32);
+      using p_disp = void (TRT_GUEST_ABI*)(u32, u32, u32);
+      using p_copyctx = int (TRT_GUEST_ABI*)(void*, void*, u32);
+      using p_pfarb = int (TRT_GUEST_ABI*)(void*, int, int, u32, const int*, int*);
+      using p_loadmf = void (TRT_GUEST_ABI*)(const float*);
+      using p_teximg1d = void (TRT_GUEST_ABI*)(u32, int, int, int, int, u32, u32, const void*);
+      using p_texsub1d = void (TRT_GUEST_ABI*)(u32, int, int, int, u32, u32, const void*);
+      using p_getteximg = void (TRT_GUEST_ABI*)(u32, int, u32, u32, void*);
+
+      auto get_err = (p_geterr)gpa("glGetError");
+      CHECK(get_err != nullptr, "glGetError resolves for gap-closure tests");
+      if (get_err) {
+        // TexCoord 1/2/3 (all 21): call each form, expect no GL error.
+        ((p_tc1f)gpa("glTexCoord1f"))(0.5f);
+        ((p_tc1d)gpa("glTexCoord1d"))(0.5);
+        { float v[1] = {0.25f}; ((p_tc1fv)gpa("glTexCoord1fv"))(v); }
+        ((p_tc1i)gpa("glTexCoord1i"))(2);
+        { i32 v[1] = {3}; ((p_tc1iv)gpa("glTexCoord1iv"))(v); }
+        ((p_tc1s)gpa("glTexCoord1s"))(4);
+        { i16 v[1] = {5}; ((p_tc1sv)gpa("glTexCoord1sv"))(v); }
+        { double v[2] = {0.1, 0.2}; ((p_tc2dv)gpa("glTexCoord2dv"))(v); }
+        ((p_tc2i)gpa("glTexCoord2i"))(1, 2);
+        { i32 v[2] = {1, 2}; ((p_tc2iv)gpa("glTexCoord2iv"))(v); }
+        ((p_tc2s)gpa("glTexCoord2s"))(1, 2);
+        { i16 v[2] = {1, 2}; ((p_tc2sv)gpa("glTexCoord2sv"))(v); }
+        ((p_tc3f)gpa("glTexCoord3f"))(0.1f, 0.2f, 0.3f);
+        ((p_tc3d)gpa("glTexCoord3d"))(0.1, 0.2, 0.3);
+        { double v[3] = {0.1, 0.2, 0.3}; ((p_tc3dv)gpa("glTexCoord3dv"))(v); }
+        { float v[3] = {0.1f, 0.2f, 0.3f}; ((p_tc3fv)gpa("glTexCoord3fv"))(v); }
+        ((p_tc3i)gpa("glTexCoord3i"))(1, 2, 3);
+        { i32 v[3] = {1, 2, 3}; ((p_tc3iv)gpa("glTexCoord3iv"))(v); }
+        ((p_tc3s)gpa("glTexCoord3s"))(1, 2, 3);
+        { i16 v[3] = {1, 2, 3}; ((p_tc3sv)gpa("glTexCoord3sv"))(v); }
+        CHECK(get_err() == 0, "glTexCoord 1/2/3 forms run with no GL error");
+
+        // glRect* (all 8): draws its own quad; expect no GL error.
+        ((p_rectf)gpa("glRectf"))(0.0f, 0.0f, 1.0f, 1.0f);
+        ((p_rectd)gpa("glRectd"))(0.0, 0.0, 1.0, 1.0);
+        { double a[2] = {0, 0}, b[2] = {1, 1}; ((p_rectdv)gpa("glRectdv"))(a, b); }
+        { float a[2] = {0, 0}, b[2] = {1, 1}; ((p_rectfv)gpa("glRectfv"))(a, b); }
+        ((p_recti)gpa("glRecti"))(0, 0, 1, 1);
+        { i32 a[2] = {0, 0}, b[2] = {1, 1}; ((p_rectiv)gpa("glRectiv"))(a, b); }
+        ((p_rects)gpa("glRects"))(0, 0, 1, 1);
+        { i16 a[2] = {0, 0}, b[2] = {1, 1}; ((p_rectsv)gpa("glRectsv"))(a, b); }
+        CHECK(get_err() == 0, "glRect* forms run with no GL error");
+
+        // VertexAttrib* (all 10): set current generic attributes, no error.
+        { i16 v[2] = {16384, 16384}; ((p_va2sv)gpa("glVertexAttrib2sv"))(0, v); }
+        ((p_va3d)gpa("glVertexAttrib3d"))(0, 1.0, 2.0, 3.0);
+        { double v[3] = {1.0, 2.0, 3.0}; ((p_va3dv)gpa("glVertexAttrib3dv"))(0, v); }
+        { float v[3] = {1.0f, 2.0f, 3.0f}; ((p_va3fv)gpa("glVertexAttrib3fv"))(0, v); }
+        ((p_va3s)gpa("glVertexAttrib3s"))(0, 1, 2, 3);
+        { i16 v[3] = {1, 2, 3}; ((p_va3sv)gpa("glVertexAttrib3sv"))(0, v); }
+        { int8_t v[4] = {64, 64, 64, 127}; ((p_va4Nbv)gpa("glVertexAttrib4Nbv"))(0, v); }
+        { i32 v[4] = {1, 2, 3, 4}; ((p_va4Niv)gpa("glVertexAttrib4Niv"))(0, v); }
+        { i16 v[4] = {1, 2, 3, 4}; ((p_va4Nsv)gpa("glVertexAttrib4Nsv"))(0, v); }
+        ((p_va4Nub)gpa("glVertexAttrib4Nub"))(0, 255, 128, 0, 255);
+        CHECK(get_err() == 0, "glVertexAttrib* forms run with no GL error");
+
+        // glTexSubImage1D round-trip through glGetTexImage.
+        {
+          constexpr u32 tex_1d = 0x0DE0u, rgba = 0x1908u, ubyte = 0x1401u;
+          auto teximg1d = (p_teximg1d)gpa("glTexImage1D");
+          auto texsub1d = (p_texsub1d)gpa("glTexSubImage1D");
+          auto getteximg = (p_getteximg)gpa("glGetTexImage");
+          CHECK(teximg1d && texsub1d && getteximg, "glTexImage1D/glTexSubImage1D/glGetTexImage resolve");
+          u8 base[16] = {10,20,30,255, 40,50,60,255, 70,80,90,255, 100,110,120,255};
+          u8 sub[8] = {1,2,3,4, 5,6,7,8};
+          u8 out[16] = {};
+          teximg1d(tex_1d, 0, (int)rgba, 4, 0, rgba, ubyte, base);
+          texsub1d(tex_1d, 0, 1, 2, rgba, ubyte, sub);
+          getteximg(tex_1d, 0, rgba, ubyte, out);
+          CHECK(memcmp(out, base, 4) == 0 && memcmp(out + 4, sub, 8) == 0 &&
+                    memcmp(out + 12, base + 12, 4) == 0,
+                "glTexSubImage1D replaces the sub-range only");
+          CHECK(get_err() == 0, "glTexSubImage1D round-trip leaves no GL error");
+        }
+
+        // Audit fix L26: GL_POLYGON_OFFSET_FILL (0x8037) is 0, GL_CONTEXT_FLAGS
+        // (0x821E) is 0 for a non-debug context.
+        {
+          auto get_iv = (p_getiv)gpa("glGetIntegerv");
+          int v8037 = -1, v821e = -1;
+          if (get_iv) { get_iv(0x8037u, &v8037); get_iv(0x821Eu, &v821e); }
+          CHECK(v8037 == 0, "glGetIntegerv(GL_POLYGON_OFFSET_FILL) == 0");
+          CHECK(v821e == 0, "glGetIntegerv(GL_CONTEXT_FLAGS) == 0 (non-debug)");
+        }
+
+        // Audit fix L27: multi-value getters return the full vector.
+        {
+          auto get_bv = (p_getbv)gpa("glGetBooleanv");
+          auto get_dv = (p_getdv)gpa("glGetDoublev");
+          auto get_fv = (p_getfv)gpa("glGetFloatv");
+          auto load_mf = (p_loadmf)gpa("glLoadMatrixf");
+          u8 vp[4] = {0xEE, 0xEE, 0xEE, 0xEE};
+          if (get_bv) get_bv(0x0BA2u, vp);  // GL_VIEWPORT
+          CHECK(vp[0] == 0 && vp[1] == 0 && vp[2] != 0 && vp[3] != 0,
+                "glGetBooleanv(GL_VIEWPORT) writes all 4 values");
+          double mv[16] = {};
+          float id16[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+          if (load_mf) load_mf(id16);
+          if (get_dv) get_dv(0x0BA6u, mv);  // GL_MODELVIEW_MATRIX
+          CHECK(mv[0] == 1.0 && mv[5] == 1.0 && mv[10] == 1.0 && mv[15] == 1.0,
+                "glGetDoublev(GL_MODELVIEW_MATRIX) writes all 16 doubles");
+          float fmv[16] = {};
+          if (get_fv) get_fv(0x0BA6u, fmv);
+          CHECK(fmv[0] == 1.0f && fmv[15] == 1.0f,
+                "glGetFloatv(GL_MODELVIEW_MATRIX) writes all 16 floats");
+        }
+
+        // Audit fix L13: timer queries return real monotonic results.
+        {
+          using p_genq = void (TRT_GUEST_ABI*)(int, u32*);
+          using p_delq = void (TRT_GUEST_ABI*)(int, const u32*);
+          using p_beginq = void (TRT_GUEST_ABI*)(u32, u32);
+          using p_endq = void (TRT_GUEST_ABI*)(u32);
+          using p_counterq = void (TRT_GUEST_ABI*)(u32, u32);
+          using p_getqiv = void (TRT_GUEST_ABI*)(u32, u32, int*);
+          using p_getqobj64 = void (TRT_GUEST_ABI*)(u32, u32, u64*);
+          using p_isq = u8 (TRT_GUEST_ABI*)(u32);
+          auto get_str = (p_getstr)gpa("glGetString");
+          auto gen_q = (p_genq)gpa("glGenQueries");
+          auto del_q = (p_delq)gpa("glDeleteQueries");
+          auto begin_q = (p_beginq)gpa("glBeginQuery");
+          auto end_q = (p_endq)gpa("glEndQuery");
+          auto counter_q = (p_counterq)gpa("glQueryCounter");
+          auto get_qiv = (p_getqiv)gpa("glGetQueryiv");
+          auto get_qobj = (p_getqobj64)gpa("glGetQueryObjectui64v");
+          auto is_q = (p_isq)gpa("glIsQuery");
+          const u8* exts = get_str ? get_str(0x1F03u) : nullptr;  // GL_EXTENSIONS
+          CHECK(exts && strstr((const char*)exts, "GL_ARB_timer_query") != nullptr,
+                "GL_ARB_timer_query advertised with a working timer path");
+          CHECK(gen_q && del_q && begin_q && end_q && counter_q && get_qiv &&
+                    get_qobj && is_q,
+                "timer query procs resolve");
+          if (gen_q && del_q && begin_q && end_q && counter_q && get_qiv &&
+              get_qobj && is_q) {
+            u32 q[2] = {};
+            gen_q(2, q);
+            CHECK(q[0] != 0 && q[1] != 0 && is_q(q[0]) == 1,
+                  "glGenQueries/glIsQuery track query objects");
+            begin_q(0x88BFu, q[0]);  // GL_TIME_ELAPSED
+            int current = 0, bits = 0;
+            u64 available = 1;
+            get_qiv(0x88BFu, 0x8865u, &current);  // GL_CURRENT_QUERY
+            get_qiv(0x88BFu, 0x8864u, &bits);     // GL_QUERY_COUNTER_BITS
+            get_qobj(q[0], 0x8867u, &available);
+            CHECK(current == (int)q[0] && bits == 64 && available == 0,
+                  "active timer query reports current id, 64 bits, unavailable");
+            usleep(2000);
+            end_q(0x88BFu);
+            u64 elapsed = 0;
+            get_qobj(q[0], 0x8867u, &available);
+            get_qobj(q[0], 0x8866u, &elapsed);
+            CHECK(available == 1 && elapsed > 0,
+                  "GL_TIME_ELAPSED returns a nonzero monotonic duration");
+            counter_q(q[1], 0x8E28u);  // GL_TIMESTAMP
+            u64 stamp = 0;
+            get_qobj(q[1], 0x8866u, &stamp);
+            CHECK(stamp > 0, "glQueryCounter(GL_TIMESTAMP) returns a timestamp");
+            del_q(2, q);
+            CHECK(is_q(q[0]) == 0, "glDeleteQueries removes query objects");
+            CHECK(get_err() == 0, "timer query round-trip leaves no GL error");
+          }
+        }
+
+        // Audit fix L28: glDispatchCompute with no program is GL_INVALID_OPERATION.
+        {
+          auto use_pr = (p_usepr)gpa("glUseProgram");
+          auto disp = (p_disp)gpa("glDispatchCompute");
+          if (use_pr && disp) {
+            use_pr(0);
+            disp(1, 1, 1);
+            CHECK(get_err() == 0x0502u, "glDispatchCompute with no program sets GL_INVALID_OPERATION");
+          } else {
+            CHECK(false, "glUseProgram/glDispatchCompute resolve for error test");
+          }
+        }
+
+        // Audit fix L25: wglCopyContext copies context-local state.
+        {
+          auto copy_ctx = (p_copyctx)gpa("wglCopyContext");
+          auto get_fv = (p_getfv)gpa("glGetFloatv");
+          auto load_mf = (p_loadmf)gpa("glLoadMatrixf");
+          CHECK(copy_ctx != nullptr, "wglCopyContext resolves");
+          void* ctx2 = cctx_arb ? cctx_arb((void*)1, nullptr, nullptr) : nullptr;
+          if (copy_ctx && ctx2 && get_fv && load_mf) {
+            float m[16] = {2,0,0,0, 0,3,0,0, 0,0,4,0, 5,6,7,1};
+            load_mf(m);
+            CHECK(copy_ctx(ctx, ctx2, 0xFFFFFFFFu) == 1, "wglCopyContext returns 1");
+            CHECK(mkcur((void*)1, ctx2) == 1, "wglMakeCurrent switches to copied context");
+            float got[16] = {};
+            get_fv(0x0BA6u, got);  // GL_MODELVIEW_MATRIX
+            CHECK(got[0] == 2.0f && got[5] == 3.0f && got[10] == 4.0f &&
+                      got[12] == 5.0f && got[13] == 6.0f && got[14] == 7.0f,
+                  "wglCopyContext copied the modelview matrix");
+            CHECK(mkcur((void*)1, ctx) == 1, "wglMakeCurrent switches back");
+            delctx(ctx2);
+          } else {
+            CHECK(false, "wglCopyContext round-trip setup");
+          }
+        }
+
+        // Audit fix L30: unknown pixel-format attribute fails the call.
+        {
+          auto pf_arb = (p_pfarb)gpa("wglGetPixelFormatAttribivARB");
+          CHECK(pf_arb != nullptr, "wglGetPixelFormatAttribivARB resolves");
+          if (pf_arb) {
+            int attr_ok = 0x2001, val_ok = -1;
+            CHECK(pf_arb((void*)1, 1, 0, 1, &attr_ok, &val_ok) == 1 && val_ok == 1,
+                  "wglGetPixelFormatAttribivARB DRAW_TO_WINDOW == 1");
+            int attr_bad = 0x9999, val_bad = -1;
+            CHECK(pf_arb((void*)1, 1, 0, 1, &attr_bad, &val_bad) == 0,
+                  "wglGetPixelFormatAttribivARB unknown attribute returns FALSE");
+          }
+        }
+
+        // Shader path: real program validation + real uniform/attrib types.
+        {
+          using p_cs = u32 (TRT_GUEST_ABI*)(u32);
+          using p_shsrc = void (TRT_GUEST_ABI*)(u32, int, const char* const*, const int*);
+          using p_voidu = void (TRT_GUEST_ABI*)(u32);
+          using p_u2 = void (TRT_GUEST_ABI*)(u32, u32);
+          using p_getpr = void (TRT_GUEST_ABI*)(u32, u32, int*);
+          using p_getau = void (TRT_GUEST_ABI*)(u32, u32, int, int*, int*, u32*, char*);
+          using p_getaa = void (TRT_GUEST_ABI*)(u32, u32, int, int*, int*, u32*, char*);
+          auto cr_sh = (p_cs)gpa("glCreateShader");
+          auto sh_src = (p_shsrc)gpa("glShaderSource");
+          auto cmp_sh = (p_voidu)gpa("glCompileShader");
+          auto mk_prog = (u32 (TRT_GUEST_ABI*)(void))gpa("glCreateProgram");
+          auto attach_sh = (p_u2)gpa("glAttachShader");
+          auto link_pr = (p_voidu)gpa("glLinkProgram");
+          auto val_pr = (p_voidu)gpa("glValidateProgram");
+          auto get_pr_iv = (p_getpr)gpa("glGetProgramiv");
+          auto get_au = (p_getau)gpa("glGetActiveUniform");
+          auto get_aa = (p_getaa)gpa("glGetActiveAttrib");
+          CHECK(cr_sh && sh_src && cmp_sh && mk_prog && attach_sh && link_pr &&
+                    val_pr && get_pr_iv && get_au && get_aa,
+                "shader validation test procs resolve");
+          if (cr_sh && sh_src && cmp_sh && mk_prog && attach_sh && link_pr &&
+              val_pr && get_pr_iv && get_au && get_aa) {
+            const char* vs_src =
+              "#version 120\n"
+              "uniform int u_count;\n"
+              "uniform vec3 u_color;\n"
+              "uniform mat4 u_mvp;\n"
+              "uniform sampler2D u_tex;\n"
+              "attribute vec3 a_pos;\n"
+              "varying vec2 v_uv;\n"
+              "void main() {\n"
+              "  vec4 t = texture2D(u_tex, vec2(0.0, 0.0));\n"
+              "  v_uv = t.xy;\n"
+              "  gl_Position = u_mvp * vec4(a_pos, 1.0) * float(u_count) + vec4(u_color, 0.0);\n"
+              "}\n";
+            const char* fs_src =
+              "#version 120\n"
+              "varying vec2 v_uv;\n"
+              "void main() { gl_FragColor = vec4(v_uv, 0.0, 1.0); }\n";
+            u32 vs = cr_sh(0x8B31u);  // GL_VERTEX_SHADER
+            const char* vs_arr[1] = {vs_src};
+            sh_src(vs, 1, vs_arr, nullptr);
+            cmp_sh(vs);
+            u32 fs = cr_sh(0x8B30u);  // GL_FRAGMENT_SHADER
+            const char* fs_arr[1] = {fs_src};
+            sh_src(fs, 1, fs_arr, nullptr);
+            cmp_sh(fs);
+            u32 prog = mk_prog();
+            attach_sh(prog, vs);
+            attach_sh(prog, fs);
+            link_pr(prog);
+            int linked = 0;
+            get_pr_iv(prog, 0x8B82u, &linked);  // GL_LINK_STATUS
+            CHECK(linked == 1, "gap-closure shader program links");
+            if (linked == 1) {
+              val_pr(prog);
+              int valid = 0;
+              get_pr_iv(prog, 0x8B83u, &valid);  // GL_VALIDATE_STATUS
+              CHECK(valid == 1, "glValidateProgram sets VALIDATE_STATUS=1 for a linked program");
+              // Uniform types must be real, not always GL_FLOAT.
+              const struct { const char* name; u32 type; } want_u[4] = {
+                {"u_count", 0x1404u},   // GL_INT
+                {"u_color", 0x8B51u},   // GL_FLOAT_VEC3
+                {"u_mvp", 0x8B5Cu},     // GL_FLOAT_MAT4
+                {"u_tex", 0x8B5Eu},     // GL_SAMPLER_2D
+              };
+              for (int i = 0; i < 4; ++i) {
+                char nm[64] = {}; int len = 0, sz = 0; u32 ty = 0;
+                get_au(prog, (u32)i, (int)sizeof(nm), &len, &sz, &ty, nm);
+                char lbl[96];
+                snprintf(lbl, sizeof(lbl), "glGetActiveUniform(%s) type 0x%X", want_u[i].name, want_u[i].type);
+                CHECK(strcmp(nm, want_u[i].name) == 0 && ty == want_u[i].type, lbl);
+              }
+              // Attribute type must be real, not always GL_FLOAT.
+              char anm[64] = {}; int alen = 0, asz = 0; u32 aty = 0;
+              get_aa(prog, 0, (int)sizeof(anm), &alen, &asz, &aty, anm);
+              CHECK(strcmp(anm, "a_pos") == 0 && aty == 0x8B51u,
+                    "glGetActiveAttrib(a_pos) type is GL_FLOAT_VEC3");
+            }
+          }
+        }
+      }
+    }
     mkcur(nullptr, nullptr);
     delctx(ctx);
   }
