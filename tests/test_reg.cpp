@@ -17,6 +17,77 @@
 extern "C" {
 int trt_bridge_register_kernel32(void);
 int trt_bridge_register_user32(void);
+TRT_GUEST_ABI void* trt_RegisterEventSourceA(const char* server,
+                                             const char* source);
+TRT_GUEST_ABI int trt_ReportEventA(void* log, u16 type, u16 category,
+                                   u32 event_id, void* sid, u16 num_strings,
+                                   u32 data_size, const char** strings,
+                                   void* data);
+TRT_GUEST_ABI int trt_DeregisterEventSource(void* log);
+// Batch 2b bridge functions, called directly from the host test.
+TRT_GUEST_ABI int trt_CreateWellKnownSid(u32 type, const void* domain,
+                                         void* sid, u32* size);
+TRT_GUEST_ABI int trt_InitializeSid(void* sid, u32 revision,
+                                    const u8* authority, u8 sub_count,
+                                    u32 sa0, u32 sa1, u32 sa2, u32 sa3,
+                                    u32 sa4, u32 sa5, u32 sa6, u32 sa7);
+TRT_GUEST_ABI u8* trt_GetSidIdentifierAuthority(void* sid);
+TRT_GUEST_ABI int trt_ConvertSidToStringSidW(const void* sid, u16** str_out);
+TRT_GUEST_ABI int trt_ConvertSidToStringSidA(const void* sid, char** str_out);
+TRT_GUEST_ABI int trt_ConvertStringSidToSidW(const u16* str, void** sid_out);
+TRT_GUEST_ABI int trt_ConvertStringSidToSidA(const char* str, void** sid_out);
+TRT_GUEST_ABI int trt_EqualSid(const void* s1, const void* s2);
+TRT_GUEST_ABI int trt_InitializeSecurityDescriptor(void* sd, u32 revision);
+TRT_GUEST_ABI int trt_InitializeAcl(void* acl, u32 size, u32 revision);
+TRT_GUEST_ABI int trt_AddAccessAllowedAce(void* acl, u32 rev, u32 mask,
+                                          const void* sid);
+TRT_GUEST_ABI int trt_AddAccessDeniedAce(void* acl, u32 rev, u32 mask,
+                                         const void* sid);
+TRT_GUEST_ABI int trt_SetSecurityDescriptorDacl(void* sd, int present,
+                                                void* acl, int def);
+TRT_GUEST_ABI int trt_IsValidSecurityDescriptor(const void* sd);
+TRT_GUEST_ABI int trt_ConvertSecurityDescriptorToStringSecurityDescriptorW(
+    const void* sd, u32 revision, u32 sec_info, u16** str_out, u32* len_out);
+TRT_GUEST_ABI int trt_AccessCheck(const void* sd, void* token, u32 desired,
+                                  const void* generic_mapping, void* privileges,
+                                  u32* priv_len, u32* granted,
+                                  int* access_status);
+TRT_GUEST_ABI void trt_MapGenericMask(u32* access, const void* generic_mapping);
+TRT_GUEST_ABI u32 trt_GetSecurityInfo(void* handle, u32 obj_type, u32 sec_info,
+                                      void** owner, void** group, void** dacl,
+                                      void** sacl, void** sd);
+TRT_GUEST_ABI u32 trt_SetSecurityInfo(void* handle, u32 obj_type, u32 sec_info,
+                                      void* owner, void* group, void* dacl,
+                                      void* sacl);
+TRT_GUEST_ABI void trt_BuildTrusteeWithNameW(void* trustee, const u16* name);
+TRT_GUEST_ABI void trt_BuildTrusteeWithSidW(void* trustee, void* sid);
+TRT_GUEST_ABI void trt_BuildExplicitAccessWithNameW(void* ea, const u16* name,
+                                                    u32 access, u32 mode,
+                                                    u32 inheritance);
+TRT_GUEST_ABI u32 trt_BuildSecurityDescriptorW(
+    void* owner, void* group, u32 access_count, const void* access_entries,
+    u32 audit_count, const void* audit_entries, void* old_sd, u32* sd_size,
+    void** new_sd);
+TRT_GUEST_ABI u32 trt_RegSetKeySecurity(void* key, u32 sec_info,
+                                        const void* sd);
+TRT_GUEST_ABI int trt_InitiateSystemShutdownExW(const u16* machine,
+                                                const u16* msg, u32 timeout,
+                                                int force, int reboot,
+                                                u32 reason);
+TRT_GUEST_ABI u32 trt_RegDisablePredefinedCache(void);
+TRT_GUEST_ABI void* trt_OpenProcessToken(void* process, u32 desired,
+                                         void* token_out);
+TRT_GUEST_ABI int trt_DuplicateTokenEx(void* existing_token, u32 desired,
+                                       void* sa, u32 imp_level, u32 token_type,
+                                       void** dup_out);
+TRT_GUEST_ABI int trt_SetThreadToken(void* thread, void* token);
+TRT_GUEST_ABI int trt_CredReadW(const u16* target, u32 type, u32 flags,
+                                void** cred_out);
+TRT_GUEST_ABI int trt_CredWriteW(const void* cred, u32 flags);
+TRT_GUEST_ABI int trt_CredDeleteW(const u16* target, u32 type, u32 flags);
+TRT_GUEST_ABI void trt_CredFree(void* cred);
+TRT_GUEST_ABI int trt_CredEnumerateW(const u16* filter, u32 flags, u32* count,
+                                     void*** creds_out);
 }
 
 namespace {
@@ -164,6 +235,262 @@ int main(int argc, char** argv) {
         "SDDL conversion -> real self-relative SD (NULL DACL, logged "
         "no-security-model)");
   CHECK((ret & 0x2000ull) != 0, "garbage token handle fails (INVALID_HANDLE)");
+  CHECK((ret & 0x4000ull) != 0, "RegCreateKeyExA opens the W-created key");
+  CHECK((ret & 0x8000ull) != 0, "RegCreateKeyA creates a key");
+  CHECK((ret & 0x10000ull) != 0,
+        "RegSetValueA writes default value, RegQueryValueExA reads it back");
+  CHECK((ret & 0x100000ull) != 0, "RegGetValueA reads the W-written value");
+  CHECK((ret & 0x200000ull) != 0, "RegEnumKeyExA finds the Tiramisu key");
+  CHECK((ret & 0x400000ull) != 0, "RegEnumValueA finds LastLevel");
+  CHECK((ret & 0x800000ull) != 0, "RegQueryInfoKeyA reports value count");
+  CHECK((ret & 0x8000000ull) != 0,
+        "RegGetValueW too-small buffer fails ERROR_MORE_DATA with size");
+  CHECK((ret & 0x80000000ull) != 0, "RegCreateKeyTransactedA creates a key");
+  CHECK((ret & 0x4000000ull) != 0,
+        "SD/ACL struct ops + SetEntriesInAclW grant ACE");
+
+  // ---- Batch 2b: SID / AccessCheck / Build* (host-side, direct calls) ----
+  {
+    u8 sidbuf[64];
+    u32 slen = sizeof(sidbuf);
+    bool ok = trt_CreateWellKnownSid(1 /*WinWorldSid*/, nullptr, sidbuf,
+                                     &slen) == 1 &&
+              slen == 12 && sidbuf[0] == 1 && sidbuf[1] == 1 &&
+              sidbuf[7] == 1;
+    CHECK(ok, "CreateWellKnownSid(WinWorldSid) -> S-1-1-0");
+    slen = sizeof(sidbuf);
+    ok = trt_CreateWellKnownSid(26 /*WinBuiltinAdministratorsSid*/, nullptr,
+                                sidbuf, &slen) == 1 &&
+         slen == 16 && sidbuf[1] == 2;
+    u16* sstr = nullptr;
+    ok = ok && trt_ConvertSidToStringSidW(sidbuf, &sstr) == 1 && sstr;
+    if (sstr) {
+      const char* want = "S-1-5-32-544";
+      for (int i = 0; want[i]; ++i)
+        if (sstr[i] != (u16)(u8)want[i]) ok = false;
+      ok = ok && sstr[12] == 0;
+    }
+    CHECK(ok, "CreateWellKnownSid(Administrators) -> S-1-5-32-544");
+    const u16 in[] = {'S', '-', '1', '-', '5', '-', '3', '2', '-', '5', '4',
+                      '4', 0};
+    void* parsed = nullptr;
+    ok = trt_ConvertStringSidToSidW(in, &parsed) == 1 && parsed &&
+         trt_EqualSid(parsed, sidbuf) == 1;
+    CHECK(ok, "ConvertStringSidToSidW parses S-1-5-32-544");
+    char* astr = nullptr;
+    ok = trt_ConvertSidToStringSidA(sidbuf, &astr) == 1 && astr &&
+         strcmp(astr, "S-1-5-32-544") == 0;
+    CHECK(ok, "ConvertSidToStringSidA -> S-1-5-32-544");
+    void* parsed_a = nullptr;
+    ok = trt_ConvertStringSidToSidA("S-1-1-0", &parsed_a) == 1 && parsed_a;
+    CHECK(ok, "ConvertStringSidToSidA parses S-1-1-0");
+    u8 isid[32];
+    const u8 auth5[6] = {0, 0, 0, 0, 0, 5};
+    ok = trt_InitializeSid(isid, 1, auth5, 2, 32, 545, 0, 0, 0, 0, 0, 0) == 1 &&
+         trt_EqualSid(isid, sidbuf) == 0;  // 32-545 != 32-544
+    CHECK(ok, "InitializeSid builds S-1-5-32-545");
+    u8* ia = trt_GetSidIdentifierAuthority(sidbuf);
+    CHECK(ia && ia[5] == 5, "GetSidIdentifierAuthority -> NT authority");
+  }
+
+  {
+    // SDDL round-trip + AccessCheck over a real SD.
+    u8 sd[64];
+    u8 aclbuf[128];
+    u8 evbuf[32];
+    u32 elen = sizeof(evbuf);
+    bool ok = trt_CreateWellKnownSid(1, nullptr, evbuf, &elen) == 1;
+    ok = ok && trt_InitializeSecurityDescriptor(sd, 1) == 1;
+    ok = ok && trt_InitializeAcl(aclbuf, sizeof(aclbuf), 2) == 1;
+    ok = ok && trt_AddAccessAllowedAce(aclbuf, 2, 0x001F01FF, evbuf) == 1;
+    ok = ok && trt_SetSecurityDescriptorDacl(sd, 1, aclbuf, 0) == 1;
+    u16* sddl = nullptr;
+    u32 slen = 0;
+    ok = ok && trt_ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    sd, 1, 0xF, &sddl, &slen) == 1 &&
+         sddl;
+    if (sddl) {
+      bool has_ace = false, has_sid = false;
+      for (int i = 0; sddl[i]; ++i) {
+        if (sddl[i] == 'A' && sddl[i + 1] == ';' && sddl[i + 2] == ';')
+          has_ace = true;
+        if (sddl[i] == 'S' && sddl[i + 1] == '-') has_sid = true;
+      }
+      ok = ok && has_ace && has_sid;
+    }
+    CHECK(ok, "SDDL round-trip carries the allow ACE + Everyone SID");
+    u32 granted = 0;
+    int status = 0;
+    ok = trt_AccessCheck(sd, nullptr, 0x001F01FF, nullptr, nullptr, nullptr,
+                         &granted, &status) == 1 &&
+         status == 1 && granted == 0x001F01FF;
+    CHECK(ok, "AccessCheck grants Everyone full access");
+    u8 acl2[128];
+    ok = trt_InitializeAcl(acl2, sizeof(acl2), 2) == 1 &&
+         trt_AddAccessDeniedAce(acl2, 2, 0x001F01FF, evbuf) == 1 &&
+         trt_SetSecurityDescriptorDacl(sd, 1, acl2, 0) == 1;
+    granted = 0;
+    status = 1;
+    ok = ok && trt_AccessCheck(sd, nullptr, 0x001F01FF, nullptr, nullptr,
+                               nullptr, &granted, &status) == 1 &&
+         status == 0;
+    CHECK(ok, "AccessCheck denies when Everyone is denied");
+    ok = trt_SetSecurityDescriptorDacl(sd, 0, nullptr, 0) == 1;
+    granted = 0;
+    status = 0;
+    ok = ok && trt_AccessCheck(sd, nullptr, 0x001F01FF, nullptr, nullptr,
+                               nullptr, &granted, &status) == 1 &&
+         status == 1;
+    CHECK(ok, "AccessCheck allows all with NULL DACL");
+    u32 gm[4] = {0x1, 0x2, 0x4, 0x7};
+    u32 acc = 0x80000000u;  // GENERIC_READ
+    trt_MapGenericMask(&acc, gm);
+    CHECK(acc == 0x1, "MapGenericMask maps GENERIC_READ");
+    acc = 0x10000000u;  // GENERIC_ALL
+    trt_MapGenericMask(&acc, gm);
+    CHECK(acc == 0x7, "MapGenericMask maps GENERIC_ALL");
+  }
+
+  {
+    // BuildTrustee / BuildExplicitAccess / BuildSecurityDescriptor.
+    u8 trustee[32];
+    const u16 name[] = {'E', 'v', 'e', 'r', 'y', 'o', 'n', 'e', 0};
+    trt_BuildTrusteeWithNameW(trustee, name);
+    CHECK(*(u32*)(trustee + 12) == 1,
+          "BuildTrusteeWithNameW sets TRUSTEE_IS_NAME");
+    u8 evbuf[32];
+    u32 elen = sizeof(evbuf);
+    bool ok = trt_CreateWellKnownSid(1, nullptr, evbuf, &elen) == 1;
+    u8 owner_tr[32];
+    trt_BuildTrusteeWithSidW(owner_tr, evbuf);
+    u8 ea[48];
+    trt_BuildExplicitAccessWithNameW(ea, name, 0x001F01FF, 1, 0);
+    void* new_sd = nullptr;
+    u32 new_size = 0;
+    u32 rc = trt_BuildSecurityDescriptorW(owner_tr, nullptr, 1, ea, 0,
+                                          nullptr, nullptr, &new_size,
+                                          &new_sd);
+    // A NAME-form entry cannot be resolved without a domain: the honest
+    // answer is ERROR_NONE_MAPPED, not a fabricated SID.
+    CHECK(rc == 1332, "BuildSecurityDescriptorW rejects name-form entries");
+    u8 ea2[48];
+    memset(ea2, 0, sizeof(ea2));
+    *(u32*)ea2 = 0x001F01FF;
+    *(u32*)(ea2 + 4) = 1;  // GRANT_ACCESS
+    trt_BuildTrusteeWithSidW(ea2 + 16, evbuf);
+    rc = trt_BuildSecurityDescriptorW(owner_tr, nullptr, 1, ea2, 0, nullptr,
+                                      nullptr, &new_size, &new_sd);
+    CHECK(rc == 0 && new_sd && trt_IsValidSecurityDescriptor(new_sd) == 1,
+          "BuildSecurityDescriptorW builds a valid SD from SID entries");
+    (void)ok;
+  }
+
+  {
+    // Honest-error remainder + token helpers.
+    CHECK(trt_GetSecurityInfo(nullptr, 0, 0, nullptr, nullptr, nullptr,
+                              nullptr, nullptr) == 50,
+          "GetSecurityInfo -> ERROR_NOT_SUPPORTED");
+    CHECK(trt_SetSecurityInfo(nullptr, 0, 0, nullptr, nullptr, nullptr,
+                              nullptr) == 50,
+          "SetSecurityInfo -> ERROR_NOT_SUPPORTED");
+    CHECK(trt_RegSetKeySecurity(nullptr, 0, nullptr) == 50,
+          "RegSetKeySecurity -> ERROR_NOT_SUPPORTED");
+    CHECK(trt_InitiateSystemShutdownExW(nullptr, nullptr, 0, 0, 0, 0) == 0,
+          "InitiateSystemShutdownExW refuses (never reboots)");
+    CHECK(trt_RegDisablePredefinedCache() == 0,
+          "RegDisablePredefinedCache -> SUCCESS");
+    void* tok = nullptr;
+    bool ok = trt_OpenProcessToken((void*)0xFFFFFFFFFFFFFFFFull, 0x8, &tok) !=
+                  nullptr &&
+              tok != nullptr;
+    CHECK(ok, "OpenProcessToken (host) -> pseudo token");
+    if (ok) {
+      void* dup = nullptr;
+      CHECK(trt_DuplicateTokenEx(tok, 0, nullptr, 0, 0, &dup) == 1 && dup,
+            "DuplicateTokenEx duplicates the pseudo token");
+      CHECK(trt_SetThreadToken(nullptr, tok) == 1,
+            "SetThreadToken impersonates");
+      CHECK(trt_SetThreadToken(nullptr, nullptr) == 1,
+            "SetThreadToken(NULL) reverts");
+    }
+  }
+
+  {
+    // Credential Manager: write, read back, enumerate, delete. The C:
+    // drive is mounted at argv[2], so the store lands next to the hive.
+    const u16 target[] = {'T', 'i', 'r', 'a', 'm', 'i', 's', 'u', 'T', 'e',
+                          's', 't', 0};
+    const u16 user[] = {'P', 'l', 'a', 'y', 'e', 'r', 0};
+    const u8 blob[] = {'s', '3', 'c', 'r', '3', 't', 0};
+    // CREDENTIAL (80 bytes): Type(4) TargetName(8) LastWritten(8)
+    // CredentialBlobSize(4) CredentialBlob(8) Persist(4) UserName(8).
+    u8 cred[80];
+    memset(cred, 0, sizeof(cred));
+    *(u32*)(cred + 4) = 1;  // CRED_TYPE_GENERIC
+    void* tp = (void*)target;
+    memcpy(cred + 8, &tp, 8);
+    *(u32*)(cred + 32) = 7;  // CredentialBlobSize
+    void* bp = (void*)blob;
+    memcpy(cred + 40, &bp, 8);
+    *(u32*)(cred + 48) = 1;  // CRED_PERSIST_LOCAL_MACHINE
+    void* up = (void*)user;
+    memcpy(cred + 72, &up, 8);
+    CHECK(trt_CredWriteW(cred, 0) == 1, "CredWriteW stores a credential");
+    void* out = nullptr;
+    bool ok = trt_CredReadW(target, 1, 0, &out) == 1 && out;
+    if (out) {
+      const u8* c = (const u8*)out;
+      const u32 bsz = *(const u32*)(c + 32);
+      const void* bptr = nullptr;
+      memcpy(&bptr, c + 40, 8);
+      const void* uname = nullptr;
+      memcpy(&uname, c + 72, 8);
+      ok = ok && bsz == 7 && bptr && memcmp(bptr, blob, 7) == 0;
+      ok = ok && uname && ((const u16*)uname)[0] == 'P';
+      trt_CredFree(out);
+    }
+    CHECK(ok, "CredReadW returns the stored blob + username");
+    // Overwrite with a different blob, read it back.
+    const u8 blob2[] = {'n', 'e', 'w', 0};
+    *(u32*)(cred + 32) = 4;
+    void* bp2 = (void*)blob2;
+    memcpy(cred + 40, &bp2, 8);
+    CHECK(trt_CredWriteW(cred, 0) == 1, "CredWriteW overwrites a credential");
+    out = nullptr;
+    ok = trt_CredReadW(target, 1, 0, &out) == 1 && out;
+    if (out) {
+      const u8* c = (const u8*)out;
+      const u32 bsz = *(const u32*)(c + 32);
+      const void* bptr = nullptr;
+      memcpy(&bptr, c + 40, 8);
+      ok = ok && bsz == 4 && bptr && memcmp(bptr, blob2, 4) == 0;
+      trt_CredFree(out);
+    }
+    CHECK(ok, "CredReadW returns the overwritten blob");
+    u32 count = 0;
+    void** list = nullptr;
+    ok = trt_CredEnumerateW(nullptr, 0, &count, &list) == 1 && count >= 1 &&
+         list;
+    CHECK(ok, "CredEnumerateW lists the stored credential");
+    if (list) trt_CredFree(list);
+    CHECK(trt_CredDeleteW(target, 1, 0) == 1, "CredDeleteW removes it");
+    out = nullptr;
+    CHECK(trt_CredReadW(target, 1, 0, &out) == 0 && !out,
+          "CredReadW after delete fails ERROR_NOT_FOUND");
+  }
+
+  {
+    void* log = trt_RegisterEventSourceA(nullptr, "TiramisuTest");
+    const char* strings[] = {"event log regression"};
+    CHECK(log != nullptr, "RegisterEventSourceA -> real source record");
+    CHECK(log && trt_ReportEventA(log, 4, 0, 4242, nullptr, 1, 0, strings,
+                                  nullptr) == 1,
+          "ReportEventA writes the event");
+    CHECK(trt_RegisterEventSourceA("remote", "X") == nullptr,
+          "remote event log rejected honestly");
+    CHECK(log && trt_DeregisterEventSource(log) == 1,
+          "DeregisterEventSource frees the record");
+  }
 
   // the hive must exist on disk and carry the value
   char hive_path[512];

@@ -132,8 +132,8 @@ int csidl_path(u32 csidl, char* out, u32 cap) {
     case 0x0023:  // CSIDL_COMMON_APPDATA
       snprintf(out, cap, "C:\\ProgramData");
       break;
-    case 0x0026:  // CSIDL_LOCAL_APPDATA low integrity is the same dir here
-      snprintf(out, cap, "C:\\users\\player\\AppData\\Local\\Low");
+    case 0x0026:  // CSIDL_PROGRAM_FILES
+      snprintf(out, cap, "C:\\Program Files");
       break;
     case 0x0020:  // CSIDL_DESKTOPDIRECTORY
       snprintf(out, cap, "C:\\users\\player\\Desktop");

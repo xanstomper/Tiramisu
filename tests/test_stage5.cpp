@@ -8,7 +8,7 @@
 //   guest_psapi.exe    — module list = the REAL guest image registry
 //   guest_iphlpapi.exe — honest no-data + ICMP records
 //   guest_imm32.exe    — no IME, NULL context, honest verbs
-//   guest_crypt32.exe  — no cert store, honest open-fail / free-ok
+//   guest_crypt32.exe  — real cert stores/chain, DPAPI, BCrypt AES
 //   guest_dbghelp.exe  — symbol record real, MiniDump = real text report
 //
 // Usage: test_stage5 <guest.exe> <expected_mask> [<game_dir>]
@@ -166,13 +166,22 @@ const char* bit_name(const char* guest, u32 bit) {
     }
   } else if (strstr(guest, "crypt32")) {
     switch (bit) {
-      case 0x001: return "CertOpenSystemStoreW -> NULL (no store)";
-      case 0x002: return "CertOpenSystemStoreA -> NULL";
-      case 0x004: return "CertOpenStore -> NULL";
-      case 0x008: return "CertCloseStore -> TRUE (nothing open)";
-      case 0x010: return "CertGetCertificateChain -> FALSE (no engine)";
+      case 0x001: return "CertOpenSystemStoreW -> store (empty)";
+      case 0x002: return "CertOpenSystemStoreA -> store (empty)";
+      case 0x004: return "CertOpenStore(Memory) -> store";
+      case 0x008: return "CertCloseStore -> TRUE";
+      case 0x010: return "CertGetCertificateChain(NULL) -> FALSE";
       case 0x020: return "CertVerifyCertificateChainPolicy -> FALSE";
       case 0x040: return "CertFree* -> defensive no-crash";
+      case 0x080: return "CertCreateCertificateContext + name string";
+      case 0x100: return "CertAddEncodedCertificateToStore + enum";
+      case 0x200: return "CertFindCertificateInStore by SHA1 hash";
+      case 0x400: return "CertFindExtension SKID found";
+      case 0x800: return "CertGetCertificateContextProperty SHA1 hash";
+      case 0x1000: return "real chain, signature ok, untrusted root";
+      case 0x2000: return "DPAPI round-trip + entropy/tamper rejection";
+      case 0x4000: return "CryptStringToBinary + CryptQueryObject";
+      case 0x8000: return "BCrypt AES vector + CBC pad + PBKDF2 + random";
     }
   } else if (strstr(guest, "dbghelp")) {
     switch (bit) {

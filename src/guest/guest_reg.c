@@ -32,11 +32,107 @@ __attribute__((dllimport)) i32 GSTD RegSetValueExW(void* key, const u16* name,
                                                    u32 reserved, u32 type,
                                                    const u8* data, u32 cbData);
 __attribute__((dllimport)) i32 GSTD RegCloseKey(void* key);
+__attribute__((dllimport)) i32 GSTD RegQueryValueExA(void* key,
+                                                      const char* name,
+                                                      u32* reserved,
+                                                      u32* type, u8* data,
+                                                      u32* size);
 __attribute__((dllimport)) i32 GSTD RegEnumKeyExW(void* key, u32 index,
                                                   u16* name, u32 cchMax,
                                                   u32* reserved,
                                                   u32* lpcchName,
                                                   u32* lastWrite);
+
+__attribute__((dllimport)) i32 GSTD RegCreateKeyExA(void* key, const char* sub,
+                                                    u32 reserved, void* cls,
+                                                    u32 options, u32 sam,
+                                                    void** out, u32* disp);
+__attribute__((dllimport)) i32 GSTD RegCreateKeyA(void* key, const char* sub,
+                                                  void** out);
+__attribute__((dllimport)) i32 GSTD RegEnumKeyExA(void* key, u32 index,
+                                                  char* name, u32 cchMax,
+                                                  u32* reserved,
+                                                  u32* lpcchName,
+                                                  u32* lastWrite);
+__attribute__((dllimport)) i32 GSTD RegQueryInfoKeyA(void* key, char* cls,
+                                                     u32* cbCls, u32* reserved,
+                                                     u32* subkeys,
+                                                     u32* maxSubkeyLen,
+                                                     u32* maxClsLen,
+                                                     u32* values,
+                                                     u32* maxValNameLen,
+                                                     u32* maxValLen,
+                                                     void* sd, void* ft);
+__attribute__((dllimport)) i32 GSTD RegEnumValueA(void* key, u32 index,
+                                                  char* name, u32 cchMax,
+                                                  u32* reserved,
+                                                  u32* lpcchName,
+                                                  u32* lastWrite, u32* type,
+                                                  u8* data, u32* cbData);
+__attribute__((dllimport)) i32 GSTD RegSetValueA(void* key, const char* sub,
+                                                 u32 type, const char* data,
+                                                 u32 cbData);
+__attribute__((dllimport)) i32 GSTD RegGetValueA(void* key, const char* sub,
+                                                 const char* value, u32 flags,
+                                                 u32* type, u8* data,
+                                                 u32 cbData, u32* cbDataOut);
+__attribute__((dllimport)) i32 GSTD RegGetValueW(void* key, const u16* sub,
+                                                 const u16* value, u32 flags,
+                                                 u32* type, u8* data,
+                                                 u32 cbData, u32* cbDataOut);
+__attribute__((dllimport)) i32 GSTD RegCreateKeyTransactedA(void* key,
+                                                            const char* sub,
+                                                            u32 reserved,
+                                                            void* cls,
+                                                            u32 options,
+                                                            u32 sam, void* sa,
+                                                            void** out,
+                                                            u32* disp, void* tx,
+                                                            void* ext);
+__attribute__((dllimport)) i32 GSTD InitializeSecurityDescriptor(void* sd,
+                                                                u32 rev);
+__attribute__((dllimport)) i32 GSTD SetSecurityDescriptorOwner(void* sd,
+                                                              void* owner,
+                                                              i32 def);
+__attribute__((dllimport)) i32 GSTD SetSecurityDescriptorGroup(void* sd,
+                                                              void* group,
+                                                              i32 def);
+__attribute__((dllimport)) i32 GSTD SetSecurityDescriptorDacl(void* sd,
+                                                             i32 present,
+                                                             void* acl,
+                                                             i32 def);
+__attribute__((dllimport)) i32 GSTD GetSecurityDescriptorOwner(const void* sd,
+                                                              void** owner,
+                                                              i32* def);
+__attribute__((dllimport)) i32 GSTD GetSecurityDescriptorDacl(const void* sd,
+                                                             i32* present,
+                                                             void** dacl,
+                                                             i32* def);
+__attribute__((dllimport)) i32 GSTD IsValidSecurityDescriptor(const void* sd);
+__attribute__((dllimport)) u32 GSTD GetSecurityDescriptorLength(const void* sd);
+__attribute__((dllimport)) i32 GSTD MakeSelfRelativeSD(const void* sd,
+                                                      void* dest,
+                                                      u32* dest_len);
+__attribute__((dllimport)) i32 GSTD InitializeAcl(void* acl, u32 size,
+                                                 u32 rev);
+__attribute__((dllimport)) i32 GSTD AddAccessAllowedAce(void* acl, u32 rev,
+                                                       u32 mask,
+                                                       const void* sid);
+__attribute__((dllimport)) i32 GSTD AddAccessDeniedAce(void* acl, u32 rev,
+                                                      u32 mask,
+                                                      const void* sid);
+__attribute__((dllimport)) i32 GSTD GetAce(const void* acl, u32 index,
+                                          void** ace);
+__attribute__((dllimport)) i32 GSTD DeleteAce(void* acl, u32 index);
+__attribute__((dllimport)) i32 GSTD AllocateAndInitializeSid(const u8* auth,
+                                                            u8 n, u32 s0,
+                                                            u32 s1, u32 s2,
+                                                            u32 s3, u32 s4,
+                                                            u32 s5, u32 s6,
+                                                            u32 s7, void** sid);
+__attribute__((dllimport)) u32 GSTD SetEntriesInAclW(u32 count,
+                                                    const void* entries,
+                                                    void* old, void** out);
 
 #define HKEY_CURRENT_USER ((void*)0x80000001u)
 #define HKEY_LOCAL_MACHINE ((void*)0x80000002u)
@@ -115,6 +211,158 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
     }
   }
   bits |= (enum_hr == 259 /*NO_MORE_ITEMS*/) ? 0x40u : 0u;
+
+
+  // 7b. the ANSI twins (games import the A forms just as often as the W
+  // forms) — same hive, same values, through the A spelling.
+  {
+    void* akey = 0;
+    hr = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Tiramisu", 0, 0, 0,
+                         0x20019, &akey, &disposition);
+    bits |= (hr == 0 && akey != 0) ? 0x4000u : 0u;
+    void* bkey = 0;
+    hr = RegCreateKeyA(HKEY_CURRENT_USER, "Software\\TiramisuA", &bkey);
+    bits |= (hr == 0 && bkey != 0) ? 0x8000u : 0u;
+    // legacy RegSetValue writes the DEFAULT value; read it back via the A API
+    if (bkey) {
+      hr = RegSetValueA(bkey, 0, REG_SZ, "ansival", 8);
+      u8 abuf[32];
+      u32 atype = 0, asize = sizeof(abuf);
+      hr = RegQueryValueExA(bkey, 0, 0, &atype, abuf, &asize);
+      bits |= (hr == 0 && atype == REG_SZ && asize == 8 &&
+               abuf[0] == 'a' && abuf[1] == 'n')
+                  ? 0x10000u
+                  : 0u;
+    }
+    // RegGetValueA reads the W-written LastLevel value
+    u8 gbuf[64];
+    u32 gtype = 0, gsize = sizeof(gbuf);
+    hr = RegGetValueA(HKEY_CURRENT_USER, "Software\\Tiramisu", "LastLevel", 0,
+                      &gtype, gbuf, (u32)sizeof(gbuf), &gsize);
+    bits |= (hr == 0 && gtype == REG_SZ && gbuf[0] == 's' && gbuf[2] == 'h')
+                ? 0x100000u
+                : 0u;
+    // RegEnumKeyExA over HKCU\Software finds our key
+    char ename[64];
+    u32 elen = 0;
+    i32 eenum = 2;
+    int efound = 0;
+    if (softkey) {
+      for (u32 i = 0; i < 8; ++i) {
+        eenum = RegEnumKeyExA(softkey, i, ename, (u32)sizeof(ename), 0, &elen,
+                              0);
+        if (eenum != 0) break;
+        if (elen == 9 && ename[0] == 'T') { efound = 1; break; }
+      }
+    }
+    bits |= efound ? 0x200000u : 0u;
+    // RegEnumValueA finds LastLevel on the Tiramisu key
+    char vname[64];
+    u32 vlen = 0, vtype = 0;
+    u8 vdata[64];
+    u32 vsize = sizeof(vdata);
+    i32 venum = RegEnumValueA(key, 0, vname, (u32)sizeof(vname), 0, &vlen, 0,
+                              &vtype, vdata, &vsize);
+    bits |= (venum == 0 && vtype == REG_SZ && vlen == 10 &&
+             vname[0] == 'L' && vdata[0] == 's')
+                ? 0x400000u
+                : 0u;
+    // RegQueryInfoKeyA reports the key's counts
+    u32 nsub = 0, nval = 0;
+    hr = RegQueryInfoKeyA(key, 0, 0, 0, &nsub, 0, 0, &nval, 0, 0, 0, 0);
+    bits |= (hr == 0 && nval >= 1) ? 0x800000u : 0u;
+    // RegGetValueW with a too-small buffer fails ERROR_MORE_DATA (234) and
+    // reports the required size — it must NOT silently succeed.
+    u8 tiny[1];
+    u32 ttype = 0, tsize = 0;
+    hr = RegGetValueW(key, 0, value, 0, &ttype, tiny, (u32)sizeof(tiny),
+                      &tsize);
+    bits |= (hr == 234 && tsize == sizeof(payload)) ? 0x8000000u : 0u;
+    // ---- Security descriptor / ACL struct ops (batch 2a) ----
+  // Build a real SD: init, set owner/group/dacl, read them back, convert to
+  // self-relative, validate. Build a real ACL: init, add allow+deny ACEs,
+  // read them back, delete one, check the count.
+  u8 sd[64];
+  u8 rel[128];
+  u32 rel_len = (u32)sizeof(rel);
+  int sd_ok = 0;
+  if (InitializeSecurityDescriptor(sd, 1)) {
+    void* owner = 0; void* group = 0; void* dacl = 0;
+    int dpresent = 0; int odef = 0;
+    u8 aclbuf[128];
+    // a well-known SID: S-1-1-0 (Everyone) via AllocateAndInitializeSid
+    u8 auth_world[6] = {0, 0, 0, 0, 0, 1};
+    void* everyone = 0;
+    if (AllocateAndInitializeSid(auth_world, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+                                 &everyone)) {
+      if (InitializeAcl(aclbuf, (u32)sizeof(aclbuf), 2)) {
+        if (AddAccessAllowedAce(aclbuf, 2, 0x001F01FF, everyone) &&
+            AddAccessDeniedAce(aclbuf, 2, 0x00010000, everyone)) {
+          void* ace0 = 0; void* ace1 = 0;
+          if (GetAce(aclbuf, 0, &ace0) && GetAce(aclbuf, 1, &ace1) &&
+              ace0 && ace1) {
+            // ACE 0 is allow (type 0), ACE 1 is deny (type 1)
+            if (((u8*)ace0)[0] == 0 && ((u8*)ace1)[0] == 1) {
+              if (DeleteAce(aclbuf, 1)) {
+                // after delete, count is 1 and the remaining ACE is allow
+                void* acex = 0;
+                if (GetAce(aclbuf, 0, &acex) && acex &&
+                    ((u8*)acex)[0] == 0) {
+                  if (SetSecurityDescriptorOwner(sd, everyone, 0) &&
+                      SetSecurityDescriptorGroup(sd, everyone, 0) &&
+                      SetSecurityDescriptorDacl(sd, 1, aclbuf, 0)) {
+                    if (GetSecurityDescriptorOwner(sd, &owner, &odef) &&
+                        owner == everyone &&
+                        GetSecurityDescriptorDacl(sd, &dpresent, &dacl, 0) &&
+                        dpresent == 1 && dacl == aclbuf) {
+                      if (IsValidSecurityDescriptor(sd) &&
+                          GetSecurityDescriptorLength(sd) == 40 &&
+                          MakeSelfRelativeSD(sd, rel, &rel_len) &&
+                          IsValidSecurityDescriptor(rel) &&
+                          rel_len >= 20) {
+                        sd_ok = 1;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    // SetEntriesInAcl: grant Everyone full access into a fresh ACL
+    // EXPLICIT_ACCESS_W is 48 bytes: mask(4) mode(4) inherit(4) pad(4)
+    // trustee(32): pMultiple(8) op(4) form(4) type(4) pad(4) name(8)
+    u8 ea[48];
+    void* new_acl = 0;
+    u32 ea_ok = 0;
+    if (everyone) {
+      for (u32 i = 0; i < sizeof(ea); ++i) ea[i] = 0;
+      *(u32*)(ea + 0) = 0x001F01FF;  // FILE_ALL_ACCESS
+      *(u32*)(ea + 4) = 1;           // GRANT_ACCESS
+      *(u32*)(ea + 28) = 0;          // TRUSTEE_IS_SID (trustee at 16, form +12)
+      *(void**)(ea + 40) = everyone;  // ptstrName (trustee +24)
+      if (SetEntriesInAclW(1, ea, 0, &new_acl) == 0 && new_acl) {
+        void* ace0 = 0;
+        if (GetAce(new_acl, 0, &ace0) && ace0 && ((u8*)ace0)[0] == 0)
+          ea_ok = 1;
+      }
+    }
+    bits |= (sd_ok && ea_ok) ? 0x4000000u : 0u;
+  }
+
+  // RegCreateKeyTransactedA (transactions are ignored on the console)
+    // NOTE: bit 29 is taken by the diag packing (buf[0]=='s'), so Tx uses
+    // bit 31, which the packing leaves clear.
+    void* txkey = 0;
+    hr = RegCreateKeyTransactedA(HKEY_CURRENT_USER, "Software\\TiramisuTx", 0,
+                                 0, 0, 0x20019, 0, &txkey, &disposition, 0, 0);
+    bits |= (hr == 0 && txkey != 0) ? 0x80000000u : 0u;
+    if (txkey) RegCloseKey(txkey);
+    if (akey) RegCloseKey(akey);
+    if (bkey) RegCloseKey(bkey);
+  }
 
   RegCloseKey(key);
   if (lmkey) RegCloseKey(lmkey);

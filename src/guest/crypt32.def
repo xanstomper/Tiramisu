@@ -9,3 +9,25 @@ EXPORTS
     CertFreeCertificateContext
     CertFreeCertificateChain
     CryptEncodeObject
+    CertCreateCertificateContext
+    CertAddEncodedCertificateToStore
+    CertAddCertificateContextToStore
+    CertDuplicateCertificateContext
+    CertFindCertificateInStore
+    CertEnumCertificatesInStore
+    CertGetCertificateContextProperty
+    CertSetCertificateContextProperty
+    CertFindExtension
+    CertGetNameStringA
+    CertGetNameStringW
+    CertGetValidUsages
+    CertGetEnhancedKeyUsage
+    CertGetIntendedKeyUsage
+    CertVerifySubjectCertificateContext
+    CertCreateCertificateChainEngine
+    CertFreeCertificateChainEngine
+    CryptProtectData
+    CryptUnprotectData
+    CryptStringToBinaryA
+    CryptStringToBinaryW
+    CryptQueryObject

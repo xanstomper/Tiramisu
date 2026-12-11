@@ -14,6 +14,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cstddef>
+#include <map>
+#include <string>
+#include <utility>
 #include <iterator>
 #include <mutex>
 #include <new>
@@ -28,6 +33,7 @@
 #endif
 
 extern "C" void TRT_STDCALL trt_SetLastError(u32 error);
+extern "C" const trt_backend* trt_runtime_backend(void);
 
 namespace {
 [[maybe_unused]] constexpr u32 k_err_invalid_parameter = 87;
@@ -171,6 +177,8 @@ bool utf16_ieq_ascii(const u16* w, const char* a) {
 struct bcrypt_hash_slot {
   bool used;
   trt_hash_ctx ctx;
+  bool hmac = false;
+  u8 opad[64] = {};
 };
 bcrypt_hash_slot g_bcrypt_hashes[64];
 
@@ -333,6 +341,209 @@ bool import_aes(legacy_key& slot, const u8* key, u32 size) {
                                   const_cast<u8*>(key), size, 0) >= 0;
 }
 #endif
+
+// ---- Software AES (FIPS-197), self-contained ---------------------------
+// The gate links no OpenSSL and the console exposes no usable CNG to the
+// guest bridge, so BCrypt symmetric keys and DPAPI use this. S-boxes are
+// generated from the GF(2^8) inverse + affine transform rather than typed
+// as tables.
+u8 aes_gf_mul(u8 a, u8 b) {
+  u8 r = 0;
+  while (b) {
+    if (b & 1) r ^= a;
+    const u8 hi = a & 0x80;
+    a = (u8)(a << 1);
+    if (hi) a ^= 0x1B;
+    b = (u8)(b >> 1);
+  }
+  return r;
+}
+struct aes_tables {
+  u8 sbox[256];
+  u8 inv[256];
+  aes_tables() {
+    for (int i = 0; i < 256; ++i) {
+      u8 x = 0;
+      if (i) {
+        // inverse = i^254
+        u8 result = 1, base = (u8)i;
+        int e = 254;
+        while (e) {
+          if (e & 1) result = aes_gf_mul(result, base);
+          base = aes_gf_mul(base, base);
+          e >>= 1;
+        }
+        x = result;
+      }
+      u8 s = x;
+      for (int k = 0; k < 4; ++k) {
+        x = (u8)((x << 1) | (x >> 7));
+        s ^= x;
+      }
+      s ^= 0x63;
+      sbox[i] = s;
+      inv[s] = (u8)i;
+    }
+  }
+};
+const aes_tables& aes_tab() {
+  static const aes_tables t;
+  return t;
+}
+struct aes_key {
+  u8 round[15][16];
+  int rounds = 0;
+  bool ok = false;
+};
+aes_key aes_expand(const u8* key, u32 len) {
+  aes_key k;
+  if (!key || (len != 16 && len != 24 && len != 32)) return k;
+  const int nk = (int)len / 4;
+  k.rounds = nk + 6;
+  u8 w[240];
+  memcpy(w, key, len);
+  u8 rcon = 1;
+  const aes_tables& t = aes_tab();
+  for (int i = nk; i < 4 * (k.rounds + 1); ++i) {
+    u8 tmp[4] = {w[(i - 1) * 4], w[(i - 1) * 4 + 1], w[(i - 1) * 4 + 2],
+                 w[(i - 1) * 4 + 3]};
+    if (i % nk == 0) {
+      const u8 a = tmp[0];
+      tmp[0] = (u8)(t.sbox[tmp[1]] ^ rcon);
+      tmp[1] = t.sbox[tmp[2]];
+      tmp[2] = t.sbox[tmp[3]];
+      tmp[3] = t.sbox[a];
+      rcon = aes_gf_mul(rcon, 2);
+    } else if (nk > 6 && i % nk == 4) {
+      for (u8& b : tmp) b = t.sbox[b];
+    }
+    for (int j = 0; j < 4; ++j)
+      w[i * 4 + j] = (u8)(w[(i - nk) * 4 + j] ^ tmp[j]);
+  }
+  for (int r = 0; r <= k.rounds; ++r)
+    memcpy(k.round[r], w + r * 16, 16);
+  k.ok = true;
+  return k;
+}
+void aes_add_round(u8 s[16], const u8 rk[16]) {
+  for (int i = 0; i < 16; ++i) s[i] ^= rk[i];
+}
+void aes_shift_rows(u8 s[16], bool inverse) {
+  u8 o[16];
+  memcpy(o, s, 16);
+  // State is column-major: s[col*4+row].
+  for (int row = 0; row < 4; ++row)
+    for (int col = 0; col < 4; ++col) {
+      const int src = inverse ? (col - row + 4) % 4 : (col + row) % 4;
+      s[col * 4 + row] = o[src * 4 + row];
+    }
+}
+void aes_mix_columns(u8 s[16], bool inverse) {
+  for (int c = 0; c < 4; ++c) {
+    u8* a = s + c * 4;
+    const u8 x[4] = {a[0], a[1], a[2], a[3]};
+    if (!inverse) {
+      a[0] = (u8)(aes_gf_mul(x[0], 2) ^ aes_gf_mul(x[1], 3) ^ x[2] ^ x[3]);
+      a[1] = (u8)(x[0] ^ aes_gf_mul(x[1], 2) ^ aes_gf_mul(x[2], 3) ^ x[3]);
+      a[2] = (u8)(x[0] ^ x[1] ^ aes_gf_mul(x[2], 2) ^ aes_gf_mul(x[3], 3));
+      a[3] = (u8)(aes_gf_mul(x[0], 3) ^ x[1] ^ x[2] ^ aes_gf_mul(x[3], 2));
+    } else {
+      a[0] = (u8)(aes_gf_mul(x[0], 14) ^ aes_gf_mul(x[1], 11) ^
+                  aes_gf_mul(x[2], 13) ^ aes_gf_mul(x[3], 9));
+      a[1] = (u8)(aes_gf_mul(x[0], 9) ^ aes_gf_mul(x[1], 14) ^
+                  aes_gf_mul(x[2], 11) ^ aes_gf_mul(x[3], 13));
+      a[2] = (u8)(aes_gf_mul(x[0], 13) ^ aes_gf_mul(x[1], 9) ^
+                  aes_gf_mul(x[2], 14) ^ aes_gf_mul(x[3], 11));
+      a[3] = (u8)(aes_gf_mul(x[0], 11) ^ aes_gf_mul(x[1], 13) ^
+                  aes_gf_mul(x[2], 9) ^ aes_gf_mul(x[3], 14));
+    }
+  }
+}
+void aes_encrypt_block(const aes_key& k, const u8 in[16], u8 out[16]) {
+  u8 s[16];
+  memcpy(s, in, 16);
+  const aes_tables& t = aes_tab();
+  aes_add_round(s, k.round[0]);
+  for (int r = 1; r <= k.rounds; ++r) {
+    for (u8& b : s) b = t.sbox[b];
+    aes_shift_rows(s, false);
+    if (r < k.rounds) aes_mix_columns(s, false);
+    aes_add_round(s, k.round[r]);
+  }
+  memcpy(out, s, 16);
+}
+void aes_decrypt_block(const aes_key& k, const u8 in[16], u8 out[16]) {
+  u8 s[16];
+  memcpy(s, in, 16);
+  const aes_tables& t = aes_tab();
+  aes_add_round(s, k.round[k.rounds]);
+  for (int r = k.rounds - 1; r >= 0; --r) {
+    aes_shift_rows(s, true);
+    for (u8& b : s) b = t.inv[b];
+    aes_add_round(s, k.round[r]);
+    if (r > 0) aes_mix_columns(s, true);
+  }
+  memcpy(out, s, 16);
+}
+
+// HMAC over the shared hash engine (all supported hashes use 64-byte blocks).
+bool hmac_hash(u32 alg, const u8* key, u32 key_len, const u8* data,
+               u32 data_len, u8* out) {
+  const u32 hlen = trt_hash_digest_len(alg);
+  if (!hlen || !out || (!key && key_len) || (!data && data_len)) return false;
+  u8 k[64] = {};
+  if (key_len > 64) {
+    trt_hash_ctx c;
+    trt_hash_init(&c, alg);
+    trt_hash_update(&c, key, key_len);
+    trt_hash_final(&c, k);
+  } else if (key_len) {
+    memcpy(k, key, key_len);
+  }
+  u8 pad[64];
+  trt_hash_ctx c;
+  for (int i = 0; i < 64; ++i) pad[i] = (u8)(k[i] ^ 0x36);
+  trt_hash_init(&c, alg);
+  trt_hash_update(&c, pad, 64);
+  if (data_len) trt_hash_update(&c, data, data_len);
+  u8 inner[32];
+  trt_hash_final(&c, inner);
+  for (int i = 0; i < 64; ++i) pad[i] = (u8)(k[i] ^ 0x5C);
+  trt_hash_init(&c, alg);
+  trt_hash_update(&c, pad, 64);
+  trt_hash_update(&c, inner, hlen);
+  trt_hash_final(&c, out);
+  return true;
+}
+
+constexpr u32 k_bcrypt_alg_magic = 0xBC414C47u;
+constexpr u32 k_bcrypt_key_magic = 0xBC4B4559u;
+struct bcrypt_alg_obj {
+  u32 magic = k_bcrypt_alg_magic;
+  std::string name;       // "AES" / "SHA256" ...
+  std::string mode = "ChainingModeCBC";
+  u32 hash_alg = 0;
+  bool hmac = false;
+};
+struct bcrypt_key_obj {
+  u32 magic = k_bcrypt_key_magic;
+  std::vector<u8> key;
+  std::string mode = "ChainingModeCBC";
+};
+bcrypt_alg_obj* bcrypt_alg_from(void* p) {
+  if (!p || (uintptr_t)p < 0x10000u ||
+      ((uintptr_t)p <= 0xFFFFFFFFu && (((uintptr_t)p >> 16) == 0xBC01u || ((uintptr_t)p >> 16) == 0xBC02u)))
+    return nullptr;
+  auto* a = (bcrypt_alg_obj*)p;
+  return a->magic == k_bcrypt_alg_magic ? a : nullptr;
+}
+bcrypt_key_obj* bcrypt_key_from(void* p) {
+  if (!p || (uintptr_t)p < 0x10000u) return nullptr;
+  auto* k = (bcrypt_key_obj*)p;
+  return k->magic == k_bcrypt_key_magic ? k : nullptr;
+}
+
+
 }  // namespace
 
 extern "C" {
@@ -683,22 +894,35 @@ void trt_hash_final(trt_hash_ctx* ctx, u8* out) {
 u32 TRT_GUEST_ABI trt_BCryptOpenAlgorithmProvider(void** out_alg,
                                                  const u16* alg_id,
                                                  const u16* impl, u32 flags) {
-  (void)impl; (void)flags;
+  (void)impl;
   if (!out_alg || !alg_id) return 0xC000000Du;
+  *out_alg = nullptr;
+  char name[64];
+  trt_utf16_to_utf8(alg_id, name, sizeof(name));
+  u32 hash = 0;
+  if (utf16_ieq_ascii(alg_id, "SHA256")) hash = TRT_HASH_SHA256;
+  else if (utf16_ieq_ascii(alg_id, "SHA1")) hash = TRT_HASH_SHA1;
+  else if (utf16_ieq_ascii(alg_id, "MD5")) hash = TRT_HASH_MD5;
+  // AES (mutable chaining mode) and HMAC hashes are heap objects.
+  if (utf16_ieq_ascii(alg_id, "AES") || (hash && (flags & 8u))) {
+    auto* a = new bcrypt_alg_obj();
+    a->name = utf16_ieq_ascii(alg_id, "AES") ? "AES" : name;
+    a->hash_alg = hash;
+    a->hmac = (flags & 8u) != 0;  // BCRYPT_ALG_HANDLE_HMAC_FLAG
+    *out_alg = a;
+    return 0;
+  }
   u32 h = 0;
   if (utf16_ieq_ascii(alg_id, "RNG")) h = BCRYPT_ALG_RNG;
-  else if (utf16_ieq_ascii(alg_id, "SHA256")) h = BCRYPT_ALG_SHA256;
-  else if (utf16_ieq_ascii(alg_id, "SHA1")) h = BCRYPT_ALG_SHA1;
-  else if (utf16_ieq_ascii(alg_id, "MD5")) h = BCRYPT_ALG_MD5;
+  else if (hash == TRT_HASH_SHA256) h = BCRYPT_ALG_SHA256;
+  else if (hash == TRT_HASH_SHA1) h = BCRYPT_ALG_SHA1;
+  else if (hash == TRT_HASH_MD5) h = BCRYPT_ALG_MD5;
   if (!h) {
-    char utf8[64];
-    trt_utf16_to_utf8(alg_id, utf8, sizeof(utf8));
     char line[128];
     snprintf(line, sizeof(line),
              "bcrypt: BCryptOpenAlgorithmProvider('%s') -> STATUS_NOT_FOUND",
-             utf8);
+             name);
     log_line(line);
-    *out_alg = nullptr;
     return 0xC0000225u;
   }
   *out_alg = (void*)(uintptr_t)h;
@@ -706,7 +930,8 @@ u32 TRT_GUEST_ABI trt_BCryptOpenAlgorithmProvider(void** out_alg,
 }
 
 u32 TRT_GUEST_ABI trt_BCryptCloseAlgorithmProvider(void* alg, u32 flags) {
-  (void)alg; (void)flags;
+  (void)flags;
+  if (bcrypt_alg_obj* a = bcrypt_alg_from(alg)) delete a;
   return 0;
 }
 
@@ -722,16 +947,46 @@ u32 TRT_GUEST_ABI trt_BCryptGetProperty(void* obj, const u16* prop, u8* out,
                                         u32 cb_out, u32* cb_res, u32 flags) {
   (void)flags;
   if (!prop) return 0xC000000Du;
-  u32 val = 0;
   const u32 h = (u32)(uintptr_t)obj;
-  u32 alg = alg_handle_to_hash(h);
-  if (!alg && (h >> 16) == 0xBC02u) {
+  u32 alg = ((uintptr_t)obj <= 0xFFFFFFFFu) ? alg_handle_to_hash(h) : 0;
+  bcrypt_alg_obj* aobj = nullptr;
+  bcrypt_key_obj* kobj = nullptr;
+  if (!alg && (uintptr_t)obj <= 0xFFFFFFFFu && (h >> 16) == 0xBC02u) {
     const u32 idx = h & 0xFFFFu;
     if (idx < 64 && g_bcrypt_hashes[idx].used) alg = g_bcrypt_hashes[idx].ctx.alg;
+  } else if (!alg) {
+    aobj = bcrypt_alg_from(obj);
+    if (aobj) alg = aobj->hash_alg;
+    else kobj = bcrypt_key_from(obj);
   }
+  if (utf16_ieq_ascii(prop, "ChainingMode") ||
+      utf16_ieq_ascii(prop, "AlgorithmName")) {
+    std::string v;
+    if (utf16_ieq_ascii(prop, "AlgorithmName"))
+      v = aobj ? aobj->name : (kobj ? "AES" : "");
+    else
+      v = aobj ? aobj->mode : (kobj ? kobj->mode : "");
+    if (v.empty()) return 0xC00000BBu;
+    const u32 need = (u32)(v.size() + 1) * 2;
+    if (cb_res) *cb_res = need;
+    if (!out) return 0;
+    if (cb_out < need) return 0xC0000023u;
+    for (size_t i = 0; i <= v.size(); ++i) {
+      const u16 c = i < v.size() ? (u16)(u8)v[i] : 0;
+      memcpy(out + i * 2, &c, 2);
+    }
+    return 0;
+  }
+  u32 val = 0;
   if (utf16_ieq_ascii(prop, "HashDigestLength")) {
     val = trt_hash_digest_len(alg);
     if (!val) return 0xC00000BBu;
+  } else if (utf16_ieq_ascii(prop, "BlockLength")) {
+    if (!kobj && !(aobj && aobj->name == "AES")) return 0xC00000BBu;
+    val = 16;
+  } else if (utf16_ieq_ascii(prop, "KeyLength")) {
+    if (!kobj) return 0xC00000BBu;
+    val = (u32)kobj->key.size() * 8;
   } else if (utf16_ieq_ascii(prop, "ObjectLength")) {
     val = (u32)sizeof(trt_hash_ctx);
   } else {
@@ -747,13 +1002,39 @@ u32 TRT_GUEST_ABI trt_BCryptGetProperty(void* obj, const u16* prop, u8* out,
 u32 TRT_GUEST_ABI trt_BCryptCreateHash(void* alg, void** out_hash,
                                        u8* hash_obj, u32 cb_hash_obj,
                                        u8* secret, u32 cb_secret, u32 flags) {
-  (void)hash_obj; (void)cb_hash_obj; (void)secret; (void)cb_secret; (void)flags;
-  const u32 ha = alg_handle_to_hash((u32)(uintptr_t)alg);
-  if (!out_hash || !ha) return 0xC000000Du;
+  (void)hash_obj; (void)cb_hash_obj; (void)flags;
+  u32 ha = ((uintptr_t)alg <= 0xFFFFFFFFu)
+               ? alg_handle_to_hash((u32)(uintptr_t)alg) : 0;
+  bool hmac = false;
+  if (bcrypt_alg_obj* a = bcrypt_alg_from(alg)) {
+    ha = a->hash_alg;
+    hmac = a->hmac;
+  }
+  if (!out_hash || !ha || (hmac && !secret && cb_secret)) return 0xC000000Du;
   for (u32 i = 0; i < 64; ++i) {
     if (!g_bcrypt_hashes[i].used) {
-      g_bcrypt_hashes[i].used = true;
-      trt_hash_init(&g_bcrypt_hashes[i].ctx, ha);
+      bcrypt_hash_slot& slot = g_bcrypt_hashes[i];
+      slot = bcrypt_hash_slot{};
+      slot.used = true;
+      slot.hmac = hmac;
+      trt_hash_init(&slot.ctx, ha);
+      if (hmac) {
+        u8 k[64] = {};
+        if (cb_secret > 64) {
+          trt_hash_ctx c;
+          trt_hash_init(&c, ha);
+          trt_hash_update(&c, secret, cb_secret);
+          trt_hash_final(&c, k);
+        } else if (cb_secret) {
+          memcpy(k, secret, cb_secret);
+        }
+        u8 ipad[64];
+        for (int j = 0; j < 64; ++j) {
+          ipad[j] = (u8)(k[j] ^ 0x36);
+          slot.opad[j] = (u8)(k[j] ^ 0x5C);
+        }
+        trt_hash_update(&slot.ctx, ipad, 64);
+      }
       *out_hash = (void*)(uintptr_t)(0xBC020000u | i);
       return 0;
     }
@@ -782,7 +1063,18 @@ u32 TRT_GUEST_ABI trt_BCryptFinishHash(void* hash, u8* out, u32 cb_out,
   trt_hash_ctx* ctx = &g_bcrypt_hashes[h & 0xFFFFu].ctx;
   const u32 need = trt_hash_digest_len(ctx->alg);
   if (!out || cb_out < need) return 0xC0000023u;
-  trt_hash_final(ctx, out);
+  bcrypt_hash_slot& slot = g_bcrypt_hashes[h & 0xFFFFu];
+  if (slot.hmac) {
+    u8 inner[32];
+    trt_hash_final(ctx, inner);
+    trt_hash_ctx c;
+    trt_hash_init(&c, ctx->alg);
+    trt_hash_update(&c, slot.opad, 64);
+    trt_hash_update(&c, inner, need);
+    trt_hash_final(&c, out);
+  } else {
+    trt_hash_final(ctx, out);
+  }
   return 0;
 }
 
@@ -795,13 +1087,233 @@ u32 TRT_GUEST_ABI trt_BCryptDestroyHash(void* hash) {
 
 u32 TRT_GUEST_ABI trt_BCryptHash(void* alg, u8* secret, u32 cb_secret,
                                  const u8* in, u32 cb_in, u8* out, u32 cb_out) {
-  (void)secret; (void)cb_secret;
-  const u32 ha = alg_handle_to_hash((u32)(uintptr_t)alg);
+  u32 ha = ((uintptr_t)alg <= 0xFFFFFFFFu)
+               ? alg_handle_to_hash((u32)(uintptr_t)alg) : 0;
+  bool hmac = false;
+  if (bcrypt_alg_obj* a = bcrypt_alg_from(alg)) {
+    ha = a->hash_alg;
+    hmac = a->hmac;
+  }
   if (!ha || !out || cb_out < trt_hash_digest_len(ha)) return 0xC000000Du;
+  if (hmac)
+    return hmac_hash(ha, secret, cb_secret, in, cb_in, out) ? 0 : 0xC000000Du;
   trt_hash_ctx ctx;
   trt_hash_init(&ctx, ha);
   trt_hash_update(&ctx, in, cb_in);
   trt_hash_final(&ctx, out);
+  return 0;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptSetProperty(void* obj, const u16* prop,
+                                        const u8* in, u32 cb_in, u32 flags) {
+  (void)flags;
+  if (!prop || !in || cb_in < 2) return 0xC000000Du;
+  if (!utf16_ieq_ascii(prop, "ChainingMode")) return 0xC00000BBu;
+  char mode[64];
+  trt_utf16_to_utf8((const u16*)in, mode, sizeof(mode));
+  if (strcmp(mode, "ChainingModeECB") && strcmp(mode, "ChainingModeCBC"))
+    return 0xC00000BBu;  // CFB/CCM/GCM: honest STATUS_NOT_SUPPORTED
+  if (bcrypt_alg_obj* a = bcrypt_alg_from(obj)) { a->mode = mode; return 0; }
+  if (bcrypt_key_obj* k = bcrypt_key_from(obj)) { k->mode = mode; return 0; }
+  return 0xC0000008u;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptGenerateSymmetricKey(void* alg, void** out_key,
+                                                 u8* key_obj, u32 cb_key_obj,
+                                                 const u8* secret,
+                                                 u32 cb_secret, u32 flags) {
+  (void)key_obj; (void)cb_key_obj; (void)flags;
+  bcrypt_alg_obj* a = bcrypt_alg_from(alg);
+  if (!a || a->name != "AES" || !out_key || !secret) return 0xC000000Du;
+  if (cb_secret != 16 && cb_secret != 24 && cb_secret != 32)
+    return 0xC000000Du;
+  auto* k = new bcrypt_key_obj();
+  k->key.assign(secret, secret + cb_secret);
+  k->mode = a->mode;
+  *out_key = k;
+  return 0;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptDestroyKey(void* key) {
+  bcrypt_key_obj* k = bcrypt_key_from(key);
+  if (!k) return 0xC0000008u;
+  if (!k->key.empty()) memset(k->key.data(), 0, k->key.size());
+  delete k;
+  return 0;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptImportKey(void* alg, void* import_key,
+                                      const u16* blob_type, void** out_key,
+                                      u8* key_obj, u32 cb_key_obj,
+                                      const u8* in, u32 cb_in, u32 flags) {
+  (void)import_key; (void)key_obj; (void)cb_key_obj; (void)flags;
+  bcrypt_alg_obj* a = bcrypt_alg_from(alg);
+  if (!a || a->name != "AES" || !out_key || !in || !blob_type)
+    return 0xC000000Du;
+  const u8* key = nullptr;
+  u32 key_len = 0;
+  if (utf16_ieq_ascii(blob_type, "KeyDataBlob")) {
+    // BCRYPT_KEY_DATA_BLOB_HEADER: magic 'KDBM', version, cbKeyData.
+    if (cb_in < 12 || load_le32(in) != 0x4D42444Bu || load_le32(in + 4) != 1)
+      return 0xC000000Du;
+    key_len = load_le32(in + 8);
+    if (cb_in < 12 + key_len) return 0xC000000Du;
+    key = in + 12;
+  } else {
+    return 0xC00000BBu;
+  }
+  if (key_len != 16 && key_len != 24 && key_len != 32) return 0xC000000Du;
+  auto* k = new bcrypt_key_obj();
+  k->key.assign(key, key + key_len);
+  k->mode = a->mode;
+  *out_key = k;
+  return 0;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptExportKey(void* key, void* export_key,
+                                      const u16* blob_type, u8* out,
+                                      u32 cb_out, u32* cb_res, u32 flags) {
+  (void)export_key; (void)flags;
+  bcrypt_key_obj* k = bcrypt_key_from(key);
+  if (!k || !blob_type || !cb_res) return 0xC000000Du;
+  if (!utf16_ieq_ascii(blob_type, "KeyDataBlob")) return 0xC00000BBu;
+  const u32 need = 12 + (u32)k->key.size();
+  *cb_res = need;
+  if (!out) return 0;
+  if (cb_out < need) return 0xC0000023u;
+  store_le32(out, 0x4D42444Bu);
+  store_le32(out + 4, 1);
+  store_le32(out + 8, (u32)k->key.size());
+  memcpy(out + 12, k->key.data(), k->key.size());
+  return 0;
+}
+
+// Shared AES ECB/CBC path. flags bit 0 = BCRYPT_BLOCK_PADDING (PKCS#7).
+u32 bcrypt_aes_crypt(void* key, const u8* in, u32 cb_in, u8* iv, u32 cb_iv,
+                     u8* out, u32 cb_out, u32* cb_res, u32 flags,
+                     bool encrypt) {
+  bcrypt_key_obj* k = bcrypt_key_from(key);
+  if (!k || !cb_res || (!in && cb_in)) return 0xC000000Du;
+  const bool cbc = k->mode == "ChainingModeCBC";
+  if (!cbc && k->mode != "ChainingModeECB") return 0xC00000BBu;
+  if (cbc && iv && cb_iv < 16) return 0xC000000Du;
+  const bool pad = (flags & 1u) != 0;
+  u32 need;
+  if (encrypt)
+    need = pad ? (cb_in / 16 + 1) * 16 : cb_in;
+  else
+    need = cb_in;  // exact plaintext length known only after decrypting
+  if (!pad && cb_in % 16) return 0xC000000Du;
+  if (!encrypt && cb_in % 16) return 0xC000000Du;
+  *cb_res = need;
+  if (!out) return 0;
+  if (cb_out < need) return 0xC0000023u;
+  const aes_key ek = aes_expand(k->key.data(), (u32)k->key.size());
+  if (!ek.ok) return 0xC000000Du;
+  std::vector<u8> buf(need, 0);
+  if (encrypt) {
+    if (cb_in) memcpy(buf.data(), in, cb_in);
+    if (pad) {
+      const u8 p = (u8)(need - cb_in);
+      for (u32 i = cb_in; i < need; ++i) buf[i] = p;
+    }
+  } else if (cb_in) {
+    memcpy(buf.data(), in, cb_in);
+  }
+  u8 chain[16] = {};
+  if (cbc && iv) memcpy(chain, iv, 16);
+  for (u32 off = 0; off < need; off += 16) {
+    u8 block[16], result[16];
+    memcpy(block, buf.data() + off, 16);
+    if (encrypt) {
+      if (cbc) for (int i = 0; i < 16; ++i) block[i] ^= chain[i];
+      aes_encrypt_block(ek, block, result);
+      memcpy(chain, result, 16);
+    } else {
+      aes_decrypt_block(ek, block, result);
+      if (cbc) {
+        for (int i = 0; i < 16; ++i) result[i] ^= chain[i];
+        memcpy(chain, block, 16);
+      }
+    }
+    memcpy(buf.data() + off, result, 16);
+  }
+  if (!encrypt && pad) {
+    if (need == 0) return 0xC000000Du;
+    const u32 p = buf[need - 1];
+    if (p == 0 || p > 16 || p > need) return 0xC000003Eu;  // STATUS_DATA_ERROR
+    for (u32 i = need - p; i < need; ++i)
+      if (buf[i] != p) return 0xC000003Eu;
+    need -= p;
+    *cb_res = need;
+  }
+  if (need) memcpy(out, buf.data(), need);
+  if (cbc && iv && cb_in) memcpy(iv, chain, 16);
+  return 0;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptEncrypt(void* key, const u8* in, u32 cb_in,
+                                    void* padding, u8* iv, u32 cb_iv, u8* out,
+                                    u32 cb_out, u32* cb_res, u32 flags) {
+  (void)padding;
+  return bcrypt_aes_crypt(key, in, cb_in, iv, cb_iv, out, cb_out, cb_res,
+                          flags, true);
+}
+u32 TRT_GUEST_ABI trt_BCryptDecrypt(void* key, const u8* in, u32 cb_in,
+                                    void* padding, u8* iv, u32 cb_iv, u8* out,
+                                    u32 cb_out, u32* cb_res, u32 flags) {
+  (void)padding;
+  return bcrypt_aes_crypt(key, in, cb_in, iv, cb_iv, out, cb_out, cb_res,
+                          flags, false);
+}
+
+u32 TRT_GUEST_ABI trt_BCryptDuplicateHash(void* hash, void** out_hash,
+                                          u8* hash_obj, u32 cb_hash_obj,
+                                          u32 flags) {
+  (void)hash_obj; (void)cb_hash_obj; (void)flags;
+  const u32 h = (u32)(uintptr_t)hash;
+  if (!out_hash || (h >> 16) != 0xBC02u || (h & 0xFFFFu) >= 64 ||
+      !g_bcrypt_hashes[h & 0xFFFFu].used)
+    return 0xC0000008u;
+  for (u32 i = 0; i < 64; ++i) {
+    if (!g_bcrypt_hashes[i].used) {
+      g_bcrypt_hashes[i] = g_bcrypt_hashes[h & 0xFFFFu];
+      *out_hash = (void*)(uintptr_t)(0xBC020000u | i);
+      return 0;
+    }
+  }
+  return 0xC000009Au;
+}
+
+u32 TRT_GUEST_ABI trt_BCryptDeriveKeyPBKDF2(void* alg, const u8* password,
+                                            u32 cb_password, const u8* salt,
+                                            u32 cb_salt, u64 iterations,
+                                            u8* out, u32 cb_out, u32 flags) {
+  (void)flags;
+  u32 ha = alg_handle_to_hash((u32)(uintptr_t)alg);
+  if (bcrypt_alg_obj* a = bcrypt_alg_from(alg)) ha = a->hash_alg;
+  const u32 hlen = trt_hash_digest_len(ha);
+  if (!hlen || !out || iterations == 0 || (!password && cb_password) ||
+      (!salt && cb_salt))
+    return 0xC000000Du;
+  u32 done = 0;
+  for (u32 block = 1; done < cb_out; ++block) {
+    std::vector<u8> first;
+    if (cb_salt) first.insert(first.end(), salt, salt + cb_salt);
+    u8 be[4];
+    store_be32(be, block);
+    first.insert(first.end(), be, be + 4);
+    u8 u[32], t[32];
+    hmac_hash(ha, password, cb_password, first.data(), (u32)first.size(), u);
+    memcpy(t, u, hlen);
+    for (u64 i = 1; i < iterations; ++i) {
+      hmac_hash(ha, password, cb_password, u, hlen, u);
+      for (u32 j = 0; j < hlen; ++j) t[j] ^= u[j];
+    }
+    const u32 take = cb_out - done < hlen ? cb_out - done : hlen;
+    memcpy(out + done, t, take);
+    done += take;
+  }
   return 0;
 }
 
@@ -816,46 +1328,1213 @@ int trt_bridge_register_bcrypt(void) {
       {"BCryptFinishHash", (void*)&trt_BCryptFinishHash},
       {"BCryptDestroyHash", (void*)&trt_BCryptDestroyHash},
       {"BCryptHash", (void*)&trt_BCryptHash},
+      {"BCryptSetProperty", (void*)&trt_BCryptSetProperty},
+      {"BCryptGenerateSymmetricKey", (void*)&trt_BCryptGenerateSymmetricKey},
+      {"BCryptDestroyKey", (void*)&trt_BCryptDestroyKey},
+      {"BCryptImportKey", (void*)&trt_BCryptImportKey},
+      {"BCryptExportKey", (void*)&trt_BCryptExportKey},
+      {"BCryptEncrypt", (void*)&trt_BCryptEncrypt},
+      {"BCryptDecrypt", (void*)&trt_BCryptDecrypt},
+      {"BCryptDuplicateHash", (void*)&trt_BCryptDuplicateHash},
+      {"BCryptDeriveKeyPBKDF2", (void*)&trt_BCryptDeriveKeyPBKDF2},
   };
   trt_module_register("bcrypt.dll", TRT_ROUTE_BUILTIN, k_bcrypt_fns,
                       (int)(sizeof(k_bcrypt_fns) / sizeof(k_bcrypt_fns[0])));
   return 0;
 }
 
-void* TRT_GUEST_ABI crypt_CertOpenSystemStoreW(void* /*hprov*/, const u16* name) {
-  char line[160];
-  snprintf(line, sizeof(line),
-           "crypt32: CertOpenSystemStoreW -> NULL (no cert store on console; "
-           "store=%s)", name ? "named" : "default");
-  log_line(line);
+}  // extern "C"
+
+namespace {
+
+// ---- X.509 DER parser + cert_info (real) ----
+// Minimal DER reader for X.509 certificates (Wine crypt32 / OpenSSL layout).
+// Only the tags certificates use: SEQUENCE/SET/INTEGER/OID/NULL/BIT STRING/
+// OCTET STRING/UTCTime/GeneralizedTime/string forms/context [0]/[3].
+struct der_tlv {
+  u8 tag = 0;
+  const u8* value = nullptr;
+  u32 len = 0;
+  const u8* next = nullptr;  // past this TLV
+};
+
+bool der_read(const u8* p, const u8* end, der_tlv* out) {
+  if (!p || !out || p + 2 > end) return false;
+  out->tag = p[0];
+  u32 len = 0;
+  const u8* q = p + 1;
+  if ((*q & 0x80) == 0) {
+    len = *q++;
+  } else {
+    const u32 nbytes = *q++ & 0x7F;
+    if (nbytes == 0 || nbytes > 4 || q + nbytes > end) return false;
+    for (u32 i = 0; i < nbytes; ++i) len = (len << 8) | *q++;
+  }
+  if (q + len > end) return false;
+  out->value = q;
+  out->len = len;
+  out->next = q + len;
+  return true;
+}
+
+std::string der_oid_string(const u8* v, u32 len) {
+  if (!v || len == 0) return "";
+  std::string o = std::to_string(v[0] / 40) + "." + std::to_string(v[0] % 40);
+  u64 acc = 0;
+  for (u32 i = 1; i < len; ++i) {
+    acc = (acc << 7) | (v[i] & 0x7F);
+    if ((v[i] & 0x80) == 0) {
+      o += "." + std::to_string(acc);
+      acc = 0;
+    }
+  }
+  return o;
+}
+
+// Decode a DER string value (Printable/UTF8/IA5/Teletex/BMP) to UTF-8.
+std::string der_string_to_utf8(u8 tag, const u8* v, u32 len) {
+  if (!v) return "";
+  if (tag == 0x1E) {  // BMPString (UTF-16BE)
+    std::string o;
+    for (u32 i = 0; i + 1 < len; i += 2) {
+      u32 cp = ((u32)v[i] << 8) | v[i + 1];
+      if (cp < 0x80) o += (char)cp;
+      else if (cp < 0x800) {
+        o += (char)(0xC0 | (cp >> 6));
+        o += (char)(0x80 | (cp & 0x3F));
+      } else {
+        o += (char)(0xE0 | (cp >> 12));
+        o += (char)(0x80 | ((cp >> 6) & 0x3F));
+        o += (char)(0x80 | (cp & 0x3F));
+      }
+    }
+    return o;
+  }
+  // PrintableString / UTF8String / IA5String / TeletexString: already
+  // byte-compatible with UTF-8 for the ASCII names certificates carry.
+  return std::string((const char*)v, len);
+}
+
+struct cert_ext {
+  std::string oid;
+  bool critical = false;
+  std::vector<u8> value;  // OCTET STRING contents
+};
+
+struct cert_name_attr {
+  std::string oid;
+  std::string value;  // UTF-8
+};
+
+struct cert_info {
+  bool valid = false;
+  u32 version = 0;
+  std::vector<u8> serial;       // INTEGER bytes (no leading zero)
+  std::string sig_alg_oid;
+  std::vector<cert_name_attr> issuer;
+  std::vector<cert_name_attr> subject;
+  std::string not_before;       // "YYMMDDHHMMSSZ" / "YYYYMMDDHHMMSSZ"
+  std::string not_after;
+  std::string pubkey_alg_oid;
+  std::vector<u8> pubkey_modulus;   // RSA modulus (no leading zero)
+  std::vector<u8> pubkey_exponent;  // RSA exponent
+  std::vector<u8> pubkey_ec_point;  // EC public point
+  std::string pubkey_ec_curve_oid;
+  std::vector<cert_ext> extensions;
+  std::vector<u8> tbs;          // raw TBSCertificate bytes
+  std::vector<u8> signature;    // raw signature bytes
+  std::string sig_hash_oid;     // hash OID from the signature algorithm
+  std::vector<u8> issuer_der;   // raw issuer Name DER (for name compare)
+  std::vector<u8> subject_der;  // raw subject Name DER
+  std::vector<u8> spki_der;     // raw SubjectPublicKeyInfo DER
+};
+
+bool cert_parse_name(const u8* p, const u8* end,
+                     std::vector<cert_name_attr>* out,
+                     std::vector<u8>* raw_der) {
+  der_tlv name;
+  if (!der_read(p, end, &name) || name.tag != 0x30) return false;
+  if (raw_der) raw_der->assign(p, name.next);
+  const u8* q = name.value;
+  const u8* qend = name.value + name.len;
+  while (q < qend) {
+    der_tlv set;
+    if (!der_read(q, qend, &set) || set.tag != 0x31) return false;
+    const u8* r = set.value;
+    const u8* rend = set.value + set.len;
+    while (r < rend) {
+      der_tlv atv;
+      if (!der_read(r, rend, &atv) || atv.tag != 0x30) return false;
+      der_tlv oid, val;
+      if (!der_read(atv.value, atv.value + atv.len, &oid) || oid.tag != 0x06)
+        return false;
+      if (!der_read(oid.next, atv.value + atv.len, &val)) return false;
+      cert_name_attr a;
+      a.oid = der_oid_string(oid.value, oid.len);
+      a.value = der_string_to_utf8(val.tag, val.value, val.len);
+      out->push_back(a);
+      r = atv.next;
+    }
+    q = set.next;
+  }
+  return true;
+}
+
+std::string cert_name_to_string(const std::vector<cert_name_attr>& name) {
+  // RDN display, most-specific first (CN, OU, O, ..., C), like Windows.
+  std::string o;
+  for (auto it = name.rbegin(); it != name.rend(); ++it) {
+    std::string label = it->oid;
+    if (it->oid == "2.5.4.3") label = "CN";
+    else if (it->oid == "2.5.4.6") label = "C";
+    else if (it->oid == "2.5.4.7") label = "L";
+    else if (it->oid == "2.5.4.8") label = "S";
+    else if (it->oid == "2.5.4.10") label = "O";
+    else if (it->oid == "2.5.4.11") label = "OU";
+    else if (it->oid == "2.5.4.5") label = "SERIALNUMBER";
+    else if (it->oid == "1.2.840.113549.1.9.1") label = "E";
+    if (!o.empty()) o += ", ";
+    o += label + "=" + it->value;
+  }
+  return o;
+}
+
+// "YYMMDDHHMMSSZ" or "YYYYMMDDHHMMSSZ" -> FILETIME (100ns since 1601).
+u64 cert_time_to_filetime(const std::string& s) {
+  if (s.size() < 11) return 0;
+  int year, mon, day, hour, min, sec;
+  size_t off = 0;
+  if (s.size() >= 15 && s[0] >= '1' && s[0] <= '2' && s[1] >= '9') {
+    year = (s[0] - '0') * 1000 + (s[1] - '0') * 100 + (s[2] - '0') * 10 +
+           (s[3] - '0');
+    off = 4;
+  } else {
+    year = 2000 + (s[0] - '0') * 10 + (s[1] - '0');
+    if (year >= 2050) year -= 100;
+    off = 2;
+  }
+  mon = (s[off] - '0') * 10 + (s[off + 1] - '0');
+  day = (s[off + 2] - '0') * 10 + (s[off + 3] - '0');
+  hour = (s[off + 4] - '0') * 10 + (s[off + 5] - '0');
+  min = (s[off + 6] - '0') * 10 + (s[off + 7] - '0');
+  sec = (s[off + 8] - '0') * 10 + (s[off + 9] - '0');
+  // days since civil (Howard Hinnant's algorithm), then to 1601 epoch.
+  const int y = (mon <= 2) ? year - 1 : year;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned mp = (unsigned)((mon + 9) % 12);
+  const unsigned doy = (153 * mp + 2) / 5 + (unsigned)day - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const long long days = (long long)era * 146097 + (long long)doe - 719468;
+  const long long unix = days * 86400ll + hour * 3600 + min * 60 + sec;
+  return (u64)(unix + 11644473600ll) * 10000000ull;
+}
+
+bool cert_parse(const u8* der, u32 len, cert_info* out) {
+  if (!der || !out || len < 10) return false;
+  const u8* end = der + len;
+  der_tlv cert;
+  if (!der_read(der, end, &cert) || cert.tag != 0x30) return false;
+  der_tlv tbs, sig_alg, sig;
+  if (!der_read(cert.value, cert.value + cert.len, &tbs) || tbs.tag != 0x30)
+    return false;
+  if (!der_read(tbs.next, cert.value + cert.len, &sig_alg) ||
+      sig_alg.tag != 0x30)
+    return false;
+  if (!der_read(sig_alg.next, cert.value + cert.len, &sig) ||
+      sig.tag != 0x03)
+    return false;
+  // The raw TBS TLV spans from cert.value to tbs.next (the signature
+  // is verified over exactly these bytes).
+  out->tbs.assign(cert.value, tbs.next);
+  if (sig.len < 1) return false;
+  out->signature.assign(sig.value + 1, sig.value + sig.len);  // skip unused-bits byte
+  // Signature algorithm OID + hash.
+  {
+    der_tlv oid;
+    if (!der_read(sig_alg.value, sig_alg.value + sig_alg.len, &oid) ||
+        oid.tag != 0x06)
+      return false;
+    out->sig_alg_oid = der_oid_string(oid.value, oid.len);
+    // hash OID by signature algorithm
+    if (out->sig_alg_oid == "1.2.840.113549.1.1.5") out->sig_hash_oid = "1.3.14.3.2.26";   // sha1WithRSA -> SHA-1
+    else if (out->sig_alg_oid == "1.2.840.113549.1.1.11") out->sig_hash_oid = "2.16.840.1.101.3.4.2.1";  // sha256WithRSA
+    else if (out->sig_alg_oid == "1.2.840.113549.1.1.12") out->sig_hash_oid = "2.16.840.1.101.3.4.2.2";  // sha384WithRSA
+    else if (out->sig_alg_oid == "1.2.840.113549.1.1.13") out->sig_hash_oid = "2.16.840.1.101.3.4.2.3";  // sha512WithRSA
+    else if (out->sig_alg_oid == "1.2.840.113549.1.1.4") out->sig_hash_oid = "1.3.14.3.2.26";   // md5WithRSA
+    else if (out->sig_alg_oid == "1.2.840.10045.4.3.2") out->sig_hash_oid = "2.16.840.1.101.3.4.2.1";  // ecdsa-with-SHA256
+    else if (out->sig_alg_oid == "1.2.840.10045.4.3.3") out->sig_hash_oid = "2.16.840.1.101.3.4.2.2";  // ecdsa-with-SHA384
+    else if (out->sig_alg_oid == "1.2.840.10045.4.3.4") out->sig_hash_oid = "2.16.840.1.101.3.4.2.3";  // ecdsa-with-SHA512
+    else if (out->sig_alg_oid == "1.2.840.10045.4.3.1") out->sig_hash_oid = "1.3.14.3.2.26";   // ecdsa-with-SHA1
+  }
+  // TBSCertificate fields.
+  const u8* p = tbs.value;
+  const u8* tend = tbs.value + tbs.len;
+  der_tlv f;
+  // Optional [0] version.
+  if (!der_read(p, tend, &f)) return false;
+  if (f.tag == 0xA0) {
+    der_tlv v;
+    if (!der_read(f.value, f.value + f.len, &v) || v.tag != 0x02) return false;
+    out->version = 0;
+    for (u32 i = 0; i < v.len; ++i) out->version = (out->version << 8) | v.value[i];
+    p = f.next;
+    if (!der_read(p, tend, &f)) return false;
+  } else {
+    out->version = 0;  // v1
+  }
+  // serialNumber INTEGER
+  if (f.tag != 0x02) return false;
+  {
+    const u8* s = f.value;
+    u32 n = f.len;
+    while (n > 1 && s[0] == 0) { ++s; --n; }  // strip leading zero
+    out->serial.assign(s, s + n);
+  }
+  p = f.next;
+  // signature AlgorithmIdentifier (skip, already have it from the outer)
+  if (!der_read(p, tend, &f) || f.tag != 0x30) return false;
+  p = f.next;
+  // issuer Name
+  if (!cert_parse_name(p, tend, &out->issuer, &out->issuer_der)) return false;
+  {
+    der_tlv n;
+    der_read(p, tend, &n);
+    p = n.next;
+  }
+  // validity SEQUENCE { notBefore, notAfter }
+  if (!der_read(p, tend, &f) || f.tag != 0x30) return false;
+  {
+    der_tlv nb, na;
+    if (!der_read(f.value, f.value + f.len, &nb)) return false;
+    if (!der_read(nb.next, f.value + f.len, &na)) return false;
+    out->not_before.assign((const char*)nb.value, nb.len);
+    out->not_after.assign((const char*)na.value, na.len);
+  }
+  p = f.next;
+  // subject Name
+  if (!cert_parse_name(p, tend, &out->subject, &out->subject_der)) return false;
+  {
+    der_tlv n;
+    der_read(p, tend, &n);
+    p = n.next;
+  }
+  // subjectPublicKeyInfo SEQUENCE { algorithm, subjectPublicKey BIT STRING }
+  {
+    der_tlv spki;
+    if (!der_read(p, tend, &spki) || spki.tag != 0x30) return false;
+    out->spki_der.assign(p, spki.next);
+    der_tlv alg, key;
+    if (!der_read(spki.value, spki.value + spki.len, &alg) || alg.tag != 0x30)
+      return false;
+    der_tlv aoid;
+    if (!der_read(alg.value, alg.value + alg.len, &aoid) || aoid.tag != 0x06)
+      return false;
+    out->pubkey_alg_oid = der_oid_string(aoid.value, aoid.len);
+    // EC parameters live in the algorithm params (OID).
+    if (out->pubkey_alg_oid == "1.2.840.10045.2.1") {
+      der_tlv params;
+      if (der_read(aoid.next, alg.value + alg.len, &params) &&
+          params.tag == 0x06)
+        out->pubkey_ec_curve_oid = der_oid_string(params.value, params.len);
+    }
+    if (!der_read(alg.next, spki.value + spki.len, &key) || key.tag != 0x03)
+      return false;
+    if (key.len < 1) return false;
+    const u8* kb = key.value + 1;  // skip unused-bits byte
+    const u32 klen = key.len - 1;
+    if (out->pubkey_alg_oid == "1.2.840.113549.1.1.1") {  // RSA
+      der_tlv rsakey, mod, exp;
+      if (!der_read(kb, kb + klen, &rsakey) || rsakey.tag != 0x30) return false;
+      if (!der_read(rsakey.value, rsakey.value + rsakey.len, &mod) ||
+          mod.tag != 0x02)
+        return false;
+      if (!der_read(mod.next, rsakey.value + rsakey.len, &exp) ||
+          exp.tag != 0x02)
+        return false;
+      const u8* m = mod.value;
+      u32 mn = mod.len;
+      while (mn > 1 && m[0] == 0) { ++m; --mn; }
+      out->pubkey_modulus.assign(m, m + mn);
+      const u8* e = exp.value;
+      u32 en = exp.len;
+      while (en > 1 && e[0] == 0) { ++e; --en; }
+      out->pubkey_exponent.assign(e, e + en);
+    } else if (out->pubkey_alg_oid == "1.2.840.10045.2.1") {  // EC
+      out->pubkey_ec_point.assign(kb, kb + klen);
+    }
+    p = spki.next;
+  }
+  // Optional [1]/[2] unique ids, then [3] extensions.
+  while (p < tend) {
+    if (!der_read(p, tend, &f)) return false;
+    if (f.tag == 0xA3) {  // extensions [3] EXPLICIT SEQUENCE
+      der_tlv exts;
+      if (!der_read(f.value, f.value + f.len, &exts) || exts.tag != 0x30)
+        return false;
+      const u8* q = exts.value;
+      const u8* qend = exts.value + exts.len;
+      while (q < qend) {
+        der_tlv ext;
+        if (!der_read(q, qend, &ext) || ext.tag != 0x30) return false;
+        der_tlv eoid, eval;
+        if (!der_read(ext.value, ext.value + ext.len, &eoid) ||
+            eoid.tag != 0x06)
+          return false;
+        cert_ext ce;
+        ce.oid = der_oid_string(eoid.value, eoid.len);
+        const u8* v = eoid.next;
+        der_tlv maybe_bool;
+        if (der_read(v, ext.value + ext.len, &maybe_bool) &&
+            maybe_bool.tag == 0x01) {
+          ce.critical = maybe_bool.len > 0 && maybe_bool.value[0] != 0;
+          v = maybe_bool.next;
+        }
+        if (!der_read(v, ext.value + ext.len, &eval) || eval.tag != 0x04)
+          return false;
+        ce.value.assign(eval.value, eval.value + eval.len);
+        out->extensions.push_back(ce);
+        q = ext.next;
+      }
+    }
+    p = f.next;
+  }
+  out->valid = true;
+  return true;
+}
+
+const cert_ext* cert_find_ext(const cert_info& info, const char* oid) {
+  for (const cert_ext& e : info.extensions)
+    if (e.oid == oid) return &e;
   return nullptr;
 }
 
-void* TRT_GUEST_ABI crypt_CertOpenSystemStoreA(void* /*hprov*/, const char* name) {
-  char line[160];
-  snprintf(line, sizeof(line),
-           "crypt32: CertOpenSystemStoreA -> NULL (no cert store on console; "
-           "store=%s)", name ? name : "default");
-  log_line(line);
+// One-shot hash (MD5 / SHA-1 / SHA-256) over a buffer.
+bool cert_hash(u32 alg, const u8* data, u32 len, u8* out) {
+  if (!data || !out) return false;
+  trt_hash_ctx ctx;
+  trt_hash_init(&ctx, alg);
+  trt_hash_update(&ctx, data, len);
+  trt_hash_final(&ctx, out);
+  return true;
+}
+
+// ---- Minimal bignum for RSA signature verification (self-contained) ----
+// Limbs are u32 little-endian. Only what PKCS#1 v1.5 verify needs: multiply,
+// shift-and-subtract mod, square-and-multiply modpow. The exponent is small
+// (3 / 17 / 65537), so ~17 modmuls per verify — fast even with the simple
+// bit-by-bit reduction. No platform dependency: works on the console and in
+// the Linux gate alike.
+using bn_limbs = std::vector<u32>;
+
+bn_limbs bn_from_be(const u8* bytes, u32 len) {
+  bn_limbs a;
+  for (u32 i = 0; i < len; ++i) {
+    const u32 limb = i / 4;
+    if (a.size() <= limb) a.push_back(0);
+    a[limb] |= (u32)bytes[len - 1 - i] << ((i % 4) * 8);
+  }
+  while (!a.empty() && a.back() == 0) a.pop_back();
+  return a;
+}
+
+std::vector<u8> bn_to_be(const bn_limbs& a, u32 out_len) {
+  std::vector<u8> o(out_len, 0);
+  for (u32 i = 0; i < a.size() * 4 && i < out_len; ++i) {
+    const u32 limb = i / 4;
+    o[out_len - 1 - i] = (u8)(a[limb] >> ((i % 4) * 8));
+  }
+  return o;
+}
+
+int bn_cmp(const bn_limbs& a, const bn_limbs& b) {
+  if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+  for (size_t i = a.size(); i-- > 0;) {
+    if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+bn_limbs bn_sub(const bn_limbs& a, const bn_limbs& b) {  // requires a >= b
+  bn_limbs r = a;
+  u64 borrow = 0;
+  for (size_t i = 0; i < r.size(); ++i) {
+    const u64 bv = i < b.size() ? b[i] : 0;
+    const u64 cur = (u64)r[i] - bv - borrow;
+    r[i] = (u32)cur;
+    borrow = (cur >> 63) & 1;  // 1 when the subtraction borrowed
+  }
+  while (!r.empty() && r.back() == 0) r.pop_back();
+  return r;
+}
+
+bn_limbs bn_mul(const bn_limbs& a, const bn_limbs& b) {
+  if (a.empty() || b.empty()) return {};
+  bn_limbs r(a.size() + b.size(), 0);
+  for (size_t i = 0; i < a.size(); ++i) {
+    u64 carry = 0;
+    for (size_t j = 0; j < b.size(); ++j) {
+      const u64 cur = (u64)a[i] * b[j] + r[i + j] + carry;
+      r[i + j] = (u32)cur;
+      carry = cur >> 32;
+    }
+    size_t k = i + b.size();
+    while (carry) {
+      const u64 cur = (u64)r[k] + carry;
+      r[k] = (u32)cur;
+      carry = cur >> 32;
+      ++k;
+    }
+  }
+  while (!r.empty() && r.back() == 0) r.pop_back();
+  return r;
+}
+
+bool bn_bit(const bn_limbs& a, u32 i) {
+  const u32 limb = i / 32;
+  if (limb >= a.size()) return false;
+  return (a[limb] >> (i % 32)) & 1;
+}
+
+u32 bn_bits(const bn_limbs& a) {
+  if (a.empty()) return 0;
+  u32 n = (u32)(a.size() - 1) * 32;
+  u32 top = a.back();
+  while (top) { ++n; top >>= 1; }
+  return n;
+}
+
+bn_limbs bn_mod(const bn_limbs& a, const bn_limbs& n) {
+  if (bn_cmp(a, n) < 0) return a;
+  bn_limbs rem;
+  const u32 bits = bn_bits(a);
+  for (u32 i = bits; i-- > 0;) {
+    // rem = rem * 2 + bit_i(a)
+    u32 carry = bn_bit(a, i) ? 1 : 0;
+    for (size_t j = 0; j < rem.size(); ++j) {
+      const u64 cur = ((u64)rem[j] << 1) | carry;
+      rem[j] = (u32)cur;
+      carry = (u32)(cur >> 32);
+    }
+    if (carry) rem.push_back(carry);
+    if (bn_cmp(rem, n) >= 0) rem = bn_sub(rem, n);
+  }
+  return rem;
+}
+
+bn_limbs bn_modpow(const bn_limbs& base, const bn_limbs& exp,
+                   const bn_limbs& mod) {
+  bn_limbs result = {1};
+  bn_limbs b = bn_mod(base, mod);
+  const u32 bits = bn_bits(exp);
+  for (u32 i = 0; i < bits; ++i) {
+    if (bn_bit(exp, i)) result = bn_mod(bn_mul(result, b), mod);
+    if (i + 1 < bits) b = bn_mod(bn_mul(b, b), mod);
+  }
+  return result;
+}
+
+// Verify an RSA PKCS#1 v1.5 signature: sig^e mod n must equal the DigestInfo
+// for (hash_alg, hash(tbs)). Returns true on a match.
+bool rsa_verify_pkcs1(const std::vector<u8>& modulus,
+                      const std::vector<u8>& exponent,
+                      const std::vector<u8>& signature,
+                      const std::vector<u8>& tbs, const std::string& hash_oid) {
+  if (modulus.empty() || exponent.empty() || signature.empty() || tbs.empty())
+    return false;
+  u32 hash_alg = 0;
+  std::vector<u8> digest_info_prefix;
+  if (hash_oid == "1.3.14.3.2.26") {  // SHA-1
+    hash_alg = TRT_HASH_SHA1;
+    digest_info_prefix = {0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b,
+                          0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14};
+  } else if (hash_oid == "2.16.840.1.101.3.4.2.1") {  // SHA-256
+    hash_alg = TRT_HASH_SHA256;
+    digest_info_prefix = {0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86,
+                          0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+                          0x00, 0x04, 0x20};
+  } else if (hash_oid == "2.16.840.1.101.3.4.2.2") {  // SHA-384 (no hash impl)
+    return false;
+  } else if (hash_oid == "2.16.840.1.101.3.4.2.3") {  // SHA-512 (no hash impl)
+    return false;
+  } else {
+    return false;  // MD5 / unknown: not verified (never claim success)
+  }
+  u8 hash[32];
+  if (!cert_hash(hash_alg, tbs.data(), (u32)tbs.size(), hash)) return false;
+  const u32 hlen = trt_hash_digest_len(hash_alg);
+  // Expected encoded message: 0x00 0x01 0xFF... 0x00 DigestInfo.
+  const u32 k = (u32)modulus.size();
+  if (signature.size() != k) return false;
+  if (k < digest_info_prefix.size() + hlen + 11) return false;
+  std::vector<u8> expected(k, 0);
+  expected[0] = 0x00;
+  expected[1] = 0x01;
+  const u32 pad_len = k - digest_info_prefix.size() - hlen - 3;
+  for (u32 i = 0; i < pad_len; ++i) expected[2 + i] = 0xFF;
+  expected[2 + pad_len] = 0x00;
+  memcpy(expected.data() + 3 + pad_len, digest_info_prefix.data(),
+         digest_info_prefix.size());
+  memcpy(expected.data() + 3 + pad_len + digest_info_prefix.size(), hash, hlen);
+  const bn_limbs n = bn_from_be(modulus.data(), (u32)modulus.size());
+  const bn_limbs e = bn_from_be(exponent.data(), (u32)exponent.size());
+  const bn_limbs s = bn_from_be(signature.data(), (u32)signature.size());
+  const bn_limbs m = bn_modpow(s, e, n);
+  const std::vector<u8> got = bn_to_be(m, k);
+  return got == expected;
+}
+
+// ---- In-memory cert stores + contexts (real) ----
+// A store is a heap object; its handle is the pointer. A context is a heap
+// object; its handle is the address of its embedded CERT_CONTEXT struct,
+// which the guest reads directly (host heap is guest-accessible, same as
+// the SID / SD blobs the other bridges return).
+struct win_crypt_blob { u32 cbData; const u8* pbData; };
+struct win_crypt_bit_blob { u32 cbData; const u8* pbData; u32 cUnusedBits; };
+struct win_crypt_alg_id { const char* pszObjId; win_crypt_blob Parameters; };
+struct win_cert_public_key_info {
+  win_crypt_alg_id Algorithm;
+  win_crypt_bit_blob PublicKey;
+};
+struct win_cert_extension {
+  const char* pszObjId;
+  int fCritical;
+  win_crypt_blob Value;
+};
+struct win_cert_info {
+  u32 dwVersion;
+  win_crypt_blob SerialNumber;
+  win_crypt_alg_id SignatureAlgorithm;
+  win_crypt_blob Issuer;
+  u64 NotBefore;
+  u64 NotAfter;
+  win_crypt_blob Subject;
+  win_cert_public_key_info SubjectPublicKeyInfo;
+  win_crypt_bit_blob IssuerUniqueId;
+  win_crypt_bit_blob SubjectUniqueId;
+  u32 cExtension;
+  win_cert_extension* rgExtension;
+};
+struct win_cert_context {
+  u32 dwCertEncodingType;
+  const u8* pbCertEncoded;
+  u32 cbCertEncoded;
+  win_cert_info* pCertInfo;
+  void* hCertStore;
+};
+static_assert(sizeof(win_crypt_blob) == 16, "CRYPT_INTEGER_BLOB");
+static_assert(sizeof(win_crypt_bit_blob) == 24, "CRYPT_BIT_BLOB");
+static_assert(sizeof(win_crypt_alg_id) == 24, "CRYPT_ALGORITHM_IDENTIFIER");
+static_assert(sizeof(win_cert_public_key_info) == 48, "CERT_PUBLIC_KEY_INFO");
+static_assert(sizeof(win_cert_extension) == 32, "CERT_EXTENSION");
+static_assert(sizeof(win_cert_info) == 208, "CERT_INFO");
+static_assert(sizeof(win_cert_context) == 40, "CERT_CONTEXT");
+
+struct cert_context;
+struct cert_store {
+  std::vector<cert_context*> certs;
+  std::string name;
+};
+
+struct cert_context {
+  std::vector<u8> der;
+  cert_info info;
+  u32 refcount = 1;
+  std::map<u32, std::vector<u8>> props;  // CertSetCertificateContextProperty
+  win_cert_context guest{};              // the guest-visible CERT_CONTEXT
+  std::vector<u8> info_blob;             // owns the CERT_INFO + its strings
+  cert_store* store = nullptr;
+};
+
+// Build the guest-visible CERT_INFO inside ctx->info_blob. Everything the
+// guest reads (blobs, OID strings, extension array) lives in that one
+// allocation, so it stays valid as long as the context lives.
+void cert_build_guest_info(cert_context* ctx) {
+  const cert_info& info = ctx->info;
+  const size_t n_ext = info.extensions.size();
+  // Layout: CERT_INFO (208) + extension array (n*32) + OID strings +
+  // serial + issuer DER + subject DER + SPKI public-key bytes + ext values.
+  size_t total = sizeof(win_cert_info) + n_ext * sizeof(win_cert_extension);
+  auto oid_len = [](const std::string& s) { return s.size() + 1; };
+  total += oid_len(info.sig_alg_oid) + oid_len(info.pubkey_alg_oid);
+  for (const cert_ext& e : info.extensions) total += oid_len(e.oid);
+  total += info.serial.size();
+  total += info.issuer_der.size();
+  total += info.subject_der.size();
+  // SPKI public key: RSA modulus+exponent re-encoded as a BIT STRING is
+  // complex; store the raw SPKI DER's key bytes instead (the BIT STRING
+  // contents, without the unused-bits byte).
+  std::vector<u8> spki_key;
+  {
+    der_tlv spki, alg, key;
+    if (der_read(info.spki_der.data(),
+                 info.spki_der.data() + info.spki_der.size(), &spki) &&
+        der_read(spki.value, spki.value + spki.len, &alg) &&
+        der_read(alg.next, spki.value + spki.len, &key) && key.tag == 0x03 &&
+        key.len >= 1)
+      spki_key.assign(key.value + 1, key.value + key.len);
+  }
+  total += spki_key.size();
+  for (const cert_ext& e : info.extensions) total += e.value.size();
+  ctx->info_blob.assign(total, 0);
+  u8* blob = ctx->info_blob.data();
+  win_cert_info* gi = (win_cert_info*)blob;
+  gi->dwVersion = info.version;
+  size_t off = sizeof(win_cert_info);
+  win_cert_extension* ext_array = nullptr;
+  if (n_ext) {
+    ext_array = (win_cert_extension*)(blob + off);
+    off += n_ext * sizeof(win_cert_extension);
+  }
+  auto put_str = [&](const std::string& s) -> const char* {
+    char* p = (char*)(blob + off);
+    memcpy(p, s.c_str(), s.size() + 1);
+    off += s.size() + 1;
+    return p;
+  };
+  auto put_bytes = [&](const std::vector<u8>& v) -> const u8* {
+    u8* p = blob + off;
+    if (!v.empty()) memcpy(p, v.data(), v.size());
+    off += v.size();
+    return p;
+  };
+  const char* sig_oid = put_str(info.sig_alg_oid);
+  const char* spki_oid = put_str(info.pubkey_alg_oid);
+  // Serial (strip a leading zero already done by the parser).
+  const u8* serial_p = put_bytes(info.serial);
+  gi->SerialNumber = {(u32)info.serial.size(), serial_p};
+  gi->SignatureAlgorithm = {sig_oid, {0, nullptr}};
+  const u8* issuer_p = put_bytes(info.issuer_der);
+  gi->Issuer = {(u32)info.issuer_der.size(), issuer_p};
+  gi->NotBefore = cert_time_to_filetime(info.not_before);
+  gi->NotAfter = cert_time_to_filetime(info.not_after);
+  const u8* subject_p = put_bytes(info.subject_der);
+  gi->Subject = {(u32)info.subject_der.size(), subject_p};
+  const u8* key_p = put_bytes(spki_key);
+  gi->SubjectPublicKeyInfo.Algorithm = {spki_oid, {0, nullptr}};
+  gi->SubjectPublicKeyInfo.PublicKey = {(u32)spki_key.size(), key_p, 0};
+  gi->IssuerUniqueId = {0, nullptr, 0};
+  gi->SubjectUniqueId = {0, nullptr, 0};
+  gi->cExtension = (u32)n_ext;
+  gi->rgExtension = ext_array;
+  for (size_t i = 0; i < n_ext; ++i) {
+    const cert_ext& e = info.extensions[i];
+    ext_array[i].pszObjId = put_str(e.oid);
+    ext_array[i].fCritical = e.critical ? 1 : 0;
+    const u8* vp = put_bytes(e.value);
+    ext_array[i].Value = {(u32)e.value.size(), vp};
+  }
+  ctx->guest.dwCertEncodingType = 0x00000001u;  // X509_ASN_ENCODING
+  ctx->guest.pbCertEncoded = ctx->der.data();
+  ctx->guest.cbCertEncoded = (u32)ctx->der.size();
+  ctx->guest.pCertInfo = gi;
+  ctx->guest.hCertStore = ctx->store;
+}
+
+cert_context* cert_context_from_der(const u8* der, u32 len) {
+  cert_info info;
+  if (!cert_parse(der, len, &info)) return nullptr;
+  cert_context* ctx = new cert_context();
+  ctx->der.assign(der, der + len);
+  ctx->info = std::move(info);
+  cert_build_guest_info(ctx);
+  return ctx;
+}
+
+void cert_context_addref(cert_context* ctx) {
+  if (ctx) ++ctx->refcount;
+}
+
+void cert_context_release(cert_context* ctx) {
+  if (!ctx) return;
+  if (--ctx->refcount == 0) {
+    if (ctx->store) {
+      auto& v = ctx->store->certs;
+      v.erase(std::remove(v.begin(), v.end(), ctx), v.end());
+    }
+    delete ctx;
+  }
+}
+
+// Find an extension by OID in a CERT_INFO (guest or host layout identical).
+const win_cert_extension* cert_find_extension(const win_cert_info* info,
+                                             const char* oid) {
+  if (!info || !oid) return nullptr;
+  for (u32 i = 0; i < info->cExtension; ++i) {
+    if (info->rgExtension[i].pszObjId &&
+        strcmp(info->rgExtension[i].pszObjId, oid) == 0)
+      return &info->rgExtension[i];
+  }
   return nullptr;
+}
+
+
+// CERT_ENHKEY_USAGE on x64: u32 + padding + pointer = 16 bytes.
+struct win_cert_enhkey_usage {
+  u32 cUsageIdentifier;
+  const char** rgpszUsageIdentifier;
+};
+static_assert(sizeof(win_cert_enhkey_usage) == 16, "CERT_ENHKEY_USAGE");
+
+uintptr_t cert_guest_offset() {
+  static cert_context probe;
+  static const uintptr_t off =
+      (uintptr_t)&probe.guest - (uintptr_t)&probe;
+  return off;
+}
+cert_context* cert_context_from_guest(void* p) {
+  if (!p) return nullptr;
+  return (cert_context*)((u8*)p - cert_guest_offset());
+}
+const cert_context* cert_context_from_guest(const void* p) {
+  if (!p) return nullptr;
+  return (const cert_context*)((const u8*)p - cert_guest_offset());
+}
+
+// EKU OIDs from extension 2.5.29.37; empty + false when absent.
+bool cert_eku_oids(const cert_info& info, std::vector<std::string>* out) {
+  const cert_ext* ext = cert_find_ext(info, "2.5.29.37");
+  if (!ext) return false;
+  der_tlv seq;
+  if (!der_read(ext->value.data(), ext->value.data() + ext->value.size(), &seq) ||
+      seq.tag != 0x30) return false;
+  const u8* q = seq.value;
+  const u8* end = seq.value + seq.len;
+  while (q < end) {
+    der_tlv oid;
+    if (!der_read(q, end, &oid) || oid.tag != 0x06) return false;
+    out->push_back(der_oid_string(oid.value, oid.len));
+    q = oid.next;
+  }
+  return true;
+}
+
+std::string cert_attr(const std::vector<cert_name_attr>& name, const char* oid) {
+  for (const auto& a : name) if (a.oid == oid) return a.value;
+  return "";
+}
+// First GeneralName of a given context tag in SAN (2.5.29.17) / IAN (.18).
+// Tags: 0x81 rfc822Name, 0x82 dNSName, 0x86 URI, 0xA0 otherName.
+std::string cert_alt_name(const cert_info& info, bool issuer, u8 want) {
+  const cert_ext* ext = cert_find_ext(info, issuer ? "2.5.29.18" : "2.5.29.17");
+  if (!ext) return "";
+  der_tlv seq;
+  if (!der_read(ext->value.data(), ext->value.data() + ext->value.size(), &seq) ||
+      seq.tag != 0x30) return "";
+  const u8* q = seq.value;
+  const u8* end = seq.value + seq.len;
+  while (q < end) {
+    der_tlv gn;
+    if (!der_read(q, end, &gn)) break;
+    if (gn.tag == want) return std::string((const char*)gn.value, gn.len);
+    q = gn.next;
+  }
+  return "";
+}
+
+// CertGetNameString types (wincrypt.h): 1 email, 2 RDN, 3 attr OID,
+// 4 simple display, 5 friendly, 6 DNS, 7 URL, 8 UPN.
+std::string cert_name_string(const cert_context* ctx, u32 type, u32 flags,
+                             void* type_para) {
+  const bool issuer = (flags & 0x1u) != 0;  // CERT_NAME_ISSUER_FLAG
+  const std::vector<cert_name_attr>& name =
+      issuer ? ctx->info.issuer : ctx->info.subject;
+  switch (type) {
+    case 1: {  // EMAIL
+      std::string v = cert_alt_name(ctx->info, issuer, 0x81);
+      if (v.empty()) v = cert_attr(name, "1.2.840.113549.1.9.1");
+      return v;
+    }
+    case 2:  // RDN (pvTypePara string-type flavours all render the DN here)
+      return cert_name_to_string(name);
+    case 3:  // ATTR: pvTypePara is the OID string
+      return type_para ? cert_attr(name, (const char*)type_para) : std::string();
+    case 6: return cert_alt_name(ctx->info, issuer, 0x82);  // DNS
+    case 7: return cert_alt_name(ctx->info, issuer, 0x86);  // URL
+    case 8: return std::string();  // UPN is an otherName; not decoded
+    case 5: {  // FRIENDLY: CERT_FRIENDLY_NAME_PROP_ID (11), UTF-16LE
+      auto it = ctx->props.find(11);
+      if (it != ctx->props.end() && it->second.size() >= 2) {
+        std::vector<u16> w(it->second.size() / 2 + 1, 0);
+        memcpy(w.data(), it->second.data(), it->second.size() & ~size_t(1));
+        char utf8[512];
+        trt_utf16_to_utf8(w.data(), utf8, sizeof(utf8));
+        if (utf8[0]) return utf8;
+      }
+      [[fallthrough]];
+    }
+    case 4:
+    default: {  // SIMPLE_DISPLAY
+      static const char* order[] = {"2.5.4.3", "2.5.4.11", "2.5.4.10",
+                                    "1.2.840.113549.1.9.1"};
+      for (const char* oid : order) {
+        std::string v = cert_attr(name, oid);
+        if (!v.empty()) return v;
+      }
+      std::string v = cert_alt_name(ctx->info, issuer, 0x81);
+      if (!v.empty()) return v;
+      return name.empty() ? std::string() : name[0].value;
+    }
+  }
+}
+
+std::vector<u16> utf8_to_utf16(const std::string& s) {
+  std::vector<u16> w;
+  for (size_t i = 0; i < s.size();) {
+    unsigned char c = (unsigned char)s[i];
+    u32 cp = c;
+    size_t adv = 1;
+    if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+      cp = ((c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); adv = 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+      cp = ((c & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
+           ((unsigned char)s[i + 2] & 0x3F);
+      adv = 3;
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+      cp = ((c & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
+           (((unsigned char)s[i + 2] & 0x3F) << 6) |
+           ((unsigned char)s[i + 3] & 0x3F);
+      adv = 4;
+    }
+    i += adv;
+    if (cp >= 0x10000) {
+      cp -= 0x10000;
+      w.push_back((u16)(0xD800 + (cp >> 10)));
+      w.push_back((u16)(0xDC00 + (cp & 0x3FF)));
+    } else {
+      w.push_back((u16)cp);
+    }
+  }
+  return w;
+}
+
+
+// ---- Certificate chain structures (wincrypt.h, x64) ----
+struct win_cert_trust_status { u32 dwErrorStatus; u32 dwInfoStatus; };
+struct win_cert_chain_element {
+  u32 cbSize;
+  win_cert_context* pCertContext;
+  win_cert_trust_status TrustStatus;
+  void* pRevocationInfo;
+  void* pIssuanceUsage;
+  void* pApplicationUsage;
+  const u16* pwszExtendedErrorInfo;
+};
+struct win_cert_simple_chain {
+  u32 cbSize;
+  win_cert_trust_status TrustStatus;
+  u32 cElement;
+  win_cert_chain_element** rgpElement;
+  void* pTrustListInfo;
+  int fHasRevocationFreshnessTime;
+  u32 dwRevocationFreshnessTime;
+};
+struct win_cert_chain_context {
+  u32 cbSize;
+  win_cert_trust_status TrustStatus;
+  u32 cChain;
+  win_cert_simple_chain** rgpChain;
+  u32 cLowerQualityChainContext;
+  win_cert_chain_context** rgpLowerQualityChainContext;
+  int fHasRevocationFreshnessTime;
+  u32 dwRevocationFreshnessTime;
+};
+static_assert(sizeof(win_cert_chain_element) == 56, "CERT_CHAIN_ELEMENT");
+static_assert(sizeof(win_cert_simple_chain) == 40, "CERT_SIMPLE_CHAIN");
+static_assert(sizeof(win_cert_chain_context) == 48, "CERT_CHAIN_CONTEXT");
+
+struct cert_chain_obj {
+  win_cert_chain_context guest{};
+  win_cert_simple_chain simple{};
+  win_cert_simple_chain* simple_ptr = nullptr;
+  std::vector<win_cert_chain_element> elements;
+  std::vector<win_cert_chain_element*> element_ptrs;
+  std::vector<cert_context*> certs;  // one reference each
+};
+cert_chain_obj* cert_chain_from_guest(void* p) {
+  if (!p) return nullptr;
+  static cert_chain_obj probe;
+  static const uintptr_t off = (uintptr_t)&probe.guest - (uintptr_t)&probe;
+  return (cert_chain_obj*)((u8*)p - off);
+}
+struct cert_chain_engine {
+  u32 magic = 0x43454E47u;  // 'CENG'
+  cert_store* restricted_root = nullptr;
+  cert_store* restricted_trust = nullptr;
+  cert_store* restricted_other = nullptr;
+};
+
+bool cert_signature_ok(const cert_context* subject,
+                       const cert_context* issuer) {
+  return issuer->info.pubkey_alg_oid == "1.2.840.113549.1.1.1" &&
+         rsa_verify_pkcs1(issuer->info.pubkey_modulus,
+                          issuer->info.pubkey_exponent,
+                          subject->info.signature, subject->info.tbs,
+                          subject->info.sig_hash_oid);
+}
+
+u8* crypt_guest_alloc(size_t n) {
+  u8* p = trt_runtime_backend()
+              ? (u8*)trt_runtime_backend()->alloc(n ? n : 1, 0)
+              : (u8*)malloc(n ? n : 1);
+  if (p) memset(p, 0, n ? n : 1);
+  return p;
+}
+
+// Base64 / hex decoding for CryptStringToBinary and CryptQueryObject.
+bool decode_base64_text(const std::string& in, std::vector<u8>* out) {
+  int val = 0, bits = -8;
+  bool any = false;
+  for (char ch : in) {
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+    if (ch == '=') break;
+    int v;
+    if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+    else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+    else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
+    else if (ch == '+' || ch == '-') v = 62;
+    else if (ch == '/' || ch == '_') v = 63;
+    else return false;
+    any = true;
+    val = (val << 6) | v;
+    bits += 6;
+    if (bits >= 0) {
+      out->push_back((u8)(val >> bits));
+      val &= (1 << bits) - 1;
+      bits -= 8;
+    }
+  }
+  return any;
+}
+bool decode_pem_text(const std::string& in, std::vector<u8>* out) {
+  const size_t b = in.find("-----BEGIN");
+  if (b == std::string::npos) return false;
+  const size_t line_end = in.find('\n', b);
+  const size_t e = in.find("-----END", b);
+  if (line_end == std::string::npos || e == std::string::npos ||
+      e < line_end)
+    return false;
+  return decode_base64_text(in.substr(line_end + 1, e - line_end - 1), out);
+}
+bool decode_hex_text(const std::string& in, std::vector<u8>* out) {
+  int hi = -1;
+  for (char ch : in) {
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == ',' ||
+        ch == ':' || ch == '-')
+      continue;
+    int v;
+    if (ch >= '0' && ch <= '9') v = ch - '0';
+    else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
+    else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
+    else return false;
+    if (hi < 0) hi = v;
+    else {
+      out->push_back((u8)((hi << 4) | v));
+      hi = -1;
+    }
+  }
+  return hi < 0;
+}
+
+
+
+// ---- DPAPI (CryptProtectData / CryptUnprotectData) ----------------------
+// Authenticated encryption, never a hardcoded key: a per-console 32-byte
+// master key is generated with the OS CSPRNG on first use and stored in
+// C:\dpapi.key. Blob: "TRTDPAPI1" | salt16 | iv16 | AES-256-CBC/PKCS#7
+// ciphertext | HMAC-SHA256 over everything before it (encrypt-then-MAC).
+// Optional entropy is mixed into both derived keys, so unprotecting with
+// the wrong entropy fails the MAC. This is Tiramisu's own format: data a
+// game protected on real Windows will not decrypt here, and fails honestly.
+bool dpapi_master_key(u8 key[32]) {
+  static u8 cached[32];
+  static bool have = false;
+  if (have) { memcpy(key, cached, 32); return true; }
+  static const u16 k_path[] = {'c', ':', '\\', 'd', 'p', 'a', 'p', 'i', '.',
+                               'k', 'e', 'y', 0};
+  char host[1024] = {};
+  if (trt_vfs_resolve_utf16_rw(k_path, 1, host, sizeof(host)) != 0 ||
+      !host[0]) {
+    // No writable C: in this process (offline harness): a process-lifetime
+    // random key keeps round-trips real without pretending to persist.
+    trt_csprng_fill(cached, 32);
+    have = true;
+    memcpy(key, cached, 32);
+    return true;
+  }
+  if (FILE* f = fopen(host, "rb")) {
+    const size_t n = fread(cached, 1, 32, f);
+    fclose(f);
+    if (n == 32) {
+      have = true;
+      memcpy(key, cached, 32);
+      return true;
+    }
+    return false;  // truncated key file: do not silently rekey
+  }
+  trt_csprng_fill(cached, 32);
+  FILE* f = fopen(host, "wb");
+  if (!f) return false;
+  const bool ok = fwrite(cached, 1, 32, f) == 32;
+  fclose(f);
+  if (!ok) return false;
+  have = true;
+  memcpy(key, cached, 32);
+  return true;
+}
+
+void dpapi_derive(const u8 master[32], const u8 salt[16],
+                  const win_crypt_blob* entropy, const char* label,
+                  u8 out[32]) {
+  std::vector<u8> msg(salt, salt + 16);
+  if (entropy && entropy->pbData && entropy->cbData)
+    msg.insert(msg.end(), entropy->pbData,
+               entropy->pbData + entropy->cbData);
+  msg.insert(msg.end(), label, label + strlen(label));
+  hmac_hash(TRT_HASH_SHA256, master, 32, msg.data(), (u32)msg.size(), out);
+}
+
+
+// ---- CryptStringToBinary / CryptBinaryToStringW / CryptQueryObject ----
+int crypt_string_to_binary(const std::string& text, u32 flags, u8* out,
+                           u32* cb_out, u32* skip, u32* actual) {
+  if (!cb_out) { trt_SetLastError(87); return 0; }
+  const u32 fmt = flags & 0x0FFFFFFFu;
+  std::vector<u8> bytes;
+  u32 used = fmt;
+  bool ok = false;
+  if (fmt == 0 || fmt == 3 || fmt == 9) ok = decode_pem_text(text, &bytes);
+  else if (fmt == 1) ok = decode_base64_text(text, &bytes);
+  else if (fmt == 2) {
+    bytes.assign(text.begin(), text.end());
+    ok = true;
+  } else if (fmt == 4 || fmt == 5 || fmt == 10 || fmt == 11 || fmt == 12) {
+    ok = decode_hex_text(text, &bytes);
+  } else if (fmt == 6 || fmt == 7) {  // BASE64_ANY / ANY
+    if (decode_pem_text(text, &bytes)) { ok = true; used = 0; }
+    else if (decode_base64_text(text, &bytes)) { ok = true; used = 1; }
+    else if (fmt == 7) {
+      bytes.assign(text.begin(), text.end());
+      ok = true;
+      used = 2;
+    }
+  } else if (fmt == 8) {  // HEX_ANY
+    ok = decode_hex_text(text, &bytes);
+    used = 4;
+  }
+  if (!ok) { trt_SetLastError(0x80092002u); return 0; }  // CRYPT_E_BAD_ENCODE
+  if (skip) *skip = 0;
+  if (actual) *actual = used;
+  if (!out) { *cb_out = (u32)bytes.size(); return 1; }
+  if (*cb_out < bytes.size()) {
+    *cb_out = (u32)bytes.size();
+    trt_SetLastError(234);
+    return 0;
+  }
+  if (!bytes.empty()) memcpy(out, bytes.data(), bytes.size());
+  *cb_out = (u32)bytes.size();
+  return 1;
+}
+
+
+}  // namespace
+
+extern "C" {
+
+void* TRT_GUEST_ABI crypt_CertOpenSystemStoreW(void* /*hprov*/, const u16* name) {
+  // A system store is an in-memory store with a name (MY / ROOT / CA ...).
+  // The console has no system certificates, so it starts empty; games add
+  // their own certificates to it.
+  char utf8[128] = "MY";
+  if (name) trt_utf16_to_utf8(name, utf8, sizeof(utf8));
+  cert_store* st = new cert_store();
+  st->name = utf8;
+  char line[160];
+  snprintf(line, sizeof(line), "crypt32: CertOpenSystemStoreW(%s) -> store %p",
+           utf8, (void*)st);
+  log_line(line);
+  return st;
+}
+
+void* TRT_GUEST_ABI crypt_CertOpenSystemStoreA(void* /*hprov*/, const char* name) {
+  cert_store* st = new cert_store();
+  st->name = name ? name : "MY";
+  char line[160];
+  snprintf(line, sizeof(line), "crypt32: CertOpenSystemStoreA(%s) -> store %p",
+           st->name.c_str(), (void*)st);
+  log_line(line);
+  return st;
 }
 
 void* TRT_GUEST_ABI crypt_CertOpenStore(const void* provider, u32 encoding,
                                         void* hprov, u32 flags, const void* para) {
+  (void)encoding; (void)hprov; (void)flags;
+  // provider: a string ("Memory", "System", "SystemRegistry", "File",
+  // "Filename") or a predefined provider id (small integer). para is the
+  // store name for the System providers.
+  std::string prov;
+  const uintptr_t pval = (uintptr_t)provider;
+  if (pval <= 0xFFFF) {
+    switch (pval) {
+      case 1: prov = "Memory"; break;       // CERT_STORE_PROV_MEMORY
+      case 2: prov = "System"; break;       // CERT_STORE_PROV_SYSTEM
+      case 3: prov = "SystemRegistry"; break;
+      case 4: prov = "File"; break;
+      case 5: prov = "Filename"; break;
+      default: prov = ""; break;
+    }
+  } else if (provider) {
+    prov = (const char*)provider;
+  }
+  if (prov == "File" || prov == "Filename") {
+    log_line("crypt32: CertOpenStore(File) -> NULL (file stores not implemented)");
+    trt_SetLastError(50);  // ERROR_NOT_SUPPORTED
+    return nullptr;
+  }
+  if (prov != "Memory" && prov != "System" && prov != "SystemRegistry" &&
+      prov != "Collection" && prov != "") {
+    log_line("crypt32: CertOpenStore(unknown provider) -> NULL");
+    trt_SetLastError(87);
+    return nullptr;
+  }
+  cert_store* st = new cert_store();
+  if (para && (prov == "System" || prov == "SystemRegistry")) {
+    // para is the store name (ANSI or UTF-16 by flags; try UTF-16 first
+    // when it looks wide, else ANSI).
+    const u16* w = (const u16*)para;
+    if (w[0] && w[1] == 0) {
+      char utf8[128];
+      trt_utf16_to_utf8(w, utf8, sizeof(utf8));
+      st->name = utf8;
+    } else {
+      st->name = (const char*)para;
+    }
+  } else if (prov == "Memory") {
+    st->name = "Memory";
+  } else {
+    st->name = "MY";
+  }
   char line[160];
-  snprintf(line, sizeof(line),
-           "crypt32: CertOpenStore -> NULL (no cert store on console)");
+  snprintf(line, sizeof(line), "crypt32: CertOpenStore(%s) -> store %p",
+           st->name.c_str(), (void*)st);
   log_line(line);
-  (void)provider; (void)encoding; (void)hprov; (void)flags; (void)para;
-  return nullptr;
+  return st;
 }
 
 int TRT_GUEST_ABI crypt_CertCloseStore(void* store, u32 flags) {
-  char line[128];
-  snprintf(line, sizeof(line),
-           "crypt32: CertCloseStore -> TRUE (no store was ever open)");
-  log_line(line);
-  (void)store; (void)flags;
+  (void)flags;
+  if (!store) return 1;
+  cert_store* st = (cert_store*)store;
+  // The store holds one reference on each cert. Move the vector out so
+  // the releases below cannot mutate the vector while we iterate it.
+  std::vector<cert_context*> certs = std::move(st->certs);
+  st->certs.clear();
+  for (cert_context* ctx : certs) {
+    ctx->store = nullptr;
+    ctx->guest.hCertStore = nullptr;
+    cert_context_release(ctx);  // release the store's reference
+  }
+  delete st;
   return 1;
 }
 
@@ -863,78 +2542,357 @@ int TRT_GUEST_ABI crypt_CertAddEncodedCertificateToStore(void* store,
                                                          u32 encoding,
                                                          const u8* cert,
                                                          u32 clen, u32 add,
-                                                         void** ctx) {
-  char line[160];
-  snprintf(line, sizeof(line),
-           "crypt32: CertAddEncodedCertificateToStore -> FALSE (no cert store "
-           "on console)");
-  log_line(line);
-  (void)store; (void)encoding; (void)cert; (void)clen; (void)add;
-  if (ctx) *ctx = nullptr;
-  return 0;
+                                                         void** ctx_out) {
+  if (ctx_out) *ctx_out = nullptr;
+  if (!store || !cert || clen == 0 || encoding != 0x00000001u) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  cert_context* ctx = cert_context_from_der(cert, clen);
+  if (!ctx) {
+    trt_SetLastError(0x80092004u);  // CRYPT_E_NOT_FOUND (bad DER)
+    return 0;
+  }
+  cert_store* st = (cert_store*)store;
+  // dwAddDisposition: 1=ADD_NEW (fail if present), 2=ADD_USE_EXISTING,
+  // 3=ADD_REPLACE_EXISTING, 4=ADD_ALWAYS, 5=ADD_REPLACE_EXISTING_INHERIT_PROPERTIES
+  const u32 disp = add ? add : 4;
+  cert_context* existing = nullptr;
+  for (cert_context* c : st->certs) {
+    if (c->der == ctx->der) { existing = c; break; }
+  }
+  if (existing) {
+    if (disp == 1) {  // CERT_STORE_ADD_NEW: duplicate is an error
+      delete ctx;
+      if (ctx_out) *ctx_out = nullptr;
+      trt_SetLastError(0x80092005u);  // CRYPT_E_EXISTS
+      return 0;
+    }
+    if (disp == 2) {  // ADD_USE_EXISTING: return the existing context
+      delete ctx;
+      cert_context_addref(existing);
+      if (ctx_out) *ctx_out = &existing->guest;
+      return 1;
+    }
+    // ADD_REPLACE_EXISTING / ADD_ALWAYS: replace the old one.
+    auto& v = st->certs;
+    v.erase(std::remove(v.begin(), v.end(), existing), v.end());
+    existing->store = nullptr;
+    cert_context_release(existing);
+  }
+  ctx->store = st;
+  ctx->guest.hCertStore = st;
+  st->certs.push_back(ctx);
+  if (ctx_out) {
+    cert_context_addref(ctx);  // the returned handle is a new reference
+    *ctx_out = &ctx->guest;
+  }
+  return 1;
 }
 
-void* TRT_GUEST_ABI crypt_CertGetCertificateChain(void* engine, void* leaf,
-                                                  void* time, void* store,
-                                                  void* para, u32 flags,
-                                                  void* rsv) {
-  char line[160];
-  snprintf(line, sizeof(line),
-           "crypt32: CertGetCertificateChain -> FALSE (no cert engine on "
-           "console)");
-  log_line(line);
-  (void)engine; (void)leaf; (void)time; (void)store; (void)para; (void)flags;
-  (void)rsv;
-  return nullptr;
+void* TRT_GUEST_ABI crypt_CertCreateCertificateContext(u32 encoding,
+                                                       const u8* cert,
+                                                       u32 clen) {
+  if (!cert || clen == 0 || encoding != 0x00000001u) {
+    trt_SetLastError(87);
+    return nullptr;
+  }
+  cert_context* ctx = cert_context_from_der(cert, clen);
+  if (!ctx) {
+    trt_SetLastError(0x80092004u);  // CRYPT_E_NOT_FOUND (bad DER)
+    return nullptr;
+  }
+  return &ctx->guest;
 }
 
-int TRT_GUEST_ABI crypt_CertVerifyCertificateChainPolicy(void* policy,
-                                                         void* chain,
-                                                         void* para,
-                                                         void* status) {
-  char line[160];
-  snprintf(line, sizeof(line),
-           "crypt32: CertVerifyCertificateChainPolicy -> FALSE (no chain was "
-           "built: no cert engine)");
-  log_line(line);
-  (void)policy; (void)chain; (void)para; (void)status;
-  return 0;
+int TRT_GUEST_ABI crypt_CertAddCertificateContextToStore(void* store,
+                                                         const void* ctx_in,
+                                                         u32 add,
+                                                         void** ctx_out) {
+  if (ctx_out) *ctx_out = nullptr;
+  if (!store || !ctx_in) { trt_SetLastError(87); return 0; }
+  const win_cert_context* guest = (const win_cert_context*)ctx_in;
+  // Recover the owning cert_context from the embedded guest struct.
+  cert_context* ctx = cert_context_from_guest((void*)guest);
+  cert_store* st = (cert_store*)store;
+  const u32 disp = add ? add : 4;
+  cert_context* existing = nullptr;
+  for (cert_context* c : st->certs) {
+    if (c->der == ctx->der) { existing = c; break; }
+  }
+  if (existing) {
+    if (disp == 1) {
+      trt_SetLastError(0x80092005u);
+      return 0;
+    }
+    if (disp == 2) {
+      cert_context_addref(existing);
+      if (ctx_out) *ctx_out = &existing->guest;
+      return 1;
+    }
+    auto& v = st->certs;
+    v.erase(std::remove(v.begin(), v.end(), existing), v.end());
+    existing->store = nullptr;
+    cert_context_release(existing);
+  }
+  cert_context_addref(ctx);  // the store's reference
+  ctx->store = st;
+  ctx->guest.hCertStore = st;
+  st->certs.push_back(ctx);
+  if (ctx_out) {
+    cert_context_addref(ctx);  // the returned handle is a new reference
+    *ctx_out = &ctx->guest;
+  }
+  return 1;
 }
 
-void TRT_GUEST_ABI crypt_CertFreeCertificateContext(void* ctx) {
-  char line[128];
-  snprintf(line, sizeof(line),
-           "crypt32: CertFreeCertificateContext -> freed (nothing allocated)");
-  log_line(line);
-  (void)ctx;
+int TRT_GUEST_ABI crypt_CertCreateCertificateChainEngine(const void* config,
+                                                         void** engine_out) {
+  if (!engine_out) { trt_SetLastError(87); return 0; }
+  auto* e = new cert_chain_engine();
+  if (config) {
+    // CERT_CHAIN_ENGINE_CONFIG x64: cbSize, pad, hRestrictedRoot,
+    // hRestrictedTrust, hRestrictedOther, ... (stores at 8/16/24)
+    const u8* c = (const u8*)config;
+    if (*(const u32*)c >= 32) {
+      memcpy(&e->restricted_root, c + 8, 8);
+      memcpy(&e->restricted_trust, c + 16, 8);
+      memcpy(&e->restricted_other, c + 24, 8);
+    }
+  }
+  *engine_out = e;
+  return 1;
+}
+
+void TRT_GUEST_ABI crypt_CertFreeCertificateChainEngine(void* engine) {
+  if (!engine) return;
+  auto* e = (cert_chain_engine*)engine;
+  if (e->magic == 0x43454E47u) delete e;
+}
+
+// Real issuer chaining over the additional store (and the leaf's own
+// store), RSA signature verification, and time validity. The console has
+// no trusted root store, so a root is reported CERT_TRUST_IS_UNTRUSTED_ROOT
+// unless the caller restricted the engine to a root store containing it.
+// Trust is never invented.
+int TRT_GUEST_ABI crypt_CertGetCertificateChain(void* engine, const void* leaf,
+                                                const void* time_in,
+                                                void* store, const void* para,
+                                                u32 flags, void* reserved,
+                                                void** chain_out) {
+  (void)para; (void)flags; (void)reserved;
+  if (!leaf || !chain_out) { trt_SetLastError(87); return 0; }
+  *chain_out = nullptr;
+  cert_context* cur = cert_context_from_guest((void*)leaf);
+  std::vector<cert_store*> pools;
+  if (store) pools.push_back((cert_store*)store);
+  if (cur->store && cur->store != store) pools.push_back(cur->store);
+  cert_chain_engine* eng = nullptr;
+  if (engine && ((cert_chain_engine*)engine)->magic == 0x43454E47u) {
+    eng = (cert_chain_engine*)engine;
+    if (eng->restricted_other) pools.push_back(eng->restricted_other);
+    if (eng->restricted_trust) pools.push_back(eng->restricted_trust);
+    if (eng->restricted_root) pools.push_back(eng->restricted_root);
+  }
+  std::vector<cert_context*> chain;
+  bool partial = false;
+  for (int depth = 0; depth < 16; ++depth) {
+    chain.push_back(cur);
+    if (cur->info.issuer_der == cur->info.subject_der) break;  // self-signed
+    cert_context* issuer = nullptr;
+    for (cert_store* st : pools) {
+      for (cert_context* c : st->certs) {
+        if (c->info.subject_der == cur->info.issuer_der &&
+            std::find(chain.begin(), chain.end(), c) == chain.end()) {
+          issuer = c;
+          break;
+        }
+      }
+      if (issuer) break;
+    }
+    if (!issuer) { partial = true; break; }
+    cur = issuer;
+  }
+  const u64 now = time_in ? *(const u64*)time_in
+                          : ((u64)time(nullptr) + 11644473600ull) * 10000000ull;
+  auto* obj = new cert_chain_obj();
+  obj->certs = chain;
+  for (cert_context* c : chain) cert_context_addref(c);
+  u32 chain_error = 0;
+  obj->elements.resize(chain.size());
+  for (size_t i = 0; i < chain.size(); ++i) {
+    cert_context* c = chain[i];
+    u32 err = 0;
+    if (now < c->guest.pCertInfo->NotBefore ||
+        now > c->guest.pCertInfo->NotAfter)
+      err |= 0x00000001u;  // CERT_TRUST_IS_NOT_TIME_VALID
+    cert_context* issuer = i + 1 < chain.size() ? chain[i + 1] : c;
+    if (i + 1 < chain.size() || c->info.issuer_der == c->info.subject_der) {
+      if (!cert_signature_ok(c, issuer))
+        err |= 0x00000004u;  // CERT_TRUST_IS_NOT_SIGNATURE_VALID
+    }
+    if (i + 1 == chain.size()) {
+      bool trusted = false;
+      if (eng && eng->restricted_root) {
+        for (cert_context* r : eng->restricted_root->certs)
+          if (r->der == c->der) trusted = true;
+      }
+      if (partial) err |= 0x00010000u;  // CERT_TRUST_IS_PARTIAL_CHAIN
+      else if (!trusted) err |= 0x00000020u;  // CERT_TRUST_IS_UNTRUSTED_ROOT
+    }
+    err |= 0x00000040u;  // CERT_TRUST_REVOCATION_STATUS_UNKNOWN
+    chain_error |= err;
+    win_cert_chain_element& el = obj->elements[i];
+    el = win_cert_chain_element{};
+    el.cbSize = (u32)sizeof(el);
+    el.pCertContext = &c->guest;
+    el.TrustStatus = {err, 0};
+  }
+  for (auto& el : obj->elements) obj->element_ptrs.push_back(&el);
+  obj->simple.cbSize = (u32)sizeof(obj->simple);
+  obj->simple.TrustStatus = {chain_error, 0};
+  obj->simple.cElement = (u32)chain.size();
+  obj->simple.rgpElement = obj->element_ptrs.data();
+  obj->simple_ptr = &obj->simple;
+  obj->guest.cbSize = (u32)sizeof(obj->guest);
+  obj->guest.TrustStatus = {chain_error, 0};
+  obj->guest.cChain = 1;
+  obj->guest.rgpChain = &obj->simple_ptr;
+  *chain_out = &obj->guest;
+  return 1;
+}
+
+int TRT_GUEST_ABI crypt_CertVerifyCertificateChainPolicy(const void* policy,
+                                                         const void* chain_in,
+                                                         const void* para,
+                                                         void* status_in) {
+  (void)policy; (void)para;
+  if (!chain_in || !status_in) { trt_SetLastError(87); return 0; }
+  const win_cert_chain_context* chain =
+      (const win_cert_chain_context*)chain_in;
+  // CERT_CHAIN_POLICY_STATUS: cbSize, dwError, lChainIndex, lElementIndex, pv
+  u8* st = (u8*)status_in;
+  const u32 err = chain->TrustStatus.dwErrorStatus & ~0x00000040u;
+  u32 dw_error = 0;
+  if (err & 0x00000004u) dw_error = 0x80096004u;       // TRUST_E_CERT_SIGNATURE
+  else if (err & 0x00000001u) dw_error = 0x800B0101u;  // CERT_E_EXPIRED
+  else if (err & 0x00010000u) dw_error = 0x800B010Au;  // CERT_E_CHAINING
+  else if (err & 0x00000020u) dw_error = 0x800B0109u;  // CERT_E_UNTRUSTEDROOT
+  else if (err) dw_error = 0x800B010Au;
+  *(u32*)(st + 4) = dw_error;
+  *(int*)(st + 8) = 0;
+  *(int*)(st + 12) = 0;
+  return 1;  // policy was evaluated; dwError carries the verdict
+}
+
+void TRT_GUEST_ABI crypt_CertFreeCertificateContext(void* ctx_in) {
+  if (!ctx_in) return;
+  cert_context* ctx = cert_context_from_guest(ctx_in);
+  cert_context_release(ctx);
 }
 
 void TRT_GUEST_ABI crypt_CertFreeCertificateChain(void* chain) {
-  char line[128];
-  snprintf(line, sizeof(line),
-           "crypt32: CertFreeCertificateChain -> freed (nothing allocated)");
-  log_line(line);
-  (void)chain;
+  if (!chain) return;
+  cert_chain_obj* obj = cert_chain_from_guest(chain);
+  for (cert_context* c : obj->certs) cert_context_release(c);
+  delete obj;
 }
-
-extern void TRT_STDCALL trt_SetLastError(u32 err);
 
 void* TRT_GUEST_ABI crypt_CertEnumCertificatesInStore(void* store,
-                                                     void* prev_ctx) {
-  (void)store; (void)prev_ctx;
-  log_line("crypt32: CertEnumCertificatesInStore -> NULL (empty store)");
-  trt_SetLastError(0x80092004u);  // CRYPT_E_NOT_FOUND
-  return nullptr;
+                                                       void* prev) {
+  if (!store) return nullptr;
+  cert_store* st = (cert_store*)store;
+  size_t idx = 0;
+  if (prev) {
+    cert_context* pc =
+        cert_context_from_guest((void*)prev);
+    bool found = false;
+    for (size_t i = 0; i < st->certs.size(); ++i) {
+      if (st->certs[i] == pc) { idx = i + 1; found = true; break; }
+    }
+    if (!found) return nullptr;
+    cert_context_release(pc);  // the enum hands the ref to the next cert
+  }
+  if (idx >= st->certs.size()) return nullptr;
+  cert_context* next = st->certs[idx];
+  cert_context_addref(next);
+  return &next->guest;
 }
 
-int TRT_GUEST_ABI crypt_CertGetCertificateContextProperty(void* ctx, u32 prop,
+int TRT_GUEST_ABI crypt_CertGetCertificateContextProperty(void* ctx_in,
+                                                          u32 prop_id,
                                                           void* data,
-                                                          u32* cb_data) {
-  (void)ctx; (void)prop; (void)data;
-  if (cb_data) *cb_data = 0;
-  log_line("crypt32: CertGetCertificateContextProperty -> FALSE (no context)");
-  trt_SetLastError(0x80092004u);  // CRYPT_E_NOT_FOUND
-  return 0;
+                                                          u32* data_size) {
+  if (!ctx_in || !data_size) { trt_SetLastError(87); return 0; }
+  cert_context* ctx =
+      cert_context_from_guest((void*)ctx_in);
+  // CERT_SHA1_HASH_PROP_ID (3): the SHA-1 hash of the encoded cert.
+  if (prop_id == 3) {
+    u8 hash[20];
+    if (!cert_hash(TRT_HASH_SHA1, ctx->der.data(), (u32)ctx->der.size(), hash)) {
+      trt_SetLastError(0x80092004u);
+      return 0;
+    }
+    if (!data) { *data_size = 20; return 1; }
+    if (*data_size < 20) { *data_size = 20; trt_SetLastError(234); return 0; }
+    memcpy(data, hash, 20);
+    *data_size = 20;
+    return 1;
+  }
+  // CERT_MD5_HASH_PROP_ID (4): MD5 of the encoded cert.
+  if (prop_id == 4) {
+    u8 hash[16];
+    if (!cert_hash(TRT_HASH_MD5, ctx->der.data(), (u32)ctx->der.size(), hash)) {
+      trt_SetLastError(0x80092004u);
+      return 0;
+    }
+    if (!data) { *data_size = 16; return 1; }
+    if (*data_size < 16) { *data_size = 16; trt_SetLastError(234); return 0; }
+    memcpy(data, hash, 16);
+    *data_size = 16;
+    return 1;
+  }
+  // A property previously set with CertSetCertificateContextProperty.
+  auto it = ctx->props.find(prop_id);
+  if (it == ctx->props.end()) {
+    trt_SetLastError(0x80092004u);  // CRYPT_E_NOT_FOUND
+    return 0;
+  }
+  const std::vector<u8>& v = it->second;
+  if (!data) { *data_size = (u32)v.size(); return 1; }
+  if (*data_size < v.size()) {
+    *data_size = (u32)v.size();
+    trt_SetLastError(234);  // ERROR_MORE_DATA
+    return 0;
+  }
+  if (!v.empty()) memcpy(data, v.data(), v.size());
+  *data_size = (u32)v.size();
+  return 1;
+}
+
+int TRT_GUEST_ABI crypt_CertSetCertificateContextProperty(void* ctx_in,
+                                                         u32 prop_id,
+                                                         u32 flags,
+                                                         const void* data) {
+  (void)flags;
+  if (!ctx_in) { trt_SetLastError(87); return 0; }
+  cert_context* ctx =
+      cert_context_from_guest((void*)ctx_in);
+  // The hash properties are computed, not settable.
+  if (prop_id == 3 || prop_id == 4) { trt_SetLastError(87); return 0; }
+  if (!data) {
+    ctx->props.erase(prop_id);
+    return 1;
+  }
+  // The data is a CRYPT_DATA_BLOB (cbData + pbData) when flags has
+  // CERT_SET_PROPERTY_IGNORE_PERSIST_FLAG semantics off; Windows passes a
+  // CRYPT_DATA_BLOB pointer here. Take the blob.
+  const win_crypt_blob* blob = (const win_crypt_blob*)data;
+  std::vector<u8> v;
+  if (blob->cbData && blob->pbData)
+    v.assign(blob->pbData, blob->pbData + blob->cbData);
+  ctx->props[prop_id] = std::move(v);
+  return 1;
 }
 
 int TRT_GUEST_ABI crypt_CryptBinaryToStringA(const u8* bin, u32 cb_bin,
@@ -997,25 +2955,463 @@ int TRT_GUEST_ABI crypt_CryptBinaryToStringA(const u8* bin, u32 cb_bin,
   return 0;
 }
 
-// CertFindCertificateInStore: no cert store exists on the console, so no
-// certificate can ever match. NULL = "not found" (real Win32 semantics for an
-// empty store); OpenSSL treats it as untrusted and fails TLS by name.
-void* TRT_GUEST_ABI crypt_CertFindCertificateInStore(void* /*hCertStore*/,
-                                                     u32 /*dwCertEncodingType*/,
-                                                     u32 /*dwFindFlags*/,
-                                                     u32 /*dwFindType*/,
-                                                     const void* /*pvFindPara*/,
-                                                     void* /*pPrevCertContext*/) {
-  log_line("crypt32: CertFindCertificateInStore -> NULL (store is empty on "
-           "console; TLS cert paths fail named)");
+// Search a real in-memory store; NULL means no further match.
+void* TRT_GUEST_ABI crypt_CertFindCertificateInStore(void* store,
+                                                      u32 encoding,
+                                                      u32 find_flags,
+                                                      u32 find_type,
+                                                      const void* find_para,
+                                                      void* prev) {
+  (void)encoding; (void)find_flags;
+  if (!store) return nullptr;
+  cert_store* st = (cert_store*)store;
+  size_t start = 0;
+  if (prev) {
+    cert_context* pc =
+        cert_context_from_guest((void*)prev);
+    bool found = false;
+    for (size_t i = 0; i < st->certs.size(); ++i) {
+      if (st->certs[i] == pc) { start = i + 1; found = true; break; }
+    }
+    if (!found) return nullptr;
+    cert_context_release(pc);
+  }
+  // CERT_FIND_SHA1_HASH (0x10000): find_para is a CRYPT_HASH_BLOB.
+  // CERT_FIND_SUBJECT_STR (0x80007) / CERT_FIND_ISSUER_STR (0x80004):
+  // find_para is a substring of the subject/issuer display name.
+  for (size_t i = start; i < st->certs.size(); ++i) {
+    cert_context* c = st->certs[i];
+    bool match = false;
+    if (find_type == 0x10000) {  // CERT_FIND_SHA1_HASH
+      const win_crypt_blob* hb = (const win_crypt_blob*)find_para;
+      if (hb && hb->cbData == 20 && hb->pbData) {
+        u8 hash[20];
+        if (cert_hash(TRT_HASH_SHA1, c->der.data(), (u32)c->der.size(), hash) &&
+            memcmp(hash, hb->pbData, 20) == 0)
+          match = true;
+      }
+    } else if (find_type == 0x70007 || find_type == 0x80007 ||
+               find_type == 0x70004 || find_type == 0x80004) {
+      // CERT_FIND_SUBJECT_STR_A/W (0x70007/0x80007),
+      // CERT_FIND_ISSUER_STR_A/W (0x70004/0x80004).
+      if (find_para) {
+        std::string hay = cert_name_to_string(
+            (find_type & 0xFFFFu) == 7 ? c->info.subject : c->info.issuer);
+        std::string n;
+        if ((find_type >> 16) == 8) {
+          char utf8[512];
+          trt_utf16_to_utf8((const u16*)find_para, utf8, sizeof(utf8));
+          n = utf8;
+        } else {
+          n = (const char*)find_para;
+        }
+        for (char& ch : hay) ch = (char)tolower((unsigned char)ch);
+        for (char& ch : n) ch = (char)tolower((unsigned char)ch);
+        if (!n.empty() && hay.find(n) != std::string::npos) match = true;
+      }
+    } else if (find_type == 0) {  // CERT_FIND_ANY
+      match = true;
+    }
+    if (match) {
+      cert_context_addref(c);
+      return &c->guest;
+    }
+  }
   return nullptr;
 }
 
-// CertDuplicateCertificateContext: no refcounted store exists on console; treat
-// the input context as already owned and return it (identity duplicate).
-void* TRT_GUEST_ABI crypt_CertDuplicateCertificateContext(void* pCertContext) {
-  return pCertContext;
+void* TRT_GUEST_ABI crypt_CertFindExtension(const char* oid, u32 count,
+                                            const void* exts) {
+  // exts is an array of CERT_EXTENSION (32 bytes each).
+  if (!oid || !exts) return nullptr;
+  const win_cert_extension* arr = (const win_cert_extension*)exts;
+  for (u32 i = 0; i < count; ++i) {
+    if (arr[i].pszObjId && strcmp(arr[i].pszObjId, oid) == 0)
+      return (void*)&arr[i];
+  }
+  return nullptr;
 }
+
+u32 TRT_GUEST_ABI crypt_CertGetNameStringW(const void* ctx_in, u32 type,
+                                           u32 flags, void* type_para,
+                                           u16* name, u32 size) {
+  if (!ctx_in) { trt_SetLastError(87); return 0; }
+  const cert_context* ctx = cert_context_from_guest(ctx_in);
+  const std::vector<u16> w =
+      utf8_to_utf16(cert_name_string(ctx, type, flags, type_para));
+  const u32 need = (u32)w.size() + 1;
+  if (!name || size == 0) return need;
+  const u32 copy = size - 1 < w.size() ? size - 1 : (u32)w.size();
+  for (u32 i = 0; i < copy; ++i) name[i] = w[i];
+  name[copy] = 0;
+  return need;
+}
+
+u32 TRT_GUEST_ABI crypt_CertGetNameStringA(const void* ctx_in, u32 type,
+                                           u32 flags, void* type_para,
+                                           char* name, u32 size) {
+  if (!ctx_in) { trt_SetLastError(87); return 0; }
+  const cert_context* ctx = cert_context_from_guest(ctx_in);
+  const std::string s = cert_name_string(ctx, type, flags, type_para);
+  const u32 need = (u32)s.size() + 1;
+  if (!name || size == 0) return need;
+  const u32 copy = size - 1 < s.size() ? size - 1 : (u32)s.size();
+  if (copy) memcpy(name, s.data(), copy);
+  name[copy] = 0;
+  return need;
+}
+
+// Intersection of EKU extensions, following Wine dlls/crypt32/cert.c:
+// no EKU on any certificate means all usages are valid (*cNumOIDs = -1);
+// otherwise rghOIDs is one buffer holding the pointer array then strings.
+int TRT_GUEST_ABI crypt_CertGetValidUsages(u32 count, const void** certs,
+                                           int* num_oids,
+                                           const char** oids,
+                                           u32* cb_oids) {
+  if (!num_oids || !cb_oids || (count && !certs)) {
+    trt_SetLastError(87);
+    return 0;
+  }
+  bool restricted = false;
+  std::vector<std::string> valid;
+  for (u32 i = 0; i < count; ++i) {
+    if (!certs[i]) { trt_SetLastError(87); return 0; }
+    std::vector<std::string> cur;
+    if (!cert_eku_oids(cert_context_from_guest(certs[i])->info, &cur))
+      continue;
+    if (!restricted) {
+      restricted = true;
+      valid = cur;
+    } else {
+      std::vector<std::string> keep;
+      for (const std::string& o : valid)
+        if (std::find(cur.begin(), cur.end(), o) != cur.end()) keep.push_back(o);
+      valid = keep;
+    }
+  }
+  if (!restricted) {
+    *num_oids = -1;
+    *cb_oids = 0;
+    return 1;
+  }
+  *num_oids = (int)valid.size();
+  u32 need = (u32)(valid.size() * sizeof(const char*));
+  for (const std::string& o : valid) need += (u32)o.size() + 1;
+  if (!oids) { *cb_oids = need; return 1; }
+  if (*cb_oids < need) {
+    *cb_oids = need;
+    trt_SetLastError(234);
+    return 0;
+  }
+  char* next = (char*)oids + valid.size() * sizeof(const char*);
+  for (size_t i = 0; i < valid.size(); ++i) {
+    oids[i] = next;
+    memcpy(next, valid[i].c_str(), valid[i].size() + 1);
+    next += valid[i].size() + 1;
+  }
+  *cb_oids = need;
+  return 1;
+}
+
+int TRT_GUEST_ABI crypt_CertGetEnhancedKeyUsage(const void* ctx_in, u32 flags,
+                                                void* usage, u32* size) {
+  (void)flags;  // extension form; no separate EKU property is stored
+  if (!ctx_in || !size) { trt_SetLastError(87); return 0; }
+  const cert_context* ctx = cert_context_from_guest(ctx_in);
+  std::vector<std::string> oids;
+  if (!cert_eku_oids(ctx->info, &oids)) {
+    // Windows/Wine: absent EKU is CRYPT_E_NOT_FOUND, with an empty
+    // usage structure when the caller supplied room for it.
+    if (usage && *size >= sizeof(win_cert_enhkey_usage)) {
+      win_cert_enhkey_usage* out = (win_cert_enhkey_usage*)usage;
+      out->cUsageIdentifier = 0;
+      out->rgpszUsageIdentifier = nullptr;
+    }
+    *size = (u32)sizeof(win_cert_enhkey_usage);
+    trt_SetLastError(0x80092004u);
+    return 0;
+  }
+  u32 need = (u32)(sizeof(win_cert_enhkey_usage) +
+                   oids.size() * sizeof(const char*));
+  for (const std::string& o : oids) need += (u32)o.size() + 1;
+  if (!usage) { *size = need; return 1; }
+  if (*size < need) { *size = need; trt_SetLastError(234); return 0; }
+  win_cert_enhkey_usage* out = (win_cert_enhkey_usage*)usage;
+  out->cUsageIdentifier = (u32)oids.size();
+  const char** arr =
+      (const char**)((u8*)usage + sizeof(win_cert_enhkey_usage));
+  out->rgpszUsageIdentifier = arr;
+  u8* strp = (u8*)usage + sizeof(win_cert_enhkey_usage) +
+             oids.size() * sizeof(const char*);
+  for (size_t i = 0; i < oids.size(); ++i) {
+    memcpy(strp, oids[i].c_str(), oids[i].size() + 1);
+    arr[i] = (const char*)strp;
+    strp += oids[i].size() + 1;
+  }
+  *size = need;
+  return 1;
+}
+
+// pbKeyUsage is a plain byte buffer, not a structure. The extension value
+// is a DER BIT STRING TLV; copy its content bytes after the unused-bits
+// byte, zero the remainder, and fail (buffer zeroed) when absent.
+int TRT_GUEST_ABI crypt_CertGetIntendedKeyUsage(u32 encoding,
+                                                const void* info_in,
+                                                void* usage, u32 size) {
+  (void)encoding;
+  if (!info_in || (!usage && size)) { trt_SetLastError(87); return 0; }
+  u8* out = (u8*)usage;
+  if (size) memset(out, 0, size);
+  const win_cert_info* info = (const win_cert_info*)info_in;
+  const win_cert_extension* ext = cert_find_extension(info, "2.5.29.15");
+  if (!ext) ext = cert_find_extension(info, "2.5.29.2");
+  if (!ext || !ext->Value.pbData || ext->Value.cbData == 0) {
+    trt_SetLastError(0x80092004u);
+    return 0;
+  }
+  der_tlv bits;
+  if (!der_read(ext->Value.pbData,
+                ext->Value.pbData + ext->Value.cbData, &bits) ||
+      bits.tag != 0x03 || bits.len < 1) {
+    trt_SetLastError(0x80092004u);
+    return 0;
+  }
+  const u32 have = bits.len - 1;
+  const u32 copy = size < have ? size : have;
+  if (copy) memcpy(out, bits.value + 1, copy);
+  return 1;
+}
+
+int TRT_GUEST_ABI crypt_CertVerifySubjectCertificateContext(const void* subject,
+                                                           const void* issuer,
+                                                           u32* flags) {
+  if (!subject || !issuer) { trt_SetLastError(87); return 0; }
+  const win_cert_context* subj = (const win_cert_context*)subject;
+  const win_cert_context* iss = (const win_cert_context*)issuer;
+  const cert_context* sc =
+      cert_context_from_guest((const void*)subj);
+  const cert_context* ic =
+      cert_context_from_guest((const void*)iss);
+  // The issuer name must match the subject's issuer name, and the
+  // signature must verify with the issuer's public key.
+  if (sc->info.issuer_der != ic->info.subject_der) {
+    if (flags) *flags = 0x00000001u;  // CERT_STORE_SIGNATURE_FLAG
+    trt_SetLastError(0x80092004u);
+    return 0;
+  }
+  if (ic->info.pubkey_alg_oid != "1.2.840.113549.1.1.1") {
+    // Non-RSA issuer: cannot verify here (Batch 4 covers EC).
+    if (flags) *flags = 0x00000001u;
+    trt_SetLastError(0x80092004u);
+    return 0;
+  }
+  if (!rsa_verify_pkcs1(ic->info.pubkey_modulus, ic->info.pubkey_exponent,
+                        sc->info.signature, sc->info.tbs,
+                        sc->info.sig_hash_oid)) {
+    if (flags) *flags = 0x00000001u;
+    trt_SetLastError(0x80092004u);
+    return 0;
+  }
+  if (flags) *flags = 0;
+  return 1;
+}
+
+void* TRT_GUEST_ABI crypt_CertDuplicateCertificateContext(void* ctx_in) {
+  if (!ctx_in) return nullptr;
+  cert_context* ctx = cert_context_from_guest((void*)ctx_in);
+  cert_context_addref(ctx);
+  return ctx_in;
+}
+
+int TRT_GUEST_ABI crypt_CryptProtectData(const void* in_in,
+                                        const u16* descr,
+                                        const void* entropy_in, void* reserved,
+                                        void* prompt, u32 flags,
+                                        void* out_in) {
+  (void)reserved; (void)prompt; (void)flags;
+  const win_crypt_blob* in = (const win_crypt_blob*)in_in;
+  const win_crypt_blob* entropy = (const win_crypt_blob*)entropy_in;
+  win_crypt_blob* out = (win_crypt_blob*)out_in;
+  if (!in || !out || (!in->pbData && in->cbData)) {
+    trt_SetLastError(87);
+    return 0;
+  }
+  out->cbData = 0;
+  out->pbData = nullptr;
+  u8 master[32];
+  if (!dpapi_master_key(master)) { trt_SetLastError(0x80090020u); return 0; }
+  u8 salt[16], iv[16];
+  trt_csprng_fill(salt, 16);
+  trt_csprng_fill(iv, 16);
+  u8 enc_key[32], mac_key[32];
+  dpapi_derive(master, salt, entropy, "enc", enc_key);
+  dpapi_derive(master, salt, entropy, "mac", mac_key);
+  // Plaintext: u32 description bytes (UTF-16, no NUL) | description | data
+  std::vector<u8> plain;
+  u32 descr_bytes = 0;
+  if (descr) while (descr[descr_bytes / 2]) descr_bytes += 2;
+  u8 hdr[4];
+  store_le32(hdr, descr_bytes);
+  plain.insert(plain.end(), hdr, hdr + 4);
+  if (descr_bytes)
+    plain.insert(plain.end(), (const u8*)descr,
+                 (const u8*)descr + descr_bytes);
+  if (in->cbData)
+    plain.insert(plain.end(), in->pbData, in->pbData + in->cbData);
+  const size_t padded = (plain.size() / 16 + 1) * 16;
+  const u8 p = (u8)(padded - plain.size());
+  plain.resize(padded, p);
+  const aes_key ek = aes_expand(enc_key, 32);
+  u8 chain[16];
+  memcpy(chain, iv, 16);
+  for (size_t off = 0; off < plain.size(); off += 16) {
+    u8 block[16];
+    for (int i = 0; i < 16; ++i) block[i] = (u8)(plain[off + i] ^ chain[i]);
+    aes_encrypt_block(ek, block, chain);
+    memcpy(plain.data() + off, chain, 16);
+  }
+  std::vector<u8> blob;
+  const char* magic = "TRTDPAPI1";
+  blob.insert(blob.end(), magic, magic + 9);
+  blob.insert(blob.end(), salt, salt + 16);
+  blob.insert(blob.end(), iv, iv + 16);
+  blob.insert(blob.end(), plain.begin(), plain.end());
+  u8 mac[32];
+  hmac_hash(TRT_HASH_SHA256, mac_key, 32, blob.data(), (u32)blob.size(), mac);
+  blob.insert(blob.end(), mac, mac + 32);
+  u8* mem = crypt_guest_alloc(blob.size());
+  if (!mem) { trt_SetLastError(8); return 0; }
+  memcpy(mem, blob.data(), blob.size());
+  out->cbData = (u32)blob.size();
+  out->pbData = mem;
+  return 1;
+}
+
+int TRT_GUEST_ABI crypt_CryptUnprotectData(const void* in_in,
+                                          u16** descr_out,
+                                          const void* entropy_in,
+                                          void* reserved, void* prompt,
+                                          u32 flags, void* out_in) {
+  (void)reserved; (void)prompt; (void)flags;
+  const win_crypt_blob* in = (const win_crypt_blob*)in_in;
+  const win_crypt_blob* entropy = (const win_crypt_blob*)entropy_in;
+  win_crypt_blob* out = (win_crypt_blob*)out_in;
+  if (descr_out) *descr_out = nullptr;
+  if (!in || !out || !in->pbData) { trt_SetLastError(87); return 0; }
+  out->cbData = 0;
+  out->pbData = nullptr;
+  const u32 n = in->cbData;
+  if (n < 9 + 16 + 16 + 16 + 32 || memcmp(in->pbData, "TRTDPAPI1", 9) ||
+      (n - 9 - 32 - 32) % 16) {
+    trt_SetLastError(0x80090005u);  // NTE_BAD_DATA
+    return 0;
+  }
+  u8 master[32];
+  if (!dpapi_master_key(master)) { trt_SetLastError(0x80090020u); return 0; }
+  const u8* salt = in->pbData + 9;
+  const u8* iv = salt + 16;
+  u8 enc_key[32], mac_key[32];
+  dpapi_derive(master, salt, entropy, "enc", enc_key);
+  dpapi_derive(master, salt, entropy, "mac", mac_key);
+  u8 mac[32];
+  hmac_hash(TRT_HASH_SHA256, mac_key, 32, in->pbData, n - 32, mac);
+  u8 diff = 0;
+  for (int i = 0; i < 32; ++i) diff |= (u8)(mac[i] ^ in->pbData[n - 32 + i]);
+  if (diff) { trt_SetLastError(0x80090005u); return 0; }
+  std::vector<u8> plain(iv + 16, in->pbData + n - 32);
+  const aes_key ek = aes_expand(enc_key, 32);
+  u8 chain[16];
+  memcpy(chain, iv, 16);
+  for (size_t off = 0; off < plain.size(); off += 16) {
+    u8 block[16], dec[16];
+    memcpy(block, plain.data() + off, 16);
+    aes_decrypt_block(ek, block, dec);
+    for (int i = 0; i < 16; ++i) dec[i] ^= chain[i];
+    memcpy(chain, block, 16);
+    memcpy(plain.data() + off, dec, 16);
+  }
+  const u32 p = plain.back();
+  if (p == 0 || p > 16 || p > plain.size()) {
+    trt_SetLastError(0x80090005u);
+    return 0;
+  }
+  for (size_t i = plain.size() - p; i < plain.size(); ++i)
+    if (plain[i] != p) { trt_SetLastError(0x80090005u); return 0; }
+  plain.resize(plain.size() - p);
+  if (plain.size() < 4) { trt_SetLastError(0x80090005u); return 0; }
+  const u32 descr_bytes = load_le32(plain.data());
+  if (4ull + descr_bytes > plain.size()) {
+    trt_SetLastError(0x80090005u);
+    return 0;
+  }
+  if (descr_out) {
+    u8* mem = crypt_guest_alloc(descr_bytes + 2);
+    if (!mem) { trt_SetLastError(8); return 0; }
+    memcpy(mem, plain.data() + 4, descr_bytes);
+    *descr_out = (u16*)mem;
+  }
+  const size_t data_len = plain.size() - 4 - descr_bytes;
+  u8* mem = crypt_guest_alloc(data_len);
+  if (!mem) { trt_SetLastError(8); return 0; }
+  if (data_len) memcpy(mem, plain.data() + 4 + descr_bytes, data_len);
+  out->cbData = (u32)data_len;
+  out->pbData = mem;
+  return 1;
+}
+
+int TRT_GUEST_ABI crypt_CryptStringToBinaryA(const char* str, u32 cch,
+                                             u32 flags, u8* out, u32* cb_out,
+                                             u32* skip, u32* actual) {
+  if (!str) { trt_SetLastError(87); return 0; }
+  return crypt_string_to_binary(cch ? std::string(str, cch) : std::string(str),
+                                flags, out, cb_out, skip, actual);
+}
+int TRT_GUEST_ABI crypt_CryptStringToBinaryW(const u16* str, u32 cch,
+                                             u32 flags, u8* out, u32* cb_out,
+                                             u32* skip, u32* actual) {
+  if (!str) { trt_SetLastError(87); return 0; }
+  std::string text;
+  for (u32 i = 0; str[i] && (!cch || i < cch); ++i)
+    text += str[i] < 128 ? (char)str[i] : '?';
+  return crypt_string_to_binary(text, flags, out, cb_out, skip, actual);
+}
+
+int TRT_GUEST_ABI crypt_CryptQueryObject(u32 object_type, const void* object,
+                                         u32 expected_content,
+                                         u32 expected_format, u32 flags,
+                                         u32* encoding_out,
+                                         u32* content_out, u32* format_out,
+                                         void** store_out, void** msg_out,
+                                         const void** context_out) {
+  (void)expected_content; (void)expected_format; (void)flags;
+  if (store_out) *store_out = nullptr;
+  if (msg_out) *msg_out = nullptr;
+  if (context_out) *context_out = nullptr;
+  // CERT_QUERY_OBJECT_BLOB (2): a CRYPT_DATA_BLOB holding DER or PEM.
+  // File objects need the VFS read path and are not claimed here.
+  if (object_type != 2 || !object) { trt_SetLastError(50); return 0; }
+  const win_crypt_blob* blob = (const win_crypt_blob*)object;
+  if (!blob->pbData || !blob->cbData) { trt_SetLastError(87); return 0; }
+  std::vector<u8> der(blob->pbData, blob->pbData + blob->cbData);
+  u32 format = 1;  // CERT_QUERY_FORMAT_BINARY
+  cert_context* ctx = cert_context_from_der(der.data(), (u32)der.size());
+  if (!ctx) {
+    std::vector<u8> pem;
+    if (decode_pem_text(std::string((const char*)blob->pbData, blob->cbData),
+                        &pem)) {
+      ctx = cert_context_from_der(pem.data(), (u32)pem.size());
+      format = 3;  // CERT_QUERY_FORMAT_BASE64_ENCODED
+    }
+  }
+  if (!ctx) { trt_SetLastError(0x80092002u); return 0; }
+  if (encoding_out) *encoding_out = 1;  // X509_ASN_ENCODING
+  if (content_out) *content_out = 1;    // CERT_QUERY_CONTENT_CERT
+  if (format_out) *format_out = format;
+  if (context_out) *context_out = &ctx->guest;
+  else cert_context_release(ctx);
+  return 1;
+}
+
 
 // ---- CryptEncodeObject ---------------------------------------------------
 // Telemetry (Master Key): CryptEncodeObject fell through to the OS. The
@@ -1232,7 +3628,30 @@ int trt_bridge_register_crypt32(void) {
        (void*)&crypt_CertEnumCertificatesInStore},
       {"CertGetCertificateContextProperty",
        (void*)&crypt_CertGetCertificateContextProperty},
+      {"CertSetCertificateContextProperty",
+       (void*)&crypt_CertSetCertificateContextProperty},
+      {"CertCreateCertificateContext",
+       (void*)&crypt_CertCreateCertificateContext},
+      {"CertAddCertificateContextToStore",
+       (void*)&crypt_CertAddCertificateContextToStore},
+      {"CertFindExtension", (void*)&crypt_CertFindExtension},
+      {"CertGetNameStringA", (void*)&crypt_CertGetNameStringA},
+      {"CertGetNameStringW", (void*)&crypt_CertGetNameStringW},
+      {"CertGetValidUsages", (void*)&crypt_CertGetValidUsages},
+      {"CertGetEnhancedKeyUsage", (void*)&crypt_CertGetEnhancedKeyUsage},
+      {"CertGetIntendedKeyUsage", (void*)&crypt_CertGetIntendedKeyUsage},
+      {"CertVerifySubjectCertificateContext",
+       (void*)&crypt_CertVerifySubjectCertificateContext},
       {"CryptBinaryToStringA", (void*)&crypt_CryptBinaryToStringA},
+      {"CertCreateCertificateChainEngine",
+       (void*)&crypt_CertCreateCertificateChainEngine},
+      {"CertFreeCertificateChainEngine",
+       (void*)&crypt_CertFreeCertificateChainEngine},
+      {"CryptProtectData", (void*)&crypt_CryptProtectData},
+      {"CryptUnprotectData", (void*)&crypt_CryptUnprotectData},
+      {"CryptStringToBinaryA", (void*)&crypt_CryptStringToBinaryA},
+      {"CryptStringToBinaryW", (void*)&crypt_CryptStringToBinaryW},
+      {"CryptQueryObject", (void*)&crypt_CryptQueryObject},
   };
   trt_module_register("crypt32.dll", TRT_ROUTE_BUILTIN, k_fns,
                       (int)(sizeof(k_fns) / sizeof(k_fns[0])));

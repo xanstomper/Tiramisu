@@ -121,14 +121,25 @@ u32 TRT_STDCALL trt_GetVersionExW(void* info) {
   // values come from the host settings layer (defaults: Win10 22H2)
   int mj = 10, mn = 0, bd = 19045;
   if (trt_settings_os) trt_settings_os(&mj, &mn, &bd);
-  // LPOSTROSVERSIONINFOW: dwOSVersionInfoSize, dwMajorVersion, dwMinorVersion,
+  // OSVERSIONINFOW: dwOSVersionInfoSize, dwMajorVersion, dwMinorVersion,
   // dwBuildNumber, dwPlatformId, szCSDVersion[128]
   u32* p = (u32*)info;
-  p[0] = 276;   // sizeof(OSVERSIONINFOW)
+  const u32 caller_sz = p[0];
+  p[0] = caller_sz ? caller_sz : 276u;
   p[1] = (u32)mj;
   p[2] = (u32)mn;
   p[3] = (u32)bd;
   p[4] = 2;     // VER_PLATFORM_WIN32_NT
+  if (caller_sz == 0 || caller_sz >= 276u) {
+    memset((u8*)info + 20, 0, 256);  // szCSDVersion
+  }
+  if (caller_sz >= 284u) {           // OSVERSIONINFOEXW
+    *(u16*)((u8*)info + 276) = 0;    // wServicePackMajor
+    *(u16*)((u8*)info + 278) = 0;    // wServicePackMinor
+    *(u16*)((u8*)info + 280) = 0x100u; // VER_SUITE_SINGLEUSERTS
+    ((u8*)info)[282] = 1;            // VER_NT_WORKSTATION
+    ((u8*)info)[283] = 0;
+  }
   return 1;
 }
 
@@ -159,8 +170,8 @@ u32 TRT_STDCALL trt_GetVersionExA(void* info) {
 u32 TRT_STDCALL trt_GetVersion(void) {
   int mj = 10, mn = 0, bd = 19045;
   if (trt_settings_os) trt_settings_os(&mj, &mn, &bd);
-  // major<<16 | minor<<8 | build-hi-clip (Win10 = 0x0A000006 shape)
-  return ((u32)mj << 16) | ((u32)mn << 8) | (u32)((bd >> 14) & 0xFFu);
+  // Windows GetVersion(): low byte = major, next byte = minor, high word = build
+  return ((u32)bd << 16) | ((u32)mn << 8) | (u32)mj;
 }
 
 // GetSystemInfo(SYSTEM_INFO*)
