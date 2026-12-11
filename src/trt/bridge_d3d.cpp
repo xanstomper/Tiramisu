@@ -4222,6 +4222,15 @@ extern "C" u64 trt_telemetry_presents(void) {
   return g_d3d11_visible_presents.load(std::memory_order_relaxed);
 }
 
+// FNA guests present the host swapchain from their own thread and never go
+// through the bridge proxy, so their frames never reached record_present().
+// The FNA3D D3D11 driver calls this after a successful host-adopted
+// Present; it is exactly record_present() for a real present (flags 0:
+// FNA passes 0 or DXGI_PRESENT_ALLOW_TEARING, never DXGI_PRESENT_TEST).
+extern "C" void trt_telemetry_note_present(int hr) {
+  record_present(0, hr);
+}
+
 // D3D11CreateDeviceAndSwapChain(... , out_swapchain, out_device, out_level,
 //                                 out_context)
 extern "C" int TRT_GUEST_ABI trt_D3D11CreateDeviceAndSwapChain(void* adapter, u32 driver_type,

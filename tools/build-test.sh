@@ -1322,6 +1322,14 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 clang++ -std=c++20 -O2 -Wall -no-pie   tests/test_fna3d_host_persist.cpp   -o "$out/test_fna3d_host_persist"
 "$out/test_fna3d_host_persist" third_party/fna3d-src/src/FNA3D_Driver_D3D11.c third_party/fna3d-src/include/FNA3D.h
 
+# --- 62a. FNA presents count (Celeste present-path fix): the D3D11
+#         driver's SwapBuffers must report a successful host-adopted
+#         Present to the host telemetry counter, or FNA games present
+#         frames the counter never sees (clean-run tracking stays blind).
+#         The driver is Windows-only, so the guard parses the real source.
+clang++ -std=c++20 -O2 -Wall -no-pie   tests/test_fna3d_present_count.cpp   -o "$out/test_fna3d_present_count"
+"$out/test_fna3d_present_count" third_party/fna3d-src/src/FNA3D_Driver_D3D11.c third_party/fna3d-src/include/FNA3D.h
+
 # --- 63. Dev Mode D: drive games storage (issue #21): the D: games root
 #         is D:\DevelopmentFiles\TiramisuGames, pick_games_root prefers
 #         it when the user wants it and the probe found it writable and

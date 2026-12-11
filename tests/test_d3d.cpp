@@ -80,6 +80,8 @@ static int g_test_frame_cap = 0;
 static int g_test_vsync = 1;
 
 extern "C" {
+u64 trt_telemetry_presents(void);
+void trt_telemetry_note_present(int hr);
 int trt_settings_tfx_upscale_int(void) { return g_test_tfx_upscale; }
 int trt_settings_tfx_mode_int(void) { return g_test_tfx_mode; }
 int trt_settings_tfx_internal_width_int(void) { return g_test_tfx_w; }
@@ -654,6 +656,26 @@ int main(int argc, char** argv) {
         "render counters exclude test presents and report the virtual surface");
   CHECK(stats.d3d11_width == 1280 && stats.d3d11_height == 720,
         "render counters report the last successful guest size");
+  // --- the FNA present hook counts frames that bypass the bridge proxy ---
+  // FNA guests present the host swapchain from their own thread, so their
+  // frames never go through fake_sc_Present/record_present. The driver
+  // reports them with trt_telemetry_note_present, which must land in
+  // exactly the same counters.
+  trt_gpu_reset_render_stats();
+  trt_telemetry_note_present(0);
+  trt_telemetry_note_present(0);
+  trt_telemetry_note_present(0);
+  CHECK(trt_telemetry_presents() == 3,
+        "fna present hook increments the telemetry present counter");
+  trt_gpu_get_render_stats(&stats);
+  CHECK(stats.d3d11_successful_presents == 3,
+        "fna present hook increments successful presents in render stats");
+  trt_telemetry_note_present((int) 0x887A0005);  // DXGI_ERROR_DEVICE_REMOVED
+  CHECK(trt_telemetry_presents() == 3,
+        "a failed present does not increment the visible count");
+  trt_gpu_get_render_stats(&stats);
+  CHECK(stats.d3d11_successful_presents == 3,
+        "a failed present does not increment successful presents");
   desc[15] = 3;  // DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
   hr = trt_D3D11CreateDeviceAndSwapChain(nullptr, 1, nullptr, 0, req_asc, 2, 7,
                                          desc, &sc, &dev, &got_level, &ctx);

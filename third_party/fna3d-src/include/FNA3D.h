@@ -27,7 +27,8 @@
 /* TIRAMISU MODIFICATION (Path B step 3, FNA3D D3D11 host-device adoption):
  * This file is altered from upstream FNA3D (d01538e). The additions are the
  * FNA3D_CreateDeviceWithDevice / FNA3D_D3D11_SetHostDevice /
- * FNA3D_D3D11_ClearHostDevice entry points below, marked TIRAMISU EXTENSION.
+ * FNA3D_D3D11_ClearHostDevice entry points below, plus the
+ * trt_telemetry_note_present present-count hook, all marked TIRAMISU EXTENSION.
  * Nothing else in this file is changed. Runtime D3D11 behavior on the
  * console is console-verification-pending: the adaptation is compile-
  * verified only (no D3D11 exists on the Linux build host).
@@ -602,6 +603,17 @@ FNA3DAPI uint8_t FNA3D_D3D11_SetHostDevice(
  * them.
  */
 FNA3DAPI void FNA3D_D3D11_ClearHostDevice(void);
+
+/* TIRAMISU EXTENSION: lets the FNA3D D3D11 driver report a real present
+ * to the host's telemetry counter. FNA guests present the host swapchain
+ * directly, bypassing the bridge proxy that normally records presents,
+ * so without this the present counter stays at zero for FNA games and a
+ * clean run can never be recognised. Implemented by the host in
+ * src/trt/bridge_d3d.cpp; called only on the host-adopted path, on a
+ * successful Present. Console-only: the driver never calls it off
+ * Windows (see the _WIN32 guard at the call site).
+ */
+void trt_telemetry_note_present(int hr);
 
 /* Destroys a rendering context previously returned by FNA3D_CreateDevice. */
 FNA3DAPI void FNA3D_DestroyDevice(FNA3D_Device *device);

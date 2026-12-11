@@ -26,6 +26,7 @@ const char* state_name(launch_failure_state state) {
     case launch_failure_state::running: return "running";
     case launch_failure_state::failed: return "failed";
     case launch_failure_state::dismissed: return "dismissed";
+    case launch_failure_state::clean: return "clean";
     case launch_failure_state::none: break;
   }
   return "none";
@@ -35,6 +36,7 @@ launch_failure_state state_from_name(const std::string& name) {
   if (name == "running") return launch_failure_state::running;
   if (name == "failed") return launch_failure_state::failed;
   if (name == "dismissed") return launch_failure_state::dismissed;
+  if (name == "clean") return launch_failure_state::clean;
   return launch_failure_state::none;
 }
 

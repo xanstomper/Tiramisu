@@ -103,6 +103,8 @@ extern "C" int __stdcall TerminateThread(void* hThread,
                                          unsigned long dwExitCode);
 extern "C" void trt_gap_env_set(const char* name, const char* value);
 extern "C" const char* trt_gap_env_get(const char* name);
+// Presents this launch (bridge_d3d.cpp): a clean end needs a real frame.
+extern "C" uint64_t trt_telemetry_presents(void);
 // AddVectoredExceptionHandler is desktop-partition in the SDK headers, but
 // present in kernel32.dll and callable from the AppContainer at runtime.
 extern "C" void* __stdcall AddVectoredExceptionHandler(
@@ -3961,14 +3963,19 @@ struct tiramisu_host
   // launch overwrites that record with "running", so the support decision
   // needs the previous failure saved aside first (see note_launch_started).
   longan::launch_failure g_prev_failure;
+  // The clean record on disk when the current launch started, same
+  // save-aside as g_prev_failure: starting a launch overwrites it with
+  // "running", so the support decision needs the previous clean run
+  // saved aside first (see note_launch_started).
+  longan::launch_failure g_prev_clean_failure;
 
   // Evidence for the crash support status, from real data only. The
   // preflight (may_not_boot / should_boot) and the missing-import blockers
   // come from the game's own profile.json; same-fault-before comes from
   // the failure record that was on disk when this launch started
-  // (g_prev_failure). ran_clean_before is false: the app does not yet
-  // track a clean run, so that branch of the decision stays dormant
-  // until clean-run tracking lands.
+  // (g_prev_failure). ran_clean_before comes from the clean record that
+  // was on disk when this launch started (g_prev_clean_failure), or
+  // from a direct load when the record was never overwritten (below).
   longan::launch_support_evidence support_evidence_for(const std::string& game,
                                                        uint32_t code) {
     longan::launch_support_evidence ev;
@@ -3988,7 +3995,25 @@ struct tiramisu_host
         !g_prev_failure.game.empty() &&
         _stricmp(g_prev_failure.game.c_str(), game.c_str()) == 0 &&
         g_prev_failure.code == code;
+    // A previous launch of this same game that reached the screen counts
+    // as a clean run. The record on disk is usually this launch's
+    // "running" by now (note_launch_started overwrote it), so check the
+    // clean record saved aside at launch start too; the direct load
+    // covers the crash-report opt-out path, where note_launch_started
+    // never overwrites the record.
     ev.ran_clean_before = false;
+    {
+      longan::launch_failure_state prev_state =
+          longan::launch_failure_state::none;
+      longan::launch_failure prev;
+      if (longan::launch_failure_load(g_local_state, &prev_state, &prev) &&
+          prev_state == longan::launch_failure_state::clean &&
+          _stricmp(prev.game.c_str(), game.c_str()) == 0)
+        ev.ran_clean_before = true;
+    }
+    if (!g_prev_clean_failure.game.empty() &&
+        _stricmp(g_prev_clean_failure.game.c_str(), game.c_str()) == 0)
+      ev.ran_clean_before = true;
     return ev;
   }
 
@@ -4029,6 +4054,12 @@ struct tiramisu_host
         g_prev_failure = prev;
       else
         g_prev_failure = {};
+      // Same save-aside for a clean end: the "running" store below would
+      // otherwise erase the only proof this game booted clean before.
+      if (prev_state == longan::launch_failure_state::clean)
+        g_prev_clean_failure = prev;
+      else
+        g_prev_clean_failure = {};
     }
     g_last_failure = {};
     g_last_failure.game = game;
@@ -5314,6 +5345,18 @@ struct tiramisu_host
             // the dashboard when the player leaves the game.
             longan::ui_launch_loader_hide();
             longan::launch_stage_reset();
+            // Supersede the "running" record with a clean end, so the next
+            // boot does not mistake this launch for a host fault -- but
+            // only when a real frame reached the screen: a game that exits
+            // 0 instantly without presenting (a self-exit) is not clean.
+            if (longan::trt_settings_crash_report() &&
+                trt_telemetry_presents() > 0) {
+              longan::launch_failure clean_end;
+              clean_end.game = reportable_game;
+              longan::launch_failure_store(g_local_state,
+                                           longan::launch_failure_state::clean,
+                                           clean_end);
+            }
             reportable_game.clear();
           }
         }
