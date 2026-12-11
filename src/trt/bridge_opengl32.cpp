@@ -9,6 +9,7 @@
 #include "thunk.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -116,6 +117,28 @@ static constexpr u32 GL_TEXTURE_1D_V = 0x0DE0;
 [[maybe_unused]] static constexpr u32 GL_INT_V = 0x1404;
 [[maybe_unused]] static constexpr u32 GL_UNSIGNED_INT_V = 0x1405;
 [[maybe_unused]] static constexpr u32 GL_FLOAT_V = 0x1406;
+[[maybe_unused]] static constexpr u32 GL_FLOAT_VEC2_V = 0x8B50;
+[[maybe_unused]] static constexpr u32 GL_FLOAT_VEC3_V = 0x8B51;
+[[maybe_unused]] static constexpr u32 GL_FLOAT_VEC4_V = 0x8B52;
+[[maybe_unused]] static constexpr u32 GL_INT_VEC2_V = 0x8B53;
+[[maybe_unused]] static constexpr u32 GL_INT_VEC3_V = 0x8B54;
+[[maybe_unused]] static constexpr u32 GL_INT_VEC4_V = 0x8B55;
+[[maybe_unused]] static constexpr u32 GL_BOOL_V = 0x8B56;
+[[maybe_unused]] static constexpr u32 GL_BOOL_VEC2_V = 0x8B57;
+[[maybe_unused]] static constexpr u32 GL_BOOL_VEC3_V = 0x8B58;
+[[maybe_unused]] static constexpr u32 GL_BOOL_VEC4_V = 0x8B59;
+[[maybe_unused]] static constexpr u32 GL_FLOAT_MAT2_V = 0x8B5A;
+[[maybe_unused]] static constexpr u32 GL_FLOAT_MAT3_V = 0x8B5B;
+[[maybe_unused]] static constexpr u32 GL_FLOAT_MAT4_V = 0x8B5C;
+[[maybe_unused]] static constexpr u32 GL_SAMPLER_2D_V = 0x8B5E;
+[[maybe_unused]] static constexpr u32 GL_SAMPLER_3D_V = 0x8B5F;
+[[maybe_unused]] static constexpr u32 GL_SAMPLER_CUBE_V = 0x8B60;
+[[maybe_unused]] static constexpr u32 GL_SAMPLER_2D_SHADOW_V = 0x8B62;
+[[maybe_unused]] static constexpr u32 GL_UNSIGNED_INT_VEC2_V = 0x8DC6;
+[[maybe_unused]] static constexpr u32 GL_UNSIGNED_INT_VEC3_V = 0x8DC7;
+[[maybe_unused]] static constexpr u32 GL_UNSIGNED_INT_VEC4_V = 0x8DC8;
+[[maybe_unused]] static constexpr u32 GL_SAMPLER_2D_ARRAY_V = 0x8DC1;
+[[maybe_unused]] static constexpr u32 GL_IMAGE_2D_V = 0x904D;
 [[maybe_unused]] static constexpr u32 GL_UNSIGNED_SHORT_5_6_5_V = 0x8363;
 [[maybe_unused]] static constexpr u32 GL_UNSIGNED_SHORT_4_4_4_4_V = 0x8033;
 [[maybe_unused]] static constexpr u32 GL_UNSIGNED_SHORT_5_5_5_1_V = 0x8034;
@@ -274,6 +297,15 @@ static constexpr u32 GL_S_V = 0x2000;
 [[maybe_unused]] static constexpr u32 GL_SIGNALED_V = 0x9119;
 [[maybe_unused]] static constexpr u32 GL_QUERY_RESULT_V = 0x8866;
 [[maybe_unused]] static constexpr u32 GL_QUERY_RESULT_AVAILABLE_V = 0x8867;
+[[maybe_unused]] static constexpr u32 GL_QUERY_COUNTER_BITS_V = 0x8864;
+[[maybe_unused]] static constexpr u32 GL_CURRENT_QUERY_V = 0x8865;
+[[maybe_unused]] static constexpr u32 GL_SAMPLES_PASSED_V = 0x8914;
+[[maybe_unused]] static constexpr u32 GL_ANY_SAMPLES_PASSED_V = 0x8C2F;
+[[maybe_unused]] static constexpr u32 GL_ANY_SAMPLES_PASSED_CONSERVATIVE_V = 0x8D6A;
+[[maybe_unused]] static constexpr u32 GL_PRIMITIVES_GENERATED_V = 0x8C87;
+[[maybe_unused]] static constexpr u32 GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN_V = 0x8C88;
+[[maybe_unused]] static constexpr u32 GL_TIME_ELAPSED_V = 0x88BF;
+[[maybe_unused]] static constexpr u32 GL_TIMESTAMP_V = 0x8E28;
 
 [[maybe_unused]] static constexpr u32 GL_FF_PROG_BASE = 0x80000000u;
 
@@ -480,6 +512,7 @@ struct gl_prog_obj {
   std::map<std::string, int> explicit_attrib_locs;
   std::map<std::string, int> explicit_frag_locs;
   bool linked = false;
+  bool validated = true;
   bool delete_flagged = false;
   std::string log;
   glsl_compile_result vs_res;
@@ -580,6 +613,15 @@ struct wgl_ctx {
   u32 next_vao = 1;
   u32 next_fbo = 1;
   u32 next_query = 1;
+  struct gl_query_obj {
+    u32 target = 0;
+    u64 start_ns = 0;
+    u64 result = 0;
+    bool active = false;
+    bool available = false;
+  };
+  std::map<u32, gl_query_obj> queries;
+  std::map<u32, u32> active_queries;  // target -> query id
   std::map<u32, gl_vao_obj> vaos;
   std::map<u32, gl_fbo_obj> fbos;
 
@@ -1664,9 +1706,83 @@ int TRT_GUEST_ABI trt_wglShareLists(void* ctx1, void* ctx2) {
   return 1;
 }
 
-int TRT_GUEST_ABI trt_wglCopyContext(void*, void*, u32) { return 1; }
-int TRT_GUEST_ABI trt_wglUseFontBitmapsA(void*, u32, u32, u32) { return 1; }
-int TRT_GUEST_ABI trt_wglUseFontBitmapsW(void*, u32, u32, u32) { return 1; }
+int TRT_GUEST_ABI trt_wglCopyContext(void* src_h, void* dst_h, u32 mask) {
+  (void)mask;  // mask granularity not filtered: the whole context-local
+               // state set below is copied (bindings are share-group
+               // dependent and are deliberately NOT copied).
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* src = (wgl_ctx*)src_h;
+  wgl_ctx* dst = (wgl_ctx*)dst_h;
+  if (!src || !dst || !src->alive || !dst->alive) return 0;
+  dst->rs = src->rs;
+  memcpy(dst->clear_color, src->clear_color, sizeof(dst->clear_color));
+  dst->clear_depth = src->clear_depth;
+  dst->clear_stencil = src->clear_stencil;
+  memcpy(dst->tex2d_enabled, src->tex2d_enabled, sizeof(dst->tex2d_enabled));
+  dst->lighting_en = src->lighting_en;
+  dst->alpha_test_en = src->alpha_test_en;
+  dst->alpha_func = src->alpha_func;
+  dst->alpha_ref = src->alpha_ref;
+  dst->fog_en = src->fog_en;
+  dst->fog_mode = src->fog_mode;
+  dst->fog_density = src->fog_density;
+  dst->fog_start = src->fog_start;
+  dst->fog_end = src->fog_end;
+  memcpy(dst->fog_color, src->fog_color, sizeof(dst->fog_color));
+  dst->cur_index = src->cur_index;
+  dst->cur_edge_flag = src->cur_edge_flag;
+  memcpy(dst->raster_pos, src->raster_pos, sizeof(dst->raster_pos));
+  dst->fog_coord = src->fog_coord;
+  dst->logic_op = src->logic_op;
+  dst->point_size_min = src->point_size_min;
+  dst->point_size_max = src->point_size_max;
+  dst->point_fade_threshold = src->point_fade_threshold;
+  memcpy(dst->point_atten, src->point_atten, sizeof(dst->point_atten));
+  memcpy(dst->light_ambient, src->light_ambient, sizeof(dst->light_ambient));
+  memcpy(dst->light0_diffuse, src->light0_diffuse, sizeof(dst->light0_diffuse));
+  memcpy(dst->light0_pos, src->light0_pos, sizeof(dst->light0_pos));
+  memcpy(dst->light0_amb, src->light0_amb, sizeof(dst->light0_amb));
+  memcpy(dst->mat_diffuse, src->mat_diffuse, sizeof(dst->mat_diffuse));
+  memcpy(dst->mat_ambient, src->mat_ambient, sizeof(dst->mat_ambient));
+  memcpy(dst->texgen_mode, src->texgen_mode, sizeof(dst->texgen_mode));
+  memcpy(dst->texenv_mode, src->texenv_mode, sizeof(dst->texenv_mode));
+  dst->color_material_face = src->color_material_face;
+  dst->color_material_mode = src->color_material_mode;
+  dst->unpack_row_len = src->unpack_row_len;
+  dst->unpack_skip_rows = src->unpack_skip_rows;
+  dst->unpack_skip_pixels = src->unpack_skip_pixels;
+  dst->unpack_align = src->unpack_align;
+  dst->swap_interval = src->swap_interval;
+  dst->matrix_mode = src->matrix_mode;
+  dst->mv_stack = src->mv_stack;
+  dst->proj_stack = src->proj_stack;
+  for (int i = 0; i < 8; ++i) dst->tex_stack[i] = src->tex_stack[i];
+  memcpy(dst->cur_attrib, src->cur_attrib, sizeof(dst->cur_attrib));
+  dst->active_tex_unit = src->active_tex_unit;
+  dst->client_active_tex = src->client_active_tex;
+  dst->ff_pos = src->ff_pos;
+  dst->ff_nrm = src->ff_nrm;
+  dst->ff_col = src->ff_col;
+  for (int i = 0; i < 8; ++i) dst->ff_tc[i] = src->ff_tc[i];
+  return 1;
+}
+int TRT_GUEST_ABI trt_wglUseFontBitmapsA(void*, u32, u32 count, u32 list_base) {
+  // No font rasterizer exists in the bridge, so glyph bitmaps cannot be
+  // drawn; the display lists are still created (empty) so glCallLists
+  // executes valid lists instead of missing ones.
+  if (count == 0) return 0;
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return 0;
+  for (u32 i = 0; i < count; ++i) {
+    c->share->dls[list_base + i].alive = true;
+    c->share->dls[list_base + i].ops.clear();
+  }
+  return 1;
+}
+int TRT_GUEST_ABI trt_wglUseFontBitmapsW(void* hdc, u32 first, u32 count, u32 list_base) {
+  return trt_wglUseFontBitmapsA(hdc, first, count, list_base);
+}
 int TRT_GUEST_ABI trt_wglSwapLayerBuffers(void* hdc, u32) {
   return trt_wgl_swap_buffers(hdc);
 }
@@ -1721,6 +1837,7 @@ int TRT_GUEST_ABI trt_wglChoosePixelFormatARB(void*, const int*, const float*,
 int TRT_GUEST_ABI trt_wglGetPixelFormatAttribivARB(void*, int, int, u32 count,
                                                    const int* attrs, int* vals) {
   if (!attrs || !vals) return 0;
+  bool ok = true;  // an unknown attribute fails the whole call (real WGL)
   for (u32 i = 0; i < count; ++i) {
     switch (attrs[i]) {
       case 0x2001: /*DRAW_TO_WINDOW*/ vals[i] = 1; break;
@@ -1732,10 +1849,24 @@ int TRT_GUEST_ABI trt_wglGetPixelFormatAttribivARB(void*, int, int, u32 count,
       case 0x2015: case 0x2017: case 0x2019: case 0x201B: vals[i] = 8; break;
       case 0x2022: /*DEPTH_BITS*/ vals[i] = 24; break;
       case 0x2023: /*STENCIL_BITS*/ vals[i] = 8; break;
-      default: vals[i] = 0; break;
+      case 0x2002: /*DRAW_TO_BITMAP*/ vals[i] = 0; break;
+      case 0x2004: /*NEED_PALETTE*/ vals[i] = 0; break;
+      case 0x2005: /*NEED_SYSTEM_PALETTE*/ vals[i] = 0; break;
+      case 0x2006: /*SWAP_LAYER_BUFFERS*/ vals[i] = 0; break;
+      case 0x2007: /*SWAP_METHOD*/ vals[i] = 0x2028; break; // EXCHANGE
+      case 0x2008: /*NUMBER_OVERLAYS*/ vals[i] = 0; break;
+      case 0x2009: /*NUMBER_UNDERLAYS*/ vals[i] = 0; break;
+      case 0x200A: /*TRANSPARENT*/ vals[i] = 0; break;
+      case 0x200B: /*TRANSPARENT_VALUE*/ vals[i] = 0; break;
+      case 0x200F: /*SUPPORT_GDI*/ vals[i] = 0; break;
+      case 0x2012: /*STEREO*/ vals[i] = 0; break;
+      case 0x2016: case 0x2018: case 0x201A: case 0x201C: vals[i] = 0; break; // *_SHIFT
+      case 0x201D: case 0x201E: case 0x201F: case 0x2020: case 0x2021: vals[i] = 0; break; // ACCUM_*
+      case 0x2024: /*AUX_BUFFERS*/ vals[i] = 0; break;
+      default: vals[i] = 0; ok = false; break;
     }
   }
-  return 1;
+  return ok ? 1 : 0;
 }
 
 int TRT_GUEST_ABI trt_wglSwapIntervalEXT(int interval) {
@@ -1817,8 +1948,8 @@ void TRT_GUEST_ABI trt_glGetIntegerv(u32 pname, int* data) {
     case GL_ACTIVE_TEXTURE_V: data[0] = c ? (int)(0x84C0u + c->active_tex_unit) : 0x84C0; break;
     case GL_TEXTURE_BINDING_2D_V:
       data[0] = c ? (int)c->bound_tex_2d[std::min(c->active_tex_unit, 31u)] : 0; break;
-    case 0x8037: data[0] = 4; break; // GL_SAMPLE_BUFFERS / context flags fallback
-    case 0x821E: data[0] = 2; break; // GL_CONTEXT_FLAGS
+    case 0x8037: data[0] = 0; break; // GL_POLYGON_OFFSET_FILL (boolean; bridge never enables it)
+    case 0x821E: data[0] = 0; break; // GL_CONTEXT_FLAGS (non-debug context)
     case 0x9126: data[0] = 2; break; // GL_CONTEXT_PROFILE_MASK = COMPATIBILITY
     default: data[0] = 0; break;
   }
@@ -1838,10 +1969,19 @@ void TRT_GUEST_ABI trt_glGetIntegeri_v(u32 pname, u32 idx, int* data) {
   if (pname == 0x91BF) { data[0] = (idx == 2) ? 64 : 1024; return; }
   trt_glGetIntegerv(pname, data);
 }
+void TRT_GUEST_ABI trt_glGetFloatv(u32 pname, float* data);
+// How many values a state query returns for pname (1 for scalars).
+static int gl_get_value_count(u32 pname) {
+  if (pname == 0x0BA6u || pname == 0x0BA7u) return 16;  // modelview / projection matrix
+  if (pname == GL_VIEWPORT_V || pname == GL_SCISSOR_BOX_V) return 4;
+  return 1;
+}
 void TRT_GUEST_ABI trt_glGetBooleanv(u32 pname, u8* data) {
-  int v[4] = {};
-  trt_glGetIntegerv(pname, v);
-  if (data) *data = v[0] ? 1 : 0;
+  if (!data) return;
+  float f[16] = {};
+  trt_glGetFloatv(pname, f);
+  int n = gl_get_value_count(pname);
+  for (int i = 0; i < n; ++i) data[i] = f[i] != 0.0f ? 1 : 0;
 }
 void TRT_GUEST_ABI trt_glGetFloatv(u32 pname, float* data) {
   if (!data) return;
@@ -1854,14 +1994,20 @@ void TRT_GUEST_ABI trt_glGetFloatv(u32 pname, float* data) {
     for (int i = 0; i < 4; ++i) data[i] = (float)c->rs.vp[i];
     return;
   }
+  if (pname == GL_SCISSOR_BOX_V) {
+    for (int i = 0; i < 4; ++i) data[i] = (float)c->rs.sc[i];
+    return;
+  }
   int iv = 0;
   trt_glGetIntegerv(pname, &iv);
   *data = (float)iv;
 }
 void TRT_GUEST_ABI trt_glGetDoublev(u32 pname, double* data) {
+  if (!data) return;
   float f[16] = {};
   trt_glGetFloatv(pname, f);
-  if (data) *data = (double)f[0];
+  int n = gl_get_value_count(pname);
+  for (int i = 0; i < n; ++i) data[i] = (double)f[i];
 }
 
 static void set_cap(wgl_ctx* c, u32 cap, bool en) {
@@ -2413,6 +2559,29 @@ void TRT_GUEST_ABI trt_glVertex3d(double x, double y, double z) { push_immed_v((
 void TRT_GUEST_ABI trt_glVertex3fv(const float* v) { if (v) push_immed_v(v[0], v[1], v[2], 1.0f); }
 void TRT_GUEST_ABI trt_glVertex4f(float x, float y, float z, float w) { push_immed_v(x, y, z, w); }
 void TRT_GUEST_ABI trt_glVertex4fv(const float* v) { if (v) push_immed_v(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glRectf(float x1, float y1, float x2, float y2) {
+  // A rect draws its own quad through the immediate path. A rect inside
+  // glBegin/glEnd is an error in real GL.
+  {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    if (c->in_begin) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  }
+  trt_glBegin(GL_QUADS_V);
+  push_immed_v(x1, y1, 0.0f, 1.0f);
+  push_immed_v(x2, y1, 0.0f, 1.0f);
+  push_immed_v(x2, y2, 0.0f, 1.0f);
+  push_immed_v(x1, y2, 0.0f, 1.0f);
+  trt_glEnd();
+}
+void TRT_GUEST_ABI trt_glRectd(double x1, double y1, double x2, double y2) { trt_glRectf((float)x1, (float)y1, (float)x2, (float)y2); }
+void TRT_GUEST_ABI trt_glRectdv(const double* v1, const double* v2) { if (v1 && v2) trt_glRectd(v1[0], v1[1], v2[0], v2[1]); }
+void TRT_GUEST_ABI trt_glRectfv(const float* v1, const float* v2) { if (v1 && v2) trt_glRectf(v1[0], v1[1], v2[0], v2[1]); }
+void TRT_GUEST_ABI trt_glRecti(i32 x1, i32 y1, i32 x2, i32 y2) { trt_glRectf((float)x1, (float)y1, (float)x2, (float)y2); }
+void TRT_GUEST_ABI trt_glRectiv(const i32* v1, const i32* v2) { if (v1 && v2) trt_glRecti(v1[0], v1[1], v2[0], v2[1]); }
+void TRT_GUEST_ABI trt_glRects(i16 x1, i16 y1, i16 x2, i16 y2) { trt_glRectf((float)x1, (float)y1, (float)x2, (float)y2); }
+void TRT_GUEST_ABI trt_glRectsv(const i16* v1, const i16* v2) { if (v1 && v2) trt_glRects(v1[0], v1[1], v2[0], v2[1]); }
 void TRT_GUEST_ABI trt_glNormal3f(float x, float y, float z) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) { c->cur_attrib[2][0] = x; c->cur_attrib[2][1] = y; c->cur_attrib[2][2] = z; }
@@ -2476,6 +2645,37 @@ void TRT_GUEST_ABI trt_glTexCoord2f(float s, float t) {
 }
 void TRT_GUEST_ABI trt_glTexCoord2d(double s, double t) { trt_glTexCoord2f((float)s, (float)t); }
 void TRT_GUEST_ABI trt_glTexCoord2fv(const float* v) { if (v) trt_glTexCoord2f(v[0], v[1]); }
+void TRT_GUEST_ABI trt_glTexCoord1f(float s) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  if (wgl_ctx* c = cur_ctx()) {
+    c->cur_attrib[8][0] = s; c->cur_attrib[8][1] = 0; c->cur_attrib[8][2] = 0; c->cur_attrib[8][3] = 1;
+  }
+}
+void TRT_GUEST_ABI trt_glTexCoord1d(double s) { trt_glTexCoord1f((float)s); }
+void TRT_GUEST_ABI trt_glTexCoord1dv(const double* v) { if (v) trt_glTexCoord1d(v[0]); }
+void TRT_GUEST_ABI trt_glTexCoord1fv(const float* v) { if (v) trt_glTexCoord1f(v[0]); }
+void TRT_GUEST_ABI trt_glTexCoord1i(i32 s) { trt_glTexCoord1f((float)s); }
+void TRT_GUEST_ABI trt_glTexCoord1iv(const i32* v) { if (v) trt_glTexCoord1i(v[0]); }
+void TRT_GUEST_ABI trt_glTexCoord1s(i16 s) { trt_glTexCoord1f((float)s); }
+void TRT_GUEST_ABI trt_glTexCoord1sv(const i16* v) { if (v) trt_glTexCoord1s(v[0]); }
+void TRT_GUEST_ABI trt_glTexCoord3f(float s, float t, float r) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  if (wgl_ctx* c = cur_ctx()) {
+    c->cur_attrib[8][0] = s; c->cur_attrib[8][1] = t; c->cur_attrib[8][2] = r; c->cur_attrib[8][3] = 1;
+  }
+}
+void TRT_GUEST_ABI trt_glTexCoord3d(double s, double t, double r) { trt_glTexCoord3f((float)s, (float)t, (float)r); }
+void TRT_GUEST_ABI trt_glTexCoord3dv(const double* v) { if (v) trt_glTexCoord3d(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glTexCoord3fv(const float* v) { if (v) trt_glTexCoord3f(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glTexCoord3i(i32 s, i32 t, i32 r) { trt_glTexCoord3f((float)s, (float)t, (float)r); }
+void TRT_GUEST_ABI trt_glTexCoord3iv(const i32* v) { if (v) trt_glTexCoord3i(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glTexCoord3s(i16 s, i16 t, i16 r) { trt_glTexCoord3f((float)s, (float)t, (float)r); }
+void TRT_GUEST_ABI trt_glTexCoord3sv(const i16* v) { if (v) trt_glTexCoord3s(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glTexCoord2dv(const double* v) { if (v) trt_glTexCoord2d(v[0], v[1]); }
+void TRT_GUEST_ABI trt_glTexCoord2i(i32 s, i32 t) { trt_glTexCoord2f((float)s, (float)t); }
+void TRT_GUEST_ABI trt_glTexCoord2iv(const i32* v) { if (v) trt_glTexCoord2i(v[0], v[1]); }
+void TRT_GUEST_ABI trt_glTexCoord2s(i16 s, i16 t) { trt_glTexCoord2f((float)s, (float)t); }
+void TRT_GUEST_ABI trt_glTexCoord2sv(const i16* v) { if (v) trt_glTexCoord2s(v[0], v[1]); }
 void TRT_GUEST_ABI trt_glMultiTexCoord2f(u32 unit_gl, float s, float t) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) {
@@ -2971,6 +3171,10 @@ void TRT_GUEST_ABI trt_glTexSubImage2D(u32 target, int level, int xoff, int yoff
   upload_tex_sub(c, tid, target, level, 0, GL_RGBA8_V, w, h, 1, fmt, type,
                  pixels, true, xoff, yoff);
 }
+void TRT_GUEST_ABI trt_glTexSubImage1D(u32 target, int level, int xoff, int w,
+                                       u32 fmt, u32 type, const void* pixels) {
+  trt_glTexSubImage2D(target, level, xoff, 0, w, 1, fmt, type, pixels);
+}
 void TRT_GUEST_ABI trt_glTexImage1D(u32 target, int level, int internalfmt,
                                     int w, int border, u32 fmt, u32 type,
                                     const void* pixels) {
@@ -3440,6 +3644,26 @@ void TRT_GUEST_ABI trt_glVertexAttrib1f(u32 i, float x) { trt_glVertexAttrib4f(i
 void TRT_GUEST_ABI trt_glVertexAttrib4fv(u32 i, const float* v) {
   if (v) trt_glVertexAttrib4f(i, v[0], v[1], v[2], v[3]);
 }
+void TRT_GUEST_ABI trt_glVertexAttrib2sv(u32 i, const i16* v) {
+  if (v) trt_glVertexAttrib4f(i, (float)v[0], (float)v[1], 0.0f, 1.0f);
+}
+void TRT_GUEST_ABI trt_glVertexAttrib3d(u32 i, double x, double y, double z) { trt_glVertexAttrib4f(i, (float)x, (float)y, (float)z, 1.0f); }
+void TRT_GUEST_ABI trt_glVertexAttrib3dv(u32 i, const double* v) { if (v) trt_glVertexAttrib3d(i, v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glVertexAttrib3fv(u32 i, const float* v) { if (v) trt_glVertexAttrib4f(i, v[0], v[1], v[2], 1.0f); }
+void TRT_GUEST_ABI trt_glVertexAttrib3s(u32 i, i16 x, i16 y, i16 z) { trt_glVertexAttrib4f(i, (float)x, (float)y, (float)z, 1.0f); }
+void TRT_GUEST_ABI trt_glVertexAttrib3sv(u32 i, const i16* v) { if (v) trt_glVertexAttrib3s(i, v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glVertexAttrib4Nbv(u32 i, const int8_t* v) {
+  if (v) trt_glVertexAttrib4f(i, std::max(-1.0f, v[0] / 127.0f), std::max(-1.0f, v[1] / 127.0f), std::max(-1.0f, v[2] / 127.0f), std::max(-1.0f, v[3] / 127.0f));
+}
+void TRT_GUEST_ABI trt_glVertexAttrib4Niv(u32 i, const i32* v) {
+  if (v) trt_glVertexAttrib4f(i, std::max(-1.0f, (float)(v[0] / 2147483647.0)), std::max(-1.0f, (float)(v[1] / 2147483647.0)), std::max(-1.0f, (float)(v[2] / 2147483647.0)), std::max(-1.0f, (float)(v[3] / 2147483647.0)));
+}
+void TRT_GUEST_ABI trt_glVertexAttrib4Nsv(u32 i, const i16* v) {
+  if (v) trt_glVertexAttrib4f(i, std::max(-1.0f, v[0] / 32767.0f), std::max(-1.0f, v[1] / 32767.0f), std::max(-1.0f, v[2] / 32767.0f), std::max(-1.0f, v[3] / 32767.0f));
+}
+void TRT_GUEST_ABI trt_glVertexAttrib4Nub(u32 i, u8 x, u8 y, u8 z, u8 w) {
+  trt_glVertexAttrib4f(i, x / 255.0f, y / 255.0f, z / 255.0f, w / 255.0f);
+}
 
 // ---- Shaders & Programs ----------------------------------------------------
 u32 TRT_GUEST_ABI trt_glCreateShader(u32 shader_type) {
@@ -3621,8 +3845,34 @@ void TRT_GUEST_ABI trt_glLinkProgram(u32 prog) {
       p.log += "\nD3DCompile backend failed to compile translated HLSL.";
     }
   }
+  p.validated = p.linked;
 }
-void TRT_GUEST_ABI trt_glValidateProgram(u32) {}
+void TRT_GUEST_ABI trt_glValidateProgram(u32 prog) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto it = c->share->progs.find(prog);
+  if (it == c->share->progs.end()) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  gl_prog_obj& p = it->second;
+  // A program validates when it linked and has the stage the pipeline
+  // needs: a vertex shader for graphics, a compute shader for compute.
+  // State-dependent checks (sampler counts vs the current FBO, etc.)
+  // are not modelled; the D3D11 backend reports those at draw time.
+  bool has_vs = false, has_cs = false;
+  for (u32 sid : p.attached) {
+    auto sit = c->share->shaders.find(sid);
+    if (sit == c->share->shaders.end()) continue;
+    if (sit->second.type == GL_VERTEX_SHADER_V) has_vs = true;
+    if (sit->second.type == GL_COMPUTE_SHADER_V) has_cs = true;
+  }
+  p.validated = p.linked && (has_vs || has_cs);
+  if (!p.validated && p.linked) {
+    p.log += "\nValidation failed: linked program has no vertex or compute shader.";
+  }
+}
 void TRT_GUEST_ABI trt_glUseProgram(u32 prog) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) c->cur_prog = prog;
@@ -3636,7 +3886,7 @@ void TRT_GUEST_ABI trt_glGetProgramiv(u32 prog, u32 pname, int* params) {
   if (it == c->share->progs.end()) { *params = 0; return; }
   const gl_prog_obj& p = it->second;
   if (pname == GL_LINK_STATUS_V) *params = p.linked ? 1 : 0;
-  else if (pname == GL_VALIDATE_STATUS_V) *params = p.linked ? 1 : 0;
+  else if (pname == GL_VALIDATE_STATUS_V) *params = p.validated ? 1 : 0;
   else if (pname == GL_INFO_LOG_LENGTH_V) *params = (int)p.log.size() + 1;
   else if (pname == GL_ATTACHED_SHADERS_V) *params = (int)p.attached.size();
   else if (pname == GL_ACTIVE_UNIFORMS_V) *params = (int)p.uniforms.size();
@@ -3705,6 +3955,37 @@ int TRT_GUEST_ABI trt_glGetUniformLocation(u32 prog, const char* name) {
   if (it == p.uniform_name_to_idx.end()) return -1;
   return (int)((it->second << 12) | (elem & 0xFFFu));
 }
+// Map a reflection kind to the GL enum glGetActiveUniform/glGetActiveAttrib report.
+static u32 gl_uniform_gl_type(glsl_val_kind kind) {
+  switch (kind) {
+    case GLSL_T_FLOAT: return GL_FLOAT_V;
+    case GLSL_T_VEC2: return GL_FLOAT_VEC2_V;
+    case GLSL_T_VEC3: return GL_FLOAT_VEC3_V;
+    case GLSL_T_VEC4: return GL_FLOAT_VEC4_V;
+    case GLSL_T_INT: return GL_INT_V;
+    case GLSL_T_IVEC2: return GL_INT_VEC2_V;
+    case GLSL_T_IVEC3: return GL_INT_VEC3_V;
+    case GLSL_T_IVEC4: return GL_INT_VEC4_V;
+    case GLSL_T_UINT: return GL_UNSIGNED_INT_V;
+    case GLSL_T_UVEC2: return GL_UNSIGNED_INT_VEC2_V;
+    case GLSL_T_UVEC3: return GL_UNSIGNED_INT_VEC3_V;
+    case GLSL_T_UVEC4: return GL_UNSIGNED_INT_VEC4_V;
+    case GLSL_T_BOOL: return GL_BOOL_V;
+    case GLSL_T_BVEC2: return GL_BOOL_VEC2_V;
+    case GLSL_T_BVEC3: return GL_BOOL_VEC3_V;
+    case GLSL_T_BVEC4: return GL_BOOL_VEC4_V;
+    case GLSL_T_MAT2: return GL_FLOAT_MAT2_V;
+    case GLSL_T_MAT3: return GL_FLOAT_MAT3_V;
+    case GLSL_T_MAT4: return GL_FLOAT_MAT4_V;
+    case GLSL_T_SAMPLER_2D: return GL_SAMPLER_2D_V;
+    case GLSL_T_SAMPLER_CUBE: return GL_SAMPLER_CUBE_V;
+    case GLSL_T_SAMPLER_3D: return GL_SAMPLER_3D_V;
+    case GLSL_T_SAMPLER_2D_SHADOW: return GL_SAMPLER_2D_SHADOW_V;
+    case GLSL_T_SAMPLER_2D_ARRAY: return GL_SAMPLER_2D_ARRAY_V;
+    case GLSL_T_IMAGE_2D: return GL_IMAGE_2D_V;
+    default: return GL_FLOAT_V;
+  }
+}
 void TRT_GUEST_ABI trt_glGetActiveUniform(u32 prog, u32 idx, int buf_sz, int* len,
                                           int* size, u32* type, char* name) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
@@ -3714,7 +3995,7 @@ void TRT_GUEST_ABI trt_glGetActiveUniform(u32 prog, u32 idx, int buf_sz, int* le
   if (idx >= p.uniforms.size()) return;
   const auto& u = p.uniforms[idx];
   if (size) *size = (int)u.array_len;
-  if (type) *type = GL_FLOAT_V;
+  if (type) *type = gl_uniform_gl_type(u.kind);
   int cp = (buf_sz > 0) ? (int)std::min<size_t>(u.name.size(), (size_t)(buf_sz - 1)) : 0;
   if (name && buf_sz > 0) { memcpy(name, u.name.data(), (size_t)cp); name[cp] = 0; }
   if (len) *len = cp;
@@ -3727,7 +4008,7 @@ void TRT_GUEST_ABI trt_glGetActiveAttrib(u32 prog, u32 idx, int buf_sz, int* len
   const auto& ins = c->share->progs[prog].vs_res.inputs;
   if (idx >= ins.size()) return;
   if (size) *size = 1;
-  if (type) *type = GL_FLOAT_V;
+  if (type) *type = gl_uniform_gl_type(ins[idx].kind);
   int cp = (buf_sz > 0) ? (int)std::min<size_t>(ins[idx].name.size(), (size_t)(buf_sz - 1)) : 0;
   if (name && buf_sz > 0) { memcpy(name, ins[idx].name.data(), (size_t)cp); name[cp] = 0; }
   if (len) *len = cp;
@@ -4008,9 +4289,13 @@ void TRT_GUEST_ABI trt_glMemoryBarrier(u32) {}
 void TRT_GUEST_ABI trt_glDispatchCompute(u32 gx, u32 gy, u32 gz) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
-  if (!c || !c->cur_prog) return;
+  if (!c) return;
   auto it = c->share->progs.find(c->cur_prog);
-  if (it == c->share->progs.end() || !it->second.linked || !it->second.cs_res.ok) return;
+  if (c->cur_prog == 0 || it == c->share->progs.end() || !it->second.linked ||
+      !it->second.cs_res.ok) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
   if (g_gl_hooks_set && g_gl_hooks.dispatch_compute) {
     trt_gl_sampler_slot texs[16] = {};
     trt_gl_ubo_slot ubos[14] = {};
@@ -4046,30 +4331,139 @@ void TRT_GUEST_ABI trt_glGetSynciv(void*, u32 pname, int, int* len, int* val) {
   if (val) *val = (pname == GL_SYNC_STATUS_V) ? (int)GL_SIGNALED_V : 0;
   if (len) *len = 1;
 }
+static u64 gl_monotonic_ns() {
+  return (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+static bool gl_begin_query_target(u32 target) {
+  return target == GL_SAMPLES_PASSED_V || target == GL_ANY_SAMPLES_PASSED_V ||
+         target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE_V ||
+         target == GL_PRIMITIVES_GENERATED_V ||
+         target == GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN_V ||
+         target == GL_TIME_ELAPSED_V;
+}
 void TRT_GUEST_ABI trt_glGenQueries(int n, u32* ids) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c || !ids) return;
-  for (int i = 0; i < n; ++i) ids[i] = c->next_query++;
+  if (n < 0) { set_gl_err(c, GL_INVALID_VALUE_V); return; }
+  for (int i = 0; i < n; ++i) {
+    ids[i] = c->next_query++;
+    c->queries[ids[i]] = {};
+  }
 }
-void TRT_GUEST_ABI trt_glDeleteQueries(int, const u32*) {}
-void TRT_GUEST_ABI trt_glBeginQuery(u32, u32) {}
-void TRT_GUEST_ABI trt_glEndQuery(u32) {}
-void TRT_GUEST_ABI trt_glGetQueryObjectiv(u32, u32 pname, int* params) {
-  if (params) *params = (pname == GL_QUERY_RESULT_AVAILABLE_V) ? 1 : 0;
+void TRT_GUEST_ABI trt_glDeleteQueries(int n, const u32* ids) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c || !ids) return;
+  if (n < 0) { set_gl_err(c, GL_INVALID_VALUE_V); return; }
+  for (int i = 0; i < n; ++i) {
+    auto q = c->queries.find(ids[i]);
+    if (q == c->queries.end()) continue;
+    if (q->second.active) c->active_queries.erase(q->second.target);
+    c->queries.erase(q);
+  }
 }
-void TRT_GUEST_ABI trt_glGetQueryObjectuiv(u32 q, u32 p, u32* params) {
-  int v = 0;
-  trt_glGetQueryObjectiv(q, p, &v);
-  if (params) *params = (u32)v;
+u8 TRT_GUEST_ABI trt_glIsQuery(u32 id) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  return c && c->queries.count(id) ? 1 : 0;
 }
-void TRT_GUEST_ABI trt_glGetQueryObjecti64v(u32, u32 pname, i64* params) {
-  if (params) *params = (pname == GL_QUERY_RESULT_AVAILABLE_V) ? 1 : 0;
+void TRT_GUEST_ABI trt_glBeginQuery(u32 target, u32 id) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (!gl_begin_query_target(target)) { set_gl_err(c, GL_INVALID_ENUM_V); return; }
+  if (id == 0 || c->active_queries.count(target)) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  auto& q = c->queries[id];
+  if (q.active) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  q.target = target;
+  q.start_ns = gl_monotonic_ns();
+  q.result = 0;
+  q.active = true;
+  q.available = false;
+  c->active_queries[target] = id;
 }
-void TRT_GUEST_ABI trt_glGetQueryObjectui64v(u32 q, u32 p, u64* params) {
-  i64 v = 0;
-  trt_glGetQueryObjecti64v(q, p, &v);
-  if (params) *params = (u64)v;
+void TRT_GUEST_ABI trt_glEndQuery(u32 target) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (!gl_begin_query_target(target)) { set_gl_err(c, GL_INVALID_ENUM_V); return; }
+  auto active = c->active_queries.find(target);
+  if (active == c->active_queries.end()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  auto& q = c->queries[active->second];
+  // The D3D11 hooks expose no occlusion/primitive counters; those targets
+  // report zero counter bits in glGetQueryiv. Timer queries measure the
+  // monotonic wall time around the synchronous bridge submissions.
+  q.result = target == GL_TIME_ELAPSED_V ? gl_monotonic_ns() - q.start_ns : 0;
+  q.active = false;
+  q.available = true;
+  c->active_queries.erase(active);
+}
+void TRT_GUEST_ABI trt_glQueryCounter(u32 id, u32 target) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (target != GL_TIMESTAMP_V) { set_gl_err(c, GL_INVALID_ENUM_V); return; }
+  if (id == 0) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  auto& q = c->queries[id];
+  if (q.active) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  q.target = target;
+  q.result = gl_monotonic_ns();
+  q.available = true;
+}
+void TRT_GUEST_ABI trt_glGetQueryiv(u32 target, u32 pname, int* params) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c || !params) return;
+  if (!gl_begin_query_target(target) && target != GL_TIMESTAMP_V) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  if (pname == GL_CURRENT_QUERY_V) {
+    auto it = c->active_queries.find(target);
+    *params = it == c->active_queries.end() ? 0 : (int)it->second;
+  } else if (pname == GL_QUERY_COUNTER_BITS_V) {
+    *params = target == GL_TIME_ELAPSED_V || target == GL_TIMESTAMP_V ? 64 : 0;
+  } else {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+  }
+}
+static u64 gl_query_object_value(wgl_ctx* c, u32 id, u32 pname) {
+  auto it = c->queries.find(id);
+  if (pname == GL_QUERY_RESULT_AVAILABLE_V)
+    return it == c->queries.end() || it->second.available ? 1 : 0;
+  if (pname == GL_QUERY_RESULT_V)
+    return it == c->queries.end() ? 0 : it->second.result;
+  set_gl_err(c, GL_INVALID_ENUM_V);
+  return 0;
+}
+void TRT_GUEST_ABI trt_glGetQueryObjectiv(u32 q, u32 pname, int* params) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (c && params) *params = (int)gl_query_object_value(c, q, pname);
+}
+void TRT_GUEST_ABI trt_glGetQueryObjectuiv(u32 q, u32 pname, u32* params) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (c && params) *params = (u32)gl_query_object_value(c, q, pname);
+}
+void TRT_GUEST_ABI trt_glGetQueryObjecti64v(u32 q, u32 pname, i64* params) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (c && params) *params = (i64)gl_query_object_value(c, q, pname);
+}
+void TRT_GUEST_ABI trt_glGetQueryObjectui64v(u32 q, u32 pname, u64* params) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (c && params) *params = gl_query_object_value(c, q, pname);
 }
 void TRT_GUEST_ABI trt_glDebugMessageCallback(void*, void*) {}
 void TRT_GUEST_ABI trt_glDebugMessageControl(u32, u32, u32, int, const u32*, u8) {}
@@ -4153,6 +4547,14 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glMaterialfv", (void*)&trt_glMaterialfv},
     {"glMaterialf", (void*)&trt_glMaterialf},
     {"glReadPixels", (void*)&trt_glReadPixels},
+    {"glRectd", (void*)&trt_glRectd},
+    {"glRectdv", (void*)&trt_glRectdv},
+    {"glRectf", (void*)&trt_glRectf},
+    {"glRectfv", (void*)&trt_glRectfv},
+    {"glRecti", (void*)&trt_glRecti},
+    {"glRectiv", (void*)&trt_glRectiv},
+    {"glRects", (void*)&trt_glRects},
+    {"glRectsv", (void*)&trt_glRectsv},
     {"glHint", (void*)&trt_glHint},
     {"glFinish", (void*)&trt_glFinish},
     {"glFlush", (void*)&trt_glFlush},
@@ -4245,6 +4647,27 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glTexCoord2f", (void*)&trt_glTexCoord2f},
     {"glTexCoord2d", (void*)&trt_glTexCoord2d},
     {"glTexCoord2fv", (void*)&trt_glTexCoord2fv},
+    {"glTexCoord1d", (void*)&trt_glTexCoord1d},
+    {"glTexCoord1dv", (void*)&trt_glTexCoord1dv},
+    {"glTexCoord1f", (void*)&trt_glTexCoord1f},
+    {"glTexCoord1fv", (void*)&trt_glTexCoord1fv},
+    {"glTexCoord1i", (void*)&trt_glTexCoord1i},
+    {"glTexCoord1iv", (void*)&trt_glTexCoord1iv},
+    {"glTexCoord1s", (void*)&trt_glTexCoord1s},
+    {"glTexCoord1sv", (void*)&trt_glTexCoord1sv},
+    {"glTexCoord2dv", (void*)&trt_glTexCoord2dv},
+    {"glTexCoord2i", (void*)&trt_glTexCoord2i},
+    {"glTexCoord2iv", (void*)&trt_glTexCoord2iv},
+    {"glTexCoord2s", (void*)&trt_glTexCoord2s},
+    {"glTexCoord2sv", (void*)&trt_glTexCoord2sv},
+    {"glTexCoord3d", (void*)&trt_glTexCoord3d},
+    {"glTexCoord3dv", (void*)&trt_glTexCoord3dv},
+    {"glTexCoord3f", (void*)&trt_glTexCoord3f},
+    {"glTexCoord3fv", (void*)&trt_glTexCoord3fv},
+    {"glTexCoord3i", (void*)&trt_glTexCoord3i},
+    {"glTexCoord3iv", (void*)&trt_glTexCoord3iv},
+    {"glTexCoord3s", (void*)&trt_glTexCoord3s},
+    {"glTexCoord3sv", (void*)&trt_glTexCoord3sv},
     {"glMultiTexCoord2f", (void*)&trt_glMultiTexCoord2f},
     {"glMultiTexCoord2fARB", (void*)&trt_glMultiTexCoord2f},
     {"glMultiTexCoord4f", (void*)&trt_glMultiTexCoord4f},
@@ -4337,6 +4760,7 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glIsTexture", (void*)&trt_glIsTexture},
     {"glBindTexture", (void*)&trt_glBindTexture},
     {"glTexImage2D", (void*)&trt_glTexImage2D},
+    {"glTexSubImage1D", (void*)&trt_glTexSubImage1D},
     {"glTexSubImage2D", (void*)&trt_glTexSubImage2D},
     {"glTexImage1D", (void*)&trt_glTexImage1D},
     {"glTexStorage2D", (void*)&trt_glTexStorage2D},
@@ -4410,6 +4834,16 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glVertexAttrib3f", (void*)&trt_glVertexAttrib3f},
     {"glVertexAttrib4f", (void*)&trt_glVertexAttrib4f},
     {"glVertexAttrib4fv", (void*)&trt_glVertexAttrib4fv},
+    {"glVertexAttrib2sv", (void*)&trt_glVertexAttrib2sv},
+    {"glVertexAttrib3d", (void*)&trt_glVertexAttrib3d},
+    {"glVertexAttrib3dv", (void*)&trt_glVertexAttrib3dv},
+    {"glVertexAttrib3fv", (void*)&trt_glVertexAttrib3fv},
+    {"glVertexAttrib3s", (void*)&trt_glVertexAttrib3s},
+    {"glVertexAttrib3sv", (void*)&trt_glVertexAttrib3sv},
+    {"glVertexAttrib4Nbv", (void*)&trt_glVertexAttrib4Nbv},
+    {"glVertexAttrib4Niv", (void*)&trt_glVertexAttrib4Niv},
+    {"glVertexAttrib4Nsv", (void*)&trt_glVertexAttrib4Nsv},
+    {"glVertexAttrib4Nub", (void*)&trt_glVertexAttrib4Nub},
 
     {"glCreateShader", (void*)&trt_glCreateShader},
     {"glCreateShaderObjectARB", (void*)&trt_glCreateShader},
@@ -4521,6 +4955,9 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glGetQueryObjectui64v", (void*)&trt_glGetQueryObjectui64v},
     {"glGetQueryObjectui64vARB", (void*)&trt_glGetQueryObjectui64v},
     {"glGetQueryObjectui64vEXT", (void*)&trt_glGetQueryObjectui64v},
+    {"glQueryCounter", (void*)&trt_glQueryCounter},
+    {"glGetQueryiv", (void*)&trt_glGetQueryiv},
+    {"glIsQuery", (void*)&trt_glIsQuery},
     {"glDebugMessageCallback", (void*)&trt_glDebugMessageCallback},
     {"glDebugMessageCallbackARB", (void*)&trt_glDebugMessageCallback},
     {"glDebugMessageControl", (void*)&trt_glDebugMessageControl},
