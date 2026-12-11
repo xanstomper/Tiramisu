@@ -14,6 +14,7 @@
 #include "thunk.h"
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3727,10 +3728,12 @@ static int TRT_STDCALL sysx_UuidCreateSequential(void* out) {
     node[0] |= 0x01;  // multicast bit: locally administered node id
     node_init = true;
   }
-  struct timespec ts;
-  clock_gettime(CLOCK_REALTIME, &ts);
-  u64 ticks = ((u64)ts.tv_sec + 12219292800ull) * 10000000ull +
-              (u64)(ts.tv_nsec / 100);
+  // std::chrono, not clock_gettime: CLOCK_REALTIME does not exist in the
+  // UWP/MSVC headers this file also builds against.
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const u64 unix_100ns =
+      (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() / 100ull;
+  u64 ticks = unix_100ns + 12219292800ull * 10000000ull;
   if (ticks <= last_ticks) ticks = last_ticks + 1;
   last_ticks = ticks;
   ++clock_seq;
