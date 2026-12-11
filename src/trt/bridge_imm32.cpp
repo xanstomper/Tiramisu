@@ -10,6 +10,7 @@
 #include "trt.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -30,6 +31,26 @@ void* TRT_GUEST_ABI imm_ImmGetContext(void* hwnd) {
     log_line(line);
   }
   return nullptr;
+}
+
+// ImmCreateContext (run 82, Garrys Mod awesomium_process): CEF/Awesomium
+// helpers create their own input context instead of using the window's.
+// There is no IME behind it, but the context object itself is real: a
+// zeroed record the guest can associate, query (all queries answer
+// no-composition above) and destroy. Returning NULL here made the
+// import unresolvable-by-design and the helper exited code 1.
+void* TRT_GUEST_ABI imm_ImmCreateContext(void) {
+  void* ctx = calloc(1, 64);
+  log_line(ctx ? "imm32: ImmCreateContext -> context (no IME behind it)"
+               : "imm32: ImmCreateContext -> NULL (alloc failed)");
+  return ctx;
+}
+
+int TRT_GUEST_ABI imm_ImmDestroyContext(void* ctx) {
+  if (!ctx) return 0;
+  free(ctx);
+  log_line("imm32: ImmDestroyContext -> TRUE");
+  return 1;
 }
 
 int TRT_GUEST_ABI imm_ImmAssociateContext(void* hwnd, void* ctx) {
@@ -194,6 +215,8 @@ int TRT_GUEST_ABI imm_ImmIsUIMessageA(void* hwnd, u32 msg, u64 wp, i64 lp) {
 int trt_bridge_register_imm32(void) {
   static const trt_named_fn k_fns[] = {
       {"ImmGetContext", (void*)&imm_ImmGetContext},
+      {"ImmCreateContext", (void*)&imm_ImmCreateContext},
+      {"ImmDestroyContext", (void*)&imm_ImmDestroyContext},
       {"ImmGetProperty", (void*)&imm_ImmGetProperty},
       {"ImmIsUIMessageA", (void*)&imm_ImmIsUIMessageA},
       {"ImmAssociateContext", (void*)&imm_ImmAssociateContext},
