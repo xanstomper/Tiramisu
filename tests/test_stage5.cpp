@@ -4,7 +4,7 @@
 // entries to BUILTIN honest-runtime. Each guest PE runs the import surface
 // through the IAT and returns a bitmask this test checks:
 //
-//   guest_wininet.exe  — handle records real, send fails NAMED, read = EOF
+//   guest_wininet.exe  — real HTTP vs a loopback server (port = arg 0)
 //   guest_psapi.exe    — module list = the REAL guest image registry
 //   guest_iphlpapi.exe — honest no-data + ICMP records
 //   guest_imm32.exe    — no IME, NULL context, honest verbs
@@ -22,6 +22,11 @@
 #include <unistd.h>
 #include "../src/trt/images.h"
 #include <ctime>
+#include <atomic>
+#include <thread>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 void trt_vfs_mount(const char* drive_prefix, const char* host_path);
 
@@ -123,12 +128,16 @@ const char* bit_name(const char* guest, u32 bit) {
       case 0x002: return "InternetOpenW -> real handle record";
       case 0x004: return "InternetConnectA -> connect record";
       case 0x008: return "HttpOpenRequestA -> request record";
-      case 0x010: return "HttpSendRequestA -> FALSE (cannot connect)";
-      case 0x020: return "HttpQueryInfoA -> FALSE (no data)";
-      case 0x040: return "InternetCrackUrlA -> FALSE (named)";
-      case 0x080: return "InternetReadFile -> TRUE, 0 bytes (EOF)";
+      case 0x010: return "HttpSendRequestA -> TRUE (real loopback send)";
+      case 0x020: return "HttpQueryInfoA STATUS_CODE -> 200";
+      case 0x040: return "InternetCrackUrlA -> TRUE (real parse)";
+      case 0x080: return "InternetReadFile -> real body bytes";
       case 0x100: return "InternetCloseHandle -> TRUE (freed)";
       case 0x200: return "InternetCloseHandle(bogus) -> FALSE (honest)";
+      case 0x400: return "InternetOpenUrlA -> TRUE (real GET + body)";
+      case 0x800: return "InternetCheckConnectionA -> TRUE (real probe)";
+      case 0x1000: return "InternetCanonicalizeUrlA -> TRUE (normalised)";
+      case 0x2000: return "HttpSendRequestA closed port -> FALSE (honest)";
     }
   } else if (strstr(guest, "psapi")) {
     switch (bit) {
@@ -178,6 +187,93 @@ const char* bit_name(const char* guest, u32 bit) {
 
 }  // namespace
 
+
+// ---- loopback HTTP server for the wininet guest (test only) -------------
+// Serves a fixed "Hello, Tiramisu!" 200 response to the connections the
+// guest makes (HttpSendRequest, InternetOpenUrl, and the
+// InternetCheckConnection probe — 3 total), then exits. Bounded waits so a
+// failing guest cannot hang the test. Sends use MSG_NOSIGNAL: the probe
+// connection closes immediately after connecting, and a plain send into it
+// would raise SIGPIPE and kill the test binary.
+struct loopback_http {
+  int listen_fd = -1;
+  int port = 0;
+  std::atomic<int> served{0};
+};
+
+void loopback_http_serve(loopback_http* srv) {
+  const char* resp =
+      "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 16\r\n"
+      "Connection: close\r\n\r\nHello, Tiramisu!";
+  while (srv->served.load() < 3) {
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(srv->listen_fd, &set);
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    int r = select(srv->listen_fd + 1, &set, nullptr, nullptr, &tv);
+    if (r <= 0) break;  // timeout or error: give up
+    int c = accept(srv->listen_fd, nullptr, nullptr);
+    if (c < 0) break;
+    // Read (and discard) the request headers, then send the canned response.
+    char buf[4096];
+    struct timeval rtv;
+    rtv.tv_sec = 5;
+    rtv.tv_usec = 0;
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+    size_t got = 0;
+    while (got < sizeof(buf) - 1) {
+      ssize_t n = recv(c, buf + got, sizeof(buf) - 1 - got, 0);
+      if (n <= 0) break;
+      got += (size_t)n;
+      buf[got] = 0;
+      if (strstr(buf, "\r\n\r\n")) break;
+    }
+    size_t sent = 0;
+    size_t rlen = strlen(resp);
+    while (sent < rlen) {
+      ssize_t n = send(c, resp + sent, rlen - sent, MSG_NOSIGNAL);
+      if (n <= 0) break;
+      sent += (size_t)n;
+    }
+    close(c);
+    srv->served.fetch_add(1);
+  }
+  close(srv->listen_fd);
+  srv->listen_fd = -1;
+}
+
+int loopback_http_start(loopback_http* srv) {
+  srv->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (srv->listen_fd < 0) return 0;
+  int one = 1;
+  setsockopt(srv->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;  // kernel picks a free port
+  if (bind(srv->listen_fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+    return 0;
+  }
+  if (listen(srv->listen_fd, 4) != 0) {
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+    return 0;
+  }
+  socklen_t alen = sizeof(addr);
+  if (getsockname(srv->listen_fd, (struct sockaddr*)&addr, &alen) != 0) {
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+    return 0;
+  }
+  srv->port = ntohs(addr.sin_port);
+  return 1;
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     printf("usage: test_stage5 <guest.exe> <expected_mask> [<game_dir>]\n");
@@ -220,7 +316,23 @@ int main(int argc, char** argv) {
   trt_runtime_init(&be, game_dir);
   trt_vfs_mount("c:", game_dir);
 
-  const u32 bits = (u32)win64_call(img->base + img->entry_rva, 0, 0, 0);
+  // wininet guest: start the loopback HTTP server and pass its port
+  // as guest arg 0 (the guest connects to 127.0.0.1:<port>).
+  loopback_http http_srv;
+  std::thread http_thread;
+  u64 guest_arg0 = 0;
+  if (strstr(guest, "wininet")) {
+    if (loopback_http_start(&http_srv)) {
+      guest_arg0 = (u64)http_srv.port;
+      http_thread = std::thread(loopback_http_serve, &http_srv);
+    } else {
+      printf("  loopback HTTP server failed to start\n");
+    }
+  }
+
+  const u32 bits =
+      (u32)win64_call(img->base + img->entry_rva, guest_arg0, 0, 0);
+  if (http_thread.joinable()) http_thread.join();
   printf("  guest returned 0x%x (want 0x%x)\n", bits, expected);
 
   for (u32 bit = 1; bit; bit <<= 1) {

@@ -56,6 +56,77 @@ namespace {
 
 void ws2_log(const char* s) { trt_core_log(s); }
 
+// ---- shared networking databases (both halves) ---------------------------
+// The console has no /etc/services or /etc/protocols, so the well-known
+// services and protocols live here as static tables. getservbyname /
+// getservbyport / getprotobyname / getprotobynumber consult them on both
+// platforms; the Linux half's ::getprotobyname is still used for the
+// by-name lookup (system DB), the table covers by-number and Windows.
+
+// IANA well-known services games actually query. Port is host byte order;
+// the servent stores it network-byte-order (htons).
+struct ws2_service_entry {
+  const char* name;
+  const char* proto;
+  u16 port;
+};
+const ws2_service_entry k_ws2_services[] = {
+    {"http", "tcp", 80},     {"https", "tcp", 443},   {"ftp", "tcp", 21},
+    {"ftp-data", "tcp", 20}, {"ssh", "tcp", 22},      {"telnet", "tcp", 23},
+    {"smtp", "tcp", 25},     {"dns", "tcp", 53},      {"dns", "udp", 53},
+    {"domain", "tcp", 53},   {"domain", "udp", 53},   {"dhcp", "udp", 67},
+    {"dhcp", "udp", 68},     {"tftp", "udp", 69},     {"finger", "tcp", 79},
+    {"www", "tcp", 80},      {"pop3", "tcp", 110},    {"sftp", "tcp", 115},
+    {"nntp", "tcp", 119},    {"ntp", "udp", 123},     {"netbios-ns", "udp", 137},
+    {"netbios-dgm", "udp", 138}, {"netbios-ssn", "tcp", 139},
+    {"imap", "tcp", 143},    {"snmp", "udp", 161},    {"ldap", "tcp", 389},
+    {"microsoft-ds", "tcp", 445}, {"kdc", "tcp", 88}, {"kdc", "udp", 88},
+    {"http-alt", "tcp", 8080}, {"rtsp", "tcp", 554},  {"sip", "tcp", 5060},
+    {"sip", "udp", 5060},    {"xmpp", "tcp", 5222},   {"irc", "tcp", 6667},
+    {"mdns", "udp", 5353},   {"llmnr", "udp", 5355},  {"ssdp", "udp", 1900},
+    {"rdp", "tcp", 3389},    {"vnc", "tcp", 5900},    {"mysql", "tcp", 3306},
+};
+
+// Well-known protocols (by number and by name).
+struct ws2_proto_entry {
+  const char* name;
+  i16 proto;
+};
+const ws2_proto_entry k_ws2_protos[] = {
+    {"ip", 0},   {"icmp", 1},  {"igmp", 2},   {"ggp", 3},  {"tcp", 6},
+    {"udp", 17}, {"ipv6", 41}, {"gre", 47},   {"esp", 50}, {"ah", 51},
+    {"icmpv6", 58}, {"ospf", 89}, {"sctp", 132},
+};
+
+// Win64 SERVENT layout (the Linux half never defined one — getservbyname
+// returns void*). s_port is network byte order, matching the guest ABI.
+struct ws2_shared_servent {
+  char* s_name;
+  char** s_aliases;
+  i16 s_port;
+  i16 _pad;
+  char* s_proto;
+};
+
+// Win64 PROTOENT layout (identical to win64_protoent in the Linux half;
+// a separate name so the shared getprotobynumber does not collide).
+struct ws2_shared_protoent {
+  char* p_name;
+  char** p_aliases;
+  i16 p_proto;
+  i16 _pad[3];
+};
+
+// Win64 NETENT layout (guest ABI: n_net is a 4-byte ULONG, not the host's
+// 8-byte unsigned long).
+struct ws2_shared_netent {
+  char* n_name;
+  char** n_aliases;
+  i16 n_addrtype;
+  i16 _pad;
+  u32 n_net;  // network byte order
+};
+
 #if !defined(_WIN32)
 
 // ---------- Win64 ABI constants & structs ---------------------------------
@@ -2113,7 +2184,590 @@ i32 TRT_GUEST_ABI ws2_WSARecvEx(u64 s, char* buf, i32 len, i32* flags) {
   return (i32)r;
 }
 
+
+// ---- Windows (UWP) implementations of the WS 1.1 getters -----------------
+// The Linux half implements these with POSIX calls; the Windows half was
+// missing them entirely, so wsock32.dll lacked gethostbyname (#52),
+// gethostname (#57), getprotobyname (#53), WSAAsyncGetHostByName (#103) and
+// friends on the console. These mirror the Linux implementations using
+// Winsock (::getaddrinfo / ::getnameinfo / ::gethostname / ::getprotobyname).
+// The ABI structs below are layout-identical to win64_hostent /
+// win64_protoent in the Linux half (the guest only sees the memory layout).
+
+struct ws2_win_hostent {
+  char* h_name;
+  char** h_aliases;
+  i16 h_addrtype;
+  i16 h_length;
+  u32 _pad;
+  char** h_addr_list;
+};
+
+struct ws2_win_protoent {
+  char* p_name;
+  char** p_aliases;
+  i16 p_proto;
+  i16 _pad[3];
+};
+
+struct ws2_win_hostent_buf {
+  ws2_win_hostent ent;
+  char name[256];
+  char* aliases[1];
+  u8 addr4[16][4];
+  char* addr_ptrs[17];
+};
+thread_local ws2_win_hostent_buf t_win_hostent;
+
+struct ws2_win_protoent_buf {
+  ws2_win_protoent ent;
+  char name[64];
+  char* aliases[1];
+};
+thread_local ws2_win_protoent_buf t_win_protoent;
+
+ws2_win_hostent* win_fill_hostent_from_ai(const char* name,
+                                          const struct addrinfo* res) {
+  memset(&t_win_hostent, 0, sizeof(t_win_hostent));
+  snprintf(t_win_hostent.name, sizeof(t_win_hostent.name), "%s",
+           (res && res->ai_canonname) ? res->ai_canonname
+                                      : (name ? name : ""));
+  t_win_hostent.ent.h_name = t_win_hostent.name;
+  t_win_hostent.aliases[0] = nullptr;
+  t_win_hostent.ent.h_aliases = t_win_hostent.aliases;
+  t_win_hostent.ent.h_addrtype = 2;  // AF_INET
+  t_win_hostent.ent.h_length = 4;
+  int count = 0;
+  for (const struct addrinfo* cur = res; cur && count < 16;
+       cur = cur->ai_next) {
+    if (cur->ai_family == AF_INET && cur->ai_addr) {
+      const struct sockaddr_in* in =
+          (const struct sockaddr_in*)cur->ai_addr;
+      memcpy(t_win_hostent.addr4[count], &in->sin_addr, 4);
+      t_win_hostent.addr_ptrs[count] = (char*)t_win_hostent.addr4[count];
+      ++count;
+    }
+  }
+  t_win_hostent.addr_ptrs[count] = nullptr;
+  t_win_hostent.ent.h_addr_list = t_win_hostent.addr_ptrs;
+  return count > 0 ? &t_win_hostent.ent : nullptr;
+}
+
+ws2_win_hostent* TRT_GUEST_ABI ws2_gethostbyname(const char* name) {
+  if (!name) {
+    ::WSASetLastError(10014);  // WSAEFAULT
+    return nullptr;
+  }
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_INET;
+  hints.ai_flags = AI_CANONNAME;
+  struct addrinfo* res = nullptr;
+  int r = ::getaddrinfo(name, nullptr, &hints, &res);
+  if (r != 0) {
+    ::WSASetLastError(r);
+    return nullptr;
+  }
+  ws2_win_hostent* he = win_fill_hostent_from_ai(name, res);
+  ::freeaddrinfo(res);
+  if (!he) {
+    ::WSASetLastError(11001);  // WSAHOST_NOT_FOUND
+    return nullptr;
+  }
+  ::WSASetLastError(0);
+  return he;
+}
+
+ws2_win_hostent* TRT_GUEST_ABI ws2_gethostbyaddr(const char* addr, i32 len,
+                                                 i32 type) {
+  if (!addr || len != 4 || type != 2) {  // AF_INET only
+    ::WSASetLastError(11001);
+    return nullptr;
+  }
+  memset(&t_win_hostent, 0, sizeof(t_win_hostent));
+  struct sockaddr_in sin;
+  memset(&sin, 0, sizeof(sin));
+  sin.sin_family = AF_INET;
+  memcpy(&sin.sin_addr, addr, 4);
+  if (::getnameinfo((const struct sockaddr*)&sin, sizeof(sin),
+                    t_win_hostent.name, sizeof(t_win_hostent.name), nullptr,
+                    0, 0) != 0) {
+    snprintf(t_win_hostent.name, sizeof(t_win_hostent.name), "host");
+  }
+  t_win_hostent.ent.h_name = t_win_hostent.name;
+  t_win_hostent.aliases[0] = nullptr;
+  t_win_hostent.ent.h_aliases = t_win_hostent.aliases;
+  t_win_hostent.ent.h_addrtype = 2;
+  t_win_hostent.ent.h_length = 4;
+  memcpy(t_win_hostent.addr4[0], addr, 4);
+  t_win_hostent.addr_ptrs[0] = (char*)t_win_hostent.addr4[0];
+  t_win_hostent.addr_ptrs[1] = nullptr;
+  t_win_hostent.ent.h_addr_list = t_win_hostent.addr_ptrs;
+  ::WSASetLastError(0);
+  return &t_win_hostent.ent;
+}
+
+ws2_win_protoent* TRT_GUEST_ABI ws2_getprotobyname(const char* name) {
+  if (!name) {
+    ::WSASetLastError(10014);
+    return nullptr;
+  }
+  struct protoent* p = ::getprotobyname(name);
+  if (!p) {
+    ::WSASetLastError(11004);  // WSANO_DATA
+    return nullptr;
+  }
+  memset(&t_win_protoent, 0, sizeof(t_win_protoent));
+  snprintf(t_win_protoent.name, sizeof(t_win_protoent.name), "%s",
+           p->p_name ? p->p_name : name);
+  t_win_protoent.ent.p_name = t_win_protoent.name;
+  t_win_protoent.aliases[0] = nullptr;
+  t_win_protoent.ent.p_aliases = t_win_protoent.aliases;
+  t_win_protoent.ent.p_proto = (i16)p->p_proto;
+  ::WSASetLastError(0);
+  return &t_win_protoent.ent;
+}
+
+i32 TRT_GUEST_ABI ws2_gethostname(char* name, i32 namelen) {
+  if (!name || namelen <= 0) {
+    ::WSASetLastError(10014);
+    return -1;
+  }
+  if (::gethostname(name, (size_t)namelen) < 0) {
+    ::WSASetLastError(::WSAGetLastError());
+    return -1;
+  }
+  name[namelen - 1] = 0;
+  ::WSASetLastError(0);
+  return 0;
+}
+
+void* TRT_GUEST_ABI ws2_WSAAsyncGetHostByName(void* hWnd, u32 wMsg,
+                                              const char* name, char* buf,
+                                              i32 buflen) {
+  (void)hWnd; (void)wMsg; (void)name; (void)buf; (void)buflen;
+  ws2_log("ws2_32: WSAAsyncGetHostByName -> 0 (WSAEOPNOTSUPP)");
+  ::WSASetLastError(10045);
+  return nullptr;
+}
+
+i32 TRT_GUEST_ABI ws2_WSACancelAsyncRequest(void* hTask) {
+  (void)hTask;
+  ::WSASetLastError(10022);  // WSAEINVAL
+  return -1;
+}
+
 #endif  // !_WIN32
+
+
+// ---- shared wsock32 functions (both halves) ------------------------------
+// These need no platform socket calls, so one definition serves Linux and
+// Windows. The error setter abstracts the platform difference
+// (set_wsa_err on Linux, ::WSASetLastError on Windows).
+
+inline void ws2_set_err(i32 e) {
+#ifdef _WIN32
+  ::WSASetLastError(e);
+#else
+  set_wsa_err(e);
+#endif
+}
+
+// getservbyname / getservbyport: real lookups against the static services
+// table (the Linux half's old NULL-only versions are deleted by the patch).
+void* TRT_GUEST_ABI ws2_getservbyname(const char* name, const char* proto) {
+  thread_local ws2_shared_servent t_servent;
+  thread_local char t_servent_name[64];
+  thread_local char t_servent_proto[8];
+  thread_local char* t_servent_aliases[1];
+  if (!name) {
+    ws2_set_err(10014);  // WSAEFAULT
+    return nullptr;
+  }
+  for (size_t i = 0;
+       i < sizeof(k_ws2_services) / sizeof(k_ws2_services[0]); ++i) {
+    if (strcmp(k_ws2_services[i].name, name) != 0) continue;
+    if (proto && strcmp(k_ws2_services[i].proto, proto) != 0) continue;
+    memset(&t_servent, 0, sizeof(t_servent));
+    snprintf(t_servent_name, sizeof(t_servent_name), "%s",
+             k_ws2_services[i].name);
+    snprintf(t_servent_proto, sizeof(t_servent_proto), "%s",
+             k_ws2_services[i].proto);
+    t_servent.s_name = t_servent_name;
+    t_servent_aliases[0] = nullptr;
+    t_servent.s_aliases = t_servent_aliases;
+    t_servent.s_port = htons(k_ws2_services[i].port);
+    t_servent.s_proto = t_servent_proto;
+    ws2_set_err(0);
+    return &t_servent;
+  }
+  ws2_set_err(11004);  // WSANO_DATA
+  return nullptr;
+}
+
+void* TRT_GUEST_ABI ws2_getservbyport(i32 port, const char* proto) {
+  thread_local ws2_shared_servent t_servent;
+  thread_local char t_servent_name[64];
+  thread_local char t_servent_proto[8];
+  thread_local char* t_servent_aliases[1];
+  u16 want = (u16)(port & 0xFFFF);
+  // The guest passes the port in network byte order (as stored in servent).
+  u16 want_host = (u16)(((want >> 8) & 0xFF) | ((want & 0xFF) << 8));
+  for (size_t i = 0;
+       i < sizeof(k_ws2_services) / sizeof(k_ws2_services[0]); ++i) {
+    if (k_ws2_services[i].port != want_host) continue;
+    if (proto && strcmp(k_ws2_services[i].proto, proto) != 0) continue;
+    memset(&t_servent, 0, sizeof(t_servent));
+    snprintf(t_servent_name, sizeof(t_servent_name), "%s",
+             k_ws2_services[i].name);
+    snprintf(t_servent_proto, sizeof(t_servent_proto), "%s",
+             k_ws2_services[i].proto);
+    t_servent.s_name = t_servent_name;
+    t_servent_aliases[0] = nullptr;
+    t_servent.s_aliases = t_servent_aliases;
+    t_servent.s_port = htons(k_ws2_services[i].port);
+    t_servent.s_proto = t_servent_proto;
+    ws2_set_err(0);
+    return &t_servent;
+  }
+  ws2_set_err(11004);
+  return nullptr;
+}
+
+// getprotobynumber: real lookup against the static protocol table.
+void* TRT_GUEST_ABI ws2_getprotobynumber(i32 number) {
+  thread_local ws2_shared_protoent t_protoent;
+  thread_local char t_protoent_name[32];
+  thread_local char* t_protoent_aliases[1];
+  for (size_t i = 0;
+       i < sizeof(k_ws2_protos) / sizeof(k_ws2_protos[0]); ++i) {
+    if (k_ws2_protos[i].proto != (i16)number) continue;
+    memset(&t_protoent, 0, sizeof(t_protoent));
+    snprintf(t_protoent_name, sizeof(t_protoent_name), "%s",
+             k_ws2_protos[i].name);
+    t_protoent.p_name = t_protoent_name;
+    t_protoent_aliases[0] = nullptr;
+    t_protoent.p_aliases = t_protoent_aliases;
+    t_protoent.p_proto = k_ws2_protos[i].proto;
+    ws2_set_err(0);
+    return &t_protoent;
+  }
+  ws2_set_err(11004);
+  return nullptr;
+}
+
+// getnetbyname: the loopback network (127.0.0.0) is real; anything else is
+// an honest WSANO_DATA (no network database on the console).
+void* TRT_GUEST_ABI ws2_getnetbyname(const char* name) {
+  thread_local ws2_shared_netent t_netent;
+  thread_local char t_netent_name[16];
+  thread_local char* t_netent_aliases[1];
+  if (!name) {
+    ws2_set_err(10014);
+    return nullptr;
+  }
+  if (strcmp(name, "loopback") != 0) {
+    ws2_set_err(11004);
+    return nullptr;
+  }
+  memset(&t_netent, 0, sizeof(t_netent));
+  snprintf(t_netent_name, sizeof(t_netent_name), "loopback");
+  t_netent.n_name = t_netent_name;
+  t_netent_aliases[0] = nullptr;
+  t_netent.n_aliases = t_netent_aliases;
+  t_netent.n_addrtype = 2;  // AF_INET
+  t_netent.n_net = htonl(0x7F000000u);
+  ws2_set_err(0);
+  return &t_netent;
+}
+
+// inet_network: dotted-quad string -> network-order address (real).
+u32 TRT_GUEST_ABI ws2_inet_network(const char* cp) {
+  if (!cp) {
+    ws2_set_err(10014);
+    return 0xFFFFFFFFu;
+  }
+  return (u32)::inet_addr(cp);
+}
+
+// dn_expand: real DNS label decompression (RFC 1035 section 4.1.4).
+// Returns the length of the expanded name, or -1 on error.
+i32 TRT_GUEST_ABI ws2_dn_expand(const u8* msg, const u8* eom,
+                                const u8* comp_dn, char* exp_dn, i32 length) {
+  if (!msg || !eom || !comp_dn || !exp_dn || length <= 0 || comp_dn >= eom)
+    return -1;
+  const u8* p = comp_dn;
+  i32 out = 0;
+  i32 consumed = 0;
+  int jumps = 0;
+  while (1) {
+    if (p >= eom) return -1;
+    u8 len = *p;
+    if (len == 0) {
+      if (out > 0 && exp_dn[out - 1] == '.') --out;  // drop trailing dot
+      if (out >= length) return -1;
+      exp_dn[out] = 0;
+      return consumed ? consumed : (i32)(p + 1 - comp_dn);
+    }
+    if ((len & 0xC0) == 0xC0) {
+      // Compression pointer: 14-bit offset from the message start.
+      if (p + 1 >= eom) return -1;
+      if (++jumps > 10) return -1;  // pointer loop guard
+      if (!consumed) consumed = (i32)(p + 2 - comp_dn);
+      u32 off = ((u32)(len & 0x3F) << 8) | p[1];
+      if (msg + off >= eom) return -1;
+      p = msg + off;
+      continue;
+    }
+    if ((len & 0xC0) != 0) return -1;  // reserved label types
+    if (p + 1 + len > eom) return -1;
+    if (out + len + 1 >= length) return -1;  // +1 for the dot/NUL
+    memcpy(exp_dn + out, p + 1, len);
+    out += len;
+    exp_dn[out++] = '.';
+    p += 1 + len;
+  }
+}
+
+// s_perror: log the current WSA error (real diagnostic, no fake data).
+void TRT_GUEST_ABI ws2_s_perror(const char* str) {
+  int err;
+#ifdef _WIN32
+  err = ::WSAGetLastError();
+#else
+  err = t_wsa_err;
+#endif
+  char line[256];
+  snprintf(line, sizeof(line), "ws2_32: s_perror %s: WSA error %d",
+           str ? str : "", err);
+  ws2_log(line);
+}
+
+// WSAAsyncSelect: the bridge has no window-message socket notifications, so
+// this is an honest WSAEOPNOTSUPP (the game falls back to select/poll,
+// which do work). Import resolves; no fake async delivery.
+i32 TRT_GUEST_ABI ws2_WSAAsyncSelect(u64 s, void* hWnd, u32 wMsg, i32 lEvent) {
+  (void)s;
+  (void)hWnd;
+  (void)wMsg;
+  (void)lEvent;
+  ws2_log("ws2_32: WSAAsyncSelect -> SOCKET_ERROR (WSAEOPNOTSUPP: no "
+          "window-message socket notifications)");
+  ws2_set_err(10045);
+  return -1;
+}
+
+// WSAAsyncGetHostByAddr / Proto / Serv: same honest-error shape as
+// WSAAsyncGetHostByName (which already returns WSAEOPNOTSUPP).
+void* TRT_GUEST_ABI ws2_WSAAsyncGetHostByAddr(void* hWnd, u32 wMsg,
+                                              const char* addr, i32 len,
+                                              i32 type, char* buf,
+                                              i32 buflen) {
+  (void)hWnd; (void)wMsg; (void)addr; (void)len; (void)type; (void)buf;
+  (void)buflen;
+  ws2_log("ws2_32: WSAAsyncGetHostByAddr -> 0 (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return nullptr;
+}
+
+void* TRT_GUEST_ABI ws2_WSAAsyncGetProtoByNumber(void* hWnd, u32 wMsg,
+                                                 i32 number, char* buf,
+                                                 i32 buflen) {
+  (void)hWnd; (void)wMsg; (void)number; (void)buf; (void)buflen;
+  ws2_log("ws2_32: WSAAsyncGetProtoByNumber -> 0 (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return nullptr;
+}
+
+void* TRT_GUEST_ABI ws2_WSAAsyncGetProtoByName(void* hWnd, u32 wMsg,
+                                               const char* name, char* buf,
+                                               i32 buflen) {
+  (void)hWnd; (void)wMsg; (void)name; (void)buf; (void)buflen;
+  ws2_log("ws2_32: WSAAsyncGetProtoByName -> 0 (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return nullptr;
+}
+
+void* TRT_GUEST_ABI ws2_WSAAsyncGetServByPort(void* hWnd, u32 wMsg, i32 port,
+                                              const char* proto, char* buf,
+                                              i32 buflen) {
+  (void)hWnd; (void)wMsg; (void)port; (void)proto; (void)buf; (void)buflen;
+  ws2_log("ws2_32: WSAAsyncGetServByPort -> 0 (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return nullptr;
+}
+
+void* TRT_GUEST_ABI ws2_WSAAsyncGetServByName(void* hWnd, u32 wMsg,
+                                              const char* name,
+                                              const char* proto, char* buf,
+                                              i32 buflen) {
+  (void)hWnd; (void)wMsg; (void)name; (void)proto; (void)buf; (void)buflen;
+  ws2_log("ws2_32: WSAAsyncGetServByName -> 0 (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return nullptr;
+}
+
+// Blocking hooks: the bridge never blocks the guest thread on a hook, so
+// there is nothing to hook — store the pointer, return the previous one.
+void* g_ws2_blocking_hook = nullptr;
+
+void* TRT_GUEST_ABI ws2_WSASetBlockingHook(void* fn) {
+  void* prev = g_ws2_blocking_hook;
+  g_ws2_blocking_hook = fn;
+  return prev;
+}
+
+i32 TRT_GUEST_ABI ws2_WSAUnhookBlockingHook(void) {
+  g_ws2_blocking_hook = nullptr;
+  return 0;
+}
+
+i32 TRT_GUEST_ABI ws2_WSACancelBlockingCall(void) { return 0; }
+
+i32 TRT_GUEST_ABI ws2_WSAIsBlocking(void) { return 0; }
+
+// WEP (Windows Exit Procedure): nothing to clean up on unload.
+i32 TRT_GUEST_ABI ws2_WEP(void) {
+  return 0;
+}
+
+// rcmd / rexec / rresvport: legacy insecure remote-execution helpers with
+// no implementation on the console — honest WSAEOPNOTSUPP, never a fake
+// socket.
+u64 TRT_GUEST_ABI ws2_rcmd(char** ahost, u16 inport, const char* locuser,
+                           const char* remuser, const char* cmd, u64* fd2p) {
+  (void)ahost; (void)inport; (void)locuser; (void)remuser; (void)cmd;
+  (void)fd2p;
+  ws2_log("ws2_32: rcmd -> INVALID_SOCKET (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return ~(u64)0;
+}
+
+u64 TRT_GUEST_ABI ws2_rexec(char** ahost, u16 inport, const char* user,
+                            const char* passwd, const char* cmd, u64* fd2p) {
+  (void)ahost; (void)inport; (void)user; (void)passwd; (void)cmd; (void)fd2p;
+  ws2_log("ws2_32: rexec -> INVALID_SOCKET (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return ~(u64)0;
+}
+
+i32 TRT_GUEST_ABI ws2_rresvport(i32* port) {
+  (void)port;
+  ws2_log("ws2_32: rresvport -> -1 (WSAEOPNOTSUPP)");
+  ws2_set_err(10045);
+  return -1;
+}
+
+// sethostname: changing the host name is not permitted from the guest.
+i32 TRT_GUEST_ABI ws2_sethostname(const char* name, i32 len) {
+  (void)name;
+  (void)len;
+  ws2_set_err(10013);  // WSAEACCES
+  return -1;
+}
+
+// Namespace-provider APIs (GetAddressByName / GetNameByType / GetTypeByName /
+// GetService / SetService / EnumProtocols / NPLoadNameSpaces): no namespace
+// provider exists on the console, so these are honest WSAEOPNOTSUPP. The
+// signatures match the Win32 ABI exactly (parameter count and sizes), so the
+// import resolves and the caller sees a real error instead of a load failure.
+i32 TRT_GUEST_ABI ws2_GetAddressByNameA(u32 ns, void* svc, const char* name,
+                                        i32* proto, u32 res, void* async,
+                                        void* buf, u32* len, char* alias,
+                                        u32* alias_len) {
+  (void)ns; (void)svc; (void)name; (void)proto; (void)res; (void)async;
+  (void)buf; (void)len; (void)alias; (void)alias_len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetAddressByNameW(u32 ns, void* svc, const u16* name,
+                                        i32* proto, u32 res, void* async,
+                                        void* buf, u32* len, u16* alias,
+                                        u32* alias_len) {
+  (void)ns; (void)svc; (void)name; (void)proto; (void)res; (void)async;
+  (void)buf; (void)len; (void)alias; (void)alias_len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetNameByTypeA(void* svc, char* name, u32 len) {
+  (void)svc; (void)name; (void)len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetNameByTypeW(void* svc, u16* name, u32 len) {
+  (void)svc; (void)name; (void)len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetTypeByNameA(const char* name, void* svc) {
+  (void)name; (void)svc;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetTypeByNameW(const u16* name, void* svc) {
+  (void)name; (void)svc;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetServiceA(u32 ns, void* svc, const char* name,
+                                  u32 props, void* buf, u32* len, void* info) {
+  (void)ns; (void)svc; (void)name; (void)props; (void)buf; (void)len;
+  (void)info;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_GetServiceW(u32 ns, void* svc, const u16* name,
+                                  u32 props, void* buf, u32* len, void* info) {
+  (void)ns; (void)svc; (void)name; (void)props; (void)buf; (void)len;
+  (void)info;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_SetServiceA(u32 ns, u32 op, u32 flags, void* info,
+                                  void* async, u32* status) {
+  (void)ns; (void)op; (void)flags; (void)info; (void)async; (void)status;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_SetServiceW(u32 ns, u32 op, u32 flags, void* info,
+                                  void* async, u32* status) {
+  (void)ns; (void)op; (void)flags; (void)info; (void)async; (void)status;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_EnumProtocolsA(i32* protos, void* buf, u32* len) {
+  (void)protos; (void)buf; (void)len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_EnumProtocolsW(i32* protos, void* buf, u32* len) {
+  (void)protos; (void)buf; (void)len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+i32 TRT_GUEST_ABI ws2_NPLoadNameSpaces(u32* ver, char* buf, u32* len) {
+  (void)ver; (void)buf; (void)len;
+  ws2_set_err(10045);
+  return -1;
+}
+
+u32 TRT_GUEST_ABI ws2_MigrateWinsockConfiguration(void* hWnd, void* hInst,
+                                                  void* wsaData) {
+  (void)hWnd; (void)hInst; (void)wsaData;
+  return 0;  // nothing to migrate; success
+}
 
 // ---------- registration tables -------------------------------------------
 const trt_named_fn k_mswsock_fns[] = {
@@ -2190,7 +2844,6 @@ const trt_named_fn k_wsock32_fns[] = {
     {"#115", (void*)&ws2_WSAStartup},
     {"#116", (void*)&ws2_WSACleanup},
     {"#151", (void*)&ws2___WSAFDIsSet},
-#if !defined(_WIN32)
     {"gethostbyaddr",  (void*)&ws2_gethostbyaddr},
     {"gethostbyname",  (void*)&ws2_gethostbyname},
     {"getprotobyname", (void*)&ws2_getprotobyname},
@@ -2207,7 +2860,79 @@ const trt_named_fn k_wsock32_fns[] = {
     {"#57",  (void*)&ws2_gethostname},
     {"#103", (void*)&ws2_WSAAsyncGetHostByName},
     {"#108", (void*)&ws2_WSACancelAsyncRequest},
-#endif
+    // ---- wine-net: previously missing wsock32 exports (verified Microsoft
+    // ordinals from the winapi crate's wsock32.def) ----
+    {"WSAAsyncSelect",       (void*)&ws2_WSAAsyncSelect},
+    {"WSAAsyncGetHostByAddr", (void*)&ws2_WSAAsyncGetHostByAddr},
+    {"WSAAsyncGetProtoByNumber", (void*)&ws2_WSAAsyncGetProtoByNumber},
+    {"WSAAsyncGetProtoByName", (void*)&ws2_WSAAsyncGetProtoByName},
+    {"WSAAsyncGetServByPort", (void*)&ws2_WSAAsyncGetServByPort},
+    {"WSAAsyncGetServByName", (void*)&ws2_WSAAsyncGetServByName},
+    {"WSASetBlockingHook",   (void*)&ws2_WSASetBlockingHook},
+    {"WSAUnhookBlockingHook", (void*)&ws2_WSAUnhookBlockingHook},
+    {"WSACancelBlockingCall", (void*)&ws2_WSACancelBlockingCall},
+    {"WSAIsBlocking",        (void*)&ws2_WSAIsBlocking},
+    {"WEP",                  (void*)&ws2_WEP},
+    {"getprotobynumber",     (void*)&ws2_getprotobynumber},
+    {"getnetbyname",         (void*)&ws2_getnetbyname},
+    {"inet_network",         (void*)&ws2_inet_network},
+    {"rcmd",                 (void*)&ws2_rcmd},
+    {"rexec",                (void*)&ws2_rexec},
+    {"rresvport",            (void*)&ws2_rresvport},
+    {"sethostname",          (void*)&ws2_sethostname},
+    {"dn_expand",            (void*)&ws2_dn_expand},
+    {"s_perror",             (void*)&ws2_s_perror},
+    {"GetAddressByNameA",    (void*)&ws2_GetAddressByNameA},
+    {"GetAddressByNameW",    (void*)&ws2_GetAddressByNameW},
+    {"GetNameByTypeA",       (void*)&ws2_GetNameByTypeA},
+    {"GetNameByTypeW",       (void*)&ws2_GetNameByTypeW},
+    {"GetTypeByNameA",       (void*)&ws2_GetTypeByNameA},
+    {"GetTypeByNameW",       (void*)&ws2_GetTypeByNameW},
+    {"GetServiceA",          (void*)&ws2_GetServiceA},
+    {"GetServiceW",          (void*)&ws2_GetServiceW},
+    {"SetServiceA",          (void*)&ws2_SetServiceA},
+    {"SetServiceW",          (void*)&ws2_SetServiceW},
+    {"EnumProtocolsA",       (void*)&ws2_EnumProtocolsA},
+    {"EnumProtocolsW",       (void*)&ws2_EnumProtocolsW},
+    {"NPLoadNameSpaces",     (void*)&ws2_NPLoadNameSpaces},
+    {"MigrateWinsockConfiguration", (void*)&ws2_MigrateWinsockConfiguration},
+    {"#54",   (void*)&ws2_getprotobynumber},
+    {"#101",  (void*)&ws2_WSAAsyncSelect},
+    {"#102",  (void*)&ws2_WSAAsyncGetHostByAddr},
+    {"#104",  (void*)&ws2_WSAAsyncGetProtoByNumber},
+    {"#105",  (void*)&ws2_WSAAsyncGetProtoByName},
+    {"#106",  (void*)&ws2_WSAAsyncGetServByPort},
+    {"#107",  (void*)&ws2_WSAAsyncGetServByName},
+    {"#109",  (void*)&ws2_WSASetBlockingHook},
+    {"#110",  (void*)&ws2_WSAUnhookBlockingHook},
+    {"#113",  (void*)&ws2_WSACancelBlockingCall},
+    {"#114",  (void*)&ws2_WSAIsBlocking},
+    {"#500",  (void*)&ws2_WEP},
+    {"#1100", (void*)&ws2_inet_network},
+    {"#1101", (void*)&ws2_getnetbyname},
+    {"#1102", (void*)&ws2_rcmd},
+    {"#1103", (void*)&ws2_rexec},
+    {"#1104", (void*)&ws2_rresvport},
+    {"#1105", (void*)&ws2_sethostname},
+    {"#1106", (void*)&ws2_dn_expand},
+    {"#1107", (void*)&ws2_WSARecvEx},
+    {"#1108", (void*)&ws2_s_perror},
+    {"#1109", (void*)&ws2_GetAddressByNameA},
+    {"#1110", (void*)&ws2_GetAddressByNameW},
+    {"#1111", (void*)&ws2_EnumProtocolsA},
+    {"#1112", (void*)&ws2_EnumProtocolsW},
+    {"#1113", (void*)&ws2_GetTypeByNameA},
+    {"#1114", (void*)&ws2_GetTypeByNameW},
+    {"#1115", (void*)&ws2_GetNameByTypeA},
+    {"#1116", (void*)&ws2_GetNameByTypeW},
+    {"#1117", (void*)&ws2_SetServiceA},
+    {"#1118", (void*)&ws2_SetServiceW},
+    {"#1119", (void*)&ws2_GetServiceA},
+    {"#1120", (void*)&ws2_GetServiceW},
+    {"#1130", (void*)&ws2_NPLoadNameSpaces},
+    {"#1140", (void*)&ws2_TransmitFile},
+    {"#1141", (void*)&ws2_AcceptEx},
+    {"#1142", (void*)&ws2_GetAcceptExSockaddrs},
 };
 
 #if !defined(_WIN32)
@@ -2225,23 +2950,6 @@ i32 TRT_GUEST_ABI ws2_WSAStringToAddressA(const char* AddressString,
                                           u8* lpAddress, i32* lpAddressLength);
 
 // ---- BotW-Native chain gaps (libcrypto-3 + SDL3 imports) ----
-
-// getservbyname/getservbyport: no /etc/services database is shipped with the
-// runtime. NULL = "service unknown" (real semantics); callers fall back to
-// literal port numbers, which is all OpenSSL ever needs.
-void* TRT_GUEST_ABI ws2_getservbyname(const char* /*name*/,
-                                               const char* proto) {
-  (void)proto;
-  set_wsa_err(k_wsa_host_not_found);  // WSANO_DATA: name has no record
-  return nullptr;
-}
-
-void* TRT_GUEST_ABI ws2_getservbyport(i32 port, const char* proto) {
-  (void)port;
-  (void)proto;
-  set_wsa_err(k_wsa_host_not_found);
-  return nullptr;
-}
 
 // WSADuplicateSocketA: cross-process socket duplication has no consumer on
 // the console (one process, no WSAPROTOCOL negotiation). Named failure.

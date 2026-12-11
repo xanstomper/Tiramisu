@@ -5,7 +5,7 @@
 //   - xinput1_4 / xinput1_3 / xinput9_1_0 / xinputuap (pad state + ordinals)
 //   - mmdevapi / AudioClient WASAPI COM stack + avrt.dll
 //   - combase.dll (WinRT Ro* + HSTRING) + dwrite.dll + uiautomationcore.dll
-//     + shcore.dll + version.dll + winhttp.dll
+//     + shcore.dll + version.dll
 #ifndef TIRAMISU_BRIDGE_CONSOLE_PACK_H
 #define TIRAMISU_BRIDGE_CONSOLE_PACK_H
 

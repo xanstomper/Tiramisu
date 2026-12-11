@@ -22,6 +22,11 @@
 #include "../src/trt/bridge_reg.h"
 #include "../src/trt/bridge_crypt32.h"
 #include "../src/trt/bridge_msi.h"
+#include "../src/trt/bridge_wininet.h"
+#include "../src/trt/bridge_winhttp.h"
+#include "../src/trt/bridge_iphlpapi.h"
+#include "../src/trt/bridge_ws2.h"
+#include "../src/trt/net_http.h"
 #include "../src/trt/bridge_d3d9.h"
 #include "../src/trt/engine_synthesizer.h"
 #include "../src/trt/images.h"
@@ -9702,6 +9707,674 @@ static void test_avifil32() {
   std::filesystem::remove("avifil32-comp.avi");
 }
 
+// ---- wine-net: WinINet / WinHTTP / dnsapi / iphlpapi / wsock32 ----------
+// Regression tests for the Wine networking port. Every check here FAILS on
+// the old code (stubs / missing ordinals / NXDOMAIN-always) and PASSES on
+// the new code. Live HTTP uses a loopback server thread (Linux only); the
+// offline checks (URL parsing, DNS validation, interface LUIDs, ordinal
+// resolution) run on both platforms.
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+namespace {
+
+// Guest ABI layouts used by the net tests (mirrors the bridge structs).
+struct net_test_hostent {
+  char* h_name;
+  char** h_aliases;
+  i16 h_addrtype;
+  i16 h_length;
+  u32 _pad;
+  char** h_addr_list;
+};
+struct net_test_servent {
+  char* s_name;
+  char** s_aliases;
+  i16 s_port;
+  i16 _pad;
+  char* s_proto;
+};
+struct net_test_protoent {
+  char* p_name;
+  char** p_aliases;
+  i16 p_proto;
+  i16 _pad[3];
+};
+struct net_test_dns_record {
+  void* next;
+  u16* name;
+  u16 type;
+  u16 data_len;
+  u32 flags;
+  u32 ttl;
+  u32 reserved;
+  u8 data[16];
+};
+struct net_test_url_comp_a {
+  u32 dwStructSize;
+  char* lpszScheme;
+  u32 dwSchemeLength;
+  u32 nScheme;
+  char* lpszHostName;
+  u32 dwHostNameLength;
+  u16 nPort;
+  u16 _pad0;
+  char* lpszUserName;
+  u32 dwUserNameLength;
+  char* lpszPassword;
+  u32 dwPasswordLength;
+  char* lpszUrlPath;
+  u32 dwUrlPathLength;
+  char* lpszExtraInfo;
+  u32 dwExtraInfoLength;
+};
+struct net_test_url_comp_w {
+  u32 dwStructSize;
+  u16* lpszScheme;
+  u32 dwSchemeLength;
+  u32 nScheme;
+  u16* lpszHostName;
+  u32 dwHostNameLength;
+  u16 nPort;
+  u16 _pad0;
+  u16* lpszUserName;
+  u32 dwUserNameLength;
+  u16* lpszPassword;
+  u32 dwPasswordLength;
+  u16* lpszUrlPath;
+  u32 dwUrlPathLength;
+  u16* lpszExtraInfo;
+  u32 dwExtraInfoLength;
+};
+
+#if !defined(_WIN32)
+// Minimal loopback HTTP server for the live tests: serves a fixed 200
+// response ("Hello, Tiramisu!") to 4 connections, then exits.
+// (wininet: HttpSendRequest + InternetOpenUrl + CheckConnection probe;
+//  winhttp: WinHttpSendRequest.)
+struct net_test_http_server {
+  int listen_fd = -1;
+  int port = 0;
+  std::atomic<int> served{0};
+};
+
+void net_test_http_serve(net_test_http_server* srv) {
+  const char* resp =
+      "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 16\r\n"
+      "Connection: close\r\n\r\nHello, Tiramisu!";
+  while (srv->served.load() < 4) {
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(srv->listen_fd, &set);
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    int r = select(srv->listen_fd + 1, &set, nullptr, nullptr, &tv);
+    if (r <= 0) break;
+    int c = accept(srv->listen_fd, nullptr, nullptr);
+    if (c < 0) break;
+    char buf[4096];
+    struct timeval rtv;
+    rtv.tv_sec = 5;
+    rtv.tv_usec = 0;
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+    size_t got = 0;
+    while (got < sizeof(buf) - 1) {
+      ssize_t n = recv(c, buf + got, sizeof(buf) - 1 - got, 0);
+      if (n <= 0) break;
+      got += (size_t)n;
+      buf[got] = 0;
+      if (strstr(buf, "\r\n\r\n")) break;
+    }
+    size_t sent = 0;
+    size_t rlen = strlen(resp);
+    while (sent < rlen) {
+      ssize_t n = send(c, resp + sent, rlen - sent, MSG_NOSIGNAL);
+      if (n <= 0) break;
+      sent += (size_t)n;
+    }
+    close(c);
+    srv->served.fetch_add(1);
+  }
+  close(srv->listen_fd);
+  srv->listen_fd = -1;
+}
+
+int net_test_http_start(net_test_http_server* srv) {
+  srv->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (srv->listen_fd < 0) return 0;
+  int one = 1;
+  setsockopt(srv->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  if (bind(srv->listen_fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+    return 0;
+  }
+  if (listen(srv->listen_fd, 4) != 0) {
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+    return 0;
+  }
+  socklen_t alen = sizeof(addr);
+  if (getsockname(srv->listen_fd, (struct sockaddr*)&addr, &alen) != 0) {
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+    return 0;
+  }
+  srv->port = ntohs(addr.sin_port);
+  return 1;
+}
+#endif  // !defined(_WIN32)
+
+}  // namespace
+
+static void test_net_bridges() {
+  trt_bridge_register_wininet();
+  trt_bridge_register_winhttp();
+  trt_bridge_register_iphlpapi();
+  trt_bridge_register_ws2();
+
+  // ---- URL parsing (transport, offline) ----
+  {
+    struct trt_url_parts p;
+    check(trt_url_crack("http://Example.COM:80/a/../b?x=1", &p) == 0 &&
+              strcmp(p.scheme, "http") == 0 &&
+              strcmp(p.host, "example.com") == 0 && p.port == 80 &&
+              strcmp(p.path, "/a/../b?x=1") == 0,
+          "net: trt_url_crack parses scheme/host/port/path");
+    char canon[256];
+    check(trt_url_canonicalize("HTTP://EXAMPLE.com:80/a/../b", canon,
+                               sizeof(canon)) == 0 &&
+              strcmp(canon, "http://example.com/b") == 0,
+          "net: trt_url_canonicalize lowercases + resolves .. + drops port");
+    check(trt_url_crack("https://example.com/", &p) == 0 && p.is_https &&
+              p.port == 443,
+          "net: trt_url_crack https defaults to 443");
+    check(trt_url_crack("not a url", &p) != 0,
+          "net: trt_url_crack rejects a schemeless string");
+    check(trt_url_crack("http://", &p) != 0,
+          "net: trt_url_crack rejects an empty host");
+  }
+
+  // ---- wininet URL verbs (offline, resolved through the registry) ----
+  {
+    using CrackA = i32(TRT_GUEST_ABI*)(const char*, u32, u32, void*);
+    using CanonA = i32(TRT_GUEST_ABI*)(const char*, char*, u32*, u32);
+    auto crack = resolve_fn<CrackA>("wininet.dll", "InternetCrackUrlA");
+    auto canon = resolve_fn<CanonA>("wininet.dll", "InternetCanonicalizeUrlA");
+    check(crack && canon, "net: wininet URL verbs resolve");
+    if (crack) {
+      char scheme[16], host[64], user[32], pass[32], path[64], extra[64];
+      net_test_url_comp_a comp{};
+      comp.dwStructSize = (u32)sizeof(comp);
+      comp.lpszScheme = scheme;
+      comp.dwSchemeLength = sizeof(scheme);
+      comp.lpszHostName = host;
+      comp.dwHostNameLength = sizeof(host);
+      comp.lpszUserName = user;
+      comp.dwUserNameLength = sizeof(user);
+      comp.lpszPassword = pass;
+      comp.dwPasswordLength = sizeof(pass);
+      comp.lpszUrlPath = path;
+      comp.dwUrlPathLength = sizeof(path);
+      comp.lpszExtraInfo = extra;
+      comp.dwExtraInfoLength = sizeof(extra);
+      check(crack("http://example.com:8080/a/b?x=1", 0, 0, &comp) &&
+                comp.nScheme == 3 && comp.nPort == 8080 &&
+                strcmp(host, "example.com") == 0 &&
+                strcmp(path, "/a/b") == 0 && strcmp(extra, "?x=1") == 0,
+            "net: InternetCrackUrlA parses a real URL");
+      check(!crack("http://", 0, 0, &comp),
+            "net: InternetCrackUrlA rejects an empty host");
+    }
+    if (canon) {
+      char out[256];
+      u32 olen = sizeof(out);
+      check(canon("HTTP://EXAMPLE.com:80/a/../b", out, &olen, 0) &&
+                strcmp(out, "http://example.com/b") == 0,
+            "net: InternetCanonicalizeUrlA normalises a URL");
+    }
+  }
+
+  // ---- dnsapi: real DNS for localhost, honest errors otherwise ----
+  {
+    using QueryA = u32(TRT_GUEST_ABI*)(const char*, u16, u32, void*, void**,
+                                       void*);
+    using ValidateA = u32(TRT_GUEST_ABI*)(const char*, u32);
+    using FreeFn = void(TRT_GUEST_ABI*)(void*, u32);
+    auto query = resolve_fn<QueryA>("dnsapi.dll", "DnsQuery_A");
+    auto validate = resolve_fn<ValidateA>("dnsapi.dll", "DnsValidateName_A");
+    auto dfree = resolve_fn<FreeFn>("dnsapi.dll", "DnsFree");
+    check(query && validate && dfree, "net: dnsapi functions resolve");
+    if (query && dfree) {
+      void* results = nullptr;
+      u32 st = query("localhost", 1, 0, nullptr, &results, nullptr);
+      check(st == 0 && results != nullptr,
+            "net: DnsQuery_A localhost type A succeeds");
+      if (st == 0 && results) {
+        auto* rec = (net_test_dns_record*)results;
+        u32 ip = 0;
+        memcpy(&ip, rec->data, 4);
+        check(rec->type == 1 && ip == 0x0100007Fu,
+              "net: DnsQuery_A localhost returns 127.0.0.1");
+        dfree(results, 1);
+      }
+      void* bad = nullptr;
+      check(query("definitely-not-a-real-host-xyz123.invalid", 1, 0, nullptr,
+                  &bad, nullptr) == 9003u &&
+                bad == nullptr,
+            "net: DnsQuery_A unknown host returns 9003 (NXDOMAIN)");
+      void* mx = nullptr;
+      check(query("localhost", 15, 0, nullptr, &mx, nullptr) == 9004u,
+            "net: DnsQuery_A MX returns 9004 (not implemented)");
+    }
+    if (validate) {
+      check(validate("example.com", 0) == 0,
+            "net: DnsValidateName_A accepts a valid name");
+      check(validate("bad name!", 0) == 9560u,
+            "net: DnsValidateName_A rejects an invalid name");
+      check(validate("", 0) == 123u,
+            "net: DnsValidateName_A rejects an empty name");
+    }
+  }
+
+  // ---- iphlpapi: loopback interface surface ----
+  {
+    using IdxToLuid = u32(TRT_GUEST_ABI*)(u32, u64*);
+    using LuidToIdx = u32(TRT_GUEST_ABI*)(const u64*, u32*);
+    using LuidToNameW = u32(TRT_GUEST_ABI*)(const u64*, u16*, u32);
+    using IfEntry2 = u32(TRT_GUEST_ABI*)(void*);
+    using IfTable2Ex = u32(TRT_GUEST_ABI*)(u32, void**);
+    using FreeMib = void(TRT_GUEST_ABI*)(void*);
+    using BestIf = u32(TRT_GUEST_ABI*)(u32, u32*);
+    using FwdTable = u32(TRT_GUEST_ABI*)(void*, u32*, int);
+    using ExtTcp = u32(TRT_GUEST_ABI*)(void*, u32*, int, u32, u32, u32);
+    auto idx2luid =
+        resolve_fn<IdxToLuid>("iphlpapi.dll", "ConvertInterfaceIndexToLuid");
+    auto luid2idx =
+        resolve_fn<LuidToIdx>("iphlpapi.dll", "ConvertInterfaceLuidToIndex");
+    auto luid2name =
+        resolve_fn<LuidToNameW>("iphlpapi.dll", "ConvertInterfaceLuidToNameW");
+    auto ifentry2 = resolve_fn<IfEntry2>("iphlpapi.dll", "GetIfEntry2");
+    auto iftable2ex = resolve_fn<IfTable2Ex>("iphlpapi.dll", "GetIfTable2Ex");
+    auto freemib = resolve_fn<FreeMib>("iphlpapi.dll", "FreeMibTable");
+    auto bestif = resolve_fn<BestIf>("iphlpapi.dll", "GetBestInterface");
+    auto fwd = resolve_fn<FwdTable>("iphlpapi.dll", "GetIpForwardTable");
+    auto exttcp = resolve_fn<ExtTcp>("iphlpapi.dll", "GetExtendedTcpTable");
+    check(idx2luid && luid2idx && luid2name && ifentry2 && iftable2ex &&
+              freemib && bestif && fwd && exttcp,
+          "net: iphlpapi gap functions resolve");
+    u64 luid = 0;
+    if (idx2luid) {
+      check(idx2luid(1, &luid) == 0 && luid != 0,
+            "net: ConvertInterfaceIndexToLuid(1) returns a LUID");
+      check(idx2luid(99, &luid) == 2u,
+            "net: ConvertInterfaceIndexToLuid(99) returns NOT_FOUND");
+    }
+    if (idx2luid && luid2idx && luid != 0) {
+      u32 idx = 0;
+      check(luid2idx(&luid, &idx) == 0 && idx == 1,
+            "net: ConvertInterfaceLuidToIndex round-trips to 1");
+    }
+    if (luid2name && luid != 0) {
+      u16 name[64] = {0};
+      check(luid2name(&luid, name, 64) == 0 && name[0] == 'L' &&
+                name[1] == 'o',
+            "net: ConvertInterfaceLuidToNameW returns Loopback");
+    }
+    if (ifentry2) {
+      // MIB_IF_ROW2 is 1352 bytes; index at offset 8, mtu at 1124, type 1128.
+      u8 row[1352];
+      memset(row, 0, sizeof(row));
+      *(u32*)(row + 8) = 1;
+      check(ifentry2(row) == 0 && *(u32*)(row + 1128) == 24u &&
+                *(u32*)(row + 1124) == 65536u,
+            "net: GetIfEntry2 returns the loopback row (type 24, mtu 65536)");
+      memset(row, 0, sizeof(row));
+      *(u32*)(row + 8) = 99;
+      check(ifentry2(row) == 232u,
+            "net: GetIfEntry2(99) returns NO_DATA");
+    }
+    if (iftable2ex && freemib) {
+      void* table = nullptr;
+      check(iftable2ex(0, &table) == 0 && table != nullptr &&
+                *(u32*)table == 1u,
+            "net: GetIfTable2Ex returns 1 entry");
+      if (table) freemib(table);
+    }
+    if (bestif) {
+      u32 best = 0;
+      check(bestif(0x0100007Fu, &best) == 0 && best == 1,
+            "net: GetBestInterface returns loopback index 1");
+    }
+    if (fwd) {
+      u8 table[64];
+      u32 size = sizeof(table);
+      check(fwd(table, &size, 0) == 0 && *(u32*)table == 1u,
+            "net: GetIpForwardTable returns the default route");
+    }
+    if (exttcp) {
+      check(exttcp(nullptr, nullptr, 0, 0, 0, 0) == 50u,
+            "net: GetExtendedTcpTable returns NOT_SUPPORTED honestly");
+    }
+  }
+
+  // ---- wsock32: ordinals that were missing on the console ----
+  {
+    using GetHostByName = void*(TRT_GUEST_ABI*)(const char*);
+    using GetHostName = i32(TRT_GUEST_ABI*)(char*, i32);
+    using GetServByName = void*(TRT_GUEST_ABI*)(const char*, const char*);
+    using GetProtoByNumber = void*(TRT_GUEST_ABI*)(i32);
+    using AsyncSelect = i32(TRT_GUEST_ABI*)(u64, void*, u32, i32);
+    using DnExpand = i32(TRT_GUEST_ABI*)(const u8*, const u8*, const u8*,
+                                         char*, i32);
+    using GetLastErr = i32(TRT_GUEST_ABI*)(void);
+    auto byname = resolve_fn<GetHostByName>("wsock32.dll", "#52");
+    auto hostname = resolve_fn<GetHostName>("wsock32.dll", "#57");
+    auto accept_ex = resolve_fn<void*>("wsock32.dll", "#1141");
+    auto get_accept_addrs = resolve_fn<void*>("wsock32.dll", "#1142");
+    auto async_sel = resolve_fn<AsyncSelect>("wsock32.dll", "#101");
+    auto wep = resolve_fn<void*>("wsock32.dll", "#500");
+    auto recv_ex = resolve_fn<void*>("wsock32.dll", "#1107");
+    auto transmit = resolve_fn<void*>("wsock32.dll", "#1140");
+    auto serv_by_name = resolve_fn<GetServByName>("wsock32.dll", "getservbyname");
+    auto proto_by_num =
+        resolve_fn<GetProtoByNumber>("wsock32.dll", "getprotobynumber");
+    auto dn_expand = resolve_fn<DnExpand>("wsock32.dll", "dn_expand");
+    auto get_last_err = resolve_fn<GetLastErr>("wsock32.dll", "WSAGetLastError");
+    check(byname && hostname && accept_ex && get_accept_addrs && async_sel &&
+              wep && recv_ex && transmit && serv_by_name && proto_by_num &&
+              dn_expand && get_last_err,
+          "net: wsock32 ordinals #52/#57/#101/#500/#1107/#1140/#1141/#1142 + "
+          "named getservbyname/getprotobynumber/dn_expand resolve");
+    if (byname) {
+      auto* he = (net_test_hostent*)byname("localhost");
+      check(he && he->h_addrtype == 2 && he->h_addr_list &&
+                he->h_addr_list[0] &&
+                memcmp(he->h_addr_list[0], "\x7f\x00\x00\x01", 4) == 0,
+            "net: gethostbyname(localhost) returns 127.0.0.1");
+    }
+    if (hostname) {
+      char name[128] = {0};
+      check(hostname(name, sizeof(name)) == 0 && name[0] != 0,
+            "net: gethostname returns a name");
+    }
+    if (serv_by_name) {
+      auto* se = (net_test_servent*)serv_by_name("http", "tcp");
+      check(se && se->s_port == htons(80),
+            "net: getservbyname(http,tcp) returns port 80");
+      check(serv_by_name("no-such-service-xyz", "tcp") == nullptr,
+            "net: getservbyname(unknown) returns NULL honestly");
+    }
+    if (proto_by_num) {
+      auto* pe = (net_test_protoent*)proto_by_num(6);
+      check(pe && pe->p_proto == 6 && strcmp(pe->p_name, "tcp") == 0,
+            "net: getprotobynumber(6) returns tcp");
+    }
+    if (async_sel && get_last_err) {
+      check(async_sel(0, nullptr, 0, 0) == -1 && get_last_err() == 10045,
+            "net: WSAAsyncSelect returns SOCKET_ERROR + WSAEOPNOTSUPP");
+    }
+    if (dn_expand) {
+      // Message: [3]www[7]example[3]com[0], then a pointer to offset 0.
+      u8 msg[64] = {3, 'w', 'w', 'w', 7, 'e', 'x', 'a', 'm', 'p',
+                    'l', 'e', 3, 'c', 'o', 'm', 0, 0xC0, 0x00};
+      char out[64] = {0};
+      i32 n = dn_expand(msg, msg + sizeof(msg), msg, out, sizeof(out));
+      check(n == 17 && strcmp(out, "www.example.com") == 0,
+            "net: dn_expand expands labels + compression pointers");
+      i32 n2 = dn_expand(msg, msg + sizeof(msg), msg + 17, out, sizeof(out));
+      check(n2 == 2 && strcmp(out, "www.example.com") == 0,
+            "net: dn_expand follows a compression pointer");
+    }
+  }
+
+#if !defined(_WIN32)
+  // ---- live HTTP (loopback server): wininet + winhttp ----
+  {
+    net_test_http_server srv;
+    std::thread srv_thread;
+    int have_server = net_test_http_start(&srv);
+    check(have_server, "net: loopback HTTP server starts");
+    if (have_server) srv_thread = std::thread(net_test_http_serve, &srv);
+
+    // wininet: Open -> Connect -> OpenRequest -> Send -> Query -> Read.
+    {
+      using OpenA = void*(TRT_GUEST_ABI*)(const char*, u32, const char*,
+                                          const char*, u32);
+      using ConnectA = void*(TRT_GUEST_ABI*)(void*, const char*, u16,
+                                             const char*, const char*, u32,
+                                             u32, uintptr_t);
+      using OpenReqA = void*(TRT_GUEST_ABI*)(void*, const char*, const char*,
+                                             const char*, const char*,
+                                             const char**, u32, uintptr_t);
+      using SendA = i32(TRT_GUEST_ABI*)(void*, const char*, u32, void*, u32);
+      using QueryA = i32(TRT_GUEST_ABI*)(void*, u32, void*, u32*, u32*);
+      using ReadF = i32(TRT_GUEST_ABI*)(void*, void*, u32, u32*);
+      using CloseH = i32(TRT_GUEST_ABI*)(void*);
+      using OpenUrlA = void*(TRT_GUEST_ABI*)(void*, const char*, const char*,
+                                             u32, u32, uintptr_t);
+      using CheckConn = i32(TRT_GUEST_ABI*)(const char*, u32, u32);
+      auto open_a = resolve_fn<OpenA>("wininet.dll", "InternetOpenA");
+      auto connect_a = resolve_fn<ConnectA>("wininet.dll", "InternetConnectA");
+      auto open_req = resolve_fn<OpenReqA>("wininet.dll", "HttpOpenRequestA");
+      auto send_a = resolve_fn<SendA>("wininet.dll", "HttpSendRequestA");
+      auto query_a = resolve_fn<QueryA>("wininet.dll", "HttpQueryInfoA");
+      auto read_f = resolve_fn<ReadF>("wininet.dll", "InternetReadFile");
+      auto close_h = resolve_fn<CloseH>("wininet.dll", "InternetCloseHandle");
+      auto open_url = resolve_fn<OpenUrlA>("wininet.dll", "InternetOpenUrlA");
+      auto check_conn =
+          resolve_fn<CheckConn>("wininet.dll", "InternetCheckConnectionA");
+      check(open_a && connect_a && open_req && send_a && query_a && read_f &&
+                close_h && open_url && check_conn,
+            "net: wininet live functions resolve");
+      if (open_a && connect_a && open_req && send_a && query_a && read_f &&
+          close_h) {
+        void* h = open_a("TiramisuTest/1.0", 1, nullptr, nullptr, 0);
+        check(h != nullptr, "net: wininet InternetOpenA returns a handle");
+        void* conn = h ? connect_a(h, "127.0.0.1", (u16)srv.port, nullptr,
+                                    nullptr, 3, 0, 0)
+                       : nullptr;
+        check(conn != nullptr, "net: wininet InternetConnectA returns a handle");
+        void* req = conn ? open_req(conn, "GET", "/hello", nullptr, nullptr,
+                                    nullptr, 0, 0)
+                         : nullptr;
+        check(req != nullptr, "net: wininet HttpOpenRequestA returns a handle");
+        check(req && send_a(req, nullptr, 0, nullptr, 0),
+              "net: wininet HttpSendRequestA succeeds to loopback");
+        if (req && query_a) {
+          u32 status = 0;
+          u32 qlen = 4;
+          check(query_a(req, 19u | 0x20000000u, &status, &qlen, nullptr) &&
+                    status == 200,
+                "net: wininet HttpQueryInfoA STATUS_CODE is 200");
+        }
+        if (req && read_f) {
+          char body[64] = {0};
+          u32 total = 0;
+          while (total < sizeof(body) - 1) {
+            u32 n = 0;
+            if (!read_f(req, body + total, (u32)(sizeof(body) - 1 - total),
+                        &n) ||
+                n == 0)
+              break;
+            total += n;
+          }
+          body[total] = 0;
+          check(total == 16 && strcmp(body, "Hello, Tiramisu!") == 0,
+                "net: wininet InternetReadFile returns the real body");
+        }
+        if (req) close_h(req);
+        if (conn) close_h(conn);
+        if (h) close_h(h);
+        // Negative: closed port fails honestly.
+        void* h2 = open_a("TiramisuTest/1.0", 1, nullptr, nullptr, 0);
+        void* c2 = h2 ? connect_a(h2, "127.0.0.1", (u16)(srv.port + 1),
+                                  nullptr, nullptr, 3, 0, 0)
+                      : nullptr;
+        void* r2 = c2 ? open_req(c2, "GET", "/hello", nullptr, nullptr,
+                                 nullptr, 0, 0)
+                      : nullptr;
+        check(r2 && !send_a(r2, nullptr, 0, nullptr, 0),
+              "net: wininet HttpSendRequestA to a closed port fails honestly");
+        if (r2) close_h(r2);
+        if (c2) close_h(c2);
+        if (h2) close_h(h2);
+        // HTTPS: honest TLS error, no fake success.
+        void* h3 = open_a("TiramisuTest/1.0", 1, nullptr, nullptr, 0);
+        void* u3 = h3 ? open_url(h3, "https://127.0.0.1:443/hello", nullptr,
+                                 0, 0, 0)
+                      : nullptr;
+        check(u3 == nullptr,
+              "net: wininet InternetOpenUrlA https fails honestly (no TLS)");
+        if (h3) close_h(h3);
+        // InternetOpenUrl (plain HTTP) + CheckConnection on loopback.
+        void* h4 = open_a("TiramisuTest/1.0", 1, nullptr, nullptr, 0);
+        char url[128];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%d/hello", srv.port);
+        void* u4 = h4 ? open_url(h4, url, nullptr, 0, 0, 0) : nullptr;
+        check(u4 != nullptr, "net: wininet InternetOpenUrlA returns a handle");
+        if (u4 && read_f) {
+          char body[64] = {0};
+          u32 total = 0;
+          while (total < sizeof(body) - 1) {
+            u32 n = 0;
+            if (!read_f(u4, body + total, (u32)(sizeof(body) - 1 - total),
+                        &n) ||
+                n == 0)
+              break;
+            total += n;
+          }
+          body[total] = 0;
+          check(total == 16 && strcmp(body, "Hello, Tiramisu!") == 0,
+                "net: wininet InternetOpenUrlA body reads the real bytes");
+          close_h(u4);
+        }
+        if (h4) close_h(h4);
+        if (check_conn)
+          check(check_conn(url, 0, 0),
+                "net: wininet InternetCheckConnectionA(loopback) is TRUE");
+      }
+    }
+
+    // winhttp: Open -> Connect -> OpenRequest -> Send -> Receive -> Read.
+    {
+      using OpenFn = void*(TRT_GUEST_ABI*)(const u16*, u32, const u16*,
+                                           const u16*, u32);
+      using ConnectFn = void*(TRT_GUEST_ABI*)(void*, const u16*, u16, u32);
+      using OpenReqFn = void*(TRT_GUEST_ABI*)(void*, const u16*, const u16*,
+                                              const u16*, const u16*,
+                                              const u16**, u32);
+      using SendFn = i32(TRT_GUEST_ABI*)(void*, const u16*, u32, void*, u32,
+                                         u32, uintptr_t);
+      using RecvFn = i32(TRT_GUEST_ABI*)(void*, void*);
+      using ReadFn = i32(TRT_GUEST_ABI*)(void*, void*, u32, u32*);
+      using QueryHFn = i32(TRT_GUEST_ABI*)(void*, u32, const u16*, void*,
+                                           u32*, u32*);
+      using CloseFn = i32(TRT_GUEST_ABI*)(void*);
+      using CrackFn = i32(TRT_GUEST_ABI*)(const u16*, u32, u32, void*);
+      using CheckPlat = i32(TRT_GUEST_ABI*)(void);
+      auto wh_open = resolve_fn<OpenFn>("winhttp.dll", "WinHttpOpen");
+      auto wh_connect = resolve_fn<ConnectFn>("winhttp.dll", "WinHttpConnect");
+      auto wh_open_req =
+          resolve_fn<OpenReqFn>("winhttp.dll", "WinHttpOpenRequest");
+      auto wh_send = resolve_fn<SendFn>("winhttp.dll", "WinHttpSendRequest");
+      auto wh_recv =
+          resolve_fn<RecvFn>("winhttp.dll", "WinHttpReceiveResponse");
+      auto wh_read = resolve_fn<ReadFn>("winhttp.dll", "WinHttpReadData");
+      auto wh_query =
+          resolve_fn<QueryHFn>("winhttp.dll", "WinHttpQueryHeaders");
+      auto wh_close = resolve_fn<CloseFn>("winhttp.dll", "WinHttpCloseHandle");
+      auto wh_crack = resolve_fn<CrackFn>("winhttp.dll", "WinHttpCrackUrl");
+      auto wh_plat =
+          resolve_fn<CheckPlat>("winhttp.dll", "WinHttpCheckPlatform");
+      check(wh_open && wh_connect && wh_open_req && wh_send && wh_recv &&
+                wh_read && wh_query && wh_close && wh_crack && wh_plat,
+            "net: winhttp functions resolve (dll no longer fails to load)");
+      if (wh_plat) check(wh_plat(), "net: WinHttpCheckPlatform is TRUE");
+      if (wh_crack) {
+        // WinHttpCrackUrl: wide URL -> components (nPort + host + path).
+        const u16 wurl[] = {'h', 't', 't', 'p', ':', '/', '/', 'e', 'x',
+                            'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm',
+                            ':', '8', '0', '8', '0', '/', 'a', 0};
+        u16 scheme[16], host[64], user[32], pass[32], path[64], extra[64];
+        net_test_url_comp_w comp{};
+        comp.dwStructSize = (u32)sizeof(comp);
+        comp.lpszScheme = scheme;
+        comp.dwSchemeLength = 16;
+        comp.lpszHostName = host;
+        comp.dwHostNameLength = 64;
+        comp.lpszUserName = user;
+        comp.dwUserNameLength = 32;
+        comp.lpszPassword = pass;
+        comp.dwPasswordLength = 32;
+        comp.lpszUrlPath = path;
+        comp.dwUrlPathLength = 64;
+        comp.lpszExtraInfo = extra;
+        comp.dwExtraInfoLength = 64;
+        check(wh_crack(wurl, 0, 0, &comp) && comp.nPort == 8080,
+              "net: WinHttpCrackUrl parses a real URL");
+      }
+      if (wh_open && wh_connect && wh_open_req && wh_send && wh_recv &&
+          wh_read && wh_query && wh_close) {
+        const u16 agent[] = {'T', 'i', 'r', 'a', 'm', 'i', 's', 'u', 0};
+        const u16 server[] = {'1', '2', '7', '.', '0', '.', '0', '.', '1', 0};
+        const u16 verb[] = {'G', 'E', 'T', 0};
+        const u16 obj[] = {'/', 'h', 'e', 'l', 'l', 'o', 0};
+        void* s = wh_open(agent, 1, nullptr, nullptr, 0);
+        check(s != nullptr, "net: WinHttpOpen returns a session");
+        void* c = s ? wh_connect(s, server, (u16)srv.port, 0) : nullptr;
+        check(c != nullptr, "net: WinHttpConnect returns a handle");
+        void* r = c ? wh_open_req(c, verb, obj, nullptr, nullptr, nullptr, 0)
+                    : nullptr;
+        check(r != nullptr, "net: WinHttpOpenRequest returns a handle");
+        check(r && wh_send(r, nullptr, 0, nullptr, 0, 0, 0),
+              "net: WinHttpSendRequest succeeds to loopback");
+        check(r && wh_recv(r, nullptr),
+              "net: WinHttpReceiveResponse succeeds");
+        if (r && wh_query) {
+          u32 status = 0;
+          u32 qlen = 4;
+          check(wh_query(r, 19u | 0x20000000u, nullptr, &status, &qlen,
+                         nullptr) &&
+                    status == 200,
+                "net: WinHttpQueryHeaders STATUS_CODE is 200");
+        }
+        if (r && wh_read) {
+          char body[64] = {0};
+          u32 total = 0;
+          while (total < sizeof(body) - 1) {
+            u32 n = 0;
+            if (!wh_read(r, body + total, (u32)(sizeof(body) - 1 - total),
+                         &n) ||
+                n == 0)
+              break;
+            total += n;
+          }
+          body[total] = 0;
+          check(total == 16 && strcmp(body, "Hello, Tiramisu!") == 0,
+                "net: WinHttpReadData returns the real body");
+        }
+        if (r) wh_close(r);
+        if (c) wh_close(c);
+        if (s) wh_close(s);
+      }
+    }
+
+    if (srv_thread.joinable()) srv_thread.join();
+  }
+#endif  // !defined(_WIN32)
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -9985,6 +10658,7 @@ int main(int argc, char** argv) {
   test_run54_osrs_imports();
   test_pe32_graphics_wide_arguments();
   test_pe32_wgl_proc_address();
+  test_net_bridges();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

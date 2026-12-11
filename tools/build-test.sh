@@ -794,7 +794,7 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_stage5.cpp "$out/libtrt.a" \
   -o "$out/test_stage5"
 S5DIR="$out/stage5-gamedir"; rm -rf "$S5DIR"; mkdir -p "$S5DIR"
-"$out/test_stage5" "$out/guest_wininet.exe" 0x3ff
+"$out/test_stage5" "$out/guest_wininet.exe" 0x3fff
 "$out/test_stage5" "$out/guest_psapi.exe" 0x017
 "$out/test_stage5" "$out/guest_iphlpapi.exe" 0x03f
 "$out/test_stage5" "$out/guest_imm32.exe" 0x03f

@@ -2025,6 +2025,7 @@ void trt_bridge_boot(const trt_backend* be) {
   // BUILTIN honest-runtime — the boot no longer depends on unproven
   // console presence (wininet/psapi/iphlpapi/imm32/crypt32/dbghelp/dbgcore)
   trt_bridge_register_wininet();
+  trt_bridge_register_winhttp();
   trt_bridge_register_psapi();
   trt_bridge_register_iphlpapi();
   trt_bridge_register_imm32();

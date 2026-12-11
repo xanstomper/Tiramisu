@@ -6,7 +6,11 @@
 // no-data (ERROR_NO_DATA / zero adapters) with a named log. The ICMP probe
 // surface (IcmpCreateFile/SendEcho/CloseHandle) UnityPlayer imports is a
 // real handle record + honest failure at SendEcho (no raw sockets for the
-// guest). Never silent-success with fake data.
+// guest). dnsapi (DnsQuery_A/W/UTF8, DnsValidateName) and the loopback
+// interface surface (ConvertInterfaceIndexToLuid/LuidToIndex/LuidToNameW,
+// GetIfEntry2, GetIfTable2Ex, GetBestInterface, GetIpForwardTable) are REAL,
+// backed by the OS resolver and a fixed loopback row. Never silent-success
+// with fake data.
 #ifndef TIRAMISU_BRIDGE_IPHLPAPI_H
 #define TIRAMISU_BRIDGE_IPHLPAPI_H
 
