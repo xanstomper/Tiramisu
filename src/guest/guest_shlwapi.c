@@ -36,6 +36,18 @@ __attribute__((dllimport)) void GSTD PathRemoveExtensionW(u16* path);
 __attribute__((dllimport)) i32 GSTD PathIsRelativeW(const u16* path);
 __attribute__((dllimport)) i32 GSTD PathFileExistsW(const u16* path);
 __attribute__((dllimport)) i32 GSTD PathIsDirectoryW(const u16* path);
+__attribute__((dllimport)) i32 GSTD StrCmpW(const u16* a, const u16* b);
+__attribute__((dllimport)) i32 GSTD StrCmpIW(const u16* a, const u16* b);
+__attribute__((dllimport)) const u16* GSTD StrStrW(const u16* hay, const u16* needle);
+__attribute__((dllimport)) u16* GSTD StrChrW(const u16* s, u16 c);
+__attribute__((dllimport)) i32 GSTD PathIsUNCW(const u16* path);
+__attribute__((dllimport)) i32 GSTD PathIsRootW(const u16* path);
+__attribute__((dllimport)) i32 GSTD UrlCanonicalizeW(const u16* url, u16* out,
+                                               u32* len, u32 flags);
+__attribute__((dllimport)) char* GSTD PathAppendA(char* path, const char* more);
+__attribute__((dllimport)) i32 GSTD StrToIntW(const u16* s);
+__attribute__((dllimport)) const u16* GSTD PathGetArgsW(const u16* path);
+__attribute__((dllimport)) i32 GSTD UrlIsW(const u16* url, u32 type);
 
 __attribute__((dllimport)) void* GSTD CreateFileW(const u16* name,
                                                   u32 access, u32 share,
@@ -129,6 +141,88 @@ u32 GSTD guest_shlwapi_main(u64 a, u64 b, u64 c) {
     static const u16 missing[11] = {'C', ':', '\\', 'n', 'o', 'p',
                                     'e', '.',  'o',  'g', 0};
     if (!PathFileExistsW(missing)) bits |= 0x100u;
+  }
+
+  // ---- 10. StrCmpW / StrCmpIW ----
+  {
+    static const u16 abc[4] = {'a', 'b', 'c', 0};
+    static const u16 abd[4] = {'a', 'b', 'd', 0};
+    static const u16 ABC[4] = {'A', 'B', 'C', 0};
+    if (StrCmpW(abc, abc) == 0 && StrCmpW(abc, abd) < 0 &&
+        StrCmpW(abd, abc) > 0 && StrCmpIW(abc, ABC) == 0)
+      bits |= 0x400u;
+  }
+
+  // ---- 11. StrStrW / StrChrW ----
+  {
+    static const u16 hay[12] = {'h', 'e', 'l', 'l', 'o', ' ', 'w',
+                                'o', 'r', 'l', 'd', 0};
+    static const u16 needle[6] = {'w', 'o', 'r', 'l', 'd', 0};
+    const u16* hit = StrStrW(hay, needle);
+    u16* ch = StrChrW(hay, 'w');
+    if (hit && hit == hay + 6 && ch && ch == hay + 6) bits |= 0x800u;
+  }
+
+  // ---- 12. PathIsUNCW ----
+  {
+    static const u16 unc[15] = {'\\', '\\', 's', 'e', 'r', 'v', 'e', 'r',
+                                '\\', 's', 'h', 'a', 'r', 'e', 0};
+    static const u16 local[6] = {'C', ':', '\\', 'x', 'y', 0};
+    if (PathIsUNCW(unc) && !PathIsUNCW(local)) bits |= 0x1000u;
+  }
+
+  // ---- 13. PathIsRootW ----
+  {
+    static const u16 root[4] = {'C', ':', '\\', 0};
+    static const u16 notroot[6] = {'C', ':', '\\', 'x', 'y', 0};
+    if (PathIsRootW(root) && !PathIsRootW(notroot)) bits |= 0x2000u;
+  }
+
+  // ---- 14. UrlCanonicalizeW resolves dot segments ----
+  {
+    static const u16 url[29] = {'h', 't', 't', 'p', ':', '/', '/', 'e', 'x',
+                                'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm',
+                                '/', 'a', '/', '.', '.', '/', 'b', 0};
+    u16 out[260];
+    u32 len = 260;
+    if (UrlCanonicalizeW(url, out, &len, 0) == 0 &&
+        weq(out, "http://example.com/b"))
+      bits |= 0x4000u;
+  }
+
+  // ---- 15. PathAppendA (ANSI form) ----
+  {
+    char p[260];
+    p[0] = 'C'; p[1] = ':'; p[2] = '\\'; p[3] = 's'; p[4] = 'v'; p[5] = 0;
+    if (PathAppendA(p, "config")) {
+      u32 ok = 1;
+      const char* want = "C:\\sv\\config";
+      for (u32 i = 0; want[i]; ++i)
+        if (p[i] != want[i]) ok = 0;
+      if (ok && p[12] == 0) bits |= 0x8000u;
+    }
+  }
+
+  // ---- 16. StrToIntW ----
+  {
+    static const u16 n42[3] = {'4', '2', 0};
+    static const u16 nneg[3] = {'-', '7', 0};
+    if (StrToIntW(n42) == 42 && StrToIntW(nneg) == -7) bits |= 0x10000u;
+  }
+
+  // ---- 17. PathGetArgsW ----
+  {
+    static const u16 cmd[17] = {'n', 'o', 't', 'e', 'p', 'a', 'd', '.',
+                                'e', 'x', 'e', ' ', '/', 'a', ' ', 'b', 0};
+    const u16* args = PathGetArgsW(cmd);
+    if (args && weq(args, "/a b")) bits |= 0x20000u;
+  }
+
+  // ---- 18. UrlIsW ----
+  {
+    static const u16 web[9] = {'h', 't', 't', 'p', ':', '/', '/', 'x', 0};
+    static const u16 loc[6] = {'C', ':', '\\', 'x', 'y', 0};
+    if (UrlIsW(web, 0 /*URLIS_URL*/) && !UrlIsW(loc, 0)) bits |= 0x40000u;
   }
 
   return bits;

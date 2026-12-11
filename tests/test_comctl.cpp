@@ -157,13 +157,21 @@ int main(int argc, char** argv) {
   CHECK(trt_seal_image(&be, img) == TRT_OK, "image sealed (W^X)");
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
-  printf("  guest returned 0x%llx (want 0x0f)\n", (unsigned long long)ret);
+  printf("  guest returned 0x%llx (want 0xfff)\n", (unsigned long long)ret);
 
   CHECK((ret & 0x01u) != 0, "InitCommonControls ran through the IAT");
   CHECK((ret & 0x02u) != 0, "InitCommonControlsEx(ICC_BAR_CLASSES) -> TRUE");
   CHECK((ret & 0x04u) != 0,
         "InitCommonControlsEx(STANDARD|DATE) -> TRUE");
   CHECK((ret & 0x08u) != 0, "InitCommonControlsEx(NULL) -> FALSE");
+  CHECK((ret & 0x10u) != 0, "ImageList_Create -> non-null handle");
+  CHECK((ret & 0x20u) != 0, "ImageList_Add -> 0, count 1, cell 32x32");
+  CHECK((ret & 0x40u) != 0, "ImageList_SetIconSize -> 16x16 cell");
+  CHECK((ret & 0x80u) != 0, "ImageList_GetIcon + GetImageInfo rc 16x16");
+  CHECK((ret & 0x100u) != 0, "ImageList_ReplaceIcon + Remove empties list");
+  CHECK((ret & 0x200u) != 0, "ImageList BkColor set/get round-trip");
+  CHECK((ret & 0x400u) != 0, "ImageList drag sequence Begin/Enter/Move/Leave");
+  CHECK((ret & 0x800u) != 0, "ImageList Draw/DrawEx accept, Destroy frees");
 
   // host-side: the flags reached the log (the named-log rule)
   CHECK(log_contains("comctl32: InitCommonControlsEx dwICC=0x4 (Bar)"),

@@ -7,7 +7,10 @@
 // OrTMM's import is ordinal-only (#380), which resolves to the same
 // function through the "#380" registration.
 #include "bridge_comctl.h"
+#include "bridge_user32.h"
 #include "thunk.h"
+
+#include <stdlib.h>
 #include "trt.h"
 
 #include <stdio.h>
@@ -195,16 +198,290 @@ i32 TRT_GUEST_ABI trt_TaskDialogIndirect(const void* task_config, int* pn_button
   return 0;  // S_OK
 }
 
-static int TRT_GUEST_ABI trt_ImageList_GetIconSize(void*, int* cx, int* cy) {
-  // The bridge's image lists use the standard 32x32 icon cell.
-  if (cx) *cx = 32;
-  if (cy) *cy = 32;
+
+// ---- ImageList family (Wine dlls/comctl32/imagelist.c, bookkeeping) --------
+// A real in-memory image list: cx/cy/flags/count/capacity plus one HICON
+// per image (allocated via trt_user32_icon_alloc, the same handle pool the
+// shell icon extraction uses). There is no GDI surface on the console, so
+// Draw/DrawEx are honest no-ops returning TRUE; everything else —
+// Create/Destroy/Add/Remove/ReplaceIcon/GetIconSize/SetIconSize/
+// GetImageCount/GetImageInfo/GetIcon/SetImageCount/BkColor/drag state —
+// is real bookkeeping a game can observe.
+constexpr u32 k_imagelist_magic = 0x53414D58;  // "X MAS" (Wine IMAGELIST_MAGIC)
+struct trt_imagelist {
+  u32 magic;
+  int cx;
+  int cy;
+  u32 flags;
+  int count;
+  int capacity;
+  void** icons;
+  u32 bkcolor;
+  int overlay[4];
+};
+
+static bool il_valid(const trt_imagelist* l) {
+  return l && l->magic == k_imagelist_magic;
+}
+
+static int il_grow(trt_imagelist* l, int need) {
+  if (need <= l->capacity) return 1;
+  int nc = l->capacity ? l->capacity : 4;
+  while (nc < need) nc *= 2;
+  void** ni = (void**)realloc(l->icons, (size_t)nc * sizeof(void*));
+  if (!ni) return 0;
+  for (int i = l->capacity; i < nc; ++i) ni[i] = nullptr;
+  l->icons = ni;
+  l->capacity = nc;
   return 1;
+}
+
+void* TRT_GUEST_ABI trt_ImageList_Create(int cx, int cy, u32 flags,
+                                         int initial, int grow) {
+  if (cx <= 0 || cy <= 0) return nullptr;
+  auto* l = (trt_imagelist*)malloc(sizeof(trt_imagelist));
+  if (!l) return nullptr;
+  l->magic = k_imagelist_magic;
+  l->cx = cx;
+  l->cy = cy;
+  l->flags = flags;
+  l->count = 0;
+  l->capacity = 0;
+  l->icons = nullptr;
+  l->bkcolor = 0xFFFFFFFFu;  // CLR_NONE
+  for (int i = 0; i < 4; ++i) l->overlay[i] = -1;
+  if (initial > 0 && !il_grow(l, initial)) { free(l); return nullptr; }
+  (void)grow;
+  char line[128];
+  snprintf(line, sizeof(line), "comctl32: ImageList_Create(%dx%d flags=0x%x) -> %p",
+           cx, cy, flags, (void*)l);
+  log_line(line);
+  return l;
+}
+
+int TRT_GUEST_ABI trt_ImageList_Destroy(void* himl) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return 0;
+  l->magic = 0;
+  free(l->icons);
+  free(l);
+  return 1;
+}
+
+int TRT_GUEST_ABI trt_ImageList_Add(void* himl, void* hbm_image, void* hbm_mask) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return -1;
+  (void)hbm_image; (void)hbm_mask;
+  if (!il_grow(l, l->count + 1)) return -1;
+  // The image content lives in a guest HBITMAP we cannot rasterise on the
+  // console; the list keeps a real icon handle at the list cell size so
+  // GetIcon/Draw have something truthful to hand back.
+  void* ico = trt_user32_icon_alloc(l->cx, l->cy);
+  l->icons[l->count] = ico;
+  return l->count++;
+}
+
+int TRT_GUEST_ABI trt_ImageList_GetImageCount(void* himl) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return 0;
+  return l->count;
+}
+
+static int TRT_GUEST_ABI trt_ImageList_GetIconSize2(void* himl, int* cx, int* cy) {
+  auto* l = (trt_imagelist*)himl;
+  if (cx) *cx = il_valid(l) ? l->cx : 32;
+  if (cy) *cy = il_valid(l) ? l->cy : 32;
+  return 1;
+}
+
+int TRT_GUEST_ABI trt_ImageList_SetIconSize(void* himl, int cx, int cy) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || cx <= 0 || cy <= 0) return 0;
+  l->cx = cx;
+  l->cy = cy;
+  return 1;
+}
+
+int TRT_GUEST_ABI trt_ImageList_Remove(void* himl, int i) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return 0;
+  if (i == -1) {
+    l->count = 0;
+    return 1;
+  }
+  if (i < 0 || i >= l->count) return 0;
+  for (int j = i; j + 1 < l->count; ++j) l->icons[j] = l->icons[j + 1];
+  --l->count;
+  return 1;
+}
+
+int TRT_GUEST_ABI trt_ImageList_RemoveAll(void* himl) {
+  return trt_ImageList_Remove(himl, -1);
+}
+
+int TRT_GUEST_ABI trt_ImageList_ReplaceIcon(void* himl, int i, void* hicon) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || i < -1 || i >= l->count) return -1;
+  if (i == -1) {
+    if (!il_grow(l, l->count + 1)) return -1;
+    l->icons[l->count] = hicon;
+    return l->count++;
+  }
+  l->icons[i] = hicon;
+  return i;
+}
+
+int TRT_GUEST_ABI trt_ImageList_SetImageCount(void* himl, u32 count) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return 0;
+  if ((int)count > l->count) {
+    if (!il_grow(l, (int)count)) return 0;
+    while (l->count < (int)count) l->icons[l->count++] = nullptr;
+  } else {
+    l->count = (int)count;
+  }
+  return 1;
+}
+
+// IMAGEINFO (x64): hbmImage ptr@0, hbmMask ptr@8, Unused1 u32@16,
+// Unused2 u32@20, rcImage RECT (4xi32)@24. Total 40 bytes.
+int TRT_GUEST_ABI trt_ImageList_GetImageInfo(void* himl, int i, void* info) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || i < 0 || i >= l->count || !info) return 0;
+  u8* p = (u8*)info;
+  memset(p, 0, 40);
+  void* img = l->icons[i];
+  memcpy(p + 0, &img, 8);
+  const i32 zero = 0;
+  memcpy(p + 16, &zero, 4);
+  memcpy(p + 20, &zero, 4);
+  i32 rect[4] = {0, 0, l->cx, l->cy};
+  memcpy(p + 24, rect, 16);
+  return 1;
+}
+
+void* TRT_GUEST_ABI trt_ImageList_GetIcon(void* himl, int i, u32 flags) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || i < 0 || i >= l->count) return nullptr;
+  (void)flags;
+  if (l->icons[i]) return l->icons[i];
+  l->icons[i] = trt_user32_icon_alloc(l->cx, l->cy);
+  return l->icons[i];
+}
+
+u32 TRT_GUEST_ABI trt_ImageList_GetBkColor(void* himl) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return 0xFFFFFFFFu;
+  return l->bkcolor;
+}
+
+u32 TRT_GUEST_ABI trt_ImageList_SetBkColor(void* himl, u32 clr) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l)) return 0xFFFFFFFFu;
+  const u32 prev = l->bkcolor;
+  l->bkcolor = clr;
+  return prev;
+}
+
+int TRT_GUEST_ABI trt_ImageList_Draw(void* himl, int i, void* hdc, int x, int y,
+                                     u32 style) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || i < 0 || i >= l->count) return 0;
+  (void)hdc; (void)x; (void)y; (void)style;
+  return 1;  // no GDI surface on the console; the index was valid
+}
+
+int TRT_GUEST_ABI trt_ImageList_DrawEx(void* himl, int i, void* hdc, int x, int y,
+                                       int dx, int dy, u32 bk, u32 fg, u32 style) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || i < 0 || i >= l->count) return 0;
+  (void)hdc; (void)x; (void)y; (void)dx; (void)dy; (void)bk; (void)fg; (void)style;
+  return 1;
+}
+
+// Drag-image state (real tracking; nothing is drawn on the console).
+static void* g_drag_himl = nullptr;
+static int g_drag_index = -1;
+static int g_drag_x = 0, g_drag_y = 0;
+static int g_drag_visible = 0;
+
+int TRT_GUEST_ABI trt_ImageList_BeginDrag(void* himl, int track, int dx, int dy) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || track < 0 || track >= l->count) return 0;
+  g_drag_himl = himl;
+  g_drag_index = track;
+  g_drag_x = dx;
+  g_drag_y = dy;
+  return 1;
+}
+int TRT_GUEST_ABI trt_ImageList_DragEnter(void* hwnd, int x, int y) {
+  (void)hwnd;
+  if (!g_drag_himl) return 0;
+  g_drag_x = x;
+  g_drag_y = y;
+  g_drag_visible = 1;
+  return 1;
+}
+int TRT_GUEST_ABI trt_ImageList_DragMove(int x, int y) {
+  if (!g_drag_himl) return 0;
+  g_drag_x = x;
+  g_drag_y = y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_ImageList_DragLeave(void* hwnd) {
+  (void)hwnd;
+  g_drag_visible = 0;
+  return 1;
+}
+void TRT_GUEST_ABI trt_ImageList_EndDrag(void) {
+  g_drag_himl = nullptr;
+  g_drag_index = -1;
+  g_drag_visible = 0;
+}
+int TRT_GUEST_ABI trt_ImageList_DragShowNolock(int show) {
+  if (!g_drag_himl) return 0;
+  g_drag_visible = show ? 1 : 0;
+  return 1;
+}
+int TRT_GUEST_ABI trt_ImageList_SetDragCursorImage(void* himl, int i, int dx, int dy) {
+  auto* l = (trt_imagelist*)himl;
+  if (!il_valid(l) || i < 0 || i >= l->count) return 0;
+  g_drag_himl = himl;
+  g_drag_index = i;
+  g_drag_x = dx;
+  g_drag_y = dy;
+  return 1;
+}
+
+static int TRT_GUEST_ABI trt_ImageList_GetIconSize(void* himl, int* cx, int* cy) {
+  return trt_ImageList_GetIconSize2(himl, cx, cy);
 }
 
 int trt_bridge_register_comctl(void) {
   static const trt_named_fn k_comctl32_fns[] = {
       {"ImageList_GetIconSize", (void*)&trt_ImageList_GetIconSize},
+      {"ImageList_Create", (void*)&trt_ImageList_Create},
+      {"ImageList_Destroy", (void*)&trt_ImageList_Destroy},
+      {"ImageList_Add", (void*)&trt_ImageList_Add},
+      {"ImageList_Draw", (void*)&trt_ImageList_Draw},
+      {"ImageList_DrawEx", (void*)&trt_ImageList_DrawEx},
+      {"ImageList_GetImageCount", (void*)&trt_ImageList_GetImageCount},
+      {"ImageList_SetIconSize", (void*)&trt_ImageList_SetIconSize},
+      {"ImageList_Remove", (void*)&trt_ImageList_Remove},
+      {"ImageList_RemoveAll", (void*)&trt_ImageList_RemoveAll},
+      {"ImageList_ReplaceIcon", (void*)&trt_ImageList_ReplaceIcon},
+      {"ImageList_SetImageCount", (void*)&trt_ImageList_SetImageCount},
+      {"ImageList_GetImageInfo", (void*)&trt_ImageList_GetImageInfo},
+      {"ImageList_GetIcon", (void*)&trt_ImageList_GetIcon},
+      {"ImageList_GetBkColor", (void*)&trt_ImageList_GetBkColor},
+      {"ImageList_SetBkColor", (void*)&trt_ImageList_SetBkColor},
+      {"ImageList_BeginDrag", (void*)&trt_ImageList_BeginDrag},
+      {"ImageList_DragEnter", (void*)&trt_ImageList_DragEnter},
+      {"ImageList_DragMove", (void*)&trt_ImageList_DragMove},
+      {"ImageList_DragLeave", (void*)&trt_ImageList_DragLeave},
+      {"ImageList_EndDrag", (void*)&trt_ImageList_EndDrag},
+      {"ImageList_DragShowNolock", (void*)&trt_ImageList_DragShowNolock},
+      {"ImageList_SetDragCursorImage", (void*)&trt_ImageList_SetDragCursorImage},
       {"InitCommonControls", (void*)&trt_InitCommonControls},
       {"InitCommonControlsEx", (void*)&trt_InitCommonControlsEx},
       {"#17", (void*)&trt_InitCommonControls},  // ordinal form of InitCommonControls

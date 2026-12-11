@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
   CHECK(trt_seal_image(&be, img) == TRT_OK, "image sealed (W^X)");
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
-  printf("  guest returned 0x%llx (want 0x3ff)\n", (unsigned long long)ret);
+  printf("  guest returned 0x%llx (want 0x7ffff)\n", (unsigned long long)ret);
 
   CHECK(ret & 0x001u, "PathCombineW -> C:\\dir\\file.txt");
   CHECK(ret & 0x002u, "PathFindFileNameW -> engine.dll");
@@ -176,6 +176,54 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x080u, "PathFileExistsW TRUE for a file the guest created");
   CHECK(ret & 0x100u, "PathFileExistsW FALSE for a missing file");
   CHECK(ret & 0x200u, "PathIsDirectoryW: file is not a directory");
+  CHECK(ret & 0x400u, "StrCmpW ordering + StrCmpIW case-insensitive");
+  CHECK(ret & 0x800u, "StrStrW/StrChrW find world at offset 6");
+  CHECK(ret & 0x1000u, "PathIsUNCW: UNC yes, local no");
+  CHECK(ret & 0x2000u, "PathIsRootW: C:\\ yes, C:\\x no");
+  CHECK(ret & 0x4000u, "UrlCanonicalizeW resolves a/../b");
+  CHECK(ret & 0x8000u, "PathAppendA -> C:\\sv\\config");
+  CHECK(ret & 0x10000u, "StrToIntW: 42 and -7");
+  CHECK(ret & 0x20000u, "PathGetArgsW -> /a b");
+  CHECK(ret & 0x40000u, "UrlIsW: http yes, local path no");
+
+  // One-argument StrDup and the pointer-returning SHCreateMemStream: both
+  // differ from their HRESULT-shaped neighbours, so pin the real signatures.
+  {
+    typedef u16* (TRT_GUEST_ABI * fn_strdupw)(const u16*);
+    typedef char* (TRT_GUEST_ABI * fn_strdupa)(const char*);
+    typedef void* (TRT_GUEST_ABI * fn_memstream)(const u8*, u32);
+    const fn_strdupw dupw = (fn_strdupw)trt_resolve_module(
+        nullptr, "shlwapi.dll", "StrDupW", 0);
+    const fn_strdupa dupa = (fn_strdupa)trt_resolve_module(
+        nullptr, "shlwapi.dll", "StrDupA", 0);
+    const fn_memstream mem = (fn_memstream)trt_resolve_module(
+        nullptr, "shlwapi.dll", "SHCreateMemStream", 0);
+    CHECK(dupw && dupa && mem, "StrDupW/StrDupA/SHCreateMemStream resolve");
+    if (dupw && dupa && mem) {
+      const u16 src[] = {'h', 'i', 0};
+      u16* copy = dupw(src);
+      CHECK(copy && copy != src && copy[0] == 'h' && copy[1] == 'i' &&
+                copy[2] == 0,
+            "StrDupW(src) -> independent copy");
+      char* acopy = dupa("ok");
+      CHECK(acopy && acopy[0] == 'o' && acopy[1] == 'k' && acopy[2] == 0,
+            "StrDupA(src) -> independent copy");
+      const u8 init[] = {1, 2, 3, 4};
+      void* stream = mem(init, 4);
+      CHECK(stream != nullptr, "SHCreateMemStream(bytes, 4) -> IStream");
+      if (stream) {
+        void** vt = *(void***)stream;
+        typedef i32 (TRT_GUEST_ABI * fn_read)(void*, void*, u32, u32*);
+        typedef u32 (TRT_GUEST_ABI * fn_release)(void*);
+        u8 buf[4] = {};
+        u32 got = 0;
+        CHECK(((fn_read)vt[3])(stream, buf, 4, &got) == 0 && got == 4 &&
+                  buf[0] == 1 && buf[3] == 4,
+              "IStream::Read returns the initial bytes");
+        CHECK(((fn_release)vt[2])(stream) == 0, "IStream::Release -> 0");
+      }
+    }
+  }
 
   free(file);
   if (failures) {

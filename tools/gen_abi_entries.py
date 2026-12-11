@@ -859,10 +859,10 @@ def bridge_signatures() -> dict[str, tuple[str, int]]:
                 continue
             name = m.group(1)
             out.setdefault(name, hit)
-            if name.startswith("trt_"):
-                out.setdefault(name[4:], hit)
-            elif name.startswith("cri_"):
-                out.setdefault(name[4:], hit)
+            for prefix in ("trt_", "cri_", "shell_", "shw_", "ps_"):
+                if name.startswith(prefix):
+                    out.setdefault(name[len(prefix):], hit)
+                    break
     return out
 
 

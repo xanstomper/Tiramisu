@@ -37,6 +37,18 @@ __attribute__((dllimport)) i32 GSTD SHGetKnownFolderPath(const u8* rfid,
                                                          u16** path);
 __attribute__((dllimport)) i32 GSTD SHGetMalloc(void** out);
 __attribute__((dllimport)) i32 GSTD ShellExecuteExW(void* info);
+__attribute__((dllimport)) i32 GSTD SHGetSpecialFolderPathW(void* hwnd, u16* path,
+                                                     i32 csidl, i32 create);
+__attribute__((dllimport)) u64 GSTD SHGetFileInfoW(const u16* path, u32 attrs,
+                                             void* psfi, u32 size, u32 flags);
+__attribute__((dllimport)) i32 GSTD SHGetSpecialFolderLocation(void* hwnd, i32 csidl,
+                                                         void** ppidl);
+__attribute__((dllimport)) i32 GSTD SHGetPathFromIDListW(const void* pidl, u16* path);
+__attribute__((dllimport)) i32 GSTD SHCreateDirectoryExW(void* hwnd, const u16* path,
+                                                   void* sa);
+__attribute__((dllimport)) i32 GSTD SHGetDiskFreeSpaceExW(const u16* dir, u64* free,
+                                                    u64* total, u64* totalfree);
+__attribute__((dllimport)) void GSTD SHGetSettings(u32* flags, u32 mask);
 
 // kernel32 pieces the create-write check needs
 __attribute__((dllimport)) void* GSTD CreateFileW(const u16* name,
@@ -161,6 +173,103 @@ u32 GSTD guest_shell_main(u64 a, u64 b, u64 c) {
       }
     }
   }
+  // ---- 8. CSIDL_PROGRAM_FILES resolves to the real Program Files ----
+  {
+    u16 pf[260];
+    if (SHGetFolderPathW(0, 0x0026 /*PROGRAM_FILES*/, 0, 0, pf) == 0) {
+      u32 ok = 0;
+      utf16_cmp(pf, "C:\\Program Files", &ok);
+      if (ok) bits |= 0x200u;
+    }
+  }
+
+  // ---- 9. SHGetSpecialFolderPathW (the legacy alias games still call) ----
+  {
+    u16 appdata[260];
+    if (SHGetSpecialFolderPathW(0, appdata, 0x001A /*APPDATA*/, 0) != 0) {
+      u32 ok = 0;
+      utf16_cmp(appdata, "C:\\users\\player\\AppData\\Roaming", &ok);
+      if (ok) bits |= 0x400u;
+    }
+  }
+
+  // ---- 10. SHGetFileInfoW display name for the file section 7 wrote ----
+  {
+    u16 dir[260];
+    if (SHGetFolderPathW(0, 0x0005, 0, 0, dir) == 0) {
+      u32 n = 0;
+      while (dir[n]) ++n;
+      static const u16 tail[9] = {'\\', 's', 'a', 'v', 'e', '.', 'c', 'f', 'g'};
+      for (u32 i = 0; i < 9; ++i) dir[n + i] = tail[i];
+      dir[n + 9] = 0;
+      // SHFILEINFOW is 696 bytes: hIcon@0, iIcon@8, attr@12,
+      // szDisplayName@16 (260 u16), szTypeName@536 (80 u16).
+      static u8 sfi[696];
+      for (u32 i = 0; i < 696; ++i) sfi[i] = 0;
+      if (SHGetFileInfoW(dir, 0, sfi, 696, 0x200 /*SHGFI_DISPLAYNAME*/) == 1) {
+        const u16* disp = (const u16*)(sfi + 16);
+        u32 ok = 0;
+        utf16_cmp(disp, "save.cfg", &ok);
+        if (ok) bits |= 0x800u;
+      }
+    }
+  }
+
+  // ---- 11/12. PIDL round-trip: SpecialFolderLocation -> PathFromIDList ----
+  {
+    void* pidl = 0;
+    if (SHGetSpecialFolderLocation(0, 0x0005 /*MYDOCUMENTS*/, &pidl) == 0 && pidl) {
+      bits |= 0x1000u;
+      u16 back[260];
+      if (SHGetPathFromIDListW(pidl, back) == 1) {
+        u32 ok = 0;
+        utf16_cmp(back, "C:\\users\\player\\Documents", &ok);
+        if (ok) bits |= 0x2000u;
+      }
+    }
+  }
+
+  // ---- 13. SHCreateDirectoryExW makes nested dirs (save-game nesting) ----
+  {
+    u16 dir[260];
+    if (SHGetFolderPathW(0, 0x0005, 0, 0, dir) == 0) {
+      u32 n = 0;
+      while (dir[n]) ++n;
+      static const u16 tail[12] = {'\\', 'n', 'e', 's', 't', 'e', 'd',
+                                   '\\', 'd', 'e', 'e', 'p'};
+      for (u32 i = 0; i < 12; ++i) dir[n + i] = tail[i];
+      dir[n + 12] = 0;
+      if (SHCreateDirectoryExW(0, dir, 0) == 0) {
+        // a file inside the new nested dir proves it really exists
+        static const u16 ftail[5] = {'\\', 'x', '.', 't', 'x'};
+        u32 m = n + 12;
+        for (u32 i = 0; i < 5; ++i) dir[m + i] = ftail[i];
+        dir[m + 5] = 0;
+        void* f = CreateFileW(dir, 0x40000000, 0, 0, 2, 0, 0);
+        if (f && f != (void*)-1) {
+          bits |= 0x4000u;
+          CloseHandle(f);
+        }
+      }
+    }
+  }
+
+  // ---- 14. SHGetDiskFreeSpaceExW reports real free space ----
+  {
+    static const u16 root[4] = {'C', ':', '\\', 0};
+    u64 freeb = 0, total = 0, totalfree = 0;
+    if (SHGetDiskFreeSpaceExW(root, &freeb, &total, &totalfree) != 0 &&
+        freeb > 0 && total > 0)
+      bits |= 0x8000u;
+  }
+
+  // ---- 15. SHGetSettings runs (SHELLFLAGSTATE read path) ----
+  {
+    u32 flags = 0;
+    SHGetSettings(&flags, 0x1 /*SSF_SHOWALLOBJECTS*/);
+    bits |= 0x10000u;
+  }
+
   // echo mark: proves the debug array wasn't clobbered
   return bits;
 }

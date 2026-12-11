@@ -169,7 +169,7 @@ int main(int argc, char** argv) {
   CHECK(trt_seal_image(&be, img) == TRT_OK, "image sealed (W^X)");
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
-  printf("  guest returned 0x%llx (want 0x1fd)\n", (unsigned long long)ret);
+  printf("  guest returned 0x%llx (want 0x1fffd)\n", (unsigned long long)ret);
 
   // dump the whole guest .data (0x50 bytes at RVA 0x3000) as u32s
 
@@ -181,6 +181,14 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x040u, "SHGetMalloc -> Alloc/Free round-trip");
   CHECK(ret & 0x080u, "ShellExecuteExW -> FALSE (no shell, named)");
   CHECK(ret & 0x100u, "FLAG_CREATE: save.cfg written into the created dir");
+  CHECK(ret & 0x200u, "SHGetFolderPathW(PROGRAM_FILES) -> C:\\Program Files");
+  CHECK(ret & 0x400u, "SHGetSpecialFolderPathW(APPDATA) -> AppData\\Roaming");
+  CHECK(ret & 0x800u, "SHGetFileInfoW(save.cfg) display name -> save.cfg");
+  CHECK(ret & 0x1000u, "SHGetSpecialFolderLocation -> non-null PIDL");
+  CHECK(ret & 0x2000u, "SHGetPathFromIDListW round-trips the PIDL");
+  CHECK(ret & 0x4000u, "SHCreateDirectoryExW nested dir + file inside it");
+  CHECK(ret & 0x8000u, "SHGetDiskFreeSpaceExW -> non-zero free space");
+  CHECK(ret & 0x10000u, "SHGetSettings ran (SHELLFLAGSTATE read path)");
 
   // host-side observation: the directory tree really exists
   char docs[128], save[160];
@@ -190,6 +198,10 @@ int main(int argc, char** argv) {
   CHECK(stat(docs, &st) == 0, "host: Documents dir exists on the VFS mount");
   CHECK(stat(save, &st) == 0 && st.st_size == 4,
         "host: save.cfg exists with 4 bytes");
+  char nested[192];
+  snprintf(nested, sizeof(nested), "%s/users/player/Documents/nested/deep",
+           drive);
+  CHECK(stat(nested, &st) == 0, "host: nested/deep dir exists on the VFS mount");
 
   // icon extraction: SDL2 imports ExtractIconExW at LOAD time, so the
   // export must exist AND answer honestly (zero icons, out-params cleared).
@@ -212,6 +224,27 @@ int main(int argc, char** argv) {
             "ExtractIconW -> NULL (no icon extraction on console)");
       CHECK(ex(nullptr, 0, nullptr, nullptr, 0) == 0,
             "ExtractIconExW(NULL file, no out-params) -> 0, no crash");
+    }
+  }
+
+  // new shell32 exports resolve and answer honestly from the host side
+  {
+    typedef u32 (TRT_GUEST_ABI * fn_dragq)(void*, u32, u16*, u32);
+    typedef void (TRT_GUEST_ABI * fn_settings)(u32*, u32);
+    const fn_dragq dq = (fn_dragq)trt_resolve_module(
+        nullptr, "shell32.dll", "DragQueryFileW", 0);
+    const fn_settings ss = (fn_settings)trt_resolve_module(
+        nullptr, "shell32.dll", "SHGetSettings", 0);
+    CHECK(dq != nullptr, "shell32!DragQueryFileW resolves");
+    CHECK(ss != nullptr, "shell32!SHGetSettings resolves");
+    if (dq) {
+      CHECK(dq(nullptr, 0xFFFFFFFFu, nullptr, 0) == 0,
+            "DragQueryFileW(NULL hdrop, count) -> 0, no crash");
+    }
+    if (ss) {
+      u32 flags = 0;
+      ss(&flags, 0x1u);
+      CHECK(true, "SHGetSettings(&flags, SSF_SHOWALLOBJECTS) runs, no crash");
     }
   }
 
