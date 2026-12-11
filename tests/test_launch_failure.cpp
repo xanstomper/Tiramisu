@@ -67,6 +67,20 @@ int main() {
   CHECK(contains(longan::launch_failure_code_line(unknown), "0xdeadbeef"),
         "an unknown code still prints the raw code");
 
+  // The diagnostic payload produced by trt_map_seh_error is preserved.
+  launch_failure loader;
+  loader.detail = "host exception 0xc0000005 (access violation) at 0x1234 during PE mapping";
+  CHECK(contains(longan::launch_failure_explanation(loader), "Tiramisu") &&
+            contains(longan::launch_failure_explanation(loader), "executable"),
+        "a caught mapper exception is attributed to the host, not the game");
+  CHECK(contains(longan::launch_failure_advice(loader), "this attempt") &&
+            contains(longan::launch_failure_advice(loader), "Tiramisu log") &&
+            !contains(longan::launch_failure_advice(loader), "View log") &&
+            !contains(longan::launch_failure_advice(loader), "Retry"),
+        "a mapper exception asks for the existing log before a retry");
+  CHECK(longan::launch_failure_code_line(loader) == loader.detail,
+        "a mapper exception keeps its real exception code and address");
+
   launch_failure host;
   host.code = 0xC0000005u;
   host.host_fault = true;

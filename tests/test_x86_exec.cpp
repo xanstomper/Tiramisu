@@ -7,6 +7,7 @@
 // This is the execution-level gate for the 32-bit interpreter: it proves the
 // new opcodes actually compute, not merely compile.
 #include "../src/trt/x86_cpu.h"
+#include "../src/trt/pe.h"
 #include "../src/trt/bridge_msvcrt.h"
 #include "../src/trt/bridge_winmm.h"
 
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
+#include <cerrno>
 #include <initializer_list>
 
 extern "C" uint32_t x86_dispatch_import(x86_context* ctx, int trap_index,
@@ -73,6 +75,86 @@ static void setup(x86_context* ctx) {
 
 int main() {
     x86_context ctx;
+
+    printf("== PE32 legacy msvcrt data import ==\n");
+    {
+        x86_context c;
+        setup(&c);
+        constexpr uint32_t base = 0x30000;
+        x86_mem_commit(&c, base, 0x1000);
+        trt_dos_header dos{};
+        dos.e_magic = 0x5a4d;
+        dos.e_lfanew = 0x80;
+        memcpy(c.mem.base + base, &dos, sizeof(dos));
+        x86_mem_write32(&c, base + 0x80, 0x4550);
+        trt_file_header file{};
+        file.machine = TRT_PE_MACHINE_I386;
+        file.size_of_optional_header = 224;
+        memcpy(c.mem.base + base + 0x84, &file, sizeof(file));
+        constexpr uint32_t opt = 0x98;
+        x86_mem_write16(&c, base + opt, TRT_PE_OPT32_MAGIC);
+        x86_mem_write32(&c, base + opt + 92, 16);
+        const trt_data_directory imports{0x200, 2 * sizeof(trt_import_descriptor)};
+        memcpy(c.mem.base + base + opt + TRT_PE32_OPT_DIRS_OFF +
+                   TRT_PE_DIR_IMPORT * sizeof(imports),
+               &imports, sizeof(imports));
+        trt_import_descriptor desc{};
+        desc.name = 0x280;
+        desc.original_first_thunk = 0x300;
+        desc.first_thunk = 0x320;
+        memcpy(c.mem.base + base + 0x200, &desc, sizeof(desc));
+        put_cstr(&c, base + 0x280, "MSVCRT.DLL");
+        put_cstr(&c, base + 0x382, "_iob");
+        put_cstr(&c, base + 0x392, "printf");
+        x86_mem_write32(&c, base + 0x300, 0x380);
+        x86_mem_write32(&c, base + 0x304, 0x390);
+        const auto data_trap = trt_pe32_bind_dynamic("msvcrt.dll", "_iob", 0, nullptr);
+        const auto function_trap = trt_pe32_bind_dynamic("msvcrt.dll", "printf", 0, nullptr);
+        CHECK(trt_pe32_is_trap(data_trap) && trt_pe32_is_trap(function_trap),
+              "fixture starts with import traps");
+        x86_mem_write32(&c, base + 0x320, data_trap);
+        x86_mem_write32(&c, base + 0x324, function_trap);
+        x86_patch_pe32_data_imports(&c, base, 0x1000);
+        const uint32_t iob = x86_mem_read32(&c, base + 0x320);
+        CHECK(iob && !trt_pe32_is_trap(iob) && x86_span_mapped(&c, iob, 96) &&
+              x86_mem_read32(&c, iob + 16) == 0 &&
+              x86_mem_read32(&c, iob + 48) == 1 &&
+              x86_mem_read32(&c, iob + 80) == 2,
+              "_iob resolves to three guest FILEs, not a call trap");
+        CHECK(x86_mem_read32(&c, base + 0x324) == function_trap, "printf remains a call trap");
+        x86_patch_pe32_data_imports(&c, base, 0x1000);
+        CHECK(x86_mem_read32(&c, base + 0x320) == iob, "_iob stays stable on repatch");
+        x86_mem_free(&c);
+    }
+
+    printf("== PE32 _gmtime64_s ==\n");
+    {
+        x86_context c;
+        setup(&c);
+        constexpr uint32_t dest = 0x10100, source = 0x10200;
+        int nargs = 0, cdecl_call = 0;
+        auto convert = [&](uint32_t d, uint32_t t) {
+            x86_mem_write32(&c, c.regs.esp + 4, d);
+            x86_mem_write32(&c, c.regs.esp + 8, t);
+            return x86_dispatch_import(&c, -1, "MSVCR120.dll", "_gmtime64_s",
+                                       &nargs, &cdecl_call);
+        };
+        x86_mem_write32(&c, source, 0);
+        x86_mem_write32(&c, source + 4, 1);  // 2^32 seconds after the epoch
+        CHECK(convert(dest, source) == 0 && nargs == 2 && cdecl_call &&
+              x86_mem_read32(&c, dest) == 16 && x86_mem_read32(&c, dest + 20) == 206,
+              "_gmtime64_s consumes the full 64-bit source and writes a guest tm");
+        CHECK(convert(dest, 0) == EINVAL && x86_mem_read32(&c, dest) == UINT32_MAX &&
+              x86_mem_read32(&c, dest + 32) == UINT32_MAX,
+              "_gmtime64_s clears the guest tm to -1 on null input");
+        const auto err = x86_dispatch_import(&c, -1, "MSVCR120.dll", "_errno",
+                                             &nargs, &cdecl_call);
+        CHECK(err && x86_mem_read32(&c, err) == EINVAL,
+              "_gmtime64_s updates the guest CRT errno cell");
+        CHECK(convert(0, source) == EINVAL && x86_mem_read32(&c, source + 4) == 1,
+              "_gmtime64_s rejects a null destination without changing the source");
+        x86_mem_free(&c);
+    }
 
     printf("== CPUID ==\n");
     setup(&ctx);

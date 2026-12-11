@@ -39,6 +39,25 @@ static FILE* x86_crt_host_stream(x86_context* ctx, int fd) {
   return it == st.crt_host_stream.end() ? nullptr : it->second;
 }
 
+// Guest FILE[3] backing for both __iob_func and the legacy _iob data export.
+static uint32_t x86_crt_standard_iob(x86_context* ctx) {
+  // rc: VC10 locking + zeroing kept inside the dot helper
+  std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
+  x86_crt_state& st = x86_crt_for(ctx);
+  if (st.iob_va) return st.iob_va;
+  const uint32_t va = x86_guest_alloc(ctx, 3 * kX86IobufSize, 1);
+  if (!va) return 0;
+  for (uint32_t i = 0; i < 3 * kX86IobufSize; i += 4) x86_mem_write32(ctx, va + i, 0);
+  for (uint32_t fd = 0; fd < 3; ++fd) {
+    x86_mem_write32(ctx, va + fd * kX86IobufSize + kX86IobufFileOff, fd);
+    st.crt_host_fd[fd] = fd;
+    st.crt_host_stream[fd] = fd == 0 ? stdin : fd == 1 ? stdout : stderr;
+    st.crt_textmode[fd] = 0x4000;
+  }
+  st.iob_va = va;
+  return va;
+}
+
 // The small int fd stored in a guest _iobuf, or -1.
 static int x86_crt_iobuf_fd(x86_context* ctx, uint32_t file_va) {
   if (!file_va || !ctx->mem.base) return -1;
@@ -96,6 +115,31 @@ static int64_t x86_crt_read_i64(x86_context* ctx, uint32_t va) {
 static void x86_crt_write_i64(x86_context* ctx, uint32_t va, int64_t v) {
   x86_mem_write32(ctx, va, (uint32_t)v);
   x86_mem_write32(ctx, va + 4, (uint32_t)((uint64_t)v >> 32));
+}
+
+static uint32_t x86_crt_errno_cell(x86_context* ctx) {
+  auto& st = x86_crt_for(ctx);
+  if (!st.errno_va) st.errno_va = x86_guest_alloc(ctx, 4, 1);
+  return st.errno_va;
+}
+
+static uint32_t x86_crt_gmtime64_s(x86_context* ctx, uint32_t dest, uint32_t source) {
+  const bool dest_ok = dest && x86_span_mapped(ctx, dest, 36);
+  const bool source_ok = source && x86_span_mapped(ctx, source, 8);
+  const int64_t seconds = source_ok ? x86_crt_read_i64(ctx, source) : -1;
+  constexpr int64_t kLastWinTime = 32535215999LL;  // 3000-12-31 23:59:59 UTC
+  trt_crt_tm tm{};
+  if (!dest_ok || seconds < 0 || seconds > kLastWinTime ||
+      trt_crt_gmtime64_fill(&seconds, &tm) != 0) {
+    if (dest_ok)
+      for (uint32_t i = 0; i < 36; i += 4) x86_mem_write32(ctx, dest + i, UINT32_MAX);
+    if (const auto cell = x86_crt_errno_cell(ctx)) x86_mem_write32(ctx, cell, EINVAL);
+    return EINVAL;
+  }
+  const int32_t fields[] = {tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday,
+                            tm.tm_mon, tm.tm_year, tm.tm_wday, tm.tm_yday, tm.tm_isdst};
+  for (uint32_t i = 0; i < 9; ++i) x86_mem_write32(ctx, dest + i * 4, (uint32_t)fields[i]);
+  return 0;
 }
 
 // ---- vararg readers for trt_crt_format_va / trt_crt_sscanf_va ----
@@ -570,6 +614,10 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
   }
 
   // ---- time ----
+  if (sym_eq(symbol, "_gmtime64_s")) {
+    *out = x86_crt_gmtime64_s(ctx, args[0], args[1]);
+    return 1;
+  }
   if (sym_eq(symbol, "_time64")) {
     int64_t t = trt_crt_time64(nullptr);
     if (args[0] && x86_span_mapped(ctx, args[0], 8)) x86_crt_write_i64(ctx, args[0], t);
@@ -632,12 +680,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_errno")) {
-    x86_crt_state& st = x86_crt_for(ctx);
-    if (!st.errno_va) {
-      st.errno_va = x86_guest_alloc(ctx, 4, 1);
-      if (st.errno_va) x86_mem_write32(ctx, st.errno_va, 0);
-    }
-    *out = st.errno_va;
+    *out = x86_crt_errno_cell(ctx);
     return 1;
   }
   if (sym_eq(symbol, "__sys_nerr")) {
@@ -662,23 +705,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "__iob_func")) {
-    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
-    // stdin/stdout/stderr _iobuf array (3 x 32 bytes), _file = 0/1/2.
-    x86_crt_state& st = x86_crt_for(ctx);
-    if (!st.iob_va) {
-      uint32_t va = x86_guest_alloc(ctx, 3 * kX86IobufSize, 1);
-      if (va) {
-        for (uint32_t i = 0; i < 3 * kX86IobufSize; i += 4) x86_mem_write32(ctx, va + i, 0);
-        for (int i = 0; i < 3; i++) {
-          x86_mem_write32(ctx, va + (uint32_t)i * kX86IobufSize + kX86IobufFileOff, (uint32_t)i);
-          st.crt_host_fd[i] = i;
-          st.crt_host_stream[i] = (i == 0) ? stdin : (i == 1) ? stdout : stderr;
-          st.crt_textmode[i] = 0x4000;
-        }
-        st.iob_va = va;
-      }
-    }
-    *out = st.iob_va;
+    *out = x86_crt_standard_iob(ctx);
     return 1;
   }
 
