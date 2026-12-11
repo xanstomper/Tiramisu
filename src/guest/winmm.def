@@ -6,6 +6,15 @@ EXPORTS
     timeGetDevCaps
     waveOutGetNumDevs
     waveOutGetDevCapsW
+    waveOutGetDevCapsA
+    waveOutOpen
+    waveOutPrepareHeader
+    waveOutUnprepareHeader
+    waveOutWrite
+    waveOutClose
+    waveOutGetPosition
+    waveOutReset
+    waveInGetNumDevs
     midiOutGetNumDevs
     midiOutGetDevCapsW
     midiOutGetDevCapsA

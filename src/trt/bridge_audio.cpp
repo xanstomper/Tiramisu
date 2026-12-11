@@ -7,17 +7,21 @@
 //
 // The COM objects use the SDK's EXACT vtable layouts:
 //   IXAudio2             3 + 8  slots
-//   IXAudio2SourceVoice  3 + 30 slots (22..32 are the source-only ones)
+//   IXAudio2 voices do NOT inherit IUnknown (Wine xaudio2.idl):
+//   base voice 19 slots, source 29, mastering 20 (2.8+), submix 19
 // On the console the host publishes a real audio sink through
 // trt_audio_set_hooks; the offline harness counts bytes.
 #include "bridge_audio.h"
 #include "bridge_ole.h"
 #include "trt.h"
 #include "thunk.h"
+#include "images.h"
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <math.h>
+#include <vector>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +108,24 @@ namespace {
 // ---- objects ----
 enum voice_kind { VK_MASTER = 1, VK_SOURCE = 2, VK_SUBMIX = 3 };
 
+// One queued buffer in the Wine/FAudio playback model: the buffer plays
+// from the voice's playhead, which advances with wall time at
+// sample_rate * freq_ratio. BuffersQueued counts entries still in this
+// queue; SamplesPlayed advances only as frames are consumed.
+struct xa_pending {
+  void* context = nullptr;
+  u64 frames_total = 0;  // play region + loop expansion
+  u64 frames_left = 0;
+  u32 flags = 0;
+  u32 loop_len = 0;      // frames per loop iteration (0 = no loop)
+  u32 loop_count = 0;    // iterations remaining after the first play-through
+  u64 loop_end_abs = 0;  // consumed-frame count where the current iteration ends
+  const void* pcm = nullptr;  // sliced play region (guest-owned)
+  u32 pcm_bytes = 0;
+  u32 frame_bytes = 0;
+  u32 emitted = 0;       // PCM already handed to the host sink
+};
+
 struct xaudio_voice {
   const void** vtbl;
   u32 refcount;
@@ -120,6 +142,15 @@ struct xaudio_voice {
   u32 is_float;
   float volume;
   u32 bytes_total;
+  u32 creation_flags;
+  float freq_ratio = 1.0f;
+  float max_ratio = 2.0f;  // XAUDIO2_DEFAULT_FREQ_RATIO
+  u32 channel_mask = 0;
+  u32 xa_version = 9;
+  void* callback = nullptr;  // IXAudio2VoiceCallback (guest COM object)
+  u32 stream_ended = 0;      // END_OF_STREAM buffer fully played
+  u64 decay_ns = 0;          // steady-clock ns of the last playhead advance
+  std::deque<xa_pending> pending;
 };
 
 struct xaudio_engine {
@@ -133,19 +164,32 @@ std::deque<xaudio_voice> g_voices;  // uncapped, pointer-stable across push_back
 xaudio_engine g_engine_obj;
 xaudio_engine g_engine27_obj;
 
+u64 xa_now_ns() {
+  return (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 xaudio_voice* alloc_voice() {
   std::lock_guard<std::mutex> lk(g_voices_mu);
   g_voices.emplace_back();
   xaudio_voice* v = &g_voices.back();
-  memset(v, 0, sizeof(*v));
+  // NOTE: no memset here — xaudio_voice now owns a std::deque, and
+  // value-initialisation above already zeroed the POD fields.
   v->volume = 1.0f;
+  v->freq_ratio = 1.0f;
+  v->max_ratio = 2.0f;
+  v->decay_ns = xa_now_ns();
   return v;
 }
 
 // forward decls for the vtables
 extern const void* g_xaudio2_vtbl[13];
 extern const void* g_xaudio27_vtbl[16];
-extern const void* g_srcvoice_vtbl[33];
+extern const void* g_srcvoice_vtbl[29];
+extern const void* g_mastervoice_vtbl[20];
+extern const void* g_submixvoice_vtbl[19];
+u32 xa_mask_for_channels(u16 ch);
 
 // ---- IUnknown on every object ----
 u32 TRT_GUEST_ABI xq_AddRef(void* self) {
@@ -178,13 +222,16 @@ int TRT_GUEST_ABI xe_CreateSubmixVoice(void* self, void** out_voice,
   (void)self; (void)flags; (void)processor; (void)sends; (void)opset;
   if (!out_voice) return E_NOTIMPL_;
   xaudio_voice* v = alloc_voice();
-  v->vtbl = g_srcvoice_vtbl;
+  v->vtbl = g_submixvoice_vtbl;
+  v->xa_version = (self == &g_engine27_obj) ? 7 : 9;
   v->refcount = 1;
   v->kind = VK_SUBMIX;
+  v->creation_flags = flags;
   v->channels = (u16)(channels ? channels : 2);
   v->sample_rate = rate ? rate : 48000;
   v->bits_per_sample = 32;
   v->is_float = 1;
+  v->channel_mask = xa_mask_for_channels(v->channels);
   *out_voice = v;
   return S_OK_;
 }
@@ -197,13 +244,16 @@ int TRT_GUEST_ABI xe_CreateMasteringVoice(void* self, void** out_voice,
   (void)category; (void)pipeline;
   if (!out_voice) return E_NOTIMPL_;
   xaudio_voice* v = alloc_voice();
-  v->vtbl = g_srcvoice_vtbl;
+  v->xa_version = (self == &g_engine27_obj) ? 7 : 9;
+  v->vtbl = v->xa_version == 7 ? g_submixvoice_vtbl : g_mastervoice_vtbl;
   v->refcount = 1;
   v->kind = VK_MASTER;
+  v->creation_flags = flags;
   v->channels = (u16)(channels ? channels : 2);
   v->sample_rate = rate ? rate : 48000;
   v->bits_per_sample = 32;
   v->is_float = 1;
+  v->channel_mask = xa_mask_for_channels(v->channels);
   *out_voice = v;
   return S_OK_;
 }
@@ -291,16 +341,99 @@ const void* g_xaudio27_vtbl[16] = {
     (const void*)&xe_SetDebugConfiguration,
 };
 
-// ---- IXAudio2Voice base (slots 3..21 shared by every voice) ----
+// ---- playback model (D-02, M-10) ----
+// IXAudio2VoiceCallback does NOT inherit IUnknown (Wine xaudio2.idl):
+//   0 OnVoiceProcessingPassStart 1 OnVoiceProcessingPassEnd 2 OnStreamEnd
+//   3 OnBufferStart 4 OnBufferEnd 5 OnLoopEnd 6 OnVoiceError
+void xa_fire_callback(xaudio_voice* v, u32 slot, u64 arg) {
+  if (!v || !v->callback) return;
+  void** vt = *(void***)v->callback;
+  if (!vt || !vt[slot]) return;
+  trt_call_guest((void*)vt[slot], (u64)(uintptr_t)v->callback, arg, 0, 0);
+}
+
+struct xa_event {
+  u32 slot;
+  u64 arg;
+};
+
+// Advance the playhead to now, consuming queued buffers. Events (buffer
+// ends, loop ends, stream end) are collected and fired AFTER the queue is
+// consistent, so a callback that submits/flushes cannot corrupt the walk.
+void xa_decay(xaudio_voice* v) {
+  if (!v || !v->started || v->stopped || v->pending.empty()) {
+    if (v) v->decay_ns = xa_now_ns();
+    return;
+  }
+  const u64 now = xa_now_ns();
+  u64 elapsed_ns = now >= v->decay_ns ? now - v->decay_ns : 0;
+  v->decay_ns = now;
+  if (!elapsed_ns) return;
+  // Frames consumed since the last decay, at the voice rate * freq ratio.
+  const u64 frames_total_elapsed =
+      (u64)((double)elapsed_ns * (double)v->sample_rate *
+            (double)v->freq_ratio / 1e9);
+  u64 frames = frames_total_elapsed;
+  std::vector<xa_event> events;
+  while (frames > 0 && !v->pending.empty()) {
+    xa_pending& p = v->pending.front();
+    const u64 take = frames < p.frames_left ? frames : p.frames_left;
+    frames -= take;
+    p.frames_left -= take;
+    v->samples_played += take;
+    const u64 consumed = p.frames_total - p.frames_left;
+    // Loop iteration boundary crossed: fire OnLoopEnd, advance the marker.
+    while (p.loop_len > 0 && p.loop_count > 0 &&
+           consumed >= p.loop_end_abs) {
+      events.push_back({5, (u64)(uintptr_t)p.context}); // OnLoopEnd
+      --p.loop_count;
+      p.loop_end_abs += p.loop_len;
+    }
+    if (p.frames_left == 0) {
+      events.push_back({4, (u64)(uintptr_t)p.context});  // OnBufferEnd
+      if (p.flags & 0x40u) {  // XAUDIO2_END_OF_STREAM
+        events.push_back({2, 0});  // OnStreamEnd
+        v->stream_ended = 1;
+      }
+      v->pending.pop_front();
+    }
+  }
+  v->buffers_queued = (u32)v->pending.size();
+  for (const xa_event& e : events) xa_fire_callback(v, e.slot, e.arg);
+}
+
+// Hand one queued buffer's sliced PCM to the host sink.
+void xa_emit_pending(xaudio_voice* v, xa_pending& p) {
+  if (p.emitted || !p.pcm || !p.pcm_bytes) return;
+  const u32 bps = p.frame_bytes && v->channels
+                      ? p.frame_bytes / (v->channels ? v->channels : 1)
+                      : 2;
+  if (!trt_audio_submit_voice((u64)(uintptr_t)v, p.pcm, p.pcm_bytes,
+                              v->sample_rate ? v->sample_rate : 48000,
+                              v->channels ? v->channels : 2, bps,
+                              v->is_float, v->volume)) {
+    if (g_hooks.submit) {
+      g_hooks.submit(p.pcm, p.pcm_bytes, v->sample_rate, v->channels, bps,
+                     g_hooks.user);
+    }
+  }
+  p.emitted = 1;
+}
+
+// ---- IXAudio2Voice base (slots 0..18, no IUnknown) ----
 int TRT_GUEST_ABI xv_GetVoiceDetails(void* self, void* details) {
-  (void)self;
-  if (!details) return E_NOTIMPL_;
+  // XAUDIO2_VOICE_DETAILS: CreationFlags, ActiveFlags, InputChannels,
+  // InputSampleRate (16 bytes). The old code wrote a phantom SizeOf word
+  // and hardcoded 1ch/48kHz.
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || !details) return E_NOTIMPL_;
   u32* d = (u32*)details;
-  d[0] = 20;  // SizeOf
-  d[1] = 1;   // InputChannels
-  d[2] = 48000;
-  d[3] = 64;   // CreationFlags
-  d[4] = 0;    // Flags
+  d[0] = v->creation_flags;
+  if (v->xa_version == 7) {  // no ActiveFlags before 2.8
+    d[1] = v->channels; d[2] = v->sample_rate;
+  } else {
+    d[1] = 0; d[2] = v->channels; d[3] = v->sample_rate;
+  }
   return S_OK_;
 }
 int TRT_GUEST_ABI xv_SetOutputVoices(void*, const void*) { return S_OK_; }
@@ -346,12 +479,22 @@ void TRT_GUEST_ABI xv_GetOutputMatrix(void*, void*, u32, u32, float* out) {
 }
 void TRT_GUEST_ABI xv_DestroyVoice(void*) {}
 
-// ---- IXAudio2SourceVoice (slots 22..32) ----
+// ---- IXAudio2SourceVoice (slots 19..28) ----
 int TRT_GUEST_ABI xv_Start(void* self, u32 flags, u32 opset) {
   (void)flags; (void)opset;
   xaudio_voice* v = (xaudio_voice*)self;
+  if (!v) return E_NOTIMPL_;
+  const u32 was_started = v->started;
   v->started = 1;
   v->stopped = 0;
+  v->decay_ns = xa_now_ns();
+  if (!was_started) {
+    // Buffers submitted while stopped were queued, not played: hand their
+    // PCM to the host sink now, in order (Wine starts them on Start).
+    for (auto& p : v->pending) xa_emit_pending(v, p);
+    if (!v->pending.empty())
+      xa_fire_callback(v, 3, (u64)(uintptr_t)v->pending.front().context);
+  }
   static std::atomic<unsigned> starts{0};
   if (starts.fetch_add(1, std::memory_order_relaxed) < 16) {
     char line[128];
@@ -363,7 +506,11 @@ int TRT_GUEST_ABI xv_Start(void* self, u32 flags, u32 opset) {
 }
 int TRT_GUEST_ABI xv_Stop(void* self, u32 flags, u32 opset) {
   (void)flags; (void)opset;
-  ((xaudio_voice*)self)->stopped = 1;
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v) return E_NOTIMPL_;
+  xa_decay(v);  // freeze the playhead at the current position
+  v->started = 0;
+  v->stopped = 1;
   return S_OK_;
 }
 // XAUDIO2_BUFFER: Flags, AudioBytes, pAudioData, PlayBegin, PlayLength,
@@ -379,76 +526,146 @@ struct x2_buffer {
   u32 loop_count;
   void* context;
 };
+constexpr u32 k_xa_e_invalid_call = 0x88960001u;  // XAUDIO2_E_INVALID_CALL
+constexpr u32 k_xa_e_invalid_arg = 0x80070057u;     // E_INVALIDARG
+constexpr u32 k_xa_loop_infinite = 255u;
+
 int TRT_GUEST_ABI xv_SubmitSourceBuffer(void* self, const x2_buffer* buf,
                                         const void* wma) {
   (void)wma;
   xaudio_voice* v = (xaudio_voice*)self;
-  if (!buf) return E_NOTIMPL_;
-  ++v->buffers_queued;
-  v->bytes_total += buf->audio_bytes;
-  // hand the PCM to the host's multi-voice mixer (or legacy hook for offline tests)
-  if (buf->audio_data && buf->audio_bytes > 0) {
-    static std::atomic<unsigned> submits{0};
-    if (submits.fetch_add(1, std::memory_order_relaxed) < 16) {
-      char line[144];
-      snprintf(line, sizeof(line),
-               "audio: guest XAudio Submit bytes=%u rate=%u ch=%u started=%u",
-               buf->audio_bytes, v->sample_rate, (unsigned)v->channels,
-               (unsigned)v->started);
-      trt_core_log(line);
-    }
-    const u32 bps = v->bits_per_sample >= 8 ? (v->bits_per_sample / 8) : 2;
-    if (!trt_audio_submit_voice((u64)(uintptr_t)v, buf->audio_data,
-                                buf->audio_bytes,
-                                v->sample_rate ? v->sample_rate : 48000,
-                                v->channels ? v->channels : 2, bps,
-                                v->is_float, v->volume)) {
-      if (g_hooks.submit) {
-        g_hooks.submit(buf->audio_data, buf->audio_bytes, v->sample_rate,
-                       v->channels, bps, g_hooks.user);
-      }
-    }
-    const u32 frame_bytes = (v->channels ? v->channels : 2) * bps;
-    if (frame_bytes) v->samples_played += buf->audio_bytes / frame_bytes;
+  if (!v || !buf) return (int)k_xa_e_invalid_arg;
+  const u32 bps = v->bits_per_sample >= 8 ? (v->bits_per_sample / 8) : 2;
+  const u32 frame_bytes = (v->channels ? v->channels : 2) * bps;
+  if (!frame_bytes || !buf->audio_data || !buf->audio_bytes)
+    return (int)k_xa_e_invalid_call;
+  const u64 frames_avail = buf->audio_bytes / frame_bytes;
+  // PlayBegin/PlayLength slice the submitted region (Wine validates the
+  // range; PlayLength 0 means "to the end of the buffer").
+  if (buf->play_begin >= frames_avail) return (int)k_xa_e_invalid_call;
+  u64 play_frames = frames_avail - buf->play_begin;
+  if (buf->play_length > 0) {
+    if ((u64)buf->play_length > play_frames) return (int)k_xa_e_invalid_call;
+    play_frames = buf->play_length;
   }
+  // Loop region: LoopBegin/LoopLength must sit inside the play region.
+  u64 loop_len = 0;
+  u32 loop_count = 0;
+  if (buf->loop_count > 0 && buf->loop_length > 0) {
+    if ((u64)buf->loop_begin >= play_frames ||
+        (u64)buf->loop_begin + buf->loop_length > play_frames)
+      return (int)k_xa_e_invalid_call;
+    loop_len = buf->loop_length;
+    loop_count = buf->loop_count;
+  }
+  xa_decay(v);
+  xa_pending p;
+  p.context = buf->context;
+  p.flags = buf->flags;
+  p.loop_len = (u32)loop_len;
+  p.loop_count = loop_count == k_xa_loop_infinite ? 0xFFFFFFFEu : loop_count;
+  // Total timeline: play region once, then the loop region loop_count times
+  // (infinite loops are capped — ExitLoop/Stop/Flush ends them).
+  u64 total = play_frames;
+  if (loop_len > 0) {
+    const u64 extra =
+        loop_count == k_xa_loop_infinite
+            ? loop_len * 4096ULL
+            : loop_len * (u64)loop_count;
+    total += extra;
+  }
+  p.frames_total = total;
+  p.frames_left = total;
+  p.loop_end_abs = play_frames;
+  p.pcm = (const u8*)buf->audio_data + (size_t)buf->play_begin * frame_bytes;
+  p.pcm_bytes = (u32)(play_frames * frame_bytes);
+  p.frame_bytes = frame_bytes;
+  v->bytes_total += buf->audio_bytes;
+  static std::atomic<unsigned> submits{0};
+  if (submits.fetch_add(1, std::memory_order_relaxed) < 16) {
+    char line[144];
+    snprintf(line, sizeof(line),
+             "audio: guest XAudio Submit bytes=%u rate=%u ch=%u started=%u",
+             buf->audio_bytes, v->sample_rate, (unsigned)v->channels,
+             (unsigned)v->started);
+    trt_core_log(line);
+  }
+  const bool was_empty = v->pending.empty();
+  v->pending.push_back(p);
+  v->buffers_queued = (u32)v->pending.size();
+  if (v->started && !v->stopped) {
+    xa_emit_pending(v, v->pending.back());
+    if (was_empty)
+      xa_fire_callback(v, 3, (u64)(uintptr_t)buf->context);  // OnBufferStart
+  }
+  // Not started: the buffer stays queued (silence) until Start emits it.
   return S_OK_;
 }
 int TRT_GUEST_ABI xv_FlushSourceBuffers(void* self) {
-  ((xaudio_voice*)self)->buffers_queued = 0;
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v) return (int)k_xa_e_invalid_arg;
+  v->pending.clear();
+  v->buffers_queued = 0;
+  v->stream_ended = 0;
   return S_OK_;
 }
 int TRT_GUEST_ABI xv_Discontinuity(void*) { return S_OK_; }
-int TRT_GUEST_ABI xv_ExitLoop(void*, u32) { return S_OK_; }
+int TRT_GUEST_ABI xv_ExitLoop(void* self, u32 opset) {
+  (void)opset;
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v) return (int)k_xa_e_invalid_arg;
+  xa_decay(v);
+  if (v->pending.empty()) return S_OK_;
+  // Truncate the current buffer to the end of its current loop iteration;
+  // no further iterations play. A non-looping buffer is unaffected.
+  xa_pending& p = v->pending.front();
+  if (p.loop_len == 0 || p.loop_count == 0) return S_OK_;
+  const u64 consumed = p.frames_total - p.frames_left;
+  if (consumed < p.loop_end_abs) p.frames_left = p.loop_end_abs - consumed;
+  p.loop_count = 0;
+  return S_OK_;
+}
 // XAUDIO2_VOICE_STATE: pCurrentBufferContext, BuffersQueued, SamplesPlayed
 void TRT_GUEST_ABI xv_GetState(void* self, void* state, u32 flags) {
   (void)flags;
   xaudio_voice* v = (xaudio_voice*)self;
-  if (!state) return;
+  if (!v || !state) return;
+  xa_decay(v);
   void** s = (void**)state;
-  s[0] = nullptr;                    // pCurrentBufferContext
+  // pCurrentBufferContext: the oldest buffer not yet fully played.
+  s[0] = v->pending.empty() ? nullptr : v->pending.front().context;
   u32* q = (u32*)state;
-  q[2] = v->buffers_queued;          // BuffersQueued (offset 8)
+  q[2] = (u32)v->pending.size();     // BuffersQueued (offset 8)
   u64* sp = (u64*)state;
   sp[2] = v->samples_played;         // SamplesPlayed (offset 16)
 }
-int TRT_GUEST_ABI xv_SetFrequencyRatio(void*, float, u32) { return S_OK_; }
-void TRT_GUEST_ABI xv_GetFrequencyRatio(void*, float* out) {
-  if (out) *out = 1.0f;
+int TRT_GUEST_ABI xv_SetFrequencyRatio(void* self, float ratio, u32 opset) {
+  (void)opset;
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v) return (int)k_xa_e_invalid_arg;
+  // XAUDIO2_MIN_FREQ_RATIO 1/1024 .. the voice's max_ratio (CreateSourceVoice
+  // maxRatio, default XAUDIO2_DEFAULT_FREQ_RATIO 2.0).
+  if (!(ratio >= (1.0f/1024.0f)) || ratio > v->max_ratio) return (int)k_xa_e_invalid_call;
+  xa_decay(v);  // freeze the playhead at the old rate before switching
+  v->freq_ratio = ratio;
+  return S_OK_;
+}
+void TRT_GUEST_ABI xv_GetFrequencyRatio(void* self, float* out) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (out) *out = v ? v->freq_ratio : 1.0f;
 }
 int TRT_GUEST_ABI xv_SetSourceSampleRate(void* self, u32 rate) {
   ((xaudio_voice*)self)->sample_rate = rate;
   return S_OK_;
 }
 int TRT_GUEST_ABI xv_GetChannelMask(void* self, u32* mask) {
-  (void)self;
-  if (mask) *mask = 0x3;  // FRONT_LEFT | FRONT_RIGHT
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || !mask) return (int)k_xa_e_invalid_arg;
+  *mask = v->channel_mask ? v->channel_mask : 0x3;
   return S_OK_;
 }
 
-const void* g_srcvoice_vtbl[33] = {
-    (const void*)&xq_QueryInterface,
-    (const void*)&xq_AddRef,
-    (const void*)&xq_Release,
+const void* g_srcvoice_vtbl[29] = {
     (const void*)&xv_GetVoiceDetails,
     (const void*)&xv_SetOutputVoices,
     (const void*)&xv_SetEffectChain,
@@ -478,20 +695,82 @@ const void* g_srcvoice_vtbl[33] = {
     (const void*)&xv_SetFrequencyRatio,
     (const void*)&xv_GetFrequencyRatio,
     (const void*)&xv_SetSourceSampleRate,
+};
+const void* g_mastervoice_vtbl[20] = {
+    (const void*)&xv_GetVoiceDetails,
+    (const void*)&xv_SetOutputVoices,
+    (const void*)&xv_SetEffectChain,
+    (const void*)&xv_EnableEffect,
+    (const void*)&xv_DisableEffect,
+    (const void*)&xv_GetEffectState,
+    (const void*)&xv_SetEffectParameters,
+    (const void*)&xv_GetEffectParameters,
+    (const void*)&xv_SetFilterParameters,
+    (const void*)&xv_GetFilterParameters,
+    (const void*)&xv_SetOutputFilterParameters,
+    (const void*)&xv_GetOutputFilterParameters,
+    (const void*)&xv_SetVolume,
+    (const void*)&xv_GetVolume,
+    (const void*)&xv_SetChannelVolumes,
+    (const void*)&xv_GetChannelVolumes,
+    (const void*)&xv_SetOutputMatrix,
+    (const void*)&xv_GetOutputMatrix,
+    (const void*)&xv_DestroyVoice,
     (const void*)&xv_GetChannelMask,
 };
+const void* g_submixvoice_vtbl[19] = {
+    (const void*)&xv_GetVoiceDetails,
+    (const void*)&xv_SetOutputVoices,
+    (const void*)&xv_SetEffectChain,
+    (const void*)&xv_EnableEffect,
+    (const void*)&xv_DisableEffect,
+    (const void*)&xv_GetEffectState,
+    (const void*)&xv_SetEffectParameters,
+    (const void*)&xv_GetEffectParameters,
+    (const void*)&xv_SetFilterParameters,
+    (const void*)&xv_GetFilterParameters,
+    (const void*)&xv_SetOutputFilterParameters,
+    (const void*)&xv_GetOutputFilterParameters,
+    (const void*)&xv_SetVolume,
+    (const void*)&xv_GetVolume,
+    (const void*)&xv_SetChannelVolumes,
+    (const void*)&xv_GetChannelVolumes,
+    (const void*)&xv_SetOutputMatrix,
+    (const void*)&xv_GetOutputMatrix,
+    (const void*)&xv_DestroyVoice,
+};
+
+// Channel mask for a channel count (Wine/FAudio default layout).
+u32 xa_mask_for_channels(u16 ch) {
+  switch (ch) {
+    case 1: return 0x4;    // SPEAKER_FRONT_CENTER
+    case 2: return 0x3;    // FRONT_LEFT | FRONT_RIGHT
+    case 3: return 0x7;    // + FRONT_CENTER
+    case 4: return 0x33;   // quad
+    case 5: return 0x37;   // 5.0
+    case 6: return 0x3F;   // 5.1
+    case 7: return 0x13F;  // 6.1
+    case 8: return 0xFF;   // 7.1
+    default: return 0x3;
+  }
+}
 
 int TRT_GUEST_ABI xe_CreateSourceVoice(void* self, void** out_voice,
                                        const void* format, u32 flags,
                                        float max_ratio, void* callback,
                                        const void* sends, u32 opset) {
-  (void)self; (void)flags; (void)max_ratio; (void)callback; (void)sends;
+  (void)self; (void)sends;
   (void)opset;
   if (!out_voice) return E_NOTIMPL_;
   xaudio_voice* v = alloc_voice();
   v->vtbl = g_srcvoice_vtbl;
   v->refcount = 1;
   v->kind = VK_SOURCE;
+  v->xa_version = (self == &g_engine27_obj) ? 7 : 9;
+  v->creation_flags = flags;
+  v->callback = callback;  // IXAudio2VoiceCallback (may be null)
+  v->max_ratio = max_ratio > 0.0f ? max_ratio : 2.0f;
+  if (v->max_ratio > 1024.0f) v->max_ratio = 1024.0f;  // XAUDIO2_MAX_FREQ_RATIO
   if (format) {
     // WAVEFORMATEX as u16 words: w[0]=tag, w[1]=channels,
     // w[2..3]=rate (u32), w[4..5]=avg bytes/sec (u32), w[6]=block
@@ -520,6 +799,7 @@ int TRT_GUEST_ABI xe_CreateSourceVoice(void* self, void** out_voice,
     v->sample_rate = 48000;
     v->bits_per_sample = 16;
   }
+  v->channel_mask = xa_mask_for_channels(v->channels);
   *out_voice = v;
   static std::atomic<unsigned> creates{0};
   if (creates.fetch_add(1, std::memory_order_relaxed) < 16) {
@@ -594,7 +874,8 @@ int TRT_GUEST_ABI trt_X3DAudioInitialize(u32 channel_mask, float speed_of_sound,
   return S_OK_;
 }
 
-void TRT_GUEST_ABI trt_X3DAudioCalculate(const u8*, const x3d_listener* l,
+void TRT_GUEST_ABI trt_X3DAudioCalculate(const u8* instance,
+                                         const x3d_listener* l,
                                          const x3d_emitter* e, u32,
                                          x3d_dsp* dsp) {
   if (!dsp) return;
@@ -619,9 +900,39 @@ void TRT_GUEST_ABI trt_X3DAudioCalculate(const u8*, const x3d_listener* l,
   }
   const float g_l = atten * sqrtf(0.5f * (1.0f - pan));
   const float g_r = atten * sqrtf(0.5f * (1.0f + pan));
+  // EmitterToListenerAngle: angle between the listener's front and the
+  // direction to the emitter, in radians (X3DAUDIO_DSP_SETTINGS).
+  float angle = 0.0f;
+  if (l && dist > 1e-4f) {
+    float dot = (l->front.x * dx + l->front.y * dy + l->front.z * dz) / dist;
+    if (dot > 1.0f) dot = 1.0f;
+    if (dot < -1.0f) dot = -1.0f;
+    angle = acosf(dot);
+  }
+  // Doppler (M-12): f' = f * (c + v_l.along) / (c + v_e.along), where
+  // "along" is the velocity component toward the emitter along the
+  // listener->emitter axis; scaled by the emitter's DopplerScaler and
+  // clamped to >= 0. Speed of sound comes from the X3DAudio instance
+  // (X3DAudioInitialize writes it at +4; default 343 m/s).
+  float doppler = 1.0f;
+  if (l && e && dist > 1e-4f) {
+    float sos = 343.0f;
+    if (instance) memcpy(&sos, instance + 4, 4);
+    if (sos <= 0) sos = 343.0f;
+    const float nx = dx / dist, ny = dy / dist, nz = dz / dist;
+    const float vl = l->vel.x * nx + l->vel.y * ny + l->vel.z * nz;
+    const float ve = e->vel.x * nx + e->vel.y * ny + e->vel.z * nz;
+    doppler = (sos + vl) / (sos + ve);
+    const float scaler = e->doppler_scaler > 0.0f ? e->doppler_scaler : 1.0f;
+    doppler = 1.0f + (doppler - 1.0f) * scaler;
+    if (doppler < 0.0f) doppler = 0.0f;
+    // Emitter/Lister velocity components (DSP_SETTINGS +48/+52).
+    memcpy((u8*)dsp + 48, &ve, 4);
+    memcpy((u8*)dsp + 52, &vl, 4);
+  }
   dsp->dist = dist;
-  dsp->angle = 0.0f;
-  dsp->doppler_factor = 1.0f;
+  dsp->angle = angle;
+  dsp->doppler_factor = doppler;
   dsp->lpf_direct = 1.0f;
   dsp->lpf_reverb = 1.0f;
   dsp->reverb_level = 0.0f;

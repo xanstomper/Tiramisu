@@ -2322,6 +2322,11 @@ static int lookup_arg_count(const char* module, const char* symbol) {
 
     // Extended PE32 / game / Win32 exports covered by bridges or special_import.
     static const arg_ent k_extra_args[] = {
+        {"avrt","AvQuerySystemResponsiveness",2},
+        {"avrt","AvSetMmMaxThreadCharacteristicsA",3},
+        {"avrt","AvSetMmMaxThreadCharacteristicsW",3},
+        {"ksuser","KsCreateAllocator",3},{"ksuser","KsCreateClock",3},
+        {"ksuser","KsCreatePin",4},{"ksuser","KsCreateTopologyNode",3},
         // MSVC CRT / UCRT / VCRuntime / MSVCP140 C exports & special_import
         {"msvcrt","_CIexp",0},{"msvcrt","_CIlog",0},{"msvcrt","_CIlog10",0},
         {"msvcrt","_CIatan",0},{"msvcrt","_CIcos",0},{"msvcrt","_CIasin",0},

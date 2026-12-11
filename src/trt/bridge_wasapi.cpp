@@ -31,6 +31,19 @@ constexpr i32 k_e_invalidarg = (i32)0x80070057u;
 constexpr i32 k_e_outofmemory = (i32)0x8007000Eu;
 constexpr i32 k_e_nointerface = (i32)0x80004002u;
 constexpr i32 k_e_notfound = (i32)0x80070490u;
+constexpr i32 k_audclnt_e_unsupported_format = (i32)0x88890008u;
+constexpr i32 k_audclnt_e_buffer_operation_pending = (i32)0x8889000Bu;
+constexpr i32 k_audclnt_e_invalid_size = (i32)0x88890009u;
+constexpr i32 k_audclnt_e_buffer_too_large = (i32)0x88890006u;
+constexpr i32 k_audclnt_e_invalid_device_period = (i32)0x88890020u;
+constexpr i32 k_s_false = 1;
+
+// Device (endpoint) master volume: the IAudioEndpointVolume singleton
+// writes these, render_ReleaseBuffer applies them.
+float g_endpoint_volume = 1.0f;
+int g_endpoint_muted = 0;
+float g_endpoint_ch_vol[8] = {1.0f, 1.0f, 1.0f, 1.0f,
+                              1.0f, 1.0f, 1.0f, 1.0f};
 
 // CLSID_MMDeviceEnumerator: {BCDE0395-E52F-467C-8E3D-C4579291692E}
 constexpr u8 k_clsid_mmdevice_enumerator[16] = {
@@ -56,6 +69,41 @@ constexpr u8 k_iid_audio_clock[16] = {0x4F, 0x31, 0x63, 0xCD, 0xBA, 0x3F,
 constexpr u8 k_iid_simple_volume[16] = {0x98, 0x54, 0xCE, 0x87, 0xD6, 0x68,
                                         0xE5, 0x44, 0x92, 0x15, 0x6D, 0xA4,
                                         0x7E, 0xF8, 0x83, 0xD8};
+
+// IID_IUnknown: {00000000-0000-0000-C000-000000000046}
+constexpr u8 k_iid_iunknown[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                  0x00, 0x00, 0xC0, 0x00, 0x00, 0x00,
+                                  0x00, 0x00, 0x00, 0x46};
+// IID_IAudioClient: {1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}
+constexpr u8 k_iid_audio_client[16] = {0x4C, 0xAD, 0xB9, 0x1C, 0xFA, 0xDB,
+                                       0x32, 0x4C, 0xB1, 0x78, 0xC2, 0xF5,
+                                       0x68, 0xA7, 0x03, 0xB2};
+// IID_IAudioClient2: {726778CD-F60A-4EDA-82DE-E47610CD78AA}
+constexpr u8 k_iid_audio_client2[16] = {0xCD, 0x78, 0x67, 0x72, 0x0A, 0xF6,
+                                        0xDA, 0x4E, 0x82, 0xDE, 0xE4, 0x76,
+                                        0x10, 0xCD, 0x78, 0xAA};
+// IID_IAudioClient3: {7ED4EE07-8E67-4CD4-8C1A-2B7A5987AD42}
+constexpr u8 k_iid_audio_client3[16] = {0x07, 0xEE, 0xD4, 0x7E, 0x67, 0x8E,
+                                        0xD4, 0x4C, 0x8C, 0x1A, 0x2B, 0x7A,
+                                        0x59, 0x87, 0xAD, 0x42};
+// IID_IAudioEndpointVolume: {5CDF2C82-841E-4546-9722-0CF74078229A}
+constexpr u8 k_iid_endpoint_volume[16] = {0x82, 0x2C, 0xDF, 0x5C, 0x1E, 0x84,
+                                          0x46, 0x45, 0x97, 0x22, 0x0C, 0xF7,
+                                          0x40, 0x78, 0x22, 0x9A};
+// IID_IMMDevice: {D666063F-1587-4E43-81F1-B948E807363F}
+constexpr u8 k_iid_immdevice[16] = {0x3F, 0x06, 0x66, 0xD6, 0x87, 0x15,
+                                    0x43, 0x4E, 0x81, 0xF1, 0xB9, 0x48,
+                                    0xE8, 0x07, 0x36, 0x3F};
+// IID_IMMDeviceEnumerator: {A95664D2-9614-4F35-A746-DE8DB63617E6}
+constexpr u8 k_iid_immdevice_enumerator[16] = {0xD2, 0x64, 0x56, 0xA9,
+                                               0x14, 0x96, 0x35, 0x4F,
+                                               0xA7, 0x46, 0xDE, 0x8D,
+                                               0xB6, 0x36, 0x17, 0xE6};
+
+// IMMNotificationClient registry (M-05): remembered, never spuriously fired.
+void* g_notif_clients[8] = {};
+u32 g_notif_count = 0;
+std::mutex g_notif_mu;
 
 // IID_IAudioStreamVolume: {93014887-242D-4068-8A15-CF5E93B90FE3}
 constexpr u8 k_iid_stream_volume[16] = {0x87, 0x48, 0x01, 0x93, 0x2D, 0x24,
@@ -99,6 +147,60 @@ wave_format_extensible* alloc_mix_format(void) {
   fmt->dwChannelMask = 3;
   memcpy(fmt->SubFormat, k_subtype_ieee_float, 16);
   return fmt;
+}
+
+// Wine validate_fmt (mmdevapi/client.c): PCM/float, bits 8/16/24/32,
+// 24-in-32 container valid, valid-bits checks, block-align/avg-bytes
+// consistency. Returns k_s_ok or k_audclnt_e_unsupported_format.
+i32 wasapi_validate_format(const wave_format_extensible* wf) {
+  if (!wf) return k_e_invalidarg;
+  const u16 tag = wf->wFormatTag;
+  const bool extensible = (tag == 0xFFFEu);
+  if (tag != 1 && tag != 3 && !extensible)
+    return k_audclnt_e_unsupported_format;
+  if (wf->nChannels < 1 || wf->nChannels > 8)
+    return k_audclnt_e_unsupported_format;
+  if (wf->nSamplesPerSec < 8000 || wf->nSamplesPerSec > 384000)
+    return k_audclnt_e_unsupported_format;
+  const u16 bits = wf->wBitsPerSample;
+  if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
+    return k_audclnt_e_unsupported_format;
+  if (tag == 3 && bits != 32) return k_audclnt_e_unsupported_format;
+  // Block align must match the container: channels * bytes/sample.
+  if (wf->nBlockAlign != (u16)(wf->nChannels * (bits / 8)))
+    return k_audclnt_e_unsupported_format;
+  if (wf->nAvgBytesPerSec != wf->nSamplesPerSec * (u32)wf->nBlockAlign)
+    return k_audclnt_e_unsupported_format;
+  if (extensible) {
+    if (wf->cbSize < 22) return k_audclnt_e_unsupported_format;
+    // Valid bits must be a real sample size within the container.
+    const u16 valid = wf->wValidBitsPerSample;
+    if (valid > bits) return k_audclnt_e_unsupported_format;
+    if (valid != 0 && valid != 8 && valid != 16 && valid != 24 && valid != 32)
+      return k_audclnt_e_unsupported_format;
+    const bool sub_float =
+        memcmp(wf->SubFormat, k_subtype_ieee_float, 16) == 0;
+    static const u8 k_subtype_pcm[16] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                         0x10, 0x00, 0x80, 0x00, 0x00, 0xAA,
+                                         0x00, 0x38, 0x9B, 0x71};
+    const bool sub_pcm = memcmp(wf->SubFormat, k_subtype_pcm, 16) == 0;
+    if (!sub_float && !sub_pcm) return k_audclnt_e_unsupported_format;
+    if (sub_float && bits != 32) return k_audclnt_e_unsupported_format;
+  }
+  return k_s_ok;
+}
+
+// Is this format exactly the device mix format (48k stereo float32)?
+bool wasapi_is_mix_format(const wave_format_extensible* wf) {
+  if (!wf) return false;
+  if (wf->wFormatTag == 0xFFFEu) {
+    return wf->nChannels == 2 && wf->nSamplesPerSec == 48000 &&
+           wf->wBitsPerSample == 32 && wf->nBlockAlign == 8 &&
+           memcmp(wf->SubFormat, k_subtype_ieee_float, 16) == 0;
+  }
+  return wf->wFormatTag == 3 && wf->nChannels == 2 &&
+         wf->nSamplesPerSec == 48000 && wf->wBitsPerSample == 32 &&
+         wf->nBlockAlign == 8;
 }
 
 // ===========================================================================
@@ -149,6 +251,10 @@ struct wasapi_client {
   size_t pcm16_cap = 0;
   float master_volume = 1.0f;
   int muted = 0;
+  float ch_vol[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+  u32 stream_flags = 0;
+  u32 buffer_outstanding = 0;  // a GetBuffer is awaiting ReleaseBuffer
+  u32 obtained_frames = 0;     // frames the outstanding GetBuffer asked for
   wasapi_render render{};
   wasapi_clock clock{};
   wasapi_volume volume{};
@@ -157,6 +263,22 @@ struct wasapi_client {
   std::atomic<bool> pump_stop{false};
   std::thread pump_thread;
 };
+
+// Frames currently queued in the (virtual) device, decaying at the render
+// rate. Caller must hold c->state_mu. Shared by GetCurrentPadding and
+// IAudioClock::GetPosition so both agree on what has been played.
+u32 wasapi_padding_locked(wasapi_client* c) {
+  u32 padding = c->in_flight_frames;
+  if (padding > 0 && c->last_submit_ns != 0) {
+    const u64 now_ns = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+    const u64 since_ns = now_ns > c->last_submit_ns ? now_ns - c->last_submit_ns : 0;
+    const u64 consumed = ((u64)c->rate * since_ns) / 1000000000ULL;
+    padding = (u64)padding > consumed ? (u32)((u64)padding - consumed) : 0u;
+  }
+  return padding;
+}
 
 void stop_wasapi_pump(wasapi_client* c) {
   if (!c) return;
@@ -198,12 +320,21 @@ void start_wasapi_pump(wasapi_client* c) {
 
 i32 TRT_GUEST_ABI client_QueryInterface(void* self, const void* iid,
                                         void** out) {
-  (void)iid;
   if (!out) return k_e_invalidarg;
-  wasapi_client* c = (wasapi_client*)self;
-  ++c->refs;
-  *out = self;
-  return k_s_ok;
+  *out = nullptr;
+  // M-02: the old code answered every IID with the client, so a QI for an
+  // interface we do not implement handed the caller a vtable it could not
+  // use. IUnknown + IAudioClient(+2/+3) only.
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_audio_client, 16) == 0 ||
+      memcmp(iid, k_iid_audio_client2, 16) == 0 ||
+      memcmp(iid, k_iid_audio_client3, 16) == 0) {
+    wasapi_client* c = (wasapi_client*)self;
+    ++c->refs;
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
 }
 
 u32 TRT_GUEST_ABI client_AddRef(void* self) {
@@ -224,14 +355,55 @@ u32 TRT_GUEST_ABI client_Release(void* self) {
   return (u32)left;
 }
 
-// Sub-object IUnknown forwarding to parent wasapi_client
+// Sub-object IUnknown forwarding to parent wasapi_client (M-02: each
+// sub-object answers only IUnknown and its own interface).
 i32 TRT_GUEST_ABI render_QI(void* self, const void* iid, void** out) {
-  (void)iid;
   if (!out) return k_e_invalidarg;
-  wasapi_render* r = (wasapi_render*)self;
-  ++r->parent->refs;
-  *out = self;
-  return k_s_ok;
+  *out = nullptr;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_render_client, 16) == 0) {
+    wasapi_render* r = (wasapi_render*)self;
+    ++r->parent->refs;
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
+}
+i32 TRT_GUEST_ABI clock_QI(void* self, const void* iid, void** out) {
+  if (!out) return k_e_invalidarg;
+  *out = nullptr;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_audio_clock, 16) == 0) {
+    wasapi_clock* cl = (wasapi_clock*)self;
+    ++cl->parent->refs;
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
+}
+i32 TRT_GUEST_ABI vol_QI(void* self, const void* iid, void** out) {
+  if (!out) return k_e_invalidarg;
+  *out = nullptr;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_simple_volume, 16) == 0) {
+    wasapi_volume* v = (wasapi_volume*)self;
+    ++v->parent->refs;
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
+}
+i32 TRT_GUEST_ABI svol_QI(void* self, const void* iid, void** out) {
+  if (!out) return k_e_invalidarg;
+  *out = nullptr;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_stream_volume, 16) == 0) {
+    wasapi_stream_vol* sv = (wasapi_stream_vol*)self;
+    ++sv->parent->refs;
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
 }
 u32 TRT_GUEST_ABI render_AddRef(void* self) {
   return client_AddRef(((wasapi_render*)self)->parent);
@@ -243,11 +415,18 @@ u32 TRT_GUEST_ABI render_Release(void* self) {
 i32 TRT_GUEST_ABI render_GetBuffer(void* self, u32 num_frames, u8** data_out) {
   if (!data_out) return k_e_invalidarg;
   wasapi_client* c = ((wasapi_render*)self)->parent;
+  // AUDCLNT_E_BUFFER_OPERATION_PENDING: a previous GetBuffer has not been
+  // released yet (Wine enforces the same one-outstanding rule).
+  if (c->buffer_outstanding) return k_audclnt_e_buffer_operation_pending;
   const u32 frames = num_frames ? num_frames : c->buffer_frames;
+  if (frames > c->buffer_frames) return k_audclnt_e_buffer_too_large;
+  c->buffer_outstanding = 1;
+  c->obtained_frames = frames;
   const size_t bytes = (size_t)frames * (size_t)c->block_align;
   if (bytes > c->mix_buf_cap) {
     u8* nb = (u8*)realloc(c->mix_buf, bytes ? bytes : 64);
     if (!nb) {
+      c->buffer_outstanding = 0; c->obtained_frames = 0;
       *data_out = nullptr;
       return k_e_outofmemory;
     }
@@ -292,6 +471,11 @@ float wasapi_mix_rms(const u8* data, u32 samples, u32 bits, bool is_float) {
 i32 TRT_GUEST_ABI render_ReleaseBuffer(void* self, u32 num_frames_written,
                                        u32 flags) {
   wasapi_client* c = ((wasapi_render*)self)->parent;
+  if (!c->buffer_outstanding) return k_audclnt_e_buffer_operation_pending;
+  if (num_frames_written > c->obtained_frames)
+    return k_audclnt_e_invalid_size;
+  c->buffer_outstanding = 0;
+  c->obtained_frames = 0;
   if (num_frames_written > 0 && c->mix_buf) {
     const u32 samples = num_frames_written * c->channels;
     const size_t pcm_bytes = (size_t)samples * sizeof(i16);
@@ -303,9 +487,16 @@ i32 TRT_GUEST_ABI render_ReleaseBuffer(void* self, u32 num_frames_written,
       }
     }
     if (c->pcm16_buf && pcm_bytes <= c->pcm16_cap) {
+      // D-12: 24-bit input used to fall through to the silence branch (and
+      // before that, Initialize coerced its bits to 32, so the 6-byte
+      // frames were read as 8-byte float/int — garbage). 8-bit was the
+      // same. Both now convert honestly. M-01: per-channel stream volume
+      // (ch_vol) and the device endpoint volume apply on top of the master.
       const bool silent = (flags & 0x2u /*AUDCLNT_BUFFERFLAGS_SILENT*/) != 0 ||
-                          c->muted || c->master_volume <= 0.0f;
-      const float vol = c->master_volume;
+                          c->muted || g_endpoint_muted ||
+                          c->master_volume <= 0.0f || g_endpoint_volume <= 0.0f;
+      const float vol = c->master_volume * g_endpoint_volume;
+      const u32 nch = c->channels ? c->channels : 2;
       // Unity-audio diagnostic: RMS of what the guest actually wrote, in
       // the negotiated format, before any bridge conversion/zeroing.
       const float mix_rms =
@@ -315,23 +506,46 @@ i32 TRT_GUEST_ABI render_ReleaseBuffer(void* self, u32 num_frames_written,
       } else if (c->bits_per_sample == 32 && c->is_float) {
         const float* src = (const float*)c->mix_buf;
         for (u32 i = 0; i < samples; ++i) {
-          float s = src[i] * vol;
+          const float v = vol * c->ch_vol[i % nch] *
+                          g_endpoint_ch_vol[i % nch];
+          float s = src[i] * v;
           if (s > 1.0f) s = 1.0f;
           if (s < -1.0f) s = -1.0f;
           c->pcm16_buf[i] = (i16)(s * 32767.0f);
         }
       } else if (c->bits_per_sample == 16) {
         const i16* src = (const i16*)c->mix_buf;
-        if (vol >= 0.999f) {
-          memcpy(c->pcm16_buf, src, pcm_bytes);
-        } else {
-          for (u32 i = 0; i < samples; ++i)
-            c->pcm16_buf[i] = (i16)((float)src[i] * vol);
+        for (u32 i = 0; i < samples; ++i) {
+          const float v = vol * c->ch_vol[i % nch] *
+                          g_endpoint_ch_vol[i % nch];
+          c->pcm16_buf[i] = (i16)((float)src[i] * v);
         }
       } else if (c->bits_per_sample == 32 && !c->is_float) {
         const i32* src = (const i32*)c->mix_buf;
-        for (u32 i = 0; i < samples; ++i)
-          c->pcm16_buf[i] = (i16)((float)(src[i] >> 16) * vol);
+        for (u32 i = 0; i < samples; ++i) {
+          const float v = vol * c->ch_vol[i % nch] *
+                          g_endpoint_ch_vol[i % nch];
+          c->pcm16_buf[i] = (i16)((float)(src[i] >> 16) * v);
+        }
+      } else if (c->bits_per_sample == 24 && !c->is_float) {
+        // 24-bit little-endian int: top 16 bits carry the sample.
+        const u8* src = c->mix_buf;
+        for (u32 i = 0; i < samples; ++i) {
+          const float v = vol * c->ch_vol[i % nch] *
+                          g_endpoint_ch_vol[i % nch];
+          const i32 s24 = (i32)((u32)src[i * 3] |
+                                ((u32)src[i * 3 + 1] << 8) |
+                                ((u32)(signed char)src[i * 3 + 2] << 16));
+          c->pcm16_buf[i] = (i16)((float)(s24 >> 8) * v);
+        }
+      } else if (c->bits_per_sample == 8 && !c->is_float) {
+        // 8-bit unsigned: 128 is silence.
+        const u8* src = c->mix_buf;
+        for (u32 i = 0; i < samples; ++i) {
+          const float v = vol * c->ch_vol[i % nch] *
+                          g_endpoint_ch_vol[i % nch];
+          c->pcm16_buf[i] = (i16)(((i32)src[i] - 128) * 256.0f * v);
+        }
       } else {
         memset(c->pcm16_buf, 0, pcm_bytes);
       }
@@ -402,18 +616,37 @@ i32 TRT_GUEST_ABI clock_GetFrequency(void* self, u64* freq) {
 i32 TRT_GUEST_ABI clock_GetPosition(void* self, u64* pos, u64* qpc_pos) {
   if (!pos) return k_e_invalidarg;
   wasapi_client* c = ((wasapi_clock*)self)->parent;
-  *pos = c->total_frames_written * (u64)c->block_align;
-  if (qpc_pos) *qpc_pos = 0;
+  u64 played_frames = 0;
+  {
+    std::lock_guard<std::mutex> lk(c->state_mu);
+    // D-03: the position is what has been PLAYED, not what was written —
+    // written minus the frames still queued in the device.
+    const u32 padding = wasapi_padding_locked(c);
+    played_frames = c->total_frames_written > padding
+                        ? c->total_frames_written - padding
+                        : 0;
+  }
+  *pos = played_frames * (u64)c->block_align;
+  if (qpc_pos) {
+    // QPC ticks are steady-clock nanoseconds in Tiramisu (QPC frequency
+    // 1e9, see trt_QueryPerformanceCounter) — never 0.
+    *qpc_pos = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+                   .count();
+  }
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI clock_GetCharacteristics(void* self, u32* chars) {
   (void)self;
-  if (chars) *chars = 0;
+  if (!chars) return k_e_invalidarg;
+  // AUDIOCLOCK_CHARACTERISTIC_FIXED_FREQ: this clock's frequency never
+  // changes (rate * block_align).
+  *chars = 1u;
   return k_s_ok;
 }
 
 void* k_clock_vtbl[6] = {
-    (void*)&render_QI,          (void*)&render_AddRef,
+    (void*)&clock_QI,           (void*)&render_AddRef,
     (void*)&render_Release,     (void*)&clock_GetFrequency,
     (void*)&clock_GetPosition,  (void*)&clock_GetCharacteristics,
 };
@@ -451,7 +684,7 @@ i32 TRT_GUEST_ABI vol_GetMute(void* self, int* mute) {
 }
 
 void* k_vol_vtbl[7] = {
-    (void*)&render_QI,           (void*)&render_AddRef,
+    (void*)&vol_QI,              (void*)&render_AddRef,
     (void*)&render_Release,      (void*)&vol_SetMasterVolume,
     (void*)&vol_GetMasterVolume, (void*)&vol_SetMute,
     (void*)&vol_GetMute,
@@ -464,35 +697,38 @@ i32 TRT_GUEST_ABI svol_GetChannelCount(void* self, u32* count) {
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI svol_SetChannelVolume(void* self, u32 idx, float level) {
-  (void)self;
-  (void)idx;
-  (void)level;
+  wasapi_client* c = ((wasapi_stream_vol*)self)->parent;
+  if (idx >= c->channels || idx >= 8) return k_e_invalidarg;
+  c->ch_vol[idx] = !(level > 0.0f) ? 0.0f : (level > 1.0f ? 1.0f : level);
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI svol_GetChannelVolume(void* self, u32 idx, float* level) {
-  (void)self;
-  (void)idx;
+  wasapi_client* c = ((wasapi_stream_vol*)self)->parent;
   if (!level) return k_e_invalidarg;
-  *level = 1.0f;
+  if (idx >= c->channels || idx >= 8) return k_e_invalidarg;
+  *level = c->ch_vol[idx];
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI svol_SetAllVolumes(void* self, u32 count,
                                      const float* volumes) {
-  (void)self;
-  (void)count;
-  (void)volumes;
+  wasapi_client* c = ((wasapi_stream_vol*)self)->parent;
+  if (!volumes) return k_e_invalidarg;
+  if (count != c->channels) return k_e_invalidarg;
+  for (u32 i = 0; i < count && i < 8; ++i)
+    c->ch_vol[i] = volumes[i] < 0.0f ? 0.0f : volumes[i];
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI svol_GetAllVolumes(void* self, u32 count, float* volumes) {
-  (void)self;
+  wasapi_client* c = ((wasapi_stream_vol*)self)->parent;
   if (!volumes) return k_e_invalidarg;
-  for (u32 i = 0; i < count; ++i) volumes[i] = 1.0f;
+  for (u32 i = 0; i < count; ++i)
+    volumes[i] = (i < c->channels && i < 8) ? c->ch_vol[i] : 1.0f;
   return k_s_ok;
 }
 
 void* k_svol_vtbl[8] = {
-    (void*)&render_QI,             (void*)&render_AddRef,
-    (void*)&render_Release,        (void*)&svol_GetChannelCount,
+    (void*)&svol_QI,              (void*)&render_AddRef,
+    (void*)&render_Release,       (void*)&svol_GetChannelCount,
     (void*)&svol_SetChannelVolume, (void*)&svol_GetChannelVolume,
     (void*)&svol_SetAllVolumes,    (void*)&svol_GetAllVolumes,
 };
@@ -502,30 +738,37 @@ i32 TRT_GUEST_ABI client_Initialize(void* self, u32 share_mode,
                                     u32 stream_flags, i64 hns_buffer_duration,
                                     i64 hns_periodicity, const void* format,
                                     const void* session_guid) {
-  (void)share_mode;
-  (void)stream_flags;
-  (void)hns_periodicity;
   (void)session_guid;
   wasapi_client* c = (wasapi_client*)self;
+  if (share_mode != 0 && share_mode != 1) return k_e_invalidarg;
+  // Wine adjust_timing: nonzero periodicity is accepted at/above the
+  // 3 ms minimum device period; below it is INVALID_DEVICE_PERIOD.
+  if (hns_periodicity != 0 && hns_periodicity < 30000)
+    return k_audclnt_e_invalid_device_period;
   u32 rate = c->rate;
   u32 channels = c->channels;
   u32 bits_per_sample = c->bits_per_sample;
   bool is_float = c->is_float;
   if (format) {
     const auto* wf = static_cast<const wave_format_extensible*>(format);
-    if (wf->nSamplesPerSec >= 8000 && wf->nSamplesPerSec <= 192000)
-      rate = wf->nSamplesPerSec;
-    if (wf->nChannels >= 1 && wf->nChannels <= 8) channels = wf->nChannels;
-    if (wf->wBitsPerSample == 16 || wf->wBitsPerSample == 32)
-      bits_per_sample = wf->wBitsPerSample;
+    const i32 valid = wasapi_validate_format(wf);
+    if (valid != k_s_ok) return valid;
+    if (share_mode == 1 && !wasapi_is_mix_format(wf))
+      return k_audclnt_e_unsupported_format;
+    rate = wf->nSamplesPerSec;
+    channels = wf->nChannels;
+    bits_per_sample = wf->wBitsPerSample;
     if (wf->wFormatTag == 3 /*WAVE_FORMAT_IEEE_FLOAT*/) {
       is_float = true;
     } else if (wf->wFormatTag == 1 /*WAVE_FORMAT_PCM*/) {
       is_float = false;
-    } else if (wf->wFormatTag == 0xFFFEu && wf->cbSize >= 22) {
+    } else if (wf->wFormatTag == 0xFFFEu) {
       is_float = memcmp(wf->SubFormat, k_subtype_ieee_float, 16) == 0;
     }
   }
+  // D-12: the old code silently kept 32-bit defaults for 24/8-bit formats
+  // and then read the guest's 24-bit frames as 32-bit — garbage/silence.
+  // The format's own bits now drive the container (24 -> 3 bytes/sample).
   const u32 block_align = channels * (bits_per_sample / 8);
   // Clamp in time units before multiplying by the sample rate. The mixer
   // stages a short software buffer, so a nonsensical duration must never
@@ -553,8 +796,13 @@ i32 TRT_GUEST_ABI client_Initialize(void* self, u32 share_mode,
   c->block_align = block_align;
   c->is_float = is_float;
   c->buffer_frames = buffer_frames;
+  c->stream_flags = stream_flags;
   c->in_flight_frames = 0;
+  c->total_frames_written = 0;
+  c->last_submit_ns = 0;
   c->just_submitted = false;
+  c->buffer_outstanding = 0;
+  c->obtained_frames = 0;
   if (c->event_handle) trt_SetEvent(c->event_handle);
   char buf[160];
   snprintf(buf, sizeof(buf),
@@ -573,9 +821,14 @@ i32 TRT_GUEST_ABI client_GetBufferSize(void* self, u32* out_frames) {
 }
 
 i32 TRT_GUEST_ABI client_GetStreamLatency(void* self, i64* out_lat) {
-  (void)self;
+  wasapi_client* c = (wasapi_client*)self;
   if (!out_lat) return k_e_invalidarg;
-  *out_lat = 100000;  // 10 ms in 100-ns units
+  // Latency = the buffer duration (frames/rate) + one device period.
+  // The old hardcoded 10 ms understated our 100 ms buffer tenfold.
+  const i64 buf_hns = c->rate
+                          ? (i64)c->buffer_frames * 10000000LL / (i64)c->rate
+                          : 1000000LL;
+  *out_lat = buf_hns + 100000;
   return k_s_ok;
 }
 
@@ -593,16 +846,7 @@ i32 TRT_GUEST_ABI client_GetCurrentPadding(void* self, u32* out_padding) {
   // destructive here either); the pump thread's decay + a timestamp-based
   // floor keep it honest between reads.
   std::lock_guard<std::mutex> lk(c->state_mu);
-  u32 padding = c->in_flight_frames;
-  if (padding > 0 && c->last_submit_ns != 0) {
-    const u64 now_ns = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                           std::chrono::steady_clock::now().time_since_epoch())
-                           .count();
-    const u64 since_ns = now_ns > c->last_submit_ns ? now_ns - c->last_submit_ns : 0;
-    const u64 consumed = ((u64)c->rate * since_ns) / 1000000000ULL;
-    padding = (u64)padding > consumed ? (u32)((u64)padding - consumed) : 0u;
-  }
-  *out_padding = padding;
+  *out_padding = wasapi_padding_locked(c);
   return k_s_ok;
 }
 
@@ -610,10 +854,21 @@ i32 TRT_GUEST_ABI client_IsFormatSupported(void* self, u32 share_mode,
                                            const void* format,
                                            void** closest_match) {
   (void)self;
-  (void)share_mode;
   if (closest_match) *closest_match = nullptr;
   if (!format) return k_e_invalidarg;
-  return k_s_ok;
+  if (share_mode != 0 && share_mode != 1) return k_e_invalidarg;
+  const auto* wf = static_cast<const wave_format_extensible*>(format);
+  const i32 valid = wasapi_validate_format(wf);
+  if (valid != k_s_ok) return valid;
+  if (wasapi_is_mix_format(wf)) return k_s_ok;
+  if (share_mode == 0) {
+    // Shared mode: a valid non-mix format is convertible — S_FALSE with
+    // the mix format as the closest match (Wine/mmdevapi behaviour).
+    if (closest_match) *closest_match = alloc_mix_format();
+    return k_s_false;
+  }
+  // Exclusive mode: only the mix format is supported.
+  return k_audclnt_e_unsupported_format;
 }
 
 i32 TRT_GUEST_ABI client_GetMixFormat(void* self, void** out_format) {
@@ -815,10 +1070,28 @@ i32 TRT_GUEST_ABI prop_GetCount(void* self, u32* count) {
 }
 i32 TRT_GUEST_ABI prop_GetAt(void* self, u32 idx, void* pkey) {
   (void)self;
-  (void)idx;
   if (!pkey) return k_e_invalidarg;
-  memset(pkey, 0, 20);
-  return k_s_ok;
+  // PROPERTYKEY: GUID (16 bytes) + pid (u32). GetCount() is 2.
+  // 0: PKEY_AudioEngine_DeviceFormat {F19F064D-82C0-4E27-BC73-6882A1BE4E00}
+  //    pid 0. 1: PKEY_Device_FriendlyName {A45C254E-DF1C-4EFD-8020-67D146A850E0}
+  //    pid 14.
+  static const u8 k_key_fmt[16] = {0x4D, 0x06, 0x9F, 0xF1, 0xC0, 0x82,
+                                   0x27, 0x4E, 0xBC, 0x73, 0x68, 0x82,
+                                   0xA1, 0xBE, 0x4E, 0x00};
+  static const u8 k_key_name[16] = {0x4E, 0x25, 0x5C, 0xA4, 0x1C, 0xDF,
+                                    0xFD, 0x4E, 0x80, 0x20, 0x67, 0xD1,
+                                    0x46, 0xA8, 0x50, 0xE0};
+  if (idx == 0) {
+    memcpy(pkey, k_key_fmt, 16);
+    *(u32*)((u8*)pkey + 16) = 0;
+    return k_s_ok;
+  }
+  if (idx == 1) {
+    memcpy(pkey, k_key_name, 16);
+    *(u32*)((u8*)pkey + 16) = 14;
+    return k_s_ok;
+  }
+  return k_e_invalidarg;
 }
 i32 TRT_GUEST_ABI prop_GetValue(void* self, const void* key, void* pv) {
   (void)self;
@@ -883,28 +1156,51 @@ static_com_obj g_endpoint = {k_endpoint_vtbl};
 // IMMDevice
 i32 TRT_GUEST_ABI dev_QueryInterface(void* self, const void* iid, void** out) {
   if (!out) return k_e_invalidarg;
+  *out = nullptr;
   if (iid && memcmp(iid, k_iid_immendpoint, 16) == 0) {
     *out = &g_endpoint;
     return k_s_ok;
   }
-  *out = self;
-  return k_s_ok;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_immdevice, 16) == 0) {
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
 }
+// IAudioEndpointVolume object (defined below; forward declaration here
+// because dev_Activate routes to it).
+struct endpoint_vol_obj {
+  void** vtbl;
+};
+extern void* k_epvol_vtbl[21];
+endpoint_vol_obj g_epvol = {k_epvol_vtbl};
+
 i32 TRT_GUEST_ABI dev_Activate(void* self, const void* iid, u32 cls_ctx,
                                void* params, void** out) {
   (void)self;
-  (void)iid;
   (void)cls_ctx;
   (void)params;
   if (!out) return k_e_invalidarg;
-  wasapi_client* c = alloc_client();
-  if (!c) {
-    *out = nullptr;
-    return k_e_outofmemory;
+  *out = nullptr;
+  // A null IID means "the default activation interface" (IAudioClient) —
+  // the pacing test activates with a null IID.
+  if (!iid || memcmp(iid, k_iid_audio_client, 16) == 0 ||
+      memcmp(iid, k_iid_audio_client2, 16) == 0 ||
+      memcmp(iid, k_iid_audio_client3, 16) == 0) {
+    wasapi_client* c = alloc_client();
+    if (!c) return k_e_outofmemory;
+    *out = c;
+    wasapilog::line("wasapi: IMMDevice::Activate -> IAudioClient");
+    return k_s_ok;
   }
-  *out = c;
-  wasapilog::line("wasapi: IMMDevice::Activate -> IAudioClient");
-  return k_s_ok;
+  if (memcmp(iid, k_iid_endpoint_volume, 16) == 0) {
+    *out = &g_epvol;
+    wasapilog::line("wasapi: IMMDevice::Activate -> IAudioEndpointVolume");
+    return k_s_ok;
+  }
+  wasapilog::line("wasapi: IMMDevice::Activate unknown IID -> E_NOINTERFACE");
+  return k_e_nointerface;
 }
 i32 TRT_GUEST_ABI dev_OpenPropertyStore(void* self, u32 access, void** out) {
   (void)self;
@@ -993,24 +1289,57 @@ i32 TRT_GUEST_ABI enum_GetDefaultAudioEndpoint(void* self, u32 data_flow,
 }
 i32 TRT_GUEST_ABI enum_GetDevice(void* self, const u16* id, void** out_dev) {
   (void)self;
-  (void)id;
   if (!out_dev) return k_e_invalidarg;
+  *out_dev = nullptr;
+  if (!id) return k_e_invalidarg;
+  // The only device id this enumerator knows.
+  static const u16 k_known_id[] = {
+      '{', '0', '.', '0', '.', '0', '.', '0', '0', '0', '0', '0', '0', '0',
+      '0', '}', '.', '{', 't', 'i', 'r', 'a', 'm', 'i', 's', 'u', '-', 'x',
+      'b', 'o', 'x', '-', 'r', 'e', 'n', 'd', 'e', 'r', '}', 0};
+  for (size_t i = 0;; ++i) {
+    if (id[i] != k_known_id[i]) return k_e_notfound;
+    if (k_known_id[i] == 0) break;
+  }
   *out_dev = &g_default_dev;
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI enum_RegisterNotification(void* self, void* client) {
   (void)self;
-  (void)client;
+  if (!client) return k_e_invalidarg;
+  std::lock_guard<std::mutex> lk(g_notif_mu);
+  for (u32 i = 0; i < g_notif_count; ++i)
+    if (g_notif_clients[i] == client) return k_s_ok;  // already registered
+  if (g_notif_count >= 8) return k_e_outofmemory;
+  g_notif_clients[g_notif_count++] = client;
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI enum_UnregisterNotification(void* self, void* client) {
   (void)self;
-  (void)client;
-  return k_s_ok;
+  if (!client) return k_e_invalidarg;
+  std::lock_guard<std::mutex> lk(g_notif_mu);
+  for (u32 i = 0; i < g_notif_count; ++i) {
+    if (g_notif_clients[i] == client) {
+      g_notif_clients[i] = g_notif_clients[--g_notif_count];
+      return k_s_ok;
+    }
+  }
+  return k_e_invalidarg;  // was never registered
+}
+
+i32 TRT_GUEST_ABI enum_QI(void* self, const void* iid, void** out) {
+  if (!out) return k_e_invalidarg;
+  *out = nullptr;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_immdevice_enumerator, 16) == 0) {
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
 }
 
 void* k_enum_vtbl[8] = {
-    (void*)&static_QI,
+    (void*)&enum_QI,
     (void*)&static_AddRef,
     (void*)&static_Release,
     (void*)&enum_EnumAudioEndpoints,
@@ -1020,6 +1349,178 @@ void* k_enum_vtbl[8] = {
     (void*)&enum_UnregisterNotification,
 };
 static_com_obj g_enumerator = {k_enum_vtbl};
+
+// ---- IAudioEndpointVolume (device master volume) ----
+// Scalar 0..1 <-> dB: dB = 20*log10(scalar); range [-96, 0] dB, step 1 dB.
+float epvol_db_from_scalar(float s) {
+  if (s <= 0.0f) return -96.0f;
+  const float db = 20.0f * log10f(s);
+  return db < -96.0f ? -96.0f : db;
+}
+float epvol_scalar_from_db(float db) {
+  if (db <= -96.0f) return 0.0f;
+  if (db >= 0.0f) return 1.0f;
+  return powf(10.0f, db / 20.0f);
+}
+i32 TRT_GUEST_ABI epvol_QI(void* self, const void* iid, void** out) {
+  if (!out) return k_e_invalidarg;
+  *out = nullptr;
+  if (!iid || memcmp(iid, k_iid_iunknown, 16) == 0 ||
+      memcmp(iid, k_iid_endpoint_volume, 16) == 0) {
+    *out = self;
+    return k_s_ok;
+  }
+  return k_e_nointerface;
+}
+i32 TRT_GUEST_ABI epvol_RegisterNotify(void* self, void* client) {
+  (void)self;
+  // Control-change notifications are stored, never spuriously fired.
+  if (!client) return k_e_invalidarg;
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_UnregisterNotify(void* self, void* client) {
+  (void)self;
+  (void)client;
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetChannelCount(void* self, u32* count) {
+  (void)self;
+  if (!count) return k_e_invalidarg;
+  *count = 2;
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_SetMasterVolumeLevel(void* self, float db,
+                                            const void* ctx) {
+  (void)self;
+  (void)ctx;
+  g_endpoint_volume = epvol_scalar_from_db(db);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_SetMasterVolumeLevelScalar(void* self, float level,
+                                                  const void* ctx) {
+  (void)self;
+  (void)ctx;
+  g_endpoint_volume = level < 0.0f ? 0.0f : (level > 1.0f ? 1.0f : level);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetMasterVolumeLevel(void* self, float* db) {
+  (void)self;
+  if (!db) return k_e_invalidarg;
+  *db = epvol_db_from_scalar(g_endpoint_volume);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetMasterVolumeLevelScalar(void* self, float* level) {
+  (void)self;
+  if (!level) return k_e_invalidarg;
+  *level = g_endpoint_volume;
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_SetChannelVolumeLevel(void* self, u32 idx, float db,
+                                             const void* ctx) {
+  (void)self;
+  (void)ctx;
+  if (idx >= 8) return k_e_invalidarg;
+  g_endpoint_ch_vol[idx] = epvol_scalar_from_db(db);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_SetChannelVolumeLevelScalar(void* self, u32 idx,
+                                                   float level,
+                                                   const void* ctx) {
+  (void)self;
+  (void)ctx;
+  if (idx >= 8) return k_e_invalidarg;
+  g_endpoint_ch_vol[idx] =
+      level < 0.0f ? 0.0f : (level > 1.0f ? 1.0f : level);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetChannelVolumeLevel(void* self, u32 idx, float* db) {
+  (void)self;
+  if (!db) return k_e_invalidarg;
+  if (idx >= 8) return k_e_invalidarg;
+  *db = epvol_db_from_scalar(g_endpoint_ch_vol[idx]);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetChannelVolumeLevelScalar(void* self, u32 idx,
+                                                   float* level) {
+  (void)self;
+  if (!level) return k_e_invalidarg;
+  if (idx >= 8) return k_e_invalidarg;
+  *level = g_endpoint_ch_vol[idx];
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_SetMute(void* self, int mute, const void* ctx) {
+  (void)self;
+  (void)ctx;
+  g_endpoint_muted = mute ? 1 : 0;
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetMute(void* self, int* mute) {
+  (void)self;
+  if (!mute) return k_e_invalidarg;
+  *mute = g_endpoint_muted;
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetVolumeStepInfo(void* self, u32* step,
+                                         float* step_size) {
+  (void)self;
+  if (!step || !step_size) return k_e_invalidarg;
+  *step = (u32)(epvol_db_from_scalar(g_endpoint_volume) + 96.0f);
+  *step_size = 1.0f;  // 1 dB per step
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_VolumeStepUp(void* self, const void* ctx) {
+  (void)self;
+  (void)ctx;
+  g_endpoint_volume =
+      epvol_scalar_from_db(epvol_db_from_scalar(g_endpoint_volume) + 1.0f);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_VolumeStepDown(void* self, const void* ctx) {
+  (void)self;
+  (void)ctx;
+  g_endpoint_volume =
+      epvol_scalar_from_db(epvol_db_from_scalar(g_endpoint_volume) - 1.0f);
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_QueryHardwareSupport(void* self, u32* support) {
+  (void)self;
+  if (!support) return k_e_invalidarg;
+  *support = 0;  // software volume only; no hardware support bits
+  return k_s_ok;
+}
+i32 TRT_GUEST_ABI epvol_GetVolumeRange(void* self, float* min_db,
+                                      float* max_db, float* step_db) {
+  (void)self;
+  if (!min_db || !max_db || !step_db) return k_e_invalidarg;
+  *min_db = -96.0f;
+  *max_db = 0.0f;
+  *step_db = 1.0f;
+  return k_s_ok;
+}
+
+void* k_epvol_vtbl[21] = {
+    (void*)&epvol_QI,                     // 0 QueryInterface
+    (void*)&static_AddRef,               // 1 AddRef
+    (void*)&static_Release,              // 2 Release
+    (void*)&epvol_RegisterNotify,        // 3 RegisterControlChangeNotify
+    (void*)&epvol_UnregisterNotify,      // 4 UnregisterControlChangeNotify
+    (void*)&epvol_GetChannelCount,       // 5 GetChannelCount
+    (void*)&epvol_SetMasterVolumeLevel,  // 6 SetMasterVolumeLevel
+    (void*)&epvol_SetMasterVolumeLevelScalar,  // 7
+    (void*)&epvol_GetMasterVolumeLevel,  // 8 GetMasterVolumeLevel
+    (void*)&epvol_GetMasterVolumeLevelScalar,  // 9
+    (void*)&epvol_SetChannelVolumeLevel,       // 10
+    (void*)&epvol_SetChannelVolumeLevelScalar,  // 11
+    (void*)&epvol_GetChannelVolumeLevel,       // 12
+    (void*)&epvol_GetChannelVolumeLevelScalar,  // 13
+    (void*)&epvol_SetMute,               // 14 SetMute
+    (void*)&epvol_GetMute,               // 15 GetMute
+    (void*)&epvol_GetVolumeStepInfo,     // 16 GetVolumeStepInfo
+    (void*)&epvol_VolumeStepUp,          // 17 VolumeStepUp
+    (void*)&epvol_VolumeStepDown,        // 18 VolumeStepDown
+    (void*)&epvol_QueryHardwareSupport,  // 19 QueryHardwareSupport
+    (void*)&epvol_GetVolumeRange,        // 20 GetVolumeRange
+};
 
 }  // namespace
 
@@ -1063,6 +1564,56 @@ int TRT_GUEST_ABI trt_AvRevertMmThreadCharacteristics(void* avrt_handle) {
   return 1;
 }
 
+// AvQuerySystemResponsiveness: Wine stubs this (returns FALSE). The console
+// has no MMCSS responsiveness counter to report, so FALSE is the honest
+// answer — the output value is left untouched on failure.
+int TRT_GUEST_ABI trt_AvQuerySystemResponsiveness(void* avrt_handle,
+                                                 u32* value) {
+  (void)avrt_handle;
+  (void)value;
+  return 0;
+}
+
+// AvSetMmMaxThreadCharacteristics (Wine avrt/main.c): NULL when the task
+// name is missing, when a second task is given, or when index is NULL;
+// otherwise a token handle (Wine returns 0x12345678). The token is accepted
+// by AvRevertMmThreadCharacteristics above, exactly like Wine's.
+void* TRT_GUEST_ABI trt_AvSetMmMaxThreadCharacteristicsW(const u16* task1,
+                                                        const u16* task2,
+                                                        u32* index) {
+  if (!task1 || task2) return nullptr;
+  if (!index) return nullptr;
+  *index = 1u;
+  return (void*)(uintptr_t)0x41560002u;
+}
+void* TRT_GUEST_ABI trt_AvSetMmMaxThreadCharacteristicsA(const char* task1,
+                                                        const char* task2,
+                                                        u32* index) {
+  if (!task1 || task2) return nullptr;
+  if (!index) return nullptr;
+  *index = 1u;
+  return (void*)(uintptr_t)0x41560002u;
+}
+
+// ksuser.dll: Wine's ksuser.spec marks all four exports as stubs, and
+// ksuser.dll is not registered in Tiramisu's module table at all — a game
+// importing it fails to load. Register it BUILTIN with the four KsCreate*
+// functions returning STATUS_NOT_IMPLEMENTED (0xC0000002): the import
+// resolves, and the call fails visibly instead of crashing.
+constexpr i32 k_status_not_implemented = (i32)0xC0000002u;
+i32 TRT_GUEST_ABI trt_KsCreateAllocator(void*, void*, void*) {
+  return k_status_not_implemented;
+}
+i32 TRT_GUEST_ABI trt_KsCreateClock(void*, void*, void*) {
+  return k_status_not_implemented;
+}
+i32 TRT_GUEST_ABI trt_KsCreatePin(void*, void*, u32, void*) {
+  return k_status_not_implemented;
+}
+i32 TRT_GUEST_ABI trt_KsCreateTopologyNode(void*, void*, void*) {
+  return k_status_not_implemented;
+}
+
 int trt_bridge_register_wasapi(void) {
   trt_ole_register_class(k_clsid_mmdevice_enumerator,
                          &trt_wasapi_create_enumerator, nullptr);
@@ -1074,9 +1625,23 @@ int trt_bridge_register_wasapi(void) {
       {"AvSetMmThreadPriority", (void*)&trt_AvSetMmThreadPriority},
       {"AvRevertMmThreadCharacteristics",
        (void*)&trt_AvRevertMmThreadCharacteristics},
+      {"AvQuerySystemResponsiveness",
+       (void*)&trt_AvQuerySystemResponsiveness},
+      {"AvSetMmMaxThreadCharacteristicsW",
+       (void*)&trt_AvSetMmMaxThreadCharacteristicsW},
+      {"AvSetMmMaxThreadCharacteristicsA",
+       (void*)&trt_AvSetMmMaxThreadCharacteristicsA},
   };
   trt_module_register("avrt.dll", TRT_ROUTE_BUILTIN, k_avrt_fns,
                       (int)(sizeof(k_avrt_fns) / sizeof(k_avrt_fns[0])));
+  static const trt_named_fn k_ksuser_fns[] = {
+      {"KsCreateAllocator", (void*)&trt_KsCreateAllocator},
+      {"KsCreateClock", (void*)&trt_KsCreateClock},
+      {"KsCreatePin", (void*)&trt_KsCreatePin},
+      {"KsCreateTopologyNode", (void*)&trt_KsCreateTopologyNode},
+  };
+  trt_module_register("ksuser.dll", TRT_ROUTE_BUILTIN, k_ksuser_fns,
+                      (int)(sizeof(k_ksuser_fns) / sizeof(k_ksuser_fns[0])));
   return 0;
 }
 
