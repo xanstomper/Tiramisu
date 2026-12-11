@@ -211,6 +211,16 @@ bool trt_pad_connected(u32 index) {
   (void)index;
   return false;
 }
+bool trt_pad_down_n(u32 index, u16 xinput_bit) {
+  (void)index;
+  (void)xinput_bit;
+  return false;
+}
+i16 trt_pad_thumb_n(u32 index, int stick) {
+  (void)index;
+  (void)stick;
+  return 0;
+}
 void trt_pad_set_vibration(u32 index, u16 left_motor, u16 right_motor) {
   (void)index;
   (void)left_motor;

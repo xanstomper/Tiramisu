@@ -563,7 +563,7 @@ void test_steam() {
   if (utils) {
     using u32_fn = u32(TRT_GUEST_ABI*)(void*);
     using str_fn = const char*(TRT_GUEST_ABI*)(void*);
-    const char* lang = slot<str_fn>(utils, 12)(utils);
+    const char* lang = slot<str_fn>(utils, 23)(utils);
     CHECK(lang && strcmp(lang, "english") == 0,
           "ISteamUtils::GetSteamUILanguage -> \"english\" (never NULL)");
     // RestartAppIfNecessary(480) above established the app context, so the
@@ -648,14 +648,14 @@ void test_steam() {
     using get_a_fn = int(TRT_GUEST_ABI*)(void*, const char*, u8*);
     using lb_fn = u64(TRT_GUEST_ABI*)(void*, const char*, int, int);
     using lb_name_fn = const char*(TRT_GUEST_ABI*)(void*, u64);
-    CHECK(slot<set_i_fn>(us, 3)(us, "SCORE", 42) == 1, "ISteamUserStats::SetStatInt32");
+    CHECK(slot<set_i_fn>(us, 2)(us, "SCORE", 42) == 1, "ISteamUserStats::SetStatInt32");
     i32 sv = 0;
-    CHECK(slot<get_i_fn>(us, 1)(us, "SCORE", &sv) == 1 && sv == 42, "ISteamUserStats::GetStatInt32 round-trip");
-    CHECK(slot<set_a_fn>(us, 7)(us, "ACH_TEST") == 1, "ISteamUserStats::SetAchievement");
+    CHECK(slot<get_i_fn>(us, 0)(us, "SCORE", &sv) == 1 && sv == 42, "ISteamUserStats::GetStatInt32 round-trip");
+    CHECK(slot<set_a_fn>(us, 6)(us, "ACH_TEST") == 1, "ISteamUserStats::SetAchievement");
     u8 ach = 0;
-    CHECK(slot<get_a_fn>(us, 6)(us, "ACH_TEST", &ach) == 1 && ach == 1, "ISteamUserStats::GetAchievement round-trip");
-    u64 lbh = slot<lb_fn>(us, 22)(us, "TOP_RUN", 1, 1);
-    const char* lbn = lbh ? slot<lb_name_fn>(us, 20)(us, lbh) : "";
+    CHECK(slot<get_a_fn>(us, 5)(us, "ACH_TEST", &ach) == 1 && ach == 1, "ISteamUserStats::GetAchievement round-trip");
+    u64 lbh = slot<lb_fn>(us, 21)(us, "TOP_RUN", 1, 1);
+    const char* lbn = lbh ? slot<lb_name_fn>(us, 23)(us, lbh) : "";
     CHECK(lbh != 0 && lbn && strcmp(lbn, "TOP_RUN") == 0, "ISteamUserStats::FindOrCreateLeaderboard + GetLeaderboardName");
   }
 
@@ -669,12 +669,12 @@ void test_steam() {
     using sdata_fn = int(TRT_GUEST_ABI*)(void*, u64, const char*, const char*);
     using gdata_fn = const char*(TRT_GUEST_ABI*)(void*, u64, const char*);
     using lv_fn = void(TRT_GUEST_ABI*)(void*, u64);
-    u64 lid = slot<cr_fn>(mm, 12)(mm, 2, 4);
-    CHECK(lid != 0 && slot<cnt_fn>(mm, 16)(mm, lid) == 1, "ISteamMatchmaking::CreateLobby adds owner as member");
-    CHECK(slot<sdata_fn>(mm, 19)(mm, lid, "mode", "coop") == 1, "ISteamMatchmaking::SetLobbyData");
-    const char* ldv = slot<gdata_fn>(mm, 18)(mm, lid, "mode");
+    u64 lid = slot<cr_fn>(mm, 13)(mm, 2, 4);
+    CHECK(lid != 0 && slot<cnt_fn>(mm, 17)(mm, lid) == 1, "ISteamMatchmaking::CreateLobby adds owner as member");
+    CHECK(slot<sdata_fn>(mm, 20)(mm, lid, "mode", "coop") == 1, "ISteamMatchmaking::SetLobbyData");
+    const char* ldv = slot<gdata_fn>(mm, 19)(mm, lid, "mode");
     CHECK(ldv && strcmp(ldv, "coop") == 0, "ISteamMatchmaking::GetLobbyData round-trip");
-    slot<lv_fn>(mm, 14)(mm, lid);
+    slot<lv_fn>(mm, 15)(mm, lid);
   }
 
   // ---- ISteamNetworking: real P2P loopback channel -------------------------

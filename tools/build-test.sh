@@ -596,6 +596,14 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_steam_auth"
 "$out/test_steam_auth"
 
+# --- 11c. Steamworks full surface: every interface in SDK 1.62 order --------
+# Vtable slot order, Friends 017/018 version dispatch, honest 'not available'
+# returns, Steam Input action sets, and CreateInterface for every version.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_steamworks_full.cpp "$out/libtrt.a" \
+  -o "$out/test_steamworks_full"
+"$out/test_steamworks_full"
+
 # --- 12. winmm timing: the clock games schedule their frames on -------------
 rm -f "$out/winmm.lib"
 "$LLD_LINK" /lib /def:src/guest/winmm.def /out:"$out/winmm.lib" /machine:x64 /noentry
