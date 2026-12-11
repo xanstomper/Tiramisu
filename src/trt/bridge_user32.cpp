@@ -1591,6 +1591,17 @@ void* TRT_STDCALL trt_GetDC(void* hwnd) {
   return hdc;  // a real DC record (window-less DCs are fine for records)
 }
 
+void* TRT_STDCALL trt_WindowFromDC(void* hdc) {
+  // Reverse of the per-window DC table: a window DC maps back to its
+  // window; window-less / memory DCs have no owning window (NULL, as on
+  // Windows for a memory DC).
+  if (!hdc) return nullptr;
+  std::lock_guard<std::mutex> lk(g_windc_mu);
+  for (const win_dc_rec& e : g_windcs)
+    if (e.hdc == hdc) return (void*)(uintptr_t)e.hwnd;
+  return nullptr;
+}
+
 int TRT_STDCALL trt_ReleaseDC(void* hwnd, void* hdc) {
   if (hwnd) {
     std::lock_guard<std::mutex> lk(g_windc_mu);
@@ -1977,6 +1988,7 @@ static const trt_named_fn k_user32_fns[] = {
   {"SendMessageW", (void*)&trt_SendMessageW},
   {"GetDC", (void*)&trt_GetDC},
   {"ReleaseDC", (void*)&trt_ReleaseDC},
+  {"WindowFromDC", (void*)&trt_WindowFromDC},
   // ---- STAGE 7: UnityCrashHandler64 surface ----
   {"AdjustWindowRect", (void*)&trt_AdjustWindowRect},
   {"GetDlgItem", (void*)&trt_GetDlgItem},

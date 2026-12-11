@@ -293,6 +293,15 @@ i32 TRT_GUEST_ABI wrt_RoOriginateErrorW(i32 error, u32 cchMax,
   (void)error; (void)cchMax; (void)message;
   return 1;
 }
+
+i32 TRT_GUEST_ABI wrt_RoOriginateLanguageException(i32 error, void* message,
+                                                   void* languageException) {
+  (void)error; (void)message; (void)languageException;
+  // FALSE: the combase bridge keeps no error-info store (GetRestrictedErrorInfo
+  // returns S_FALSE/null), so claiming success would be a fake "originated"
+  // the guest can never retrieve.
+  return 0;
+}
 i32 TRT_GUEST_ABI wrt_RoTransformError(i32 oldError, i32 newError,
                                        void* message) {
   (void)oldError; (void)newError; (void)message;
@@ -397,6 +406,11 @@ i32 TRT_GUEST_ABI uia_UiaDisconnectProvider(void* pProvider) {
 i32 TRT_GUEST_ABI uia_UiaGetReservedNotSupportedValue(void** punkNotSupported) {
   if (punkNotSupported) *punkNotSupported = nullptr;
   return E_NOINTERFACE_;
+}
+
+i32 TRT_GUEST_ABI uia_UiaGetReservedMixedAttributeValue(void** punkMixed) {
+  if (punkMixed) *punkMixed = nullptr;
+  return E_NOINTERFACE_;  // fail-visible, as UiaGetReservedNotSupportedValue
 }
 i32 TRT_GUEST_ABI uia_UiaLookupId(i32 type, const void* pGuid) {
   (void)type; (void)pGuid;
@@ -2114,6 +2128,7 @@ int trt_bridge_register_winrt(void) {
       {"SetRestrictedErrorInfo", (void*)&wrt_SetRestrictedErrorInfo},
       {"RoOriginateError", (void*)&wrt_RoOriginateError},
       {"RoOriginateErrorW", (void*)&wrt_RoOriginateErrorW},
+      {"RoOriginateLanguageException", (void*)&wrt_RoOriginateLanguageException},
       {"RoTransformError", (void*)&wrt_RoTransformError},
       {"RoGetBufferMarshaler", (void*)&wrt_RoGetBufferMarshaler},
 #if defined(_WIN32)
@@ -2193,6 +2208,8 @@ int trt_bridge_register_winrt(void) {
       {"UiaDisconnectProvider", (void*)&uia_UiaDisconnectProvider},
       {"UiaGetReservedNotSupportedValue",
        (void*)&uia_UiaGetReservedNotSupportedValue},
+      {"UiaGetReservedMixedAttributeValue",
+       (void*)&uia_UiaGetReservedMixedAttributeValue},
       {"UiaLookupId", (void*)&uia_UiaLookupId},
   };
   trt_module_register("uiautomationcore.dll", TRT_ROUTE_BUILTIN, k_uia,

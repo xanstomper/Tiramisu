@@ -70,6 +70,7 @@ void TRT_STDCALL trt_SetLastError(u32 error);
 int trt_bridge_register_nvapi(void);
 int trt_bridge_register_hid(void);
 int trt_bridge_register_sys_extras(void);
+int trt_bridge_register_winrt(void);
 void trt_msvcp140_cnd_thread_exit(void);
 u32 TRT_STDCALL trt_GetCurrentThreadId(void);
 }
@@ -10426,6 +10427,147 @@ static void test_run82_icu_imm32() {
   }
 }
 
+
+// Run 86: os-fallback census APIs (Barro 22 / PokeBrawl telemetry).
+static void test_run86_os_fallback_apis() {
+  trt_bridge_register_winrt();
+  auto is_dpi = resolve_fn<i32(TRT_GUEST_ABI*)()>("user32.dll", "IsProcessDPIAware");
+  auto l2p = resolve_fn<i32(TRT_GUEST_ABI*)(void*, void*)>(
+      "user32.dll", "LogicalToPhysicalPointForPerMonitorDPI");
+  auto p2l = resolve_fn<i32(TRT_GUEST_ABI*)(void*, void*)>(
+      "user32.dll", "PhysicalToLogicalPointForPerMonitorDPI");
+  auto beep = resolve_fn<i32(TRT_GUEST_ABI*)(u32)>("user32.dll", "MessageBeep");
+  auto ghost = resolve_fn<void(TRT_GUEST_ABI*)()>(
+      "user32.dll", "DisableProcessWindowsGhosting");
+  auto affinity = resolve_fn<i32(TRT_GUEST_ABI*)(void*, u32)>(
+      "user32.dll", "SetWindowDisplayAffinity");
+  auto menu_rect = resolve_fn<i32(TRT_GUEST_ABI*)(void*, void*, u32, void*)>(
+      "user32.dll", "GetMenuItemRect");
+  auto remove_menu = resolve_fn<i32(TRT_GUEST_ABI*)(void*, u32, u32)>(
+      "user32.dll", "RemoveMenu");
+  auto set_menu_info = resolve_fn<i32(TRT_GUEST_ABI*)(void*, const void*)>(
+      "user32.dll", "SetMenuInfo");
+  auto window_from_dc = resolve_fn<void*(TRT_GUEST_ABI*)(void*)>(
+      "user32.dll", "WindowFromDC");
+  auto perf = resolve_fn<i32(TRT_GUEST_ABI*)(void*, u32)>(
+      "kernel32.dll", "K32GetPerformanceInfo");
+  auto ro_lang = resolve_fn<i32(TRT_GUEST_ABI*)(i32, void*, void*)>(
+      "combase.dll", "RoOriginateLanguageException");
+  auto uia_mixed = resolve_fn<i32(TRT_GUEST_ABI*)(void**)>(
+      "uiautomationcore.dll", "UiaGetReservedMixedAttributeValue");
+  check(is_dpi && l2p && p2l && beep && ghost && affinity && menu_rect &&
+            remove_menu && set_menu_info && window_from_dc && perf &&
+            ro_lang && uia_mixed,
+        "run86 os-fallback APIs resolve from the bridge");
+  if (is_dpi) check(is_dpi() == 1, "run86 IsProcessDPIAware is TRUE (96 DPI)");
+  if (l2p && p2l) {
+    i32 pt[2] = {320, 200};
+    check(l2p(nullptr, pt) == 1 && pt[0] == 320 && pt[1] == 200,
+          "run86 LogicalToPhysicalPoint identity at 96 DPI");
+    check(p2l(nullptr, pt) == 1 && pt[0] == 320 && pt[1] == 200,
+          "run86 PhysicalToLogicalPoint identity at 96 DPI");
+    check(l2p(nullptr, nullptr) == 0, "run86 LogicalToPhysicalPoint null is FALSE");
+  }
+  if (beep) check(beep(0) == 1, "run86 MessageBeep succeeds");
+  if (ghost) ghost();
+  if (affinity) {
+    check(affinity((void*)(uintptr_t)0x1234, 0x11) == 1,
+          "run86 SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE accepted");
+    check(affinity((void*)(uintptr_t)0x1234, 0x99) == 0,
+          "run86 SetWindowDisplayAffinity invalid affinity is FALSE");
+    check(affinity(nullptr, 0) == 0,
+          "run86 SetWindowDisplayAffinity null hwnd is FALSE");
+  }
+  if (menu_rect && remove_menu && set_menu_info) {
+    i32 rc[4] = {1, 2, 3, 4};
+    check(menu_rect(nullptr, (void*)(uintptr_t)0x80002, 0, rc) == 0 &&
+              rc[0] == 0 && rc[3] == 0,
+          "run86 GetMenuItemRect fails honestly, rect zeroed");
+    check(menu_rect(nullptr, (void*)(uintptr_t)0x80002, 0, nullptr) == 0,
+          "run86 GetMenuItemRect null rect is FALSE");
+    check(remove_menu((void*)(uintptr_t)0x80002, 0, 0) == 1,
+          "run86 RemoveMenu accepts a menu handle we issued");
+    check(remove_menu((void*)(uintptr_t)0x80004, 0, 0) == 0 &&
+              trt_GetLastError() == 1401,
+          "run86 RemoveMenu unknown handle is ERROR_INVALID_MENU_HANDLE");
+    u32 mi[10] = {}; mi[0] = 40;
+    check(set_menu_info((void*)(uintptr_t)0x80002, mi) == 1,
+          "run86 SetMenuInfo accepts a valid MENUINFO");
+    check(set_menu_info((void*)(uintptr_t)0x80004, mi) == 0 &&
+              trt_GetLastError() == 1401,
+          "run86 SetMenuInfo unknown handle is ERROR_INVALID_MENU_HANDLE");
+    mi[0] = 4;
+    check(set_menu_info((void*)(uintptr_t)0x80002, mi) == 0 &&
+              trt_GetLastError() == 87,
+          "run86 SetMenuInfo rejects a short MENUINFO");
+  }
+  if (window_from_dc) {
+    check(window_from_dc(nullptr) == nullptr,
+          "run86 WindowFromDC(null) is NULL");
+    // Round-trip: a real window's DC maps back to that window.
+    using CreateWindowExW_t = void*(TRT_GUEST_ABI*)(u32, const u16*, const u16*,
+                                                    u32, i32, i32, i32, i32,
+                                                    void*, void*, void*, void*);
+    auto create_wnd = resolve_fn<CreateWindowExW_t>(
+        "user32.dll", "CreateWindowExW");
+    auto get_dc = resolve_fn<void*(TRT_GUEST_ABI*)(void*)>(
+        "user32.dll", "GetDC");
+    if (create_wnd && get_dc) {
+      static const u16 k_cls[] = {'S', 'T', 'A', 'T', 'I', 'C', 0};
+      static const u16 k_title[] = {'R', 'u', 'n', '8', '6', 0};
+      void* hwnd = create_wnd(0, k_cls, k_title, 0x00CF0000u, 0, 0, 320, 200,
+                              nullptr, nullptr, nullptr, nullptr);
+      void* hdc = hwnd ? get_dc(hwnd) : nullptr;
+      check(!hwnd || (hdc && window_from_dc(hdc) == hwnd),
+            "run86 WindowFromDC maps a window DC back to its window");
+    }
+  }
+  if (perf) {
+    // x64 PERFORMANCE_INFORMATION: 144 bytes (10 SIZE_Ts + 3 DWORDs +
+    // Reserved[10] + tail padding).
+    struct {
+      u32 cb; u32 pad; u64 f[10]; u32 counts[3]; u32 reserved[10];
+    } pi{};
+    static_assert(sizeof(pi) == 144, "x64 PERFORMANCE_INFORMATION");
+    check(perf(&pi, sizeof(pi)) == 1 && pi.cb == sizeof(pi) &&
+              pi.f[3] > pi.f[4] && pi.f[4] > 0 && pi.f[9] == 4096 &&
+              pi.counts[1] >= 1 && pi.counts[2] >= 1,
+          "run86 K32GetPerformanceInfo fills PERFORMANCE_INFORMATION");
+    // The PE32 layout is 96 bytes: same numbers, 32-bit SIZE_Ts.
+    struct {
+      u32 cb; u32 f[10]; u32 counts[3]; u32 reserved[10];
+    } pi32{};
+    static_assert(sizeof(pi32) == 96, "x86 PERFORMANCE_INFORMATION");
+    check(perf(&pi32, sizeof(pi32)) == 1 && pi32.cb == sizeof(pi32) &&
+              pi32.f[9] == 4096 && pi32.counts[1] >= 1,
+          "run86 K32GetPerformanceInfo serves the PE32 96-byte layout");
+    check(perf(&pi, 8) == 0, "run86 K32GetPerformanceInfo short cb is FALSE");
+    check(perf(nullptr, sizeof(pi)) == 0,
+          "run86 K32GetPerformanceInfo null is FALSE");
+  }
+  if (ro_lang)
+    check(ro_lang((i32)0x80004005u, nullptr, nullptr) == 0,
+          "run86 RoOriginateLanguageException is FALSE (no error-info store)");
+  if (uia_mixed) {
+    void* v = (void*)(uintptr_t)0x1;
+    check(uia_mixed(&v) != 0 && v == nullptr,
+          "run86 UiaGetReservedMixedAttributeValue fail-visible, null out");
+  }
+  // shlwapi ordinals from the Wine spec: #487 = SHLoadIndirectString
+  // (4 args), #219 = QISearch (already bridged as QISearch).
+  check(trt_abi_arg_count("shlwapi.dll", "#487") == 4 &&
+            trt_abi_arg_count("shlwapi.dll", "#219") == 4 &&
+            trt_abi_arg_count("shlwapi.dll", "SHLoadIndirectString") == 4,
+        "run86 shlwapi #487/#219 ABI arity matches Wine's spec");
+  {
+    using ShLoad_t = i32(TRT_GUEST_ABI*)(const u16*, u16*, u32, void**);
+    auto sh487 = resolve_fn<ShLoad_t>("shlwapi.dll", "#487");
+    auto shname = resolve_fn<ShLoad_t>("shlwapi.dll", "SHLoadIndirectString");
+    check(sh487 && shname && sh487 == shname,
+          "run86 shlwapi #487 resolves to SHLoadIndirectString");
+  }
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -10715,6 +10857,7 @@ int main(int argc, char** argv) {
   test_pe32_wgl_proc_address();
   test_net_bridges();
   test_run82_icu_imm32();
+  test_run86_os_fallback_apis();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

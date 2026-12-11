@@ -3916,6 +3916,18 @@ extern "C" int trt_sync_parked_count(void) {
   return n;
 }
 
+// Guest thread census for K32GetPerformanceInfo: every live OBJ_THREAD
+// (exited ones stay in the table marked not-alive). The main thread has no
+// OBJ_THREAD entry (.227 DIAG), so the caller adds 1 for it. Blocking
+// (not try-lock) so a full count is never silently under-reported.
+extern "C" u32 trt_sync_thread_count(void) {
+  std::lock_guard<std::mutex> lk(g_obj_mu);
+  u32 n = 0;
+  for (const sync_object& o : g_objects)
+    if (o.kind == OBJ_THREAD && o.alive.load()) ++n;
+  return n;
+}
+
 u32 TRT_STDCALL trt_WaitForSingleObjectEx(u64 handle, u32 ms, int alertable) {
   return wait_single_impl(handle, ms, alertable != 0, __builtin_return_address(0));
 }

@@ -3010,6 +3010,99 @@ int TRT_STDCALL trt_GetMenuItemCount(void* hMenu) {
   return -1;
 }
 
+// ---- Run 86: os-fallback census (Barro 22 / PokeBrawl telemetry) ----
+// These exports resolved to the real console DLL ("os fallback"), leaking
+// synthetic guest handles into the OS. Bridge them with honest semantics.
+
+// The inert handles CreateMenu / CreatePopupMenu / GetSystemMenu hand out
+// (see the menu block above); anything else is not a menu we issued.
+static int menu_handle_known(const void* h) {
+  return h == (const void*)(uintptr_t)0x00080001ULL ||
+         h == (const void*)(uintptr_t)0x00080002ULL ||
+         h == (const void*)(uintptr_t)0x00080003ULL;
+}
+
+int TRT_STDCALL trt_GetMenuItemRect(void* hWnd, void* hMenu, u32 uItem,
+                                    void* lprcItem) {
+  (void)hWnd; (void)uItem;
+  if (!lprcItem) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  // Bridge menus hold no items and have no layout (GetMenuItemCount answers
+  // 0), so there is no honest rectangle: zero it and fail instead of
+  // inventing coordinates.
+  memset(lprcItem, 0, 16);
+  trt_SetLastError(menu_handle_known(hMenu)
+                       ? 1456   // ERROR_MENU_ITEM_NOT_FOUND
+                       : 1401); // ERROR_INVALID_MENU_HANDLE
+  return 0;
+}
+
+int TRT_STDCALL trt_RemoveMenu(void* hMenu, u32 uPosition, u32 uFlags) {
+  (void)uPosition; (void)uFlags;
+  if (!menu_handle_known(hMenu)) {
+    trt_SetLastError(1401);  // ERROR_INVALID_MENU_HANDLE
+    return 0;
+  }
+  // A mutation on the inert menu state: AppendMenu / SetMenuItemInfo /
+  // DeleteMenu accept the same handles, so the removal is accepted too
+  // (there is no item list to consult). Handles we never issued fail.
+  return 1;
+}
+
+int TRT_STDCALL trt_SetMenuInfo(void* hMenu, const void* lpcmi) {
+  if (!menu_handle_known(hMenu)) {
+    trt_SetLastError(1401);  // ERROR_INVALID_MENU_HANDLE
+    return 0;
+  }
+  // MENUINFO is 40 bytes under PE64 and 28 under PE32 (cbSize says which
+  // the guest built); Windows rejects anything below its own sizeof.
+  if (!lpcmi || *(const u32*)lpcmi < 28) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  // Inert menus carry no rendering state; the info is accepted and dropped,
+  // matching AppendMenu/SetMenuItemInfo on the same handles.
+  return 1;
+}
+
+int TRT_STDCALL trt_IsProcessDPIAware(void) {
+  return 1;  // consistent with SetProcessDPIAware / GetDpiForWindow (96)
+}
+
+int TRT_STDCALL trt_LogicalToPhysicalPointForPerMonitorDPI(void* hWnd,
+                                                           void* lpPoint) {
+  (void)hWnd;
+  if (!lpPoint) { trt_SetLastError(87); return 0; }
+  return 1;  // 96 DPI: identity transform, POINT unchanged
+}
+
+int TRT_STDCALL trt_PhysicalToLogicalPointForPerMonitorDPI(void* hWnd,
+                                                           void* lpPoint) {
+  (void)hWnd;
+  if (!lpPoint) { trt_SetLastError(87); return 0; }
+  return 1;  // 96 DPI: identity transform, POINT unchanged
+}
+
+int TRT_STDCALL trt_MessageBeep(u32 uType) {
+  (void)uType;
+  return 1;  // no system sounds on the console; documented success
+}
+
+void TRT_STDCALL trt_DisableProcessWindowsGhosting(void) {
+  // Window ghosting does not exist here; the documented no-op is correct.
+}
+
+int TRT_STDCALL trt_SetWindowDisplayAffinity(void* hWnd, u32 dwAffinity) {
+  // WDA_NONE=0x0, WDA_MONITOR=0x1, WDA_EXCLUDEFROMCAPTURE=0x11
+  if (!hWnd || (dwAffinity != 0 && dwAffinity != 1 && dwAffinity != 0x11)) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  return 1;  // fullscreen console window: nothing to exclude from capture
+}
+
 void* TRT_STDCALL trt_LoadMenuA(void* hInst, const char* name) {
   (void)hInst; (void)name;
   return nullptr;  // no resource-menu loader on the console
@@ -3468,6 +3561,15 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"AppendMenuW", (void*)&trt_AppendMenuW},
   {"AppendMenuA", (void*)&trt_AppendMenuA},
   {"GetMenuItemCount", (void*)&trt_GetMenuItemCount},
+  {"GetMenuItemRect", (void*)&trt_GetMenuItemRect},
+  {"RemoveMenu", (void*)&trt_RemoveMenu},
+  {"SetMenuInfo", (void*)&trt_SetMenuInfo},
+  {"IsProcessDPIAware", (void*)&trt_IsProcessDPIAware},
+  {"LogicalToPhysicalPointForPerMonitorDPI", (void*)&trt_LogicalToPhysicalPointForPerMonitorDPI},
+  {"PhysicalToLogicalPointForPerMonitorDPI", (void*)&trt_PhysicalToLogicalPointForPerMonitorDPI},
+  {"MessageBeep", (void*)&trt_MessageBeep},
+  {"DisableProcessWindowsGhosting", (void*)&trt_DisableProcessWindowsGhosting},
+  {"SetWindowDisplayAffinity", (void*)&trt_SetWindowDisplayAffinity},
   {"LoadMenuA", (void*)&trt_LoadMenuA},
   {"LoadMenuW", (void*)&trt_LoadMenuW},
   {"SwapMouseButton", (void*)&trt_SwapMouseButton},

@@ -1751,6 +1751,7 @@ int trt_bridge_register_shlwapi(void) {
       {"SHCreateMemStream", (void*)&shw_SHCreateMemStream},
       {"#12", (void*)&shw_SHCreateMemStream},
       {"#219", (void*)&shw_QISearch},
+      {"#487", (void*)&shw_SHLoadIndirectString},
   };
   trt_module_register("shlwapi.dll", TRT_ROUTE_BUILTIN, k_fns,
                       (int)(sizeof(k_fns) / sizeof(k_fns[0])));

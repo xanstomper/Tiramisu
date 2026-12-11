@@ -188,6 +188,13 @@ void* handle_alloc(u32 tag, void* ptr) {
   g_handles.push_back({ptr, tag});
   return (void*)(uintptr_t)(((u64)tag << 32) | (u64)(idx + 1));
 }
+
+// Live size of the synthetic handle space (handles are never retired, so
+// this is the high-water mark). Reported by K32GetPerformanceInfo.
+extern "C" u32 trt_k32_handle_count(void) {
+  std::lock_guard<std::mutex> lk(g_handles_mu);
+  return (u32)g_handles.size();
+}
 // ---- backend singletons (set at boot by host/test) ----
 trt_backend g_be;
 bool g_be_ready = false;

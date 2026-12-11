@@ -77,6 +77,8 @@ extern "C" void* TRT_STDCALL trt_FindFirstFileExW(const u16* pattern, u32 level,
                                                   void* filter, u32 flags);
 extern "C" int TRT_STDCALL trt_GetFileAttributesExW(const u16* name, u32 level,
                                                     void* info);
+extern "C" u32 trt_k32_handle_count(void);    // live handle-table size
+extern "C" u32 trt_sync_thread_count(void);   // live guest thread objects
 
 namespace {
 
@@ -2116,6 +2118,80 @@ int TRT_STDCALL trt_K32GetProcessMemoryInfo(void* proc, void* pmc_in, u32 cb) {
   return 1;
 }
 
+// K32GetPerformanceInfo: PERFORMANCE_INFORMATION. The struct is 144 bytes
+// under PE64 and 96 under PE32 (SIZE_T fields + Reserved[10]), so the
+// caller's cb is both the size check Windows performs and the only honest
+// way to know which layout the guest built.
+int TRT_STDCALL trt_K32GetPerformanceInfo(void* pPerformanceInformation,
+                                          u32 cb) {
+  struct perf_info64 {
+    u32 cb; u32 pad;
+    u64 commit_total, commit_limit, commit_peak;
+    u64 physical_total, physical_available, system_cache;
+    u64 kernel_total, kernel_paged, kernel_nonpaged;
+    u64 page_size;
+    u32 handle_count, process_count, thread_count;
+    u32 reserved[10];
+  };
+  struct perf_info32 {
+    u32 cb;
+    u32 commit_total, commit_limit, commit_peak;
+    u32 physical_total, physical_available, system_cache;
+    u32 kernel_total, kernel_paged, kernel_nonpaged;
+    u32 page_size;
+    u32 handle_count, process_count, thread_count;
+    u32 reserved[10];
+  };
+  static_assert(sizeof(perf_info64) == 144, "x64 PERFORMANCE_INFORMATION");
+  static_assert(sizeof(perf_info32) == 96, "x86 PERFORMANCE_INFORMATION");
+  if (!pPerformanceInformation || cb < sizeof(perf_info32)) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  // Memory mirrors trt_GlobalMemoryStatusEx (8 GiB total / 6 GiB available,
+  // 25% load) in 4 KiB pages; PageSize matches nt_NtQuerySystemInformation.
+  perf_info64 w{};
+  const u64 page = 4096;
+  const u64 total_pages = 8ULL * 1024 * 1024 * 1024 / page;
+  const u64 avail_pages = 6ULL * 1024 * 1024 * 1024 / page;
+  w.cb = sizeof(perf_info64);
+  w.commit_total = total_pages - avail_pages;
+  w.commit_limit = total_pages;
+  w.commit_peak = w.commit_total;
+  w.physical_total = total_pages;
+  w.physical_available = avail_pages;
+  w.system_cache = avail_pages / 4;
+  w.kernel_total = 64ULL * 1024 * 1024 / page;
+  w.kernel_paged = w.kernel_total / 2;
+  w.kernel_nonpaged = w.kernel_total - w.kernel_paged;
+  w.page_size = page;
+  w.handle_count = trt_k32_handle_count();      // live synthetic handle space
+  w.process_count = 1;                          // the guest is the only process
+  w.thread_count = 1 + trt_sync_thread_count(); // main thread + CreateThread
+  if (cb >= sizeof(perf_info64)) {
+    memcpy(pPerformanceInformation, &w, sizeof(w));
+    return 1;
+  }
+  // PE32 guest: the same numbers with 32-bit SIZE_Ts at the x86 offsets.
+  perf_info32 n{};
+  n.cb = (u32)sizeof(n);
+  n.commit_total = (u32)w.commit_total;
+  n.commit_limit = (u32)w.commit_limit;
+  n.commit_peak = (u32)w.commit_peak;
+  n.physical_total = (u32)w.physical_total;
+  n.physical_available = (u32)w.physical_available;
+  n.system_cache = (u32)w.system_cache;
+  n.kernel_total = (u32)w.kernel_total;
+  n.kernel_paged = (u32)w.kernel_paged;
+  n.kernel_nonpaged = (u32)w.kernel_nonpaged;
+  n.page_size = (u32)w.page_size;
+  n.handle_count = w.handle_count;
+  n.process_count = w.process_count;
+  n.thread_count = w.thread_count;
+  memcpy(pPerformanceInformation, &n, sizeof(n));
+  return 1;
+}
+
 // ---- Toolhelp module snapshots ---------------------------------------------
 // TH32CS_SNAPMODULE / SNAPMODULE32 walk the REAL guest image registry
 // (images.cpp — the same list K32EnumProcessModules serves): the main exe
@@ -4134,6 +4210,7 @@ static const trt_named_fn k_gap_fns[] = {
   {"GetThreadDescription", (void*)&trt_GetThreadDescription},
   {"ReadProcessMemory", (void*)&trt_ReadProcessMemory},
   {"K32GetProcessMemoryInfo", (void*)&trt_K32GetProcessMemoryInfo},
+  {"K32GetPerformanceInfo", (void*)&trt_K32GetPerformanceInfo},
   {"CreateToolhelp32Snapshot", (void*)&trt_CreateToolhelp32Snapshot},
   {"Process32First", (void*)&trt_ToolhelpNext_fail},
   {"Process32Next", (void*)&trt_ToolhelpNext_fail},
