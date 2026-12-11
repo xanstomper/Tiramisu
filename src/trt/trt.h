@@ -374,6 +374,7 @@ void trt_bridge_set_cwd(const char* guest_dir);
 // dbghelp+dbgcore): honest-runtime surfaces for DLLs whose console presence
 // is unproven — bound BUILTIN so a game boots and the calls fail NAMED
 int trt_bridge_register_wininet(void);
+int trt_bridge_register_winhttp(void);
 int trt_bridge_register_psapi(void);
 int trt_bridge_register_iphlpapi(void);
 int trt_bridge_register_imm32(void);

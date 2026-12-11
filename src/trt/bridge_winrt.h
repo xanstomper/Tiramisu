@@ -1,6 +1,6 @@
 // tiramisu/src/trt/bridge_winrt.h
 // combase.dll (WinRT Ro* / HSTRING / COM base), dwrite.dll,
-// uiautomationcore.dll, shcore.dll, version.dll, winhttp.dll BUILTIN bridge.
+// uiautomationcore.dll, shcore.dll, version.dll BUILTIN bridge.
 #ifndef TIRAMISU_BRIDGE_WINRT_H
 #define TIRAMISU_BRIDGE_WINRT_H
 

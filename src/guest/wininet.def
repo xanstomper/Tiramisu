@@ -10,3 +10,6 @@ EXPORTS
     HttpQueryInfoA
     InternetCrackUrlA
     InternetSetStatusCallback
+    InternetOpenUrlA
+    InternetCheckConnectionA
+    InternetCanonicalizeUrlA

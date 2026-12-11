@@ -7,7 +7,7 @@
 //   4. shcore.dll (DPI / monitor scale factor helpers)
 //   5. version.dll (GetFileVersionInfo* + VerQueryValue* with real minimal
 //      VS_FIXEDFILEINFO block)
-//   6. winhttp.dll (offline fail-visible HTTP session/request surface)
+// WinHTTP lives in bridge_winhttp.cpp (real HTTP), not this offline pack.
 #include "bridge_winrt.h"
 #include "bridge_ole.h"
 #include "input.h"
@@ -546,106 +546,6 @@ int TRT_GUEST_ABI ver_VerQueryValueA(const void* block, const char* subBlock,
   }
   *buffer = nullptr;
   *len = 0;
-  return 0;
-}
-
-// ============================================================================
-// 6. winhttp.dll — Fail-visible offline HTTP surface
-// ============================================================================
-
-constexpr u32 ERROR_WINHTTP_CANNOT_CONNECT_ = 12029u;
-constexpr u32 ERROR_WINHTTP_AUTODETECTION_FAILED_ = 12180u;
-
-void* TRT_GUEST_ABI whttp_WinHttpOpen(const u16* agent, u32 accessType,
-                                      const u16* proxy, const u16* bypass,
-                                      u32 flags) {
-  (void)agent; (void)accessType; (void)proxy; (void)bypass; (void)flags;
-  log_line("winhttp: WinHttpOpen -> NULL (offline console environment)");
-  trt_SetLastError(ERROR_WINHTTP_CANNOT_CONNECT_);
-  return nullptr;
-}
-int TRT_GUEST_ABI whttp_WinHttpCloseHandle(void* hInternet) {
-  (void)hInternet;
-  return 1;
-}
-int TRT_GUEST_ABI whttp_WinHttpGetIEProxyConfigForCurrentUser(void* cfg) {
-  if (cfg) memset(cfg, 0, 32);
-  return 1;
-}
-int TRT_GUEST_ABI whttp_WinHttpGetProxyForUrl(void* hSession, const u16* url,
-                                              const void* opts, void* info) {
-  (void)hSession; (void)url; (void)opts; (void)info;
-  trt_SetLastError(ERROR_WINHTTP_AUTODETECTION_FAILED_);
-  return 0;
-}
-void* TRT_GUEST_ABI whttp_WinHttpConnect(void* hSession, const u16* server,
-                                         u16 port, u32 reserved) {
-  (void)hSession; (void)server; (void)port; (void)reserved;
-  trt_SetLastError(ERROR_WINHTTP_CANNOT_CONNECT_);
-  return nullptr;
-}
-void* TRT_GUEST_ABI whttp_WinHttpOpenRequest(void* hConnect, const u16* verb,
-                                             const u16* objName,
-                                             const u16* version,
-                                             const u16* referrer,
-                                             const u16** acceptTypes,
-                                             u32 flags) {
-  (void)hConnect; (void)verb; (void)objName; (void)version;
-  (void)referrer; (void)acceptTypes; (void)flags;
-  trt_SetLastError(ERROR_WINHTTP_CANNOT_CONNECT_);
-  return nullptr;
-}
-int TRT_GUEST_ABI whttp_WinHttpSendRequest(void* hRequest, const u16* headers,
-                                           u32 headersLen, void* optional,
-                                           u32 optionalLen, u32 totalLen,
-                                           u64 context) {
-  (void)hRequest; (void)headers; (void)headersLen; (void)optional;
-  (void)optionalLen; (void)totalLen; (void)context;
-  trt_SetLastError(ERROR_WINHTTP_CANNOT_CONNECT_);
-  return 0;
-}
-int TRT_GUEST_ABI whttp_WinHttpReceiveResponse(void* hRequest, void* reserved) {
-  (void)hRequest; (void)reserved;
-  trt_SetLastError(ERROR_WINHTTP_CANNOT_CONNECT_);
-  return 0;
-}
-int TRT_GUEST_ABI whttp_WinHttpQueryDataAvailable(void* hRequest,
-                                                  u32* bytesAvailable) {
-  (void)hRequest;
-  if (bytesAvailable) *bytesAvailable = 0;
-  return 0;
-}
-int TRT_GUEST_ABI whttp_WinHttpReadData(void* hRequest, void* buffer,
-                                        u32 toRead, u32* bytesRead) {
-  (void)hRequest; (void)buffer; (void)toRead;
-  if (bytesRead) *bytesRead = 0;
-  return 0;
-}
-int TRT_GUEST_ABI whttp_WinHttpQueryHeaders(void* hRequest, u32 infoLevel,
-                                            const u16* name, void* buffer,
-                                            u32* bufLen, u32* index) {
-  (void)hRequest; (void)infoLevel; (void)name; (void)buffer;
-  (void)bufLen; (void)index;
-  return 0;
-}
-int TRT_GUEST_ABI whttp_WinHttpSetOption(void* hInternet, u32 option,
-                                         void* buffer, u32 bufLen) {
-  (void)hInternet; (void)option; (void)buffer; (void)bufLen;
-  return 1;
-}
-int TRT_GUEST_ABI whttp_WinHttpQueryOption(void* hInternet, u32 option,
-                                           void* buffer, u32* bufLen) {
-  (void)hInternet; (void)option; (void)buffer; (void)bufLen;
-  return 0;
-}
-int TRT_GUEST_ABI whttp_WinHttpSetTimeouts(void* hInternet, int resolve,
-                                           int connect, int send, int receive) {
-  (void)hInternet; (void)resolve; (void)connect; (void)send; (void)receive;
-  return 1;
-}
-int TRT_GUEST_ABI whttp_WinHttpCrackUrl(const u16* url, u32 urlLen, u32 flags,
-                                        void* components) {
-  (void)url; (void)urlLen; (void)flags; (void)components;
   return 0;
 }
 
@@ -2324,33 +2224,6 @@ int trt_bridge_register_winrt(void) {
                       k_version,
                       (int)(sizeof(k_version) / sizeof(k_version[0])));
 
-  static const trt_named_fn k_winhttp[] = {
-      {"WinHttpOpen", (void*)&whttp_WinHttpOpen},
-      {"WinHttpCloseHandle", (void*)&whttp_WinHttpCloseHandle},
-      {"WinHttpGetIEProxyConfigForCurrentUser",
-       (void*)&whttp_WinHttpGetIEProxyConfigForCurrentUser},
-      {"WinHttpGetProxyForUrl", (void*)&whttp_WinHttpGetProxyForUrl},
-      {"WinHttpConnect", (void*)&whttp_WinHttpConnect},
-      {"WinHttpOpenRequest", (void*)&whttp_WinHttpOpenRequest},
-      {"WinHttpSendRequest", (void*)&whttp_WinHttpSendRequest},
-      {"WinHttpReceiveResponse", (void*)&whttp_WinHttpReceiveResponse},
-      {"WinHttpQueryDataAvailable", (void*)&whttp_WinHttpQueryDataAvailable},
-      {"WinHttpReadData", (void*)&whttp_WinHttpReadData},
-      {"WinHttpQueryHeaders", (void*)&whttp_WinHttpQueryHeaders},
-      {"WinHttpSetOption", (void*)&whttp_WinHttpSetOption},
-      {"WinHttpQueryOption", (void*)&whttp_WinHttpQueryOption},
-      {"WinHttpSetTimeouts", (void*)&whttp_WinHttpSetTimeouts},
-      {"WinHttpCrackUrl", (void*)&whttp_WinHttpCrackUrl},
-      {"WinHttpSetStatusCallback",
-       (void*)+[](void* hInternet, void* cb, u32 notify_flags,
-                  u64 reserved) TRT_GUEST_ABI -> void* {
-         (void)cb; (void)notify_flags; (void)reserved;
-         if (!hInternet) return (void*)(uintptr_t)-1;  // WINHTTP_INVALID_STATUS_CALLBACK
-         return nullptr;
-       }},
-  };
-  trt_module_register("winhttp.dll", TRT_ROUTE_BUILTIN, k_winhttp,
-                      (int)(sizeof(k_winhttp) / sizeof(k_winhttp[0])));
   return 0;
 }
 

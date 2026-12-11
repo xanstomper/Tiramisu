@@ -1118,17 +1118,7 @@ u32 TRT_GUEST_ABI net_NetShareEnum(void*, u32, void** buf, u32, u32* read,
 
 u8 TRT_GUEST_ABI net_Netbios(void*) { return 0x05u; }
 
-// ---- 13. dnsapi.dll — honest DNS_ERROR_RCODE_NAME_ERROR without raw DNS ----
-
-i32 TRT_GUEST_ABI dns_DnsQuery(const void*, u16, u32, void*, void** res,
-                               void*) {
-  if (res) *res = nullptr;
-  return 9003;  // DNS_ERROR_RCODE_NAME_ERROR
-}
-
-void TRT_GUEST_ABI dns_DnsRecordListFree(void*, int) {}
-
-i32 TRT_GUEST_ABI dns_DnsValidateName(const void*, int) { return 0; }
+// ---- 13. dnsapi.dll — moved to bridge_iphlpapi.cpp (real DNS) ----
 
 // ---- 14. wintrust.dll — honest TRUST_E_NOSIGNATURE -------------------------
 
@@ -3171,17 +3161,6 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   };
   trt_module_register("netapi32.dll", TRT_ROUTE_BUILTIN, k_netapi32,
                       (int)(sizeof(k_netapi32) / sizeof(k_netapi32[0])));
-
-  static const trt_named_fn k_dnsapi[] = {
-      {"DnsQuery_W", (void*)&dns_DnsQuery},
-      {"DnsQuery_A", (void*)&dns_DnsQuery},
-      {"DnsQuery_UTF8", (void*)&dns_DnsQuery},
-      {"DnsRecordListFree", (void*)&dns_DnsRecordListFree},
-      {"DnsValidateName_W", (void*)&dns_DnsValidateName},
-      {"DnsValidateName_A", (void*)&dns_DnsValidateName},
-  };
-  trt_module_register("dnsapi.dll", TRT_ROUTE_BUILTIN, k_dnsapi,
-                      (int)(sizeof(k_dnsapi) / sizeof(k_dnsapi[0])));
 
   static const trt_named_fn k_wintrust[] = {
       {"WinVerifyTrust", (void*)&wt_WinVerifyTrust},

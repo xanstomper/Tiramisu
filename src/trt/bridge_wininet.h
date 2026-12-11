@@ -3,13 +3,12 @@
 //
 // WinINet is documented NOT available to UWP — a game importing wininet.dll
 // would DIE AT LOAD on the TV if we let the console decide. This bridge
-// binds every import and answers HONESTLY at call time:
-//   InternetOpenW/A     -> a real HINTERNET handle record
-//   HttpSendRequest*    -> FALSE + ERROR_INTERNET_CANNOT_CONNECT (no
-//                          network stack for the guest on console) + log
-//   InternetReadFile    -> TRUE with 0 bytes (clean EOF)
-//   InternetCloseHandle -> frees the record
-// Never silent-success with fake data.
+// binds every import and implements REAL HTTP over the bridge socket
+// functions (see src/trt/net_http.cpp): InternetOpen/Connect, HttpOpenRequest,
+// HttpSendRequest, InternetReadFile, InternetOpenUrl, InternetCrackUrl and
+// friends all do genuine network I/O. HTTPS returns 12057
+// (ERROR_INTERNET_SECURE_FAILURE) — no TLS channel is wired — and FTP/Gopher
+// return 12029 honestly. Never silent-success with fake data.
 #ifndef TIRAMISU_BRIDGE_WININET_H
 #define TIRAMISU_BRIDGE_WININET_H
 

@@ -1153,7 +1153,7 @@ const mod_default k_defaults[] = {
     {"ws2_32.dll", TRT_ROUTE_SYSTEM},
     {"wldap32.dll", TRT_ROUTE_SYSTEM},
     {"mswsock.dll", TRT_ROUTE_BUILTIN},
-    {"winhttp.dll", TRT_ROUTE_SYSTEM},
+    {"winhttp.dll", TRT_ROUTE_BUILTIN},
     {"wininet.dll", TRT_ROUTE_BUILTIN},   // STAGE 5: WinINet not available to
                                           // UWP — honest-runtime bridge
     {"dnsapi.dll", TRT_ROUTE_BUILTIN},
