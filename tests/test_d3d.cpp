@@ -2050,13 +2050,15 @@ int main(int argc, char** argv) {
                                    (uint32_t)init_barriers.size(), init_barriers.data());
 
           VkClearColorValue zc{};
-          VkImageSubresourceRange sr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-          pfn_vkCmdClearColorImage(cmd, scd_hist.img, VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
-          pfn_vkCmdClearColorImage(cmd, scd_prev.img, VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
-          pfn_vkCmdClearColorImage(cmd, scd_temp.img, VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
-          pfn_vkCmdClearColorImage(cmd, scd_out.img,  VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
-          pfn_vkCmdClearColorImage(cmd, mv_x.img,     VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
-          pfn_vkCmdClearColorImage(cmd, mv_y.img,     VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
+          // Clear EVERY image (all mips), not just scd/mv: the barriers above
+          // transition from UNDEFINED, so any texel a pass does not rewrite
+          // is undefined - on Lavapipe that leaked the previous run's state
+          // (e.g. the camera run) into the next, making identical inputs
+          // produce different output under load.
+          for (const auto& im : all_imgs) {
+            VkImageSubresourceRange sr{VK_IMAGE_ASPECT_COLOR_BIT, 0, im.mip_count, 0, 1};
+            pfn_vkCmdClearColorImage(cmd, im.img, VK_IMAGE_LAYOUT_GENERAL, &zc, 1, &sr);
+          }
 
           VkBufferImageCopy region{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {W, H, 1}};
           pfn_vkCmdCopyBufferToImage(cmd, stg_prev.buf, prev_img.img, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
