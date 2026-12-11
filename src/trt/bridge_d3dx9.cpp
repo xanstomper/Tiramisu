@@ -161,6 +161,13 @@ void mat_identity(mat4 m) {
   m[0] = m[5] = m[10] = m[15] = 1.0f;
 }
 
+// Wine d3dx9_36/main.c checks both versions. Each numbered DLL builds
+// the same routine with its own D3DX_SDK_VERSION.
+template<u32 Version>
+int TRT_GUEST_ABI dx_check_version(u32 d3d_sdk, u32 d3dx_sdk) {
+  return d3d_sdk == 32 && d3dx_sdk == Version;
+}
+
 }  // namespace
 
 extern "C" {
@@ -769,12 +776,6 @@ int TRT_GUEST_ABI dx_DebugMute(int mute) {
   const int prev = g_d3dx_debug_mute;
   g_d3dx_debug_mute = mute ? 1 : 0;
   return prev;
-}
-
-// D3DXCheckVersion(version): TRUE when the requested D3DX SDK version is one
-// this DLL (June 2010, version 43) can serve.
-int TRT_GUEST_ABI dx_CheckVersion(u32 version) {
-  return version <= 43 ? 1 : 0;
 }
 
 // D3DXPreprocessShader(src, len, defines, include, code, errors): same
@@ -1618,7 +1619,6 @@ int trt_bridge_register_d3dx9(void) {
       {"D3DXAssembleShader", (void*)&dx_AssembleShader},
       {"D3DXPreprocessShader", (void*)&dx_PreprocessShader},
       {"D3DXGetShaderVersion", (void*)&dx_GetShaderVersion},
-      {"D3DXCheckVersion", (void*)&dx_CheckVersion},
       {"D3DXCompileShader", (void*)&dx_CompileShader},
       {"D3DXDebugMute", (void*)&dx_DebugMute},
       {"D3DXCreateMatrixStack", (void*)&dx_CreateMatrixStack},
@@ -1650,50 +1650,21 @@ int trt_bridge_register_d3dx9(void) {
       {"D3DXCreateFontW", (void*)&dx9_stub_e_notimpl},
       {"D3DXCreateFontA", (void*)&dx9_stub_e_notimpl},
   };
-  trt_module_register("d3dx9_31.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_30.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_29.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_28.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_27.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_26.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_25.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_24.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_43.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_42.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_41.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_40.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_39.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_38.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_37.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_36.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_35.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_34.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_33.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_32.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_31.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_30.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+  using version_check = int (TRT_GUEST_ABI*)(u32, u32);
+  static const version_check versions[] = {
+    dx_check_version<24>, dx_check_version<25>, dx_check_version<26>, dx_check_version<27>,
+    dx_check_version<28>, dx_check_version<29>, dx_check_version<30>, dx_check_version<31>,
+    dx_check_version<32>, dx_check_version<33>, dx_check_version<34>, dx_check_version<35>,
+    dx_check_version<36>, dx_check_version<37>, dx_check_version<38>, dx_check_version<39>,
+    dx_check_version<40>, dx_check_version<41>, dx_check_version<42>, dx_check_version<43>,
+  };
+  for (u32 i = 0; i < sizeof(versions) / sizeof(versions[0]); ++i) {
+    char dll[24];
+    snprintf(dll, sizeof(dll), "d3dx9_%u.dll", 24 + i);
+    trt_module_register(dll, TRT_ROUTE_BUILTIN, k_fns, sizeof(k_fns)/sizeof(k_fns[0]));
+    const trt_named_fn version = {"D3DXCheckVersion", (void*)versions[i]};
+    trt_module_register(dll, TRT_ROUTE_BUILTIN, &version, 1);
+  }
   return 0;
 }
 

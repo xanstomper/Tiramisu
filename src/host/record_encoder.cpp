@@ -37,11 +37,11 @@
 
 #include <codecapi.h>
 #include <d3d11_1.h>
+#include <icodecapi.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
 #include <mftransform.h>
-#include <wmcodecdsp.h>
 
 namespace longan {
 namespace {
@@ -74,7 +74,7 @@ uint64_t now_100ns() {
       100);
 }
 
-void log_msg(const std::string& text) { log_line("record: " + text); }
+void log_msg(const std::string& text) { log_line(("record: " + text).c_str()); }
 
 void log_hr(const char* what, HRESULT hr) {
   char buf[192];
@@ -932,11 +932,11 @@ void worker_main() {
 // The H.264 encoder. Returns false with *error filled when the MFT, the device
 // manager or the media types cannot be set up on this system.
 bool create_encoder(encoder_state& st, std::string* error) {
-  HRESULT hr = CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr,
+  HRESULT hr = CoCreateInstance(CLSID_MSH264EncoderMFT, nullptr,
                                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(st.mft.put()));
   if (FAILED(hr) || !st.mft) {
-    log_hr("CoCreateInstance(CLSID_CMSH264EncoderMFT)", hr);
-    if (error) *error = "the H.264 encoder (CLSID_CMSH264EncoderMFT) is not available";
+    log_hr("CoCreateInstance(CLSID_MSH264EncoderMFT)", hr);
+    if (error) *error = "the H.264 encoder is not available";
     return false;
   }
 

@@ -78,14 +78,6 @@ SPEC_FOR_MODULE = {
     "d3dx9_30": "d3dx9_36",
     # Wine implements the D3DX runtime as d3dx9_36; every 9_24..9_43 build
     # exports the same 26 helpers, and likewise for 10/11.
-    # NOTE (run62): Wine's d3dx9_36.spec lists D3DXCheckVersion as
-    # (long long) = 2 slots, but the real DirectX SDK signature is BOOL
-    # D3DXCheckVersion(DWORD) = 1 slot, and the bridge takes u32. A PE32
-    # guest pushes one DWORD; popping 2 would eat its return address.
-    # The .inc therefore carries 1 for every d3dx9_N (corrected by hand
-    # after generation); the generator preserves non-gap entries via
-    # load_previous, so a regeneration keeps the correction as long as
-    # the symbol stays covered. Do not "fix" it back to 2 from the spec.
     "d3dx9_24": "d3dx9_36",
     "d3dx9_25": "d3dx9_36",
     "d3dx9_26": "d3dx9_36",
