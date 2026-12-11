@@ -642,12 +642,25 @@ void encode_frame(encoder_state& st, int slot, uint64_t ts) {
 // MFT or the media types cannot be set up; the caller then runs video-only
 // instead of refusing the stream.
 bool create_aac_encoder(encoder_state& st, std::string* error) {
-  HRESULT hr = CoCreateInstance(CLSID_CMSAACEncoderMFT, nullptr,
-                                CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(st.aac_mft.put()));
+  // CLSID_CMSAACEncoderMFT is not declared in the SDK headers this builds
+  // against; enumerate the audio-encoder category for an AAC-output MFT
+  // and activate the first one instead (same Microsoft AAC encoder).
+  MFT_REGISTER_TYPE_INFO out_info{MFMediaType_Audio, MFAudioFormat_AAC};
+  IMFActivate** activates = nullptr;
+  UINT32 count = 0;
+  HRESULT hr = MFTEnumEx(MFT_CATEGORY_AUDIO_ENCODER,
+                         MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                         nullptr, &out_info, &activates, &count);
+  if (SUCCEEDED(hr) && count > 0 && activates && activates[0])
+    hr = activates[0]->ActivateObject(IID_PPV_ARGS(st.aac_mft.put()));
+  else if (SUCCEEDED(hr))
+    hr = MF_E_NOT_FOUND;
+  for (UINT32 i = 0; i < count; ++i)
+    if (activates && activates[i]) activates[i]->Release();
+  CoTaskMemFree(activates);
   if (FAILED(hr) || !st.aac_mft) {
-    log_hr("CoCreateInstance(CLSID_CMSAACEncoderMFT)", hr);
-    if (error) *error = "the AAC encoder (CLSID_CMSAACEncoderMFT) is not available";
+    log_hr("MFTEnumEx(AAC encoder)", hr);
+    if (error) *error = "the AAC encoder MFT is not available";
     return false;
   }
 
