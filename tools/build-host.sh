@@ -97,6 +97,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/trt/bridge_dinput.cpp src/trt/bridge_audio.cpp \
   src/trt/bridge_steam.cpp src/trt/bridge_winmm.cpp src/trt/bridge_d3d9.cpp \
   src/trt/bridge_dsound.cpp src/trt/bridge_ddraw.cpp src/trt/bridge_d3dx9.cpp \
+  src/trt/bridge_d3dx9_full.cpp src/trt/bridge_d3dx9_io.cpp src/trt/bridge_d3dx9_mesh.cpp src/trt/bridge_d3dx9_effect.cpp src/trt/bridge_d3dx9_font.cpp src/trt/bridge_d3dx9_surface.cpp \
   src/trt/bridge_mmedia.cpp src/trt/acm_codec.cpp src/trt/bridge_img.cpp src/trt/bridge_d3dx.cpp src/trt/bridge_d3d8.cpp src/trt/bridge_openal.cpp src/trt/bridge_ole.cpp src/trt/bridge_shell.cpp src/trt/bridge_shlwapi.cpp src/trt/bridge_actctx.cpp src/trt/shell_link.cpp src/trt/bridge_version.cpp src/trt/bridge_comctl.cpp src/trt/bridge_msi.cpp src/trt/bridge_gdi.cpp src/trt/gdi_raster.cpp \
   src/trt/bridge_wininet.cpp src/trt/net_http.cpp src/trt/bridge_winhttp.cpp src/trt/bridge_psapi.cpp src/trt/bridge_iphlpapi.cpp src/trt/bridge_imm32.cpp src/trt/bridge_crypt32.cpp src/trt/bridge_prng.cpp src/trt/bridge_dbghelp.cpp \
   src/trt/bridge_ntdll.cpp src/trt/bridge_opengl32.cpp src/trt/glsl_hlsl.cpp \

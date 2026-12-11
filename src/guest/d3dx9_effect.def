@@ -1,0 +1,19 @@
+LIBRARY d3dx9_43.dll
+EXPORTS
+    D3DXCreateEffectCompiler
+    D3DXCreateEffectCompilerFromFileA
+    D3DXCreateEffectCompilerFromFileW
+    D3DXCreateEffectCompilerFromResourceA
+    D3DXCreateEffectCompilerFromResourceW
+    D3DXCreateEffectEx
+    D3DXCreateEffectFromFileA
+    D3DXCreateEffectFromFileExA
+    D3DXCreateEffectFromFileExW
+    D3DXCreateEffectFromFileW
+    D3DXCreateEffectFromResourceA
+    D3DXCreateEffectFromResourceExA
+    D3DXCreateEffectFromResourceExW
+    D3DXCreateEffectFromResourceW
+    D3DXCreateEffectPool
+    D3DXDisassembleEffect
+    D3DXGetShaderConstantTableEx

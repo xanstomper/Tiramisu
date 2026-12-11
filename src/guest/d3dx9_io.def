@@ -1,0 +1,14 @@
+LIBRARY d3dx9_43.dll
+EXPORTS
+    D3DXGetShaderSize
+    D3DXFindShaderComment
+    D3DXGetShaderSamplers
+    D3DXGetShaderInputSemantics
+    D3DXGetImageInfoFromFileInMemory
+    D3DXCheckTextureRequirements
+    D3DXGetDriverLevel
+    D3DXGetPixelShaderProfile
+    D3DXGetVertexShaderProfile
+    D3DXCreateBuffer
+    D3DXCreateTexture
+    D3DXFillTexture

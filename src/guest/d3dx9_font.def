@@ -1,0 +1,9 @@
+LIBRARY d3dx9_43.dll
+EXPORTS
+    D3DXCreateFontIndirectA
+    D3DXCreateFontIndirectW
+    D3DXCreateLine
+    D3DXCreateRenderToEnvMap
+    D3DXCreateRenderToSurface
+    D3DXCreateTextA
+    D3DXCreateTextW
