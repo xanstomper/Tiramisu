@@ -1,0 +1,26 @@
+LIBRARY d3dx9_43.dll
+EXPORTS
+    D3DXMatrixTransformation
+    D3DXMatrixDecompose
+    D3DXQuaternionSlerp
+    D3DXVec3TransformCoord
+    D3DXVec4Transform
+    D3DXPlaneNormalize
+    D3DXPlaneFromPoints
+    D3DXColorAdjustContrast
+    D3DXColorAdjustSaturation
+    D3DXFloat32To16Array
+    D3DXFloat16To32Array
+    D3DXSHEvalDirection
+    D3DXMatrixDeterminant
+    D3DXMatrixOrthoRH
+    D3DXIntersectTri
+    D3DXSphereBoundProbe
+    D3DXQuaternionRotationAxis
+    D3DXMatrixRotationQuaternion
+    D3DXVec2Normalize
+    D3DXVec4Normalize
+    D3DXVec2TransformNormal
+    D3DXMatrixRotationZ
+    D3DXMatrixTranslation
+    D3DXMatrixScaling

@@ -468,7 +468,6 @@ void TRT_GUEST_ABI dx_Vec3Normalize(vec4 out, const vec4 v) {
   } else {
     out[0] = out[1] = out[2] = 0.0f;
   }
-  out[3] = 0.0f;
 }
 
 // D3DXVec3Cross(out, a, b)
@@ -476,7 +475,6 @@ void TRT_GUEST_ABI dx_Vec3Cross(vec4 out, const vec4 a, const vec4 b) {
   out[0] = a[1]*b[2] - a[2]*b[1];
   out[1] = a[2]*b[0] - a[0]*b[2];
   out[2] = a[0]*b[1] - a[1]*b[0];
-  out[3] = 0.0f;
 }
 
 // D3DXVec3Dot
@@ -558,6 +556,25 @@ struct tex_size { d3d9_handle handle; u32 w, h; };
 static tex_size g_tex_sizes[k_sprite_max];
 static u32 g_tex_size_count = 0;
 
+// Record (or refresh, if the backend reused a handle) a bare-handle
+// texture's dimensions. Sprite drawing and D3DXFillTexture both need the
+// size of textures D3DX created directly, not just uploaded images.
+static void dx_record_tex_size(d3d9_handle handle, u32 w, u32 h) {
+  for (u32 i = 0; i < g_tex_size_count; ++i) {
+    if (g_tex_sizes[i].handle == handle) {
+      g_tex_sizes[i].w = w;
+      g_tex_sizes[i].h = h;
+      return;
+    }
+  }
+  if (g_tex_size_count < k_sprite_max) {
+    g_tex_sizes[g_tex_size_count].handle = handle;
+    g_tex_sizes[g_tex_size_count].w = w;
+    g_tex_sizes[g_tex_size_count].h = h;
+    ++g_tex_size_count;
+  }
+}
+
 // shared upload: RGBA8 rows -> create_tex + lock + unlock
 static int tex_upload_rgba(u32 w, u32 h, const u8* rgba, void** out_tex) {
   const d3d9_hooks* hk = trt_d3d9_hooks_get();
@@ -576,12 +593,7 @@ static int tex_upload_rgba(u32 w, u32 h, const u8* rgba, void** out_tex) {
   }
   // record the size for the sprite batch (D3DXCreateSprite's Draw needs
   // the tex dims when the src rect is 0)
-  if (g_tex_size_count < k_sprite_max) {
-    g_tex_sizes[g_tex_size_count].handle = th;
-    g_tex_sizes[g_tex_size_count].w = w;
-    g_tex_sizes[g_tex_size_count].h = h;
-    ++g_tex_size_count;
-  }
+  dx_record_tex_size(th, w, h);
   *out_tex = (void*)(uintptr_t)th;
   return 0;
 }
@@ -686,6 +698,7 @@ int TRT_GUEST_ABI dx_CreateTexture(void* dev, u32 w, u32 h, u32 levels,
   const d3d9_handle hres =
       hk->create_tex(w, h, levels ? levels : 1, usage, fmt, hk->user);
   if (hres == D3D9_HANDLE_NULL) return E_NOTIMPL_DX;
+  dx_record_tex_size(hres, w, h);
   *out_tex = (void*)(uintptr_t)hres;
   return 0;
 }
@@ -1241,7 +1254,6 @@ void TRT_GUEST_ABI dx_Vec3TransformNormal(vec4 out, const vec4 v,
   out[0] = x * m[0] + y * m[4] + z * m[8];
   out[1] = x * m[1] + y * m[5] + z * m[9];
   out[2] = x * m[2] + y * m[6] + z * m[10];
-  out[3] = 0.0f;
 }
 
 i32 TRT_GUEST_ABI dx_DeclaratorFromFVF(u32 fvf, void* decl_out) {
@@ -1571,7 +1583,491 @@ i32 TRT_GUEST_ABI dx_SaveTextureToFileInMemory(void** ppDestBuf, u32 DestFormat,
   return save_rc;
 }
 
+// ---- D3DX9 full-port batch: CreateBuffer + Fill family --------------------
+// Wine dlls/d3dx9_36/texture.c (D3DXFillTexture / FillCubeTexture /
+// FillVolumeTexture) and dlls/d3dx9_36/core.c (D3DXCreateBuffer).
+// The fill callbacks run once per texel with the texel-centre coordinate
+// and the texel size, exactly as Wine does; the vec4 result is written
+// into the locked surface as A8R8G8B8 / X8R8G8B8 (the formats this host
+// produces). Other formats report E_NOTIMPL honestly.
+
+using dx_fill2d_fn = void (TRT_GUEST_ABI*)(float* out_vec4,
+                                           const float* texcoord2,
+                                           const float* texelsize2,
+                                           void* data);
+using dx_fill3d_fn = void (TRT_GUEST_ABI*)(float* out_vec4,
+                                           const float* texcoord3,
+                                           const float* texelsize3,
+                                           void* data);
+
+namespace {
+struct dx_locked_rect {
+  int pitch;
+  void* bits;
+};
+struct dx_locked_box {
+  int row_pitch;
+  int slice_pitch;
+  void* bits;
+};
+struct dx_surface_desc {
+  u32 format, type, usage, pool, ms_type, ms_quality, width, height;
+};
+struct dx_volume_desc {
+  u32 format, type, usage, pool, width, height, depth;
+};
+
+float dx_clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+u8 dx_f2b(float v) {
+  const float c = dx_clamp01(v) * 255.0f + 0.5f;
+  return (u8)(c > 255.0f ? 255.0f : c);
+}
+
+// Write one vec4 (r,g,b,a) as A8R8G8B8 / X8R8G8B8 bytes (memory order B,G,R,A).
+void dx_write_rgba8(u8* dst, const float* v4, u32 fmt) {
+  dst[0] = dx_f2b(v4[2]);
+  dst[1] = dx_f2b(v4[1]);
+  dst[2] = dx_f2b(v4[0]);
+  dst[3] = (fmt == 21) ? dx_f2b(v4[3]) : 255;
+}
+
+int dx_fill_rect(u8* bits, int pitch, u32 w, u32 h, u32 fmt, dx_fill2d_fn fn,
+                 void* data) {
+  float coord[2], size[2];
+  size[0] = 1.0f / (float)w;
+  size[1] = 1.0f / (float)h;
+  for (u32 y = 0; y < h; ++y) {
+    coord[1] = ((float)y + 0.5f) / (float)h;
+    for (u32 x = 0; x < w; ++x) {
+      coord[0] = ((float)x + 0.5f) / (float)w;
+      float v4[4] = {0, 0, 0, 0};
+      fn(v4, coord, size, data);
+      dx_write_rgba8(bits + (size_t)y * (size_t)pitch + (size_t)x * 4, v4,
+                     fmt);
+    }
+  }
+  return 0;
+}
+
+// Lock a COM texture's level-0 surface via GetSurfaceLevel(18) +
+// surface LockRect(13); returns the surface (caller Releases it, slot 2).
+int dx_lock_tex_level0(void* tex, u32 level, dx_locked_rect* lr,
+                       dx_surface_desc* desc, void** surf_out) {
+  void** vt = *(void***)tex;
+  auto get_desc = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, dx_surface_desc*)>(vt[17]);
+  auto get_level = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, void**)>(vt[18]);
+  if (get_desc(tex, level, desc) != 0) return E_NOTIMPL_DX;
+  if (desc->format != 21 && desc->format != 22) return E_NOTIMPL_DX;
+  void* surf = nullptr;
+  if (get_level(tex, level, &surf) != 0 || !surf) return E_NOTIMPL_DX;
+  void** svt = *(void***)surf;
+  auto lock_rect = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, dx_locked_rect*, const void*, u32)>(svt[13]);
+  if (lock_rect(surf, lr, nullptr, 0) != 0 || !lr->bits) {
+    auto rel = reinterpret_cast<u32 (TRT_GUEST_ABI*)(void*)>(svt[2]);
+    rel(surf);
+    return E_NOTIMPL_DX;
+  }
+  *surf_out = surf;
+  return 0;
+}
+
+void dx_unlock_tex_level0(void* surf) {
+  void** svt = *(void***)surf;
+  auto unlock_rect =
+      reinterpret_cast<int (TRT_GUEST_ABI*)(void*)>(svt[14]);
+  unlock_rect(surf);
+  auto rel = reinterpret_cast<u32 (TRT_GUEST_ABI*)(void*)>(svt[2]);
+  rel(surf);
+}
+}  // namespace
+
+int TRT_GUEST_ABI dx_CreateBuffer(u32 bytes, void** pp_buffer) {
+  if (!pp_buffer) return (int)0x80070057u;
+  *pp_buffer = nullptr;
+  auto* b = (dxbuf*)malloc(sizeof(dxbuf) + (size_t)bytes);
+  if (!b) return (int)0x8007000eu;
+  b->vtbl = g_dxbuf_vtbl;
+  b->ref = 1;
+  b->bytes = bytes;
+  *pp_buffer = b;
+  return 0;
+}
+
+int TRT_GUEST_ABI dx_FillTexture(void* tex, dx_fill2d_fn fn, void* data) {
+  if (!tex || !fn) return (int)0x80070057u;
+  // Bare-handle texture (D3DXCreateTexture*): level 0 only, dims from the
+  // sprite-batch registry, lock through the hooks (pitch = w * 4).
+  if ((uintptr_t)tex < 65536u) {
+    u32 w = 0, h = 0;
+    for (u32 i = 0; i < g_tex_size_count; ++i) {
+      if (g_tex_sizes[i].handle == (d3d9_handle)(uintptr_t)tex) {
+        w = g_tex_sizes[i].w;
+        h = g_tex_sizes[i].h;
+        break;
+      }
+    }
+    if (!w || !h) return (int)0x80070057u;
+    const d3d9_hooks* hk = trt_d3d9_hooks_get();
+    if (!hk || !hk->lock) return E_NOTIMPL_DX;
+    void* bits = hk->lock((d3d9_handle)(uintptr_t)tex, 0, 0, w * h * 4,
+                          hk->user);
+    if (!bits) return E_NOTIMPL_DX;
+    dx_fill_rect((u8*)bits, (int)(w * 4), w, h, 21, fn, data);
+    hk->unlock((d3d9_handle)(uintptr_t)tex, hk->user);
+    return 0;
+  }
+  // COM texture (device-created): all mip levels via GetLevelCount(13).
+  void** vt = *(void***)tex;
+  if (!vt || (const void**)vt != g_tex9_vtbl) return (int)0x80070057u;
+  auto get_count =
+      reinterpret_cast<u32 (TRT_GUEST_ABI*)(void*)>(vt[13]);
+  const u32 levels = get_count(tex);
+  for (u32 m = 0; m < levels; ++m) {
+    dx_locked_rect lr{};
+    dx_surface_desc desc{};
+    void* surf = nullptr;
+    const int rc = dx_lock_tex_level0(tex, m, &lr, &desc, &surf);
+    if (rc != 0) return rc;
+    dx_fill_rect((u8*)lr.bits, lr.pitch, desc.width, desc.height, desc.format,
+                 fn, data);
+    dx_unlock_tex_level0(surf);
+  }
+  return 0;
+}
+
+// Cube-face coordinate map (Wine texture.c coordmap + get_cube_coord).
+namespace {
+enum dx_cube_coord { DX_CC_X, DX_CC_Y, DX_CC_XINV, DX_CC_YINV, DX_CC_ZERO,
+                     DX_CC_ONE };
+float dx_cube_coord_val(dx_cube_coord c, u32 x, u32 y, u32 size) {
+  switch (c) {
+    case DX_CC_X: return (float)x + 0.5f;
+    case DX_CC_XINV: return (float)size - (float)x - 0.5f;
+    case DX_CC_Y: return (float)y + 0.5f;
+    case DX_CC_YINV: return (float)size - (float)y - 0.5f;
+    case DX_CC_ZERO: return 0.0f;
+    case DX_CC_ONE: return (float)size;
+  }
+  return 0.0f;
+}
+}  // namespace
+
+int TRT_GUEST_ABI dx_FillCubeTexture(void* tex, dx_fill3d_fn fn, void* data) {
+  if (!tex || !fn) return (int)0x80070057u;
+  void** vt = *(void***)tex;
+  if (!vt) return (int)0x80070057u;
+  auto get_count =
+      reinterpret_cast<u32 (TRT_GUEST_ABI*)(void*)>(vt[13]);
+  auto get_desc = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, dx_surface_desc*)>(vt[17]);
+  auto lock_rect = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, u32, dx_locked_rect*, const void*, u32)>(vt[19]);
+  auto unlock_rect = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, u32)>(vt[20]);
+  const u32 levels = get_count(tex);
+  static const dx_cube_coord k_coordmap[6][3] = {
+      {DX_CC_ONE, DX_CC_YINV, DX_CC_XINV},
+      {DX_CC_ZERO, DX_CC_YINV, DX_CC_X},
+      {DX_CC_X, DX_CC_ONE, DX_CC_Y},
+      {DX_CC_X, DX_CC_ZERO, DX_CC_YINV},
+      {DX_CC_X, DX_CC_YINV, DX_CC_ONE},
+      {DX_CC_XINV, DX_CC_YINV, DX_CC_ZERO},
+  };
+  for (u32 m = 0; m < levels; ++m) {
+    dx_surface_desc desc{};
+    if (get_desc(tex, m, &desc) != 0) return E_NOTIMPL_DX;
+    if (desc.format != 21 && desc.format != 22) return E_NOTIMPL_DX;
+    for (u32 f = 0; f < 6; ++f) {
+      dx_locked_rect lr{};
+      if (lock_rect(tex, f, m, &lr, nullptr, 0) != 0 || !lr.bits)
+        return E_NOTIMPL_DX;
+      float size3[3];
+      size3[0] = (f == 0 || f == 1) ? 0.0f : 2.0f / (float)desc.width;
+      size3[1] = (f == 2 || f == 3) ? 0.0f : 2.0f / (float)desc.width;
+      size3[2] = (f == 4 || f == 5) ? 0.0f : 2.0f / (float)desc.width;
+      for (u32 y = 0; y < desc.height; ++y) {
+        for (u32 x = 0; x < desc.width; ++x) {
+          float coord3[3];
+          coord3[0] = dx_cube_coord_val(k_coordmap[f][0], x, y, desc.width) /
+                          (float)desc.width * 2.0f - 1.0f;
+          coord3[1] = dx_cube_coord_val(k_coordmap[f][1], x, y, desc.width) /
+                          (float)desc.width * 2.0f - 1.0f;
+          coord3[2] = dx_cube_coord_val(k_coordmap[f][2], x, y, desc.width) /
+                          (float)desc.width * 2.0f - 1.0f;
+          float v4[4] = {0, 0, 0, 0};
+          fn(v4, coord3, size3, data);
+          dx_write_rgba8((u8*)lr.bits + (size_t)y * (size_t)lr.pitch +
+                             (size_t)x * 4,
+                         v4, desc.format);
+        }
+      }
+      unlock_rect(tex, f, m);
+    }
+  }
+  return 0;
+}
+
+int TRT_GUEST_ABI dx_FillVolumeTexture(void* tex, dx_fill3d_fn fn,
+                                      void* data) {
+  if (!tex || !fn) return (int)0x80070057u;
+  void** vt = *(void***)tex;
+  if (!vt) return (int)0x80070057u;
+  auto get_count =
+      reinterpret_cast<u32 (TRT_GUEST_ABI*)(void*)>(vt[13]);
+  auto get_desc = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, dx_volume_desc*)>(vt[17]);
+  auto lock_box = reinterpret_cast<int (TRT_GUEST_ABI*)(
+      void*, u32, dx_locked_box*, const void*, u32)>(vt[19]);
+  auto unlock_box =
+      reinterpret_cast<int (TRT_GUEST_ABI*)(void*, u32)>(vt[20]);
+  const u32 levels = get_count(tex);
+  for (u32 m = 0; m < levels; ++m) {
+    dx_volume_desc desc{};
+    if (get_desc(tex, m, &desc) != 0) return E_NOTIMPL_DX;
+    if (desc.format != 21 && desc.format != 22) return E_NOTIMPL_DX;
+    dx_locked_box lb{};
+    if (lock_box(tex, m, &lb, nullptr, 0) != 0 || !lb.bits)
+      return E_NOTIMPL_DX;
+    float size3[3] = {1.0f / (float)desc.width, 1.0f / (float)desc.height,
+                      1.0f / (float)desc.depth};
+    for (u32 z = 0; z < desc.depth; ++z) {
+      for (u32 y = 0; y < desc.height; ++y) {
+        for (u32 x = 0; x < desc.width; ++x) {
+          float coord3[3] = {((float)x + 0.5f) / (float)desc.width,
+                             ((float)y + 0.5f) / (float)desc.height,
+                             ((float)z + 0.5f) / (float)desc.depth};
+          float v4[4] = {0, 0, 0, 0};
+          fn(v4, coord3, size3, data);
+          dx_write_rgba8((u8*)lb.bits + (size_t)z * (size_t)lb.slice_pitch +
+                             (size_t)y * (size_t)lb.row_pitch +
+                             (size_t)x * 4,
+                         v4, desc.format);
+        }
+      }
+    }
+    unlock_box(tex, m);
+  }
+  return 0;
+}
+
+
 int trt_bridge_register_d3dx9(void) {
+// ---- D3DX9 full-port batch: math (bridge_d3dx9_full.cpp) + IO ----
+// ---- (bridge_d3dx9_io.cpp). Declarations use bridge pointer ----
+// ---- types (float* for dx_vec*/dx_mat*); ABI-identical. ----
+float* TRT_GUEST_ABI dx_ColorAdjustContrast(float*, const float*, float);
+float* TRT_GUEST_ABI dx_ColorAdjustSaturation(float*, const float*, float);
+float* TRT_GUEST_ABI dx_MatrixAffineTransformation2D(float*, float, const float*, float, const float*);
+int TRT_GUEST_ABI dx_MatrixDecompose(float*, float*, float*, const float*);
+float TRT_GUEST_ABI dx_MatrixDeterminant(const float*);
+float* TRT_GUEST_ABI dx_MatrixMultiplyTranspose(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_MatrixOrthoRH(float*, float, float, float, float);
+float* TRT_GUEST_ABI dx_MatrixPerspectiveLH(float*, float, float, float, float);
+float* TRT_GUEST_ABI dx_MatrixPerspectiveOffCenterLH(float*, float, float, float, float, float, float);
+float* TRT_GUEST_ABI dx_MatrixReflect(float*, const float*);
+float* TRT_GUEST_ABI dx_MatrixRotationQuaternion(float*, const float*);
+float* TRT_GUEST_ABI dx_MatrixRotationYawPitchRoll(float*, float, float, float);
+float* TRT_GUEST_ABI dx_MatrixShadow(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_MatrixTransformation(float*, const float*, const float*, const float*, const float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_PlaneFromPointNormal(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_PlaneIntersectLine(float*, const float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_PlaneTransformArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_QuaternionBaryCentric(float*, const float*, const float*, const float*, float, float);
+float* TRT_GUEST_ABI dx_QuaternionExp(float*, const float*);
+float* TRT_GUEST_ABI dx_QuaternionInverse(float*, const float*);
+float* TRT_GUEST_ABI dx_QuaternionLn(float*, const float*);
+float* TRT_GUEST_ABI dx_QuaternionMultiply(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_QuaternionNormalize(float*, const float*);
+float* TRT_GUEST_ABI dx_QuaternionRotationAxis(float*, const float*, float);
+float* TRT_GUEST_ABI dx_QuaternionRotationYawPitchRoll(float*, float, float, float);
+float* TRT_GUEST_ABI dx_QuaternionSquad(float*, const float*, const float*, const float*, const float*, float);
+void TRT_GUEST_ABI dx_QuaternionSquadSetup(float*, float*, float*, const float*, const float*, const float*, const float*);
+void TRT_GUEST_ABI dx_QuaternionToAxisAngle(const float*, float*, float*);
+float* TRT_GUEST_ABI dx_Vec2BaryCentric(float*, const float*, const float*, const float*, float, float);
+float* TRT_GUEST_ABI dx_Vec2CatmullRom(float*, const float*, const float*, const float*, const float*, float);
+float* TRT_GUEST_ABI dx_Vec2Hermite(float*, const float*, const float*, const float*, const float*, float);
+float* TRT_GUEST_ABI dx_Vec2Normalize(float*, const float*);
+float* TRT_GUEST_ABI dx_Vec2Transform(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_Vec2TransformArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec2TransformCoordArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec2TransformNormal(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_Vec2TransformNormalArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec3BaryCentric(float*, const float*, const float*, const float*, float, float);
+float* TRT_GUEST_ABI dx_Vec3CatmullRom(float*, const float*, const float*, const float*, const float*, float);
+float* TRT_GUEST_ABI dx_Vec3Hermite(float*, const float*, const float*, const float*, const float*, float);
+float* TRT_GUEST_ABI dx_Vec3Project(float*, const float*, const void*, const float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_Vec3ProjectArray(float*, u32, const float*, u32, const void*, const float*, const float*, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec3Transform(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_Vec3TransformArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec3TransformCoordArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec3TransformNormalArray(float*, u32, const float*, u32, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec3Unproject(float*, const float*, const void*, const float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_Vec3UnprojectArray(float*, u32, const float*, u32, const void*, const float*, const float*, const float*, u32);
+float* TRT_GUEST_ABI dx_Vec4BaryCentric(float*, const float*, const float*, const float*, float, float);
+float* TRT_GUEST_ABI dx_Vec4CatmullRom(float*, const float*, const float*, const float*, const float*, float);
+float* TRT_GUEST_ABI dx_Vec4Cross(float*, const float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_Vec4Hermite(float*, const float*, const float*, const float*, const float*, float);
+float* TRT_GUEST_ABI dx_Vec4TransformArray(float*, u32, const float*, u32, const float*, u32);
+u16* TRT_GUEST_ABI dx_Float32To16Array(u16*, const float*, u32);
+float* TRT_GUEST_ABI dx_Float16To32Array(float*, const u16*, u32);
+float TRT_GUEST_ABI dx_FresnelTerm(float, float);
+float* TRT_GUEST_ABI dx_SHAdd(float*, u32, const float*, const float*);
+float TRT_GUEST_ABI dx_SHDot(u32, const float*, const float*);
+int TRT_GUEST_ABI dx_SHEvalConeLight(u32, const float*, float, float, float, float, float*, float*, float*);
+float* TRT_GUEST_ABI dx_SHEvalDirection(float*, u32, const float*);
+int TRT_GUEST_ABI dx_SHEvalDirectionalLight(u32, const float*, float, float, float, float*, float*, float*);
+int TRT_GUEST_ABI dx_SHEvalHemisphereLight(u32, const float*, float, float, float*, float*, float*);
+int TRT_GUEST_ABI dx_SHEvalSphericalLight(u32, const float*, float, float, float, float, float*, float*, float*);
+float* TRT_GUEST_ABI dx_SHMultiply2(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_SHMultiply3(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_SHMultiply4(float*, const float*, const float*);
+float* TRT_GUEST_ABI dx_SHRotate(float*, u32, const float*, const float*);
+float* TRT_GUEST_ABI dx_SHRotateZ(float*, u32, float, const float*);
+float* TRT_GUEST_ABI dx_SHScale(float*, u32, const float*, const float);
+int TRT_GUEST_ABI dx_IntersectTri(const float*, const float*, const float*, const float*, const float*, float*, float*, float*);
+int TRT_GUEST_ABI dx_SphereBoundProbe(const float*, float, const float*, const float*);
+int TRT_GUEST_ABI dx_BoxBoundProbe(const float*, const float*, const float*, const float*);
+int TRT_GUEST_ABI dx_ComputeBoundingBox(const float*, u32, u32, float*, float*);
+int TRT_GUEST_ABI dx_ComputeBoundingSphere(const float*, u32, u32, float*, float*);
+int TRT_GUEST_ABI dx_AssembleShaderFromFileA(const char*, const void*, const void*, u32, void**, void**);
+int TRT_GUEST_ABI dx_AssembleShaderFromFileW(const u16*, const void*, const void*, u32, void**, void**);
+int TRT_GUEST_ABI dx_AssembleShaderFromResourceA(void*, const char*, const void*, const void*, u32, void**, void**);
+int TRT_GUEST_ABI dx_AssembleShaderFromResourceW(void*, const u16*, const void*, const void*, u32, void**, void**);
+int TRT_GUEST_ABI dx_CompileShaderFromFileA(const char*, const void*, const void*, const char*, const char*, u32, void**, void**, void**);
+int TRT_GUEST_ABI dx_CompileShaderFromFileW(const u16*, const void*, const void*, const char*, const char*, u32, void**, void**, void**);
+int TRT_GUEST_ABI dx_CompileShaderFromResourceA(void*, const char*, const void*, const void*, const char*, const char*, u32, void**, void**, void**);
+int TRT_GUEST_ABI dx_CompileShaderFromResourceW(void*, const u16*, const void*, const void*, const char*, const char*, u32, void**, void**, void**);
+int TRT_GUEST_ABI dx_PreprocessShaderFromFileA(const char*, const void*, const void*, void**, void**);
+int TRT_GUEST_ABI dx_PreprocessShaderFromFileW(const u16*, const void*, const void*, void**, void**);
+int TRT_GUEST_ABI dx_PreprocessShaderFromResourceA(void*, const char*, const void*, const void*, void**, void**);
+int TRT_GUEST_ABI dx_PreprocessShaderFromResourceW(void*, const u16*, const void*, const void*, void**, void**);
+int TRT_GUEST_ABI dx_CreateTextureFromFileA(void*, const char*, void**);
+int TRT_GUEST_ABI dx_CreateTextureFromResourceA(void*, void*, const char*, void**);
+int TRT_GUEST_ABI dx_CreateTextureFromResourceW(void*, void*, const u16*, void**);
+int TRT_GUEST_ABI dx_CreateTextureFromResourceExA(void*, void*, const char*, u32, u32, u32, u32, u32, u32, u32, u32, u32, void*, void*, void**);
+int TRT_GUEST_ABI dx_CreateTextureFromResourceExW(void*, void*, const u16*, u32, u32, u32, u32, u32, u32, u32, u32, u32, void*, void*, void**);
+int TRT_GUEST_ABI dx_CreateCubeTexture(void*, u32, u32, u32, u32, u32, void**);
+int TRT_GUEST_ABI dx_CreateVolumeTexture(void*, u32, u32, u32, u32, u32, u32, void**);
+int TRT_GUEST_ABI dx_GetImageInfoFromFileA(const char*, void*);
+int TRT_GUEST_ABI dx_GetImageInfoFromFileW(const u16*, void*);
+int TRT_GUEST_ABI dx_GetImageInfoFromFileInMemory(const void*, u32, void*);
+int TRT_GUEST_ABI dx_GetImageInfoFromResourceA(void*, const char*, void*);
+int TRT_GUEST_ABI dx_GetImageInfoFromResourceW(void*, const u16*, void*);
+int TRT_GUEST_ABI dx_CheckTextureRequirements(void*, u32*, u32*, u32*, u32, u32*, u32);
+int TRT_GUEST_ABI dx_CheckCubeTextureRequirements(void*, u32*, u32*, u32, u32*, u32);
+int TRT_GUEST_ABI dx_CheckVolumeTextureRequirements(void*, u32*, u32*, u32*, u32*, u32, u32*, u32);
+u32 TRT_GUEST_ABI dx_GetShaderSize(const u32*);
+int TRT_GUEST_ABI dx_FindShaderComment(const u32*, u32, const void**, u32*);
+int TRT_GUEST_ABI dx_GetShaderSamplers(const u32*, const char**, u32*);
+int TRT_GUEST_ABI dx_GetShaderInputSemantics(const u32*, void*, u32*);
+int TRT_GUEST_ABI dx_GetShaderOutputSemantics(const u32*, void*, u32*);
+const char* TRT_GUEST_ABI dx_GetPixelShaderProfile(void*);
+const char* TRT_GUEST_ABI dx_GetVertexShaderProfile(void*);
+u32 TRT_GUEST_ABI dx_GetDriverLevel(void*);
+
+// ---- D3DX9 remaining-93 batch (mesh/effect/font/surface). ----
+int TRT_GUEST_ABI dx_CleanMesh(u32 clean_type, void* mesh_in, const u32* adjacency_in, void** mesh_out, u32* adjacency_out, void** errors);
+int TRT_GUEST_ABI dx_ComputeNormalMap(void* texture, void* src_texture, const void* src_palette, u32 flags, u32 channel, float amplitude);
+int TRT_GUEST_ABI dx_ComputeNormals(void* mesh, const u32* adjacency);
+int TRT_GUEST_ABI dx_ComputeTangentFrameEx( void* mesh_in, u32 texture_semantic, u32 texture_idx, u32 u_semantic, u32 u_idx, u32 v_semantic, u32 v_idx, u32 normal_semantic, u32 normal_idx, u32 flags, const u32* adjacency, float partial_edge_threshold, float singular_point_threshold, float normal_edge_threshold, void** mesh_out, void** vertex_mapping);
+int TRT_GUEST_ABI dx_ConvertMeshSubsetToSingleStrip(void* mesh_in, u32 attribute_id, u32 ib_flags, void** index_buffer, u32* index_count);
+int TRT_GUEST_ABI dx_CreateAnimationController(u32 max_animation_outputs, u32 max_animation_sets, u32 max_tracks, u32 max_events, void** animation_controller);
+int TRT_GUEST_ABI dx_CreateBox(void* device, float width, float height, float depth, void** mesh, void** adjacency);
+int TRT_GUEST_ABI dx_CreateCubeTextureFromFileA(void* dev, const char* path, void** out);
+int TRT_GUEST_ABI dx_CreateCubeTextureFromFileExA( void* dev, const char* path, u32 size, u32 mip_levels, u32 usage, u32 format, u32 pool, u32 filter, u32 mip_filter, u32 color_key, void* src_info, void* palette, void** out);
+int TRT_GUEST_ABI dx_CreateCubeTextureFromFileExW( void* dev, const u16* path, u32 size, u32 mip_levels, u32 usage, u32 format, u32 pool, u32 filter, u32 mip_filter, u32 color_key, void* src_info, void* palette, void** out);
+int TRT_GUEST_ABI dx_CreateCubeTextureFromFileInMemory(void* dev, const void* data, u32 bytes, void** out);
+int TRT_GUEST_ABI dx_CreateCubeTextureFromFileW(void* dev, const u16* path, void** out);
+int TRT_GUEST_ABI dx_CreateCylinder(void* device, float radius1, float radius2, float length, u32 slices, u32 stacks, void** mesh, void** adjacency);
+int TRT_GUEST_ABI dx_CreateEffectCompiler(const char* src, u32 len, const void* defines, void* include, u32 flags, void** compiler, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectCompilerFromFileA(const char* file, const void* defines, void* include, u32 flags, void** compiler, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectCompilerFromFileW(const u16* file, const void* defines, void* include, u32 flags, void** compiler, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectCompilerFromResourceA(void* module, const char* resource, const void* defines, void* include, u32 flags, void** compiler, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectCompilerFromResourceW(void* module, const u16* resource, const void* defines, void* include, u32 flags, void** compiler, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectEx(void* device, const void* src, u32 len, const void* defines, void* include, const char* skip_constants, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromFileA(void* device, const char* file, const void* defines, void* include, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromFileExA(void* device, const char* file, const void* defines, void* include, const char* skip_constants, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromFileExW(void* device, const u16* file, const void* defines, void* include, const char* skip_constants, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromFileW(void* device, const u16* file, const void* defines, void* include, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromResourceA(void* device, void* module, const char* resource, const void* defines, void* include, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromResourceExA( void* device, void* module, const char* resource, const void* defines, void* include, const char* skip_constants, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromResourceExW( void* device, void* module, const u16* resource, const void* defines, void* include, const char* skip_constants, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectFromResourceW(void* device, void* module, const u16* resource, const void* defines, void* include, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_CreateEffectPool(void** pool);
+int TRT_GUEST_ABI dx_CreateFontIndirectA(void* dev, const void* desc, void** out_font);
+int TRT_GUEST_ABI dx_CreateFontIndirectW(void* dev, const void* desc, void** out_font);
+int TRT_GUEST_ABI dx_CreateKeyframedAnimationSet( const char* name, double ticks_per_second, u32 playback_type, u32 animation_count, u32 callback_key_count, const void* callback_keys, void** animation_set);
+int TRT_GUEST_ABI dx_CreateLine(void* dev, void** out_line);
+int TRT_GUEST_ABI dx_CreateMesh(u32 face_count, u32 vertex_count, u32 flags, const void* declaration, void* device, void** mesh);
+int TRT_GUEST_ABI dx_CreateMeshFVF(u32 face_count, u32 vertex_count, u32 flags, u32 fvf, void* device, void** mesh);
+int TRT_GUEST_ABI dx_CreatePolygon(void* device, float length, u32 sides, void** mesh, void** adjacency);
+int TRT_GUEST_ABI dx_CreateRenderToEnvMap(void* dev, u32 size, u32 mip_levels, u32 format, int depth_stencil, u32 depth_stencil_format, void** out);
+int TRT_GUEST_ABI dx_CreateRenderToSurface(void* dev, u32 width, u32 height, u32 format, int depth_stencil, u32 depth_stencil_format, void** out);
+int TRT_GUEST_ABI dx_CreateSkinInfo(u32 vertex_count, const void* declaration, u32 bone_count, void** skin_info);
+int TRT_GUEST_ABI dx_CreateSkinInfoFVF(u32 vertex_count, u32 fvf, u32 bone_count, void** skin_info);
+int TRT_GUEST_ABI dx_CreateSphere(void* device, float radius, u32 slices, u32 stacks, void** mesh, void** adjacency);
+int TRT_GUEST_ABI dx_CreateTeapot(void* device, void** mesh, void** adjacency);
+int TRT_GUEST_ABI dx_CreateTextA(void* dev, void* hdc, const char* text, float deviation, float extrusion, void** mesh_out, void** adjacency, void* glyph_metrics);
+int TRT_GUEST_ABI dx_CreateTextureShader(const u32* function, void** out);
+int TRT_GUEST_ABI dx_CreateTextW(void* dev, void* hdc, const u16* text, float deviation, float extrusion, void** mesh_out, void** adjacency, void* glyph_metrics);
+int TRT_GUEST_ABI dx_CreateTorus(void* device, float inner_radius, float outer_radius, u32 sides, u32 rings, void** mesh, void** adjacency);
+int TRT_GUEST_ABI dx_CreateVolumeTextureFromFileA(void* dev, const char* path, void** out);
+int TRT_GUEST_ABI dx_CreateVolumeTextureFromFileExA( void* dev, const char* path, u32 width, u32 height, u32 depth, u32 mip_levels, u32 usage, u32 format, u32 pool, u32 filter, u32 mip_filter, u32 color_key, void* src_info, void* palette, void** out);
+int TRT_GUEST_ABI dx_CreateVolumeTextureFromFileExW( void* dev, const u16* path, u32 width, u32 height, u32 depth, u32 mip_levels, u32 usage, u32 format, u32 pool, u32 filter, u32 mip_filter, u32 color_key, void* src_info, void* palette, void** out);
+int TRT_GUEST_ABI dx_CreateVolumeTextureFromFileInMemory(void* dev, const void* data, u32 bytes, void** out);
+int TRT_GUEST_ABI dx_CreateVolumeTextureFromFileW(void* dev, const u16* path, void** out);
+int TRT_GUEST_ABI dx_DisassembleEffect(void* effect, int enable_color_code, void** disassembly);
+int TRT_GUEST_ABI dx_FileCreate(void** file);
+int TRT_GUEST_ABI dx_FillCubeTextureTX(void* cube, void* shader);
+int TRT_GUEST_ABI dx_FillTextureTX(void* texture, void* shader);
+int TRT_GUEST_ABI dx_FillVolumeTextureTX(void* texture, void* shader);
+int TRT_GUEST_ABI dx_FrameDestroy(void* frame_root, void* alloc);
+void* TRT_GUEST_ABI dx_FrameFind(const void* root, const char* name);
+int TRT_GUEST_ABI dx_FVFFromDeclarator(const void* declaration, u32* fvf);
+u32 TRT_GUEST_ABI dx_GetDeclLength(const void* decl);
+u32 TRT_GUEST_ABI dx_GetDeclVertexSize(const void* decl, u32 stream_idx);
+u32 TRT_GUEST_ABI dx_GetFVFVertexSize(u32 fvf);
+int TRT_GUEST_ABI dx_GetShaderConstantTableEx(const u32* byte_code, u32 flags, void** constant_table);
+int TRT_GUEST_ABI dx_Intersect(void* mesh, const float* ray_pos, const float* ray_dir, int* hit, u32* face_idx, float* u, float* v, float* distance, void** hits, u32* hit_count);
+int TRT_GUEST_ABI dx_IntersectSubset(void* mesh, u32 attribute_id, const float* ray_pos, const float* ray_dir, int* hit, u32* face_idx, float* u, float* v, float* distance, void** hits, u32* hit_count);
+int TRT_GUEST_ABI dx_LoadMeshFromXA(const char* filename, u32 flags, void* device, void** adjacency, void** materials, void** effect_instances, u32* material_count, void** mesh);
+int TRT_GUEST_ABI dx_LoadMeshFromXInMemory(const void* data, u32 data_size, u32 flags, void* device, void** adjacency, void** materials, void** effect_instances, u32* material_count, void** mesh);
+int TRT_GUEST_ABI dx_LoadMeshFromXResource(void* module, const char* resource, const char* resource_type, u32 flags, void* device, void** adjacency, void** materials, void** effect_instances, u32* material_count, void** mesh);
+int TRT_GUEST_ABI dx_LoadMeshFromXW(const u16* filename, u32 flags, void* device, void** adjacency, void** materials, void** effect_instances, u32* material_count, void** mesh);
+int TRT_GUEST_ABI dx_LoadMeshHierarchyFromXA(const char* filename, u32 flags, void* device, void* alloc, void* user_data_loader, void** frame_hierarchy, void** animation_controller);
+int TRT_GUEST_ABI dx_LoadMeshHierarchyFromXInMemory( const void* data, u32 data_size, u32 flags, void* device, void* alloc, void* user_data_loader, void** frame_hierarchy, void** animation_controller);
+int TRT_GUEST_ABI dx_LoadMeshHierarchyFromXW(const u16* filename, u32 flags, void* device, void* alloc, void* user_data_loader, void** frame_hierarchy, void** animation_controller);
+int TRT_GUEST_ABI dx_LoadSkinMeshFromXof(void* file_data, u32 flags, void* device, void** adjacency, void** materials, void** effect_instances, u32* material_count, void** skin_info, void** mesh);
+int TRT_GUEST_ABI dx_LoadSurfaceFromFileA(void* dst_surface, const void* dst_palette, const void* dst_rect, const char* src_file, const void* src_rect, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadSurfaceFromFileInMemory(void* dst_surface, const void* dst_palette, const void* dst_rect, const void* src_data, u32 src_data_size, const void* src_rect, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadSurfaceFromFileW(void* dst_surface, const void* dst_palette, const void* dst_rect, const u16* src_file, const void* src_rect, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadSurfaceFromMemory(void* dst_surface, const void* dst_palette, const void* dst_rect, const void* src_memory, u32 src_format, u32 src_pitch, const void* src_palette, const void* src_rect, u32 filter, u32 color_key);
+int TRT_GUEST_ABI dx_LoadSurfaceFromResourceA(void* dst_surface, const void* dst_palette, const void* dst_rect, void* src_module, const char* resource, const void* src_rect, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadSurfaceFromResourceW(void* dst_surface, const void* dst_palette, const void* dst_rect, void* src_module, const u16* resource, const void* src_rect, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadVolumeFromFileA(void* dst_volume, const void* dst_palette, const void* dst_box, const char* filename, const void* src_box, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadVolumeFromFileInMemory(void* dst_volume, const void* dst_palette, const void* dst_box, const void* src_data, u32 src_data_size, const void* src_box, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadVolumeFromFileW(void* dst_volume, const void* dst_palette, const void* dst_box, const u16* filename, const void* src_box, u32 filter, u32 color_key, void* src_info);
+int TRT_GUEST_ABI dx_LoadVolumeFromMemory(void* dst_volume, const void* dst_palette, const void* dst_box, const void* src_memory, u32 src_format, u32 src_row_pitch, u32 src_slice_pitch, const void* src_palette, const void* src_box, u32 filter, u32 color_key);
+int TRT_GUEST_ABI dx_LoadVolumeFromVolume(void* dst_volume, const void* dst_palette, const void* dst_box, void* src_volume, const void* src_palette, const void* src_box, u32 filter, u32 color_key);
+int TRT_GUEST_ABI dx_OptimizeFaces(const void* indices, u32 face_count, u32 vertex_count, int idx_32bit, u32* face_remap);
+int TRT_GUEST_ABI dx_OptimizeVertices(const void* indices, u32 face_count, u32 vertex_count, int idx_32bit, u32* vertex_remap);
+int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* dst_filename, u32 file_format, void* src_surface, const void* src_palette, const void* src_rect);
+int TRT_GUEST_ABI dx_SaveVolumeToFileA(const char* dst_filename, u32 file_format, void* src_volume, const void* src_palette, const void* src_box);
+int TRT_GUEST_ABI dx_SaveVolumeToFileInMemory(void** dst_buffer, u32 file_format, void* src_volume, const void* src_palette, const void* src_box);
+int TRT_GUEST_ABI dx_SaveVolumeToFileW(const u16* dst_filename, u32 file_format, void* src_volume, const void* src_palette, const void* src_box);
+int TRT_GUEST_ABI dx_SHProjectCubeMap(u32 order, void* texture, float* red, float* green, float* blue);
+int TRT_GUEST_ABI dx_TessellateNPatches(void* mesh_in, const u32* adjacency_in, float segment_count, int quad_interp, void** mesh_out, void** adjacency_out);
+int TRT_GUEST_ABI dx_ValidMesh(void* mesh, const u32*, void** errors);
+int TRT_GUEST_ABI dx_WeldVertices(void* mesh, u32 flags, const float* epsilons, const u32* adjacency_in, u32* adjacency_out, u32* face_remap_out, void** vertex_remap_out);
+int TRT_GUEST_ABI dx_CreateEffect_real(void* device, const void* src, u32 len, const void* defines, void* include, u32 flags, void* pool, void** effect, void** errors);
+int TRT_GUEST_ABI dx_GetShaderConstantTable_real(const u32* byte_code, void** constant_table);
+int TRT_GUEST_ABI dx_CreateFontW_real(void* dev, int height, u32 width, u32 weight, u32 mip_levels, int italic, u32 charset, u32 precision, u32 quality, u32 pitch_and_family, const u16* face, void** out_font);
+int TRT_GUEST_ABI dx_CreateFontA_real(void* dev, int height, u32 width, u32 weight, u32 mip_levels, int italic, u32 charset, u32 precision, u32 quality, u32 pitch_and_family, const char* face, void** out_font);
+
   static const trt_named_fn k_fns[] = {
       {"D3DXMatrixIdentity", (void*)&dx_MatrixIdentity},
       {"D3DXMatrixTranslation", (void*)&dx_MatrixTranslate},
@@ -1627,10 +2123,10 @@ int trt_bridge_register_d3dx9(void) {
        (void*)&dx_CreateTextureFromFileInMemoryEx},
       {"D3DXCreateTextureFromFileW", (void*)&dx_CreateTextureFromFileW},
       {"D3DXCreateTextureFromFileExW", (void*)&dx_CreateTextureFromFileExW},
-      {"D3DXCreateTextureFromResourceExW", (void*)&dx9_stub_e_notimpl},
-      {"D3DXCreateCubeTexture", (void*)&dx9_stub_e_notimpl},
+      {"D3DXCreateTextureFromResourceExW", (void*)&dx_CreateTextureFromResourceExW},
+      {"D3DXCreateCubeTexture", (void*)&dx_CreateCubeTexture},
       {"D3DXCreateCubeTextureFromFileInMemoryEx", (void*)&dx9_stub_e_notimpl},
-      {"D3DXCreateVolumeTexture", (void*)&dx9_stub_e_notimpl},
+      {"D3DXCreateVolumeTexture", (void*)&dx_CreateVolumeTexture},
       {"D3DXCreateVolumeTextureFromFileInMemoryEx",
        (void*)&dx9_stub_e_notimpl},
       {"D3DXFilterTexture", (void*)&dx_FilterTexture},
@@ -1645,10 +2141,213 @@ int trt_bridge_register_d3dx9(void) {
       // D3DXCreateEffect needs a DXBC CTAB parser (see the stub comment
       // above). Both resolve the import and report E_NOTIMPL honestly.
       {"D3DXSaveTextureToFileW", (void*)&dx9_stub_e_notimpl},
-      {"D3DXCreateEffect", (void*)&dx9_stub_e_notimpl},
-      {"D3DXGetShaderConstantTable", (void*)&dx9_stub_e_notimpl},
-      {"D3DXCreateFontW", (void*)&dx9_stub_e_notimpl},
-      {"D3DXCreateFontA", (void*)&dx9_stub_e_notimpl},
+      {"D3DXCreateEffect", (void*)&dx_CreateEffect_real},
+      {"D3DXGetShaderConstantTable", (void*)&dx_GetShaderConstantTable_real},
+      {"D3DXCreateFontW", (void*)&dx_CreateFontW_real},
+      {"D3DXCreateFontA", (void*)&dx_CreateFontA_real},
+      {"D3DXCreateBuffer", (void*)&dx_CreateBuffer},
+      {"D3DXFillTexture", (void*)&dx_FillTexture},
+      {"D3DXFillCubeTexture", (void*)&dx_FillCubeTexture},
+      {"D3DXFillVolumeTexture", (void*)&dx_FillVolumeTexture},
+      {"D3DXColorAdjustContrast", (void*)&dx_ColorAdjustContrast},
+      {"D3DXColorAdjustSaturation", (void*)&dx_ColorAdjustSaturation},
+      {"D3DXMatrixAffineTransformation2D", (void*)&dx_MatrixAffineTransformation2D},
+      {"D3DXMatrixDecompose", (void*)&dx_MatrixDecompose},
+      {"D3DXMatrixDeterminant", (void*)&dx_MatrixDeterminant},
+      {"D3DXMatrixMultiplyTranspose", (void*)&dx_MatrixMultiplyTranspose},
+      {"D3DXMatrixOrthoRH", (void*)&dx_MatrixOrthoRH},
+      {"D3DXMatrixPerspectiveLH", (void*)&dx_MatrixPerspectiveLH},
+      {"D3DXMatrixPerspectiveOffCenterLH", (void*)&dx_MatrixPerspectiveOffCenterLH},
+      {"D3DXMatrixReflect", (void*)&dx_MatrixReflect},
+      {"D3DXMatrixRotationQuaternion", (void*)&dx_MatrixRotationQuaternion},
+      {"D3DXMatrixRotationYawPitchRoll", (void*)&dx_MatrixRotationYawPitchRoll},
+      {"D3DXMatrixShadow", (void*)&dx_MatrixShadow},
+      {"D3DXMatrixTransformation", (void*)&dx_MatrixTransformation},
+      {"D3DXPlaneFromPointNormal", (void*)&dx_PlaneFromPointNormal},
+      {"D3DXPlaneIntersectLine", (void*)&dx_PlaneIntersectLine},
+      {"D3DXPlaneTransformArray", (void*)&dx_PlaneTransformArray},
+      {"D3DXQuaternionBaryCentric", (void*)&dx_QuaternionBaryCentric},
+      {"D3DXQuaternionExp", (void*)&dx_QuaternionExp},
+      {"D3DXQuaternionInverse", (void*)&dx_QuaternionInverse},
+      {"D3DXQuaternionLn", (void*)&dx_QuaternionLn},
+      {"D3DXQuaternionMultiply", (void*)&dx_QuaternionMultiply},
+      {"D3DXQuaternionNormalize", (void*)&dx_QuaternionNormalize},
+      {"D3DXQuaternionRotationAxis", (void*)&dx_QuaternionRotationAxis},
+      {"D3DXQuaternionRotationYawPitchRoll", (void*)&dx_QuaternionRotationYawPitchRoll},
+      {"D3DXQuaternionSquad", (void*)&dx_QuaternionSquad},
+      {"D3DXQuaternionSquadSetup", (void*)&dx_QuaternionSquadSetup},
+      {"D3DXQuaternionToAxisAngle", (void*)&dx_QuaternionToAxisAngle},
+      {"D3DXVec2BaryCentric", (void*)&dx_Vec2BaryCentric},
+      {"D3DXVec2CatmullRom", (void*)&dx_Vec2CatmullRom},
+      {"D3DXVec2Hermite", (void*)&dx_Vec2Hermite},
+      {"D3DXVec2Normalize", (void*)&dx_Vec2Normalize},
+      {"D3DXVec2Transform", (void*)&dx_Vec2Transform},
+      {"D3DXVec2TransformArray", (void*)&dx_Vec2TransformArray},
+      {"D3DXVec2TransformCoordArray", (void*)&dx_Vec2TransformCoordArray},
+      {"D3DXVec2TransformNormal", (void*)&dx_Vec2TransformNormal},
+      {"D3DXVec2TransformNormalArray", (void*)&dx_Vec2TransformNormalArray},
+      {"D3DXVec3BaryCentric", (void*)&dx_Vec3BaryCentric},
+      {"D3DXVec3CatmullRom", (void*)&dx_Vec3CatmullRom},
+      {"D3DXVec3Hermite", (void*)&dx_Vec3Hermite},
+      {"D3DXVec3Project", (void*)&dx_Vec3Project},
+      {"D3DXVec3ProjectArray", (void*)&dx_Vec3ProjectArray},
+      {"D3DXVec3Transform", (void*)&dx_Vec3Transform},
+      {"D3DXVec3TransformArray", (void*)&dx_Vec3TransformArray},
+      {"D3DXVec3TransformCoordArray", (void*)&dx_Vec3TransformCoordArray},
+      {"D3DXVec3TransformNormalArray", (void*)&dx_Vec3TransformNormalArray},
+      {"D3DXVec3Unproject", (void*)&dx_Vec3Unproject},
+      {"D3DXVec3UnprojectArray", (void*)&dx_Vec3UnprojectArray},
+      {"D3DXVec4BaryCentric", (void*)&dx_Vec4BaryCentric},
+      {"D3DXVec4CatmullRom", (void*)&dx_Vec4CatmullRom},
+      {"D3DXVec4Cross", (void*)&dx_Vec4Cross},
+      {"D3DXVec4Hermite", (void*)&dx_Vec4Hermite},
+      {"D3DXVec4TransformArray", (void*)&dx_Vec4TransformArray},
+      {"D3DXFloat32To16Array", (void*)&dx_Float32To16Array},
+      {"D3DXFloat16To32Array", (void*)&dx_Float16To32Array},
+      {"D3DXFresnelTerm", (void*)&dx_FresnelTerm},
+      {"D3DXSHAdd", (void*)&dx_SHAdd},
+      {"D3DXSHDot", (void*)&dx_SHDot},
+      {"D3DXSHEvalConeLight", (void*)&dx_SHEvalConeLight},
+      {"D3DXSHEvalDirection", (void*)&dx_SHEvalDirection},
+      {"D3DXSHEvalDirectionalLight", (void*)&dx_SHEvalDirectionalLight},
+      {"D3DXSHEvalHemisphereLight", (void*)&dx_SHEvalHemisphereLight},
+      {"D3DXSHEvalSphericalLight", (void*)&dx_SHEvalSphericalLight},
+      {"D3DXSHMultiply2", (void*)&dx_SHMultiply2},
+      {"D3DXSHMultiply3", (void*)&dx_SHMultiply3},
+      {"D3DXSHMultiply4", (void*)&dx_SHMultiply4},
+      {"D3DXSHRotate", (void*)&dx_SHRotate},
+      {"D3DXSHRotateZ", (void*)&dx_SHRotateZ},
+      {"D3DXSHScale", (void*)&dx_SHScale},
+      {"D3DXIntersectTri", (void*)&dx_IntersectTri},
+      {"D3DXSphereBoundProbe", (void*)&dx_SphereBoundProbe},
+      {"D3DXBoxBoundProbe", (void*)&dx_BoxBoundProbe},
+      {"D3DXComputeBoundingBox", (void*)&dx_ComputeBoundingBox},
+      {"D3DXComputeBoundingSphere", (void*)&dx_ComputeBoundingSphere},
+      {"D3DXAssembleShaderFromFileA", (void*)&dx_AssembleShaderFromFileA},
+      {"D3DXAssembleShaderFromFileW", (void*)&dx_AssembleShaderFromFileW},
+      {"D3DXAssembleShaderFromResourceA", (void*)&dx_AssembleShaderFromResourceA},
+      {"D3DXAssembleShaderFromResourceW", (void*)&dx_AssembleShaderFromResourceW},
+      {"D3DXCompileShaderFromFileA", (void*)&dx_CompileShaderFromFileA},
+      {"D3DXCompileShaderFromFileW", (void*)&dx_CompileShaderFromFileW},
+      {"D3DXCompileShaderFromResourceA", (void*)&dx_CompileShaderFromResourceA},
+      {"D3DXCompileShaderFromResourceW", (void*)&dx_CompileShaderFromResourceW},
+      {"D3DXPreprocessShaderFromFileA", (void*)&dx_PreprocessShaderFromFileA},
+      {"D3DXPreprocessShaderFromFileW", (void*)&dx_PreprocessShaderFromFileW},
+      {"D3DXPreprocessShaderFromResourceA", (void*)&dx_PreprocessShaderFromResourceA},
+      {"D3DXPreprocessShaderFromResourceW", (void*)&dx_PreprocessShaderFromResourceW},
+      {"D3DXCreateTextureFromFileA", (void*)&dx_CreateTextureFromFileA},
+      {"D3DXCreateTextureFromResourceA", (void*)&dx_CreateTextureFromResourceA},
+      {"D3DXCreateTextureFromResourceW", (void*)&dx_CreateTextureFromResourceW},
+      {"D3DXCreateTextureFromResourceExA", (void*)&dx_CreateTextureFromResourceExA},
+      {"D3DXGetImageInfoFromFileA", (void*)&dx_GetImageInfoFromFileA},
+      {"D3DXGetImageInfoFromFileW", (void*)&dx_GetImageInfoFromFileW},
+      {"D3DXGetImageInfoFromFileInMemory", (void*)&dx_GetImageInfoFromFileInMemory},
+      {"D3DXGetImageInfoFromResourceA", (void*)&dx_GetImageInfoFromResourceA},
+      {"D3DXGetImageInfoFromResourceW", (void*)&dx_GetImageInfoFromResourceW},
+      {"D3DXCheckTextureRequirements", (void*)&dx_CheckTextureRequirements},
+      {"D3DXCheckCubeTextureRequirements", (void*)&dx_CheckCubeTextureRequirements},
+      {"D3DXCheckVolumeTextureRequirements", (void*)&dx_CheckVolumeTextureRequirements},
+      {"D3DXGetShaderSize", (void*)&dx_GetShaderSize},
+      {"D3DXFindShaderComment", (void*)&dx_FindShaderComment},
+      {"D3DXGetShaderSamplers", (void*)&dx_GetShaderSamplers},
+      {"D3DXGetShaderInputSemantics", (void*)&dx_GetShaderInputSemantics},
+      {"D3DXGetShaderOutputSemantics", (void*)&dx_GetShaderOutputSemantics},
+      {"D3DXGetPixelShaderProfile", (void*)&dx_GetPixelShaderProfile},
+      {"D3DXGetVertexShaderProfile", (void*)&dx_GetVertexShaderProfile},
+      {"D3DXGetDriverLevel", (void*)&dx_GetDriverLevel},
+      {"D3DXCleanMesh", (void*)&dx_CleanMesh},
+      {"D3DXComputeNormalMap", (void*)&dx_ComputeNormalMap},
+      {"D3DXComputeNormals", (void*)&dx_ComputeNormals},
+      {"D3DXComputeTangentFrameEx", (void*)&dx_ComputeTangentFrameEx},
+      {"D3DXConvertMeshSubsetToSingleStrip", (void*)&dx_ConvertMeshSubsetToSingleStrip},
+      {"D3DXCreateAnimationController", (void*)&dx_CreateAnimationController},
+      {"D3DXCreateBox", (void*)&dx_CreateBox},
+      {"D3DXCreateCubeTextureFromFileA", (void*)&dx_CreateCubeTextureFromFileA},
+      {"D3DXCreateCubeTextureFromFileExA", (void*)&dx_CreateCubeTextureFromFileExA},
+      {"D3DXCreateCubeTextureFromFileExW", (void*)&dx_CreateCubeTextureFromFileExW},
+      {"D3DXCreateCubeTextureFromFileInMemory", (void*)&dx_CreateCubeTextureFromFileInMemory},
+      {"D3DXCreateCubeTextureFromFileW", (void*)&dx_CreateCubeTextureFromFileW},
+      {"D3DXCreateCylinder", (void*)&dx_CreateCylinder},
+      {"D3DXCreateEffectCompiler", (void*)&dx_CreateEffectCompiler},
+      {"D3DXCreateEffectCompilerFromFileA", (void*)&dx_CreateEffectCompilerFromFileA},
+      {"D3DXCreateEffectCompilerFromFileW", (void*)&dx_CreateEffectCompilerFromFileW},
+      {"D3DXCreateEffectCompilerFromResourceA", (void*)&dx_CreateEffectCompilerFromResourceA},
+      {"D3DXCreateEffectCompilerFromResourceW", (void*)&dx_CreateEffectCompilerFromResourceW},
+      {"D3DXCreateEffectEx", (void*)&dx_CreateEffectEx},
+      {"D3DXCreateEffectFromFileA", (void*)&dx_CreateEffectFromFileA},
+      {"D3DXCreateEffectFromFileExA", (void*)&dx_CreateEffectFromFileExA},
+      {"D3DXCreateEffectFromFileExW", (void*)&dx_CreateEffectFromFileExW},
+      {"D3DXCreateEffectFromFileW", (void*)&dx_CreateEffectFromFileW},
+      {"D3DXCreateEffectFromResourceA", (void*)&dx_CreateEffectFromResourceA},
+      {"D3DXCreateEffectFromResourceExA", (void*)&dx_CreateEffectFromResourceExA},
+      {"D3DXCreateEffectFromResourceExW", (void*)&dx_CreateEffectFromResourceExW},
+      {"D3DXCreateEffectFromResourceW", (void*)&dx_CreateEffectFromResourceW},
+      {"D3DXCreateEffectPool", (void*)&dx_CreateEffectPool},
+      {"D3DXCreateFontIndirectA", (void*)&dx_CreateFontIndirectA},
+      {"D3DXCreateFontIndirectW", (void*)&dx_CreateFontIndirectW},
+      {"D3DXCreateKeyframedAnimationSet", (void*)&dx_CreateKeyframedAnimationSet},
+      {"D3DXCreateLine", (void*)&dx_CreateLine},
+      {"D3DXCreateMesh", (void*)&dx_CreateMesh},
+      {"D3DXCreateMeshFVF", (void*)&dx_CreateMeshFVF},
+      {"D3DXCreatePolygon", (void*)&dx_CreatePolygon},
+      {"D3DXCreateRenderToEnvMap", (void*)&dx_CreateRenderToEnvMap},
+      {"D3DXCreateRenderToSurface", (void*)&dx_CreateRenderToSurface},
+      {"D3DXCreateSkinInfo", (void*)&dx_CreateSkinInfo},
+      {"D3DXCreateSkinInfoFVF", (void*)&dx_CreateSkinInfoFVF},
+      {"D3DXCreateSphere", (void*)&dx_CreateSphere},
+      {"D3DXCreateTeapot", (void*)&dx_CreateTeapot},
+      {"D3DXCreateTextA", (void*)&dx_CreateTextA},
+      {"D3DXCreateTextureShader", (void*)&dx_CreateTextureShader},
+      {"D3DXCreateTextW", (void*)&dx_CreateTextW},
+      {"D3DXCreateTorus", (void*)&dx_CreateTorus},
+      {"D3DXCreateVolumeTextureFromFileA", (void*)&dx_CreateVolumeTextureFromFileA},
+      {"D3DXCreateVolumeTextureFromFileExA", (void*)&dx_CreateVolumeTextureFromFileExA},
+      {"D3DXCreateVolumeTextureFromFileExW", (void*)&dx_CreateVolumeTextureFromFileExW},
+      {"D3DXCreateVolumeTextureFromFileInMemory", (void*)&dx_CreateVolumeTextureFromFileInMemory},
+      {"D3DXCreateVolumeTextureFromFileW", (void*)&dx_CreateVolumeTextureFromFileW},
+      {"D3DXDisassembleEffect", (void*)&dx_DisassembleEffect},
+      {"D3DXFileCreate", (void*)&dx_FileCreate},
+      {"D3DXFillCubeTextureTX", (void*)&dx_FillCubeTextureTX},
+      {"D3DXFillTextureTX", (void*)&dx_FillTextureTX},
+      {"D3DXFillVolumeTextureTX", (void*)&dx_FillVolumeTextureTX},
+      {"D3DXFrameDestroy", (void*)&dx_FrameDestroy},
+      {"D3DXFrameFind", (void*)&dx_FrameFind},
+      {"D3DXFVFFromDeclarator", (void*)&dx_FVFFromDeclarator},
+      {"D3DXGetDeclLength", (void*)&dx_GetDeclLength},
+      {"D3DXGetDeclVertexSize", (void*)&dx_GetDeclVertexSize},
+      {"D3DXGetFVFVertexSize", (void*)&dx_GetFVFVertexSize},
+      {"D3DXGetShaderConstantTableEx", (void*)&dx_GetShaderConstantTableEx},
+      {"D3DXIntersect", (void*)&dx_Intersect},
+      {"D3DXIntersectSubset", (void*)&dx_IntersectSubset},
+      {"D3DXLoadMeshFromXA", (void*)&dx_LoadMeshFromXA},
+      {"D3DXLoadMeshFromXInMemory", (void*)&dx_LoadMeshFromXInMemory},
+      {"D3DXLoadMeshFromXResource", (void*)&dx_LoadMeshFromXResource},
+      {"D3DXLoadMeshFromXW", (void*)&dx_LoadMeshFromXW},
+      {"D3DXLoadMeshHierarchyFromXA", (void*)&dx_LoadMeshHierarchyFromXA},
+      {"D3DXLoadMeshHierarchyFromXInMemory", (void*)&dx_LoadMeshHierarchyFromXInMemory},
+      {"D3DXLoadMeshHierarchyFromXW", (void*)&dx_LoadMeshHierarchyFromXW},
+      {"D3DXLoadSkinMeshFromXof", (void*)&dx_LoadSkinMeshFromXof},
+      {"D3DXLoadSurfaceFromFileA", (void*)&dx_LoadSurfaceFromFileA},
+      {"D3DXLoadSurfaceFromFileInMemory", (void*)&dx_LoadSurfaceFromFileInMemory},
+      {"D3DXLoadSurfaceFromFileW", (void*)&dx_LoadSurfaceFromFileW},
+      {"D3DXLoadSurfaceFromMemory", (void*)&dx_LoadSurfaceFromMemory},
+      {"D3DXLoadSurfaceFromResourceA", (void*)&dx_LoadSurfaceFromResourceA},
+      {"D3DXLoadSurfaceFromResourceW", (void*)&dx_LoadSurfaceFromResourceW},
+      {"D3DXLoadVolumeFromFileA", (void*)&dx_LoadVolumeFromFileA},
+      {"D3DXLoadVolumeFromFileInMemory", (void*)&dx_LoadVolumeFromFileInMemory},
+      {"D3DXLoadVolumeFromFileW", (void*)&dx_LoadVolumeFromFileW},
+      {"D3DXLoadVolumeFromMemory", (void*)&dx_LoadVolumeFromMemory},
+      {"D3DXLoadVolumeFromVolume", (void*)&dx_LoadVolumeFromVolume},
+      {"D3DXOptimizeFaces", (void*)&dx_OptimizeFaces},
+      {"D3DXOptimizeVertices", (void*)&dx_OptimizeVertices},
+      {"D3DXSaveSurfaceToFileW", (void*)&dx_SaveSurfaceToFileW},
+      {"D3DXSaveVolumeToFileA", (void*)&dx_SaveVolumeToFileA},
+      {"D3DXSaveVolumeToFileInMemory", (void*)&dx_SaveVolumeToFileInMemory},
+      {"D3DXSaveVolumeToFileW", (void*)&dx_SaveVolumeToFileW},
+      {"D3DXSHProjectCubeMap", (void*)&dx_SHProjectCubeMap},
+      {"D3DXTessellateNPatches", (void*)&dx_TessellateNPatches},
+      {"D3DXValidMesh", (void*)&dx_ValidMesh},
+      {"D3DXWeldVertices", (void*)&dx_WeldVertices},
   };
   trt_module_register("d3dx9_31.dll", TRT_ROUTE_BUILTIN, k_fns,
                       (int)(sizeof(k_fns) / sizeof(k_fns[0])));

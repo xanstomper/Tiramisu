@@ -724,6 +724,85 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_d3dx9"
 "$out/test_d3dx9" "$out/guest_d3dx9.exe"
 
+# --- 16a. d3dx9 full math port: Wine math.c through the IAT ------------------
+rm -f "$out/d3dx9_full.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx9_full.def /out:"$out/d3dx9_full.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx9_full.c -o "$out/guest_d3dx9_full.obj"
+"$LLD_LINK" "$out/guest_d3dx9_full.obj" "$out/d3dx9_full.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx9_full_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1E10000 /OUT:"$out/guest_d3dx9_full.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx9_full.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx9_full"
+"$out/test_d3dx9_full" "$out/guest_d3dx9_full.exe"
+
+# --- 16b. d3dx9 IO port: shader queries + image info + checks + fill --------
+rm -f "$out/d3dx9_io.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx9_io.def /out:"$out/d3dx9_io.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx9_io.c -o "$out/guest_d3dx9_io.obj"
+"$LLD_LINK" "$out/guest_d3dx9_io.obj" "$out/d3dx9_io.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx9_io_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1E20000 /OUT:"$out/guest_d3dx9_io.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx9_io.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx9_io"
+"$out/test_d3dx9_io" "$out/guest_d3dx9_io.exe"
+
+
+# --- 16c. d3dx9 mesh: remaining-93 batch ---------------------------------
+rm -f "$out/d3dx9_mesh.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx9_mesh.def /out:"$out/d3dx9_mesh.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx9_mesh.c -o "$out/guest_d3dx9_mesh.obj"
+"$LLD_LINK" "$out/guest_d3dx9_mesh.obj" "$out/d3dx9_mesh.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx9_mesh_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1E30000 /OUT:"$out/guest_d3dx9_mesh.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx9_mesh.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx9_mesh"
+"$out/test_d3dx9_mesh" "$out/guest_d3dx9_mesh.exe"
+
+# --- 16d. d3dx9 effect: remaining-93 batch ---------------------------------
+rm -f "$out/d3dx9_effect.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx9_effect.def /out:"$out/d3dx9_effect.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx9_effect.c -o "$out/guest_d3dx9_effect.obj"
+"$LLD_LINK" "$out/guest_d3dx9_effect.obj" "$out/d3dx9_effect.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx9_effect_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1E40000 /OUT:"$out/guest_d3dx9_effect.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx9_effect.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx9_effect"
+"$out/test_d3dx9_effect" "$out/guest_d3dx9_effect.exe"
+
+# --- 16e. d3dx9 font: remaining-93 batch ---------------------------------
+rm -f "$out/d3dx9_font.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx9_font.def /out:"$out/d3dx9_font.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx9_font.c -o "$out/guest_d3dx9_font.obj"
+"$LLD_LINK" "$out/guest_d3dx9_font.obj" "$out/d3dx9_font.lib" "$out/d3d9.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx9_font_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1E50000 /OUT:"$out/guest_d3dx9_font.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx9_font.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx9_font"
+"$out/test_d3dx9_font" "$out/guest_d3dx9_font.exe"
+
+# --- 16f. d3dx9 surface: remaining-93 batch ---------------------------------
+rm -f "$out/d3dx9_surface.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx9_surface.def /out:"$out/d3dx9_surface.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx9_surface.c -o "$out/guest_d3dx9_surface.obj"
+"$LLD_LINK" "$out/guest_d3dx9_surface.obj" "$out/d3dx9_surface.lib" "$out/d3d9.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx9_surface_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1E60000 /OUT:"$out/guest_d3dx9_surface.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx9_surface.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx9_surface"
+"$out/test_d3dx9_surface" "$out/guest_d3dx9_surface.exe"
+
 # --- 17. mmedia: msacm32/msvfw32/winspool probes (M6 coverage) --------------
 rm -f "$out/msacm.lib" "$out/msvfw.lib" "$out/winspool.lib"
 "$LLD_LINK" /lib /def:src/guest/msacm.def /out:"$out/msacm.lib" /machine:x64 /noentry
