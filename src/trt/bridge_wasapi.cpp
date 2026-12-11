@@ -11,6 +11,7 @@ extern "C" int trt_settings_audio_buffer_ms() __attribute__((weak));
 
 #include <atomic>
 #include <chrono>
+#include <math.h>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -258,6 +259,36 @@ i32 TRT_GUEST_ABI render_GetBuffer(void* self, u32 num_frames, u8** data_out) {
   return k_s_ok;
 }
 
+// Diagnostic: RMS of a guest-written render buffer in its negotiated
+// format. Lets a console run separate "the guest wrote zeros" from "the
+// bridge zeroed the data" (SILENT flag / mute / master volume 0).
+float wasapi_mix_rms(const u8* data, u32 samples, u32 bits, bool is_float) {
+  if (!data || !samples) return 0.0f;
+  double sum_sq = 0.0;
+  if (bits == 16) {
+    const i16* s = (const i16*)data;
+    for (u32 i = 0; i < samples; ++i) {
+      const double v = (double)s[i] / 32768.0;
+      sum_sq += v * v;
+    }
+  } else if (bits == 32 && is_float) {
+    const float* s = (const float*)data;
+    for (u32 i = 0; i < samples; ++i) {
+      const double v = (double)s[i];
+      sum_sq += v * v;
+    }
+  } else if (bits == 32) {
+    const i32* s = (const i32*)data;
+    for (u32 i = 0; i < samples; ++i) {
+      const double v = (double)(s[i] >> 16) / 32768.0;
+      sum_sq += v * v;
+    }
+  } else {
+    return 0.0f;
+  }
+  return (float)sqrt(sum_sq / (double)samples);
+}
+
 i32 TRT_GUEST_ABI render_ReleaseBuffer(void* self, u32 num_frames_written,
                                        u32 flags) {
   wasapi_client* c = ((wasapi_render*)self)->parent;
@@ -275,6 +306,10 @@ i32 TRT_GUEST_ABI render_ReleaseBuffer(void* self, u32 num_frames_written,
       const bool silent = (flags & 0x2u /*AUDCLNT_BUFFERFLAGS_SILENT*/) != 0 ||
                           c->muted || c->master_volume <= 0.0f;
       const float vol = c->master_volume;
+      // Unity-audio diagnostic: RMS of what the guest actually wrote, in
+      // the negotiated format, before any bridge conversion/zeroing.
+      const float mix_rms =
+          wasapi_mix_rms(c->mix_buf, samples, c->bits_per_sample, c->is_float);
       if (silent) {
         memset(c->pcm16_buf, 0, pcm_bytes);
       } else if (c->bits_per_sample == 32 && c->is_float) {
@@ -299,6 +334,26 @@ i32 TRT_GUEST_ABI render_ReleaseBuffer(void* self, u32 num_frames_written,
           c->pcm16_buf[i] = (i16)((float)(src[i] >> 16) * vol);
       } else {
         memset(c->pcm16_buf, 0, pcm_bytes);
+      }
+
+      // Log pre- vs post-conversion RMS: mix_rms > 0 with pcm_rms == 0
+      // means the bridge zeroed real guest audio (SILENT flag / mute /
+      // volume 0); mix_rms == 0 means the guest itself wrote silence.
+      const float pcm_rms =
+          wasapi_mix_rms((const u8*)c->pcm16_buf, samples, 16, false);
+      {
+        static std::atomic<unsigned> release_logs{0};
+        const unsigned n =
+            release_logs.fetch_add(1, std::memory_order_relaxed);
+        if (n < 8 || n % 500 == 0) {
+          char line[224];
+          snprintf(line, sizeof(line),
+                   "wasapi: ReleaseBuffer frames=%u flags=0x%x mute=%d "
+                   "vol=%.3f mix_rms=%.5f pcm_rms=%.5f",
+                   num_frames_written, flags, c->muted, vol, mix_rms,
+                   pcm_rms);
+          wasapilog::line(line);
+        }
       }
 
       if (!trt_audio_submit_voice((u64)(uintptr_t)c | 0x5741000000000000ULL,
@@ -369,6 +424,10 @@ i32 TRT_GUEST_ABI vol_SetMasterVolume(void* self, float level,
   (void)ctx;
   wasapi_client* c = ((wasapi_volume*)self)->parent;
   c->master_volume = level < 0.0f ? 0.0f : (level > 1.0f ? 1.0f : level);
+  if (c->master_volume <= 0.0f) {
+    wasapilog::line(
+        "wasapi: ISimpleAudioVolume::SetMasterVolume(0) - guest muted stream");
+  }
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI vol_GetMasterVolume(void* self, float* level) {
@@ -379,6 +438,10 @@ i32 TRT_GUEST_ABI vol_GetMasterVolume(void* self, float* level) {
 i32 TRT_GUEST_ABI vol_SetMute(void* self, int mute, const void* ctx) {
   (void)ctx;
   ((wasapi_volume*)self)->parent->muted = mute;
+  if (mute) {
+    wasapilog::line(
+        "wasapi: ISimpleAudioVolume::SetMute(1) - guest muted stream");
+  }
   return k_s_ok;
 }
 i32 TRT_GUEST_ABI vol_GetMute(void* self, int* mute) {
