@@ -5162,6 +5162,103 @@ static void test_unknown_handle_proc_and_ldr_logs(const trt_backend* be) {
   g_capture_logs = nullptr;
 }
 
+// e127log: exit-127 + Mono 0xe0000001 diagnostic logging.
+// (a) failed-GPA ring holds the last 8 misses, oldest first, evicting
+// older ones; (b) the exit-diag formatter names code, caller, last API
+// and the GPA tail; (c) the Mono UTF-16 sanitizer is a pure helper;
+// (d) the Mono unreadable path logs on Linux (guarded reads always
+// fail there, so any object pointer is unreadable -- the Win32 success
+// path is verified by inspection, same as the C++ EH type naming).
+static void test_e127_exit_diag_and_mono() {
+  auto proc = resolve_fn<void*(TRT_STDCALL*)(void*, const char*)>(
+      "kernel32.dll", "GetProcAddress");
+  check(proc != nullptr, "e127log: GetProcAddress resolves for exit-diag test");
+  if (!proc) return;
+
+  // ---- (a) failed-GPA ring ----
+  {
+    std::vector<std::string> logs;
+    g_capture_logs = &logs;
+    check(proc(reinterpret_cast<void*>(uintptr_t(0x1000)), "E127MissingA") == nullptr,
+          "e127log: unknown-handle GPA miss returns NULL");
+    check(proc(reinterpret_cast<void*>(uintptr_t(0x1000)), "E127MissingB") == nullptr,
+          "e127log: second unknown-handle GPA miss returns NULL");
+    char tail[1024] = {};
+    const int n = trt_telemetry_failed_gpa_tail(tail, (int)sizeof(tail));
+    const std::string tail_s(tail);
+    const size_t pos_a = tail_s.find("handle=0x1000!E127MissingA");
+    const size_t pos_b = tail_s.find("handle=0x1000!E127MissingB");
+    check(n >= 2 && pos_a != std::string::npos && pos_b != std::string::npos &&
+              pos_a < pos_b,
+          "e127log: failed-GPA tail holds misses oldest-first");
+    g_capture_logs = nullptr;
+
+    // Ten more misses evict everything older: the ring holds 8.
+    for (int i = 0; i < 10; ++i) {
+      char sym[32];
+      snprintf(sym, sizeof(sym), "E127Cap%02d", i);
+      proc(reinterpret_cast<void*>(uintptr_t(0x1000)), sym);
+    }
+    memset(tail, 0, sizeof(tail));
+    const int n2 = trt_telemetry_failed_gpa_tail(tail, (int)sizeof(tail));
+    const std::string tail2(tail);
+    check(n2 == 8 && tail2.find("E127Cap00") == std::string::npos &&
+              tail2.find("E127Cap01") == std::string::npos &&
+              tail2.find("E127Cap02") != std::string::npos &&
+              tail2.find("E127Cap09") != std::string::npos,
+          "e127log: failed-GPA ring keeps the last 8 and evicts older");
+  }
+
+  // ---- (b) exit-diag formatter ----
+  {
+    char line[640] = {};
+    trt_exit_diag_format(line, sizeof(line), 127u, 0x140012345ull,
+                         "GetProcAddress", "UnityPlayer.dll!Foo\nkernel32.dll!Bar");
+    const std::string s(line);
+    check(s.find("exit-diag: code=127") != std::string::npos &&
+              s.find("caller=0x140012345") != std::string::npos &&
+              s.find("last_api=GetProcAddress") != std::string::npos &&
+              s.find("failed_gpa=UnityPlayer.dll!Foo, kernel32.dll!Bar") != std::string::npos,
+          "e127log: exit-diag line names code, caller, last API, failed GPA tail");
+    memset(line, 0, sizeof(line));
+    trt_exit_diag_format(line, sizeof(line), 0u, 0x140000000ull, "", "");
+    check(std::string(line).find("failed_gpa=(none)") != std::string::npos &&
+              std::string(line).find("last_api=(none)") != std::string::npos,
+          "e127log: exit-diag line reports (none) for empty API and GPA tail");
+  }
+
+  // ---- (c) Mono UTF-16 sanitizer ----
+  {
+    const u16 chars[] = {'S', 'y', 's', 't', 'e', 'm', '.', 'X', 0x00e9, '\n', '!'};
+    char buf[64] = {};
+    const size_t n = trt_mono_sanitize_utf16(chars, 11, buf, sizeof(buf));
+    check(n == 11 && std::string(buf) == "System.X? !",
+          "e127log: Mono UTF-16 sanitizer passes ASCII, ? for non-ASCII, space for newline");
+    const u16 nul_chars[] = {'A', 0, 'B'};
+    memset(buf, 0, sizeof(buf));
+    check(trt_mono_sanitize_utf16(nul_chars, 3, buf, sizeof(buf)) == 1 &&
+              std::string(buf) == "A",
+          "e127log: Mono UTF-16 sanitizer stops at NUL");
+  }
+
+  // ---- (d) Mono unreadable path ----
+  {
+    std::vector<std::string> logs;
+    g_capture_logs = &logs;
+    const u64 args[1] = {0x1234ull};
+    trt_mono_log_unhandled(args, 1);
+    bool found = false;
+    for (const auto& s : logs) {
+      if (s.find("mono: unhandled exception (object unreadable at 0x1234)") !=
+          std::string::npos)
+        found = true;
+    }
+    check(found,
+          "e127log: Mono 0xe0000001 with unreadable object logs the diagnostic line");
+    g_capture_logs = nullptr;
+  }
+}
+
 // Wine-port module 5 regression: msvcp140 _Cnd_* condition variables
 // (PE64 bridge table + PE32 trap lane, Wine dlls/msvcp90/misc.c @ 42c95e676ec8).
 struct cnd_test_thread_guard {
@@ -8141,6 +8238,7 @@ int main(int argc, char** argv) {
   test_delay_import_handle_binding(&be);
   test_forwarded_ordinal_export(&be);
   test_unknown_handle_proc_and_ldr_logs(&be);
+  test_e127_exit_diag_and_mono();
   test_undertale_msvcrt_ci();
   test_system_parameters_info();
   test_create_event_guest_name_translation();

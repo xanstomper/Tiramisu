@@ -3560,6 +3560,11 @@ void* TRT_STDCALL trt_GetProcAddress(void* handle, const char* name) {
     char line[256];
     snprintf(line, sizeof(line), "kernel32: GetProcAddress(%s!%s) -> NULL",
              mod, by_ordinal ? ordinal_name : name);
+    // e127log: keep the miss in the exit-time ring as well as the log.
+    char gpa_entry[160];
+    snprintf(gpa_entry, sizeof(gpa_entry), "%s!%s", mod,
+             by_ordinal ? ordinal_name : name);
+    trt_failed_gpa_record(gpa_entry);
     trt_core_log(line);
     err_ref_for_current_thread() = 127;  // ERROR_PROC_NOT_FOUND
     return nullptr;
@@ -3577,6 +3582,11 @@ void* TRT_STDCALL trt_GetProcAddress(void* handle, const char* name) {
     char line[256];
     snprintf(line, sizeof(line), "kernel32: GetProcAddress(%s!%s) -> NULL",
              mod_desc, by_ordinal ? ordinal_name : name);
+    // e127log: keep the miss in the exit-time ring as well as the log.
+    char gpa_entry[160];
+    snprintf(gpa_entry, sizeof(gpa_entry), "%s!%s", mod_desc,
+             by_ordinal ? ordinal_name : name);
+    trt_failed_gpa_record(gpa_entry);
     trt_core_log(line);
     err_ref_for_current_thread() = 6;  // ERROR_INVALID_HANDLE
     return nullptr;
@@ -3596,6 +3606,11 @@ void* TRT_STDCALL trt_GetProcAddress(void* handle, const char* name) {
     char line[256];
     snprintf(line, sizeof(line), "kernel32: GetProcAddress(%s!%s) -> NULL",
              modname ? modname : "?", by_ordinal ? ordinal_name : name);
+    // e127log: keep the miss in the exit-time ring as well as the log.
+    char gpa_entry[160];
+    snprintf(gpa_entry, sizeof(gpa_entry), "%s!%s", modname ? modname : "?",
+             by_ordinal ? ordinal_name : name);
+    trt_failed_gpa_record(gpa_entry);
     trt_core_log(line);
     err_ref_for_current_thread() = 127;  // ERROR_PROC_NOT_FOUND
   }
@@ -4980,10 +4995,61 @@ extern "C" const char* trt_telemetry_last_api(void) {
   return entries[0].name ? entries[0].name : "";
 }
 
+// e127log: one-line exit summary, so a Unity ExitProcess(127) names the
+// lookups that preceded it instead of dying nameless. Pure formatter
+// (unit-tested); gpa_tail is the newline-separated failed-GPA ring
+// (oldest first) from trt_telemetry_failed_gpa_tail.
+void trt_exit_diag_format(char* out, size_t cap, u32 code, u64 caller,
+                          const char* last_api, const char* gpa_tail) {
+  if (!out || cap < 2) return;
+  char joined[384];
+  joined[0] = '\0';
+  if (gpa_tail && *gpa_tail) {
+    size_t used = 0;
+    const char* p = gpa_tail;
+    while (*p && used + 2 < sizeof(joined)) {
+      const char* nl = strchr(p, '\n');
+      const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+      if (len == 0) break;
+      if (used > 0 && used + 2 < sizeof(joined)) {
+        joined[used++] = ',';
+        joined[used++] = ' ';
+      }
+      const size_t room = sizeof(joined) - used - 1;
+      const size_t take = len < room ? len : room;
+      memcpy(joined + used, p, take);
+      used += take;
+      joined[used] = '\0';
+      if (!nl) break;
+      p = nl + 1;
+    }
+  }
+  snprintf(out, cap,
+           "exit-diag: code=%u caller=0x%llx last_api=%s failed_gpa=%s",
+           code, (unsigned long long)caller,
+           (last_api && *last_api) ? last_api : "(none)",
+           joined[0] ? joined : "(none)");
+}
+
+// e127log: emit the exit summary before the exit trap records the
+// telemetry launch record (the trap runs inside trt_ExitProcess, so the
+// line is in tiramisu.log before the record is written). Silent for a
+// clean exit with no failed lookups; otherwise one cheap line.
+static void log_exit_diag(u32 code, u64 caller) {
+  char gpa_buf[8 * 128];
+  const int gpa_n = trt_telemetry_failed_gpa_tail(gpa_buf, (int)sizeof(gpa_buf));
+  if (code == 0 && gpa_n == 0) return;
+  char line[640];
+  trt_exit_diag_format(line, sizeof(line), code, caller,
+                       trt_telemetry_last_api(), gpa_buf);
+  boot_log(line);
+}
+
 void TRT_STDCALL trt_ExitProcess(u32 code) {
-  g_exit_caller_addr.store(
-      static_cast<u64>(reinterpret_cast<uintptr_t>(__builtin_return_address(0))),
-      std::memory_order_relaxed);
+  const u64 exit_caller =
+      static_cast<u64>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+  g_exit_caller_addr.store(exit_caller, std::memory_order_relaxed);
+  log_exit_diag(code, exit_caller);
   char line[128];
   snprintf(line, sizeof(line), "kernel32: ExitProcess(%u) called", code);
   boot_log(line);
@@ -5015,6 +5081,13 @@ int TRT_STDCALL trt_TerminateProcess(void* proc, u32 code) {
     return 0;
   }
   gap_trace_record("TerminateProcess.current_process");
+  // e127log: TerminateProcess self-exits (Pikuniku-style) never stored an
+  // exit caller before, so the telemetry record's exit_caller was empty.
+  // Capture it here, same as trt_ExitProcess, and emit the exit summary.
+  const u64 exit_caller =
+      static_cast<u64>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+  g_exit_caller_addr.store(exit_caller, std::memory_order_relaxed);
+  log_exit_diag(code, exit_caller);
   char line[128];
   snprintf(line, sizeof(line), "kernel32: TerminateProcess(%u) called", code);
   boot_log(line);
@@ -6250,6 +6323,121 @@ const char* eh_filter_verdict_name(i32 v) {
 }
 }  // namespace
 
+// e127log: Mono (Unity) unhandled managed exception diagnostic
+// (0xe0000001). The telemetry record only carried the code before, so a
+// Mono crash was indistinguishable from a missing Mono API vs a game bug.
+// Layout (mono/metadata/object.h): MonoException { MonoObject object;
+// MonoString* class_name; MonoString* message; ... }, MonoObject is
+// { vtable, synchronisation } (16 bytes), MonoString is { MonoObject;
+// gint32 length; gunichar2 chars[] } (length @16, chars @20, UTF-16).
+// All reads go through the SEH-guarded qword reader (same as the C++
+// EH type naming); on Linux the guarded reader always fails, so the
+// diagnostic reports "unreadable" there. Never changes behaviour.
+
+static __attribute__((noinline, unused)) u64 mono_deref_qword(u64 addr) {
+  return *(const u64*)(uintptr_t)addr;
+}
+
+static __attribute__((noinline)) int mono_read_qword_guarded(u64 addr,
+                                                              u64* out) {
+#if defined(_WIN32)
+  int ok = 0;
+  __try {
+    *out = mono_deref_qword(addr);
+    ok = 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    ok = 0;
+  }
+  return ok;
+#else
+  (void)addr;
+  (void)out;
+  return 0;
+#endif
+}
+
+// Pure UTF-16 -> sanitized ASCII: printable passthrough, \n/\r/\t become
+// a space, anything else becomes '?', NUL ends the string. Unit-tested.
+size_t trt_mono_sanitize_utf16(const u16* chars, size_t len, char* buf, size_t cap) {
+  if (!buf || cap < 2) return 0;
+  size_t n = 0;
+  if (!chars) {
+    buf[0] = '\0';
+    return 0;
+  }
+  for (size_t i = 0; i < len && n + 1 < cap; ++i) {
+    const u16 c = chars[i];
+    if (c == 0) break;
+    if (c >= 0x20 && c < 0x7f) {
+      buf[n++] = (char)c;
+    } else if (c == '\n' || c == '\r' || c == '\t') {
+      buf[n++] = ' ';
+    } else {
+      buf[n++] = '?';
+    }
+  }
+  buf[n] = '\0';
+  return n;
+}
+
+// Read one MonoString (guarded), sanitized into buf. False when the
+// object pointer or length is unreadable/implausible.
+static bool mono_read_string_guarded(u64 str_addr, char* buf, size_t cap) {
+  if (!str_addr || !buf || cap < 2) return false;
+  u64 len_qw = 0;
+  if (!mono_read_qword_guarded(str_addr + 16, &len_qw)) return false;
+  const i32 len = (i32)(u32)len_qw;
+  if (len < 0 || len > 1024) return false;
+  u16 units[1024];
+  const i32 nqw = (len + 3) / 4;
+  for (i32 q = 0; q < nqw; ++q) {
+    u64 qw = 0;
+    if (!mono_read_qword_guarded(str_addr + 20 + (u64)q * 8, &qw)) return false;
+    for (int b = 0; b < 4; ++b) {
+      const i32 idx = q * 4 + b;
+      if (idx >= len) break;
+      units[idx] = (u16)((qw >> (b * 16)) & 0xffffu);
+    }
+  }
+  trt_mono_sanitize_utf16(units, (size_t)len, buf, cap);
+  return true;
+}
+
+// Read a MonoException* into class + message buffers. False when the
+// object is unreadable or the class name is empty/implausible.
+static bool mono_exception_describe(u64 exc, char* class_buf, size_t class_cap,
+                                    char* msg_buf, size_t msg_cap) {
+  if (!exc || (exc & 7u) != 0) return false;
+  u64 vtable = 0;
+  if (!mono_read_qword_guarded(exc, &vtable) || !vtable) return false;
+  u64 class_name = 0, message = 0;
+  if (!mono_read_qword_guarded(exc + 16, &class_name) || !class_name) return false;
+  (void)mono_read_qword_guarded(exc + 24, &message);  // message may be null
+  if (!mono_read_string_guarded(class_name, class_buf, class_cap)) return false;
+  if (!class_buf[0]) return false;
+  if (message) {
+    if (!mono_read_string_guarded(message, msg_buf, msg_cap)) msg_buf[0] = '\0';
+  } else {
+    msg_buf[0] = '\0';
+  }
+  return true;
+}
+
+void trt_mono_log_unhandled(const u64* args, u32 count) {
+  char cls[128] = {};
+  char msg[256] = {};
+  char line[512];
+  if (args && count >= 1 && args[0] &&
+      mono_exception_describe(args[0], cls, sizeof(cls), msg, sizeof(msg))) {
+    snprintf(line, sizeof(line), "mono: unhandled exception %s: %s", cls, msg);
+  } else {
+    snprintf(line, sizeof(line),
+             "mono: unhandled exception (object unreadable at 0x%llx)",
+             (unsigned long long)(args && count >= 1 ? args[0] : 0ull));
+  }
+  boot_log(line);
+}
+
 #if !defined(_WIN32) && defined(__x86_64__)
 static bool eh_trace_enabled() {
   static const bool on = getenv("TRT_EH_TRACE") != nullptr;
@@ -6979,6 +7167,7 @@ extern "C" __attribute__((used)) void trt_raise_exception_sysv(
   // Sprint 3 item 46: the guest's last-chance filter gets its one look at the
   // record BEFORE the runtime terminates (SetUnhandledExceptionFilter
   // semantics: the filter runs, then the process dies either way).
+  if (code == 0xe0000001u) trt_mono_log_unhandled(args, count);
   eh_run_unhandled_filter(ex, ctx);
   if (trt_boot_raise_trap) trt_boot_raise_trap(code);
   boot_log("kernel32: RaiseException unhandled -> terminating");
@@ -8021,6 +8210,11 @@ void TRT_STDCALL trt_RaiseException(u32 code, u32 flags, u32 count, u64* args) {
       boot_log(tline);
     }
   }
+  // e127log: Mono unhandled managed exception (0xe0000001): name the
+  // managed type + message (the record only carried the code before).
+  // Unthrottled: an unhandled managed exception ends the game, so it is
+  // rare by definition; the read is guarded and never changes behaviour.
+  if (code == 0xe0000001u) trt_mono_log_unhandled(args, count);
   if (trt_boot_raise_trap) { trt_boot_raise_trap(code); }
 #ifdef _WIN32
   std::vector<void*> vehs;
@@ -9029,6 +9223,13 @@ u64 g_gap_seq = 0;        // total records (seq of the last entry)
 u64 g_gap_launch_start = 0;
 u64 g_gap_entries = 0;    // non-duplicate entries ever written
 std::mutex g_gap_mu;
+// e127log: last failed GetProcAddress resolutions, same mutex as the gap
+// ring. Entries are "mod!sym" (or "mod!#ord" / "handle=0x...!sym").
+constexpr int k_failed_gpa_n = 8;
+constexpr int k_failed_gpa_entry = 128;
+char g_failed_gpa_ring[k_failed_gpa_n][k_failed_gpa_entry];
+int g_failed_gpa_head = 0;   // next slot to write
+int g_failed_gpa_count = 0;  // entries written, capped at k_failed_gpa_n
 // The thread that presented frame=1 (the main-thread proxy for Ultrapool).
 std::atomic<u32> g_gap_frame1_tid{0};
 // First-sight distinct CVs the frame-1 thread waits on after frame=1.
@@ -9082,6 +9283,39 @@ void gap_trace_record(const char* name) {
   e.repeats = 1;
   g_gap_ring_head = (g_gap_ring_head + 1) % k_gap_ring_n;
   if (g_gap_entries < (u64)k_gap_ring_n) ++g_gap_entries;
+}
+
+// e127log: record one failed GetProcAddress resolution ("mod!sym").
+void trt_failed_gpa_record(const char* entry) {
+  if (!entry || !*entry) return;
+  std::lock_guard<std::mutex> lk(g_gap_mu);
+  char* slot = g_failed_gpa_ring[g_failed_gpa_head];
+  snprintf(slot, k_failed_gpa_entry, "%s", entry);
+  g_failed_gpa_head = (g_failed_gpa_head + 1) % k_failed_gpa_n;
+  if (g_failed_gpa_count < k_failed_gpa_n) ++g_failed_gpa_count;
+}
+
+// e127log: dump the failed-GPA ring oldest-first, newline-separated.
+// Same shape as trt_telemetry_loaded_modules. Returns entries written.
+extern "C" int trt_telemetry_failed_gpa_tail(char* buf, int cap) {
+  if (!buf || cap <= 0) return 0;
+  std::lock_guard<std::mutex> lk(g_gap_mu);
+  int n = 0;
+  size_t used = 0;
+  for (int i = 0; i < g_failed_gpa_count; ++i) {
+    const int idx = (g_failed_gpa_head - g_failed_gpa_count + i +
+                     2 * k_failed_gpa_n) % k_failed_gpa_n;
+    const char* e = g_failed_gpa_ring[idx];
+    const size_t len = strlen(e);
+    if (used + len + 2 > static_cast<size_t>(cap)) break;
+    memcpy(buf + used, e, len);
+    used += len;
+    buf[used++] = '\n';
+    ++n;
+  }
+  if (used) buf[used - 1] = '\0';
+  else buf[0] = '\0';
+  return n;
 }
 
 extern "C" void trt_sync_census_log(void);  // .224 DIAG: bridge_thread.cpp

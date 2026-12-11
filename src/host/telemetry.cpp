@@ -50,6 +50,7 @@ extern "C" uint64_t trt_video_app_mem_mb(void);
 extern "C" uint64_t trt_telemetry_presents(void);
 extern "C" const char* trt_telemetry_last_api(void);
 extern "C" int trt_telemetry_loaded_modules(char* buf, int cap);
+extern "C" int trt_telemetry_failed_gpa_tail(char* buf, int cap);  // e127log
 
 namespace longan {
 namespace {
@@ -309,6 +310,7 @@ struct telemetry_record_fields {
   std::string last_api;
   std::string guard_hit;
   std::string exit_caller;
+  std::vector<std::string> exit_gpa;  // e127log: failed GPA tail at exit
   std::string fault_addr;
   std::string fault_thread;
   uint32_t thread_id = 0;
@@ -396,6 +398,7 @@ std::string serialize_record_raw(const telemetry_record_fields& r) {
   json += ",\"last_api\":\"";     json += json_escape(r.last_api);     json += '"';
   json += ",\"guard_hit\":\"";    json += json_escape(r.guard_hit);    json += '"';
   json += ",\"exit_caller\":\"";  json += json_escape(r.exit_caller);  json += '"';
+  append_json_string_array(json, "exit_gpa", r.exit_gpa);
   json += ",\"phase\":\"";        json += json_escape(r.phase);        json += '"';
   json += ",\"outcome\":\"";      json += json_escape(r.outcome);      json += '"';
   json += ",\"code\":";           json += std::to_string(r.code);
@@ -444,6 +447,9 @@ std::string serialize_record_capped(telemetry_record_fields r) {
   }
   if (r.loaded_modules.size() > k_telemetry_max_loaded_modules) {
     r.loaded_modules.resize(k_telemetry_max_loaded_modules);
+  }
+  if (r.exit_gpa.size() > k_telemetry_max_exit_gpa) {
+    r.exit_gpa.resize(k_telemetry_max_exit_gpa);
   }
   r.settings = clamp_settings_snapshot(r.settings);
   std::string json = serialize_record_raw(r);
@@ -981,6 +987,26 @@ std::string telemetry_session_last_api() {
   return name ? sanitize_api_name(name) : std::string();
 }
 
+// e127log: the bridge's failed-GetProcAddress ring at record time. The
+// record is written inside the exit trap, while bridge state is alive.
+std::vector<std::string> telemetry_session_exit_gpa() {
+  char buf[8 * 128];
+  const int n = trt_telemetry_failed_gpa_tail(buf, static_cast<int>(sizeof(buf)));
+  std::vector<std::string> out;
+  if (n <= 0) return out;
+  std::string all(buf);
+  size_t pos = 0;
+  while (pos < all.size() && out.size() < k_telemetry_max_exit_gpa) {
+    const size_t nl = all.find('\n', pos);
+    const std::string one = all.substr(pos, nl == std::string::npos ? nl : nl - pos);
+    const std::string clean = sanitize_api_name(one);
+    if (!clean.empty()) out.push_back(clean);
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+  return out;
+}
+
 std::vector<std::string> telemetry_session_loaded_modules() {
   char buf[4096];
   const int n = trt_telemetry_loaded_modules(buf, static_cast<int>(sizeof(buf)));
@@ -1090,6 +1116,19 @@ void telemetry_observe_log(const char* line) {
       sv.remove_prefix(rb + 1);
       while (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);
     }
+  }
+
+  // ---- D. Managed unhandled exceptions -> last_events ----
+  // "mono: unhandled exception <Type>: <message>" (emitted by the
+  // RaiseException 0xe0000001 diagnostic): the type + message is the
+  // only thing that distinguishes a missing Mono API from a game bug,
+  // so it ships in last_events (tail) for the exit record.
+  if (sv.starts_with("mono: unhandled exception ")) {
+    std::string ev = "mono:";
+    const std::string_view rest = sv.substr(26);
+    ev += rest.substr(0, std::min<size_t>(rest.size(), 160));
+    telemetry_note_event(ev);
+    return;
   }
 
   // ---- A. Unimplemented API census ----
@@ -1582,6 +1621,7 @@ bool telemetry_record_launch(const std::string& local_state, bool opted_in,
     if (r.peak_mem_mb < r.app_mem_mb) r.peak_mem_mb = r.app_mem_mb;
     r.presents = trt_telemetry_presents();
     r.last_api = telemetry_session_last_api();
+    r.exit_gpa = telemetry_session_exit_gpa();
     r.guard_hit = telemetry_session_guard_hit();
     r.loaded_modules = telemetry_session_loaded_modules();
     r.session_launches = telemetry_session_launches();

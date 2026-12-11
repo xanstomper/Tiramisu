@@ -506,6 +506,17 @@ void trt_sync_reset_launch_stats(void);
 void trt_sync_get_launch_stats(trt_sync_launch_stats* stats);
 u32 gap_trace_launch_tail(trt_launch_api_entry* entries, u32 capacity, u64* calls);
 void gap_trace_record(const char* name);
+// e127log: ring of the last failed GetProcAddress resolutions ("mod!sym").
+// trt_failed_gpa_record is called by trt_GetProcAddress on every NULL
+// return; trt_telemetry_failed_gpa_tail dumps the ring oldest-first
+// (newline-separated) for the exit-time diagnostic and telemetry.
+void trt_failed_gpa_record(const char* entry);
+extern "C" int trt_telemetry_failed_gpa_tail(char* buf, int cap);
+// e127log: pure/testable helpers, unit-tested from test_telemetry_fixes.cpp.
+size_t trt_mono_sanitize_utf16(const u16* chars, size_t len, char* buf, size_t cap);
+void trt_exit_diag_format(char* out, size_t cap, u32 code, u64 caller,
+                          const char* last_api, const char* gpa_tail);
+void trt_mono_log_unhandled(const u64* args, u32 count);
 void gap_trace_dump_if_changed(void);
 void gap_trace_note_frame1(u32 tid);
 u32 gap_trace_frame1_tid(void);
