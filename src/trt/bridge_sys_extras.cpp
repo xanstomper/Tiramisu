@@ -520,20 +520,10 @@ i32 TRT_GUEST_ABI ps_PSCreateMemoryPropertyStore(const void* riid, void** out) {
 }
 
 i32 TRT_GUEST_ABI ps_PropVariantToString(const void* pv, u16* out, u32 cap) {
-  if (!out || cap == 0) return E_INVALIDARG_;
-  out[0] = 0;
-  if (!pv) return S_OK_;
-  const u16 vt = *(const u16*)pv;
-  if (vt == 31 /*VT_LPWSTR*/ || vt == 8 /*VT_BSTR*/) {
-    const u16* s = *(const u16* const*)((const u8*)pv + 8);
-    if (s) {
-      u32 i = 0;
-      for (; s[i] && i + 1 < cap; ++i) out[i] = s[i];
-      out[i] = 0;
-      return S_OK_;
-    }
-  }
-  return TYPE_E_ELEMENTNOTFOUND_;
+  // The old version only handled VT_LPWSTR/VT_BSTR and answered
+  // TYPE_E_ELEMENTNOTFOUND for everything else (numbers, BOOL, LPSTR).
+  // Delegate to the full converter in bridge_ole.cpp.
+  return ole_PropVariantToString(pv, out, cap);
 }
 
 i32 TRT_GUEST_ABI ps_PSGetPropertyKeyFromName(const u16* name, void* pkey_out) {
@@ -2850,8 +2840,11 @@ static int TRT_STDCALL sysx_ReportFault(void* exception_info, u32 dwMode) {
 
 // run62 (Nidhogg): rpcrt4.dll UuidCreate / UuidToStringW. The GameMaker
 // Steamworks wrapper mints a UUID for its session/lobby id. A real v4
-// UUID (xorshift seeded from the wall clock), not the TIRA-shaped stub
-// ole_CoCreateGuid returns — a session id has to be unique per run.
+// UUID (xorshift seeded from the wall clock) — a session id has to be
+// unique per run. Stored as a GUID struct (Data1 LE u32, Data2/3 LE u16,
+// Data4 bytes), so the version nibble is Data3's high nibble = byte 7,
+// and UuidToString prints Data1/2/3 as integers — the same struct order
+// StringFromGUID2/clsid_to_str use.
 static u32 sysx_uuid_seed = 0;
 static u32 sysx_uuid_next(void) {
   if (!sysx_uuid_seed) {
@@ -2871,28 +2864,204 @@ static int TRT_STDCALL sysx_UuidCreate(void* out) {
     g[i] = (u8)(r & 0xFF); g[i + 1] = (u8)((r >> 8) & 0xFF);
     g[i + 2] = (u8)((r >> 16) & 0xFF); g[i + 3] = (u8)((r >> 24) & 0xFF);
   }
-  g[6] = (u8)((g[6] & 0x0F) | 0x40);  // version 4
-  g[8] = (u8)((g[8] & 0x3F) | 0x80);  // variant 10xx
+  g[7] = (u8)((g[7] & 0x0F) | 0x40);  // version 4 (Data3 high nibble)
+  g[8] = (u8)((g[8] & 0x3F) | 0x80);  // variant 10xx (Data4[0])
   return 0;  // RPC_S_OK
 }
 static int TRT_STDCALL sysx_UuidToStringW(const void* guid, u16** out) {
   if (!guid || !out) return 87;
   const u8* g = (const u8*)guid;
   char ascii[37];
-  snprintf(ascii, sizeof(ascii),
-           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+  // GUID struct order: Data1/2/3 are LE integers, Data4 is 8 raw bytes.
+  const u32 d1 = (u32)g[0] | ((u32)g[1] << 8) | ((u32)g[2] << 16) |
+                 ((u32)g[3] << 24);
+  const u32 d2 = (u32)g[4] | ((u32)g[5] << 8);
+  const u32 d3 = (u32)g[6] | ((u32)g[7] << 8);
+  snprintf(ascii, sizeof(ascii), "%08x-%04x-%04x-%02x%02x-"
            "%02x%02x%02x%02x%02x%02x",
-           g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7],
-           g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
-  // The real UuidToString allocates the string (freed by RpcStringFree);
-  // the game never imports RpcStringFree, so a heap allocation the caller
-  // keeps is the honest shape here.
+           d1, d2, d3, g[8], g[9], g[10], g[11], g[12], g[13], g[14],
+           g[15]);
+  // The real UuidToString allocates the string; the caller frees it with
+  // RpcStringFree (registered below). malloc/free is the pair here.
   u16* w = (u16*)malloc(37 * sizeof(u16));
   if (!w) return 8;  // ERROR_NOT_ENOUGH_MEMORY
   for (int i = 0; i < 37; ++i) w[i] = (u16)(unsigned char)ascii[i];
   w[36] = 0;
   *out = w;
   return 0;  // RPC_S_OK
+}
+
+// Wine rpcrt4 uuid.c / ndr: the rest of the UUID surface games call.
+// All GUIDs are structs (Data1 LE u32, Data2/3 LE u16, Data4 bytes).
+static int sysx_uuid_hexval(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+// Parse "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (braces optional) into a
+// GUID struct. Returns 0 on success, 1705 (RPC_S_INVALID_STRING_UUID)
+// on a malformed string.
+static int sysx_uuid_parse(const char* str, u8* g) {
+  if (!str || !g) return 1705;
+  if (str[0] == '{') ++str;
+  // 36 chars: 8-4-4-4-12 hex with dashes at 8, 13, 18, 23.
+  for (int i = 0; i < 36; ++i) {
+    char c = str[i];
+    if (!c) return 1705;
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (c != '-') return 1705;
+      continue;
+    }
+    if (sysx_uuid_hexval(c) < 0) return 1705;
+  }
+  if (str[36] != 0 && str[36] != '}') return 1705;
+  // Hex pairs in string order; Data1/2/3 are stored little-endian.
+  static const int byte_pos[16] = {3, 2, 1, 0, 5, 4, 7, 6,
+                                   8, 9, 10, 11, 12, 13, 14, 15};
+  int p = 0;
+  for (int i = 0; i < 16; ++i) {
+    while (str[p] == '-') ++p;
+    int hi = sysx_uuid_hexval(str[p]);
+    int lo = sysx_uuid_hexval(str[p + 1]);
+    if (hi < 0 || lo < 0) return 1705;
+    g[byte_pos[i]] = (u8)((hi << 4) | lo);
+    p += 2;
+  }
+  return 0;
+}
+static int TRT_STDCALL sysx_UuidToStringA(const void* guid, u8** out) {
+  if (!guid || !out) return 87;
+  const u8* g = (const u8*)guid;
+  const u32 d1 = (u32)g[0] | ((u32)g[1] << 8) | ((u32)g[2] << 16) |
+                 ((u32)g[3] << 24);
+  const u32 d2 = (u32)g[4] | ((u32)g[5] << 8);
+  const u32 d3 = (u32)g[6] | ((u32)g[7] << 8);
+  char* a = (char*)malloc(37);
+  if (!a) return 8;
+  snprintf(a, 37, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           d1, d2, d3, g[8], g[9], g[10], g[11], g[12], g[13], g[14],
+           g[15]);
+  *out = (u8*)a;
+  return 0;
+}
+static int TRT_STDCALL sysx_UuidFromStringA(const u8* str, void* out) {
+  if (!out) return 1705;
+  if (!str) return 1705;
+  return sysx_uuid_parse((const char*)str, (u8*)out);
+}
+static int TRT_STDCALL sysx_UuidFromStringW(const u16* str, void* out) {
+  if (!out) return 1705;
+  if (!str) return 1705;
+  char narrow[40];
+  u32 i = 0;
+  for (; str[i] && i + 1 < sizeof(narrow); ++i)
+    narrow[i] = (char)(str[i] & 0x7f);
+  narrow[i] = 0;
+  return sysx_uuid_parse(narrow, (u8*)out);
+}
+static int TRT_STDCALL sysx_UuidEqual(const void* a, const void* b,
+                                      int* status) {
+  if (status) *status = 0;
+  if (!a || !b) return 0;
+  return memcmp(a, b, 16) == 0 ? 1 : 0;
+}
+static int TRT_STDCALL sysx_UuidIsNil(const void* guid, int* status) {
+  if (status) *status = 0;
+  if (!guid) return 1;
+  const u8* g = (const u8*)guid;
+  for (int i = 0; i < 16; ++i)
+    if (g[i]) return 0;
+  return 1;
+}
+// Deterministic 16-bit hash over the 16 GUID bytes (djb2 shape). Games
+// use UuidHash for bucketing; only determinism within a run matters.
+static u16 TRT_STDCALL sysx_UuidHash(const void* guid, int* status) {
+  if (status) *status = 0;
+  if (!guid) return 0;
+  const u8* g = (const u8*)guid;
+  u32 h = 5381;
+  for (int i = 0; i < 16; ++i) h = h * 33 + g[i];
+  return (u16)(h & 0xFFFF);
+}
+static int TRT_STDCALL sysx_UuidCompare(const void* a, const void* b,
+                                        int* status) {
+  if (status) *status = 0;
+  if (!a || !b) return 0;
+  const u8* ga = (const u8*)a;
+  const u8* gb = (const u8*)b;
+  // Wine compares Data1, Data2, Data3 as integers, then Data4 bytes.
+  const u32 a1 = (u32)ga[0] | ((u32)ga[1] << 8) | ((u32)ga[2] << 16) |
+                 ((u32)ga[3] << 24);
+  const u32 b1 = (u32)gb[0] | ((u32)gb[1] << 8) | ((u32)gb[2] << 16) |
+                 ((u32)gb[3] << 24);
+  if (a1 != b1) return a1 < b1 ? -1 : 1;
+  const u32 a2 = (u32)ga[4] | ((u32)ga[5] << 8);
+  const u32 b2 = (u32)gb[4] | ((u32)gb[5] << 8);
+  if (a2 != b2) return a2 < b2 ? -1 : 1;
+  const u32 a3 = (u32)ga[6] | ((u32)ga[7] << 8);
+  const u32 b3 = (u32)gb[6] | ((u32)gb[7] << 8);
+  if (a3 != b3) return a3 < b3 ? -1 : 1;
+  int c = memcmp(ga + 8, gb + 8, 8);
+  if (c < 0) return -1;
+  if (c > 0) return 1;
+  return 0;
+}
+static int TRT_STDCALL sysx_RpcStringFreeA(u8** str) {
+  if (!str) return 87;
+  free(*str);
+  *str = nullptr;
+  return 0;
+}
+static int TRT_STDCALL sysx_RpcStringFreeW(u16** str) {
+  if (!str) return 87;
+  free(*str);
+  *str = nullptr;
+  return 0;
+}
+// Time-based (v1) UUID: 100ns ticks since 1582-10-15, clock sequence and
+// a random node. Monotonic within the process (a repeated tick is bumped).
+static int TRT_STDCALL sysx_UuidCreateSequential(void* out) {
+  if (!out) return 87;
+  static u64 last_ticks = 0;
+  static u16 clock_seq = 0;
+  static u8 node[6] = {0};
+  static bool node_init = false;
+  if (!node_init) {
+    for (int i = 0; i < 6; ++i) node[i] = (u8)(sysx_uuid_next() & 0xFF);
+    node[0] |= 0x01;  // multicast bit: locally administered node id
+    node_init = true;
+  }
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  u64 ticks = ((u64)ts.tv_sec + 12219292800ull) * 10000000ull +
+              (u64)(ts.tv_nsec / 100);
+  if (ticks <= last_ticks) ticks = last_ticks + 1;
+  last_ticks = ticks;
+  ++clock_seq;
+  u8* g = (u8*)out;
+  const u32 time_low = (u32)(ticks & 0xFFFFFFFFull);
+  const u32 time_mid = (u32)((ticks >> 32) & 0xFFFFull);
+  const u32 time_hi = (u32)(((ticks >> 48) & 0x0FFF) | 0x1000);  // v1
+  g[0] = (u8)(time_low & 0xFF);
+  g[1] = (u8)((time_low >> 8) & 0xFF);
+  g[2] = (u8)((time_low >> 16) & 0xFF);
+  g[3] = (u8)((time_low >> 24) & 0xFF);
+  g[4] = (u8)(time_mid & 0xFF);
+  g[5] = (u8)((time_mid >> 8) & 0xFF);
+  g[6] = (u8)(time_hi & 0xFF);
+  g[7] = (u8)((time_hi >> 8) & 0xFF);
+  g[8] = (u8)(((clock_seq >> 8) & 0x3F) | 0x80);  // variant 10xx
+  g[9] = (u8)(clock_seq & 0xFF);
+  for (int i = 0; i < 6; ++i) g[10 + i] = node[i];
+  return 0;
+}
+// NdrServerCall: the server-side RPC dispatch entry point. There is no
+// RPC server in this runtime, so dispatching honestly fails with
+// RPC_S_SERVER_UNAVAILABLE (1722) instead of pretending to serve.
+static int TRT_STDCALL sysx_NdrServerCall(void* rpc_msg) {
+  (void)rpc_msg;
+  return 1722;  // RPC_S_SERVER_UNAVAILABLE
 }
 
 extern "C" int trt_bridge_register_sys_extras(void) {
@@ -3004,6 +3173,15 @@ extern "C" int trt_bridge_register_sys_extras(void) {
       {"PSCreateMemoryPropertyStore", (void*)&ps_PSCreateMemoryPropertyStore},
       {"PropVariantToString", (void*)&ps_PropVariantToString},
       {"PSGetPropertyKeyFromName", (void*)&ps_PSGetPropertyKeyFromName},
+      {"PropVariantClear", (void*)&ole_PropVariantClear},
+      {"PropVariantToUInt32", (void*)&ole_PropVariantToUInt32},
+      {"PropVariantToInt32", (void*)&ole_PropVariantToInt32},
+      {"PropVariantToUInt64", (void*)&ole_PropVariantToUInt64},
+      {"PropVariantToInt64", (void*)&ole_PropVariantToInt64},
+      {"PropVariantToDouble", (void*)&ole_PropVariantToDouble},
+      {"PropVariantToBoolean", (void*)&ole_PropVariantToBoolean},
+      {"PropVariantToStringAlloc", (void*)&ole_PropVariantToStringAlloc},
+      {"PropVariantToBSTR", (void*)&ole_PropVariantToBSTR},
   };
   trt_module_register("propsys.dll", TRT_ROUTE_BUILTIN, k_propsys,
                       (int)(sizeof(k_propsys) / sizeof(k_propsys[0])));
@@ -3602,7 +3780,18 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   // run62 (Nidhogg): rpcrt4.dll (UuidCreate / UuidToStringW).
   static const trt_named_fn k_rpcrt4[] = {
       {"UuidCreate", (void*)&sysx_UuidCreate},
+      {"UuidCreateSequential", (void*)&sysx_UuidCreateSequential},
       {"UuidToStringW", (void*)&sysx_UuidToStringW},
+      {"UuidToStringA", (void*)&sysx_UuidToStringA},
+      {"UuidFromStringW", (void*)&sysx_UuidFromStringW},
+      {"UuidFromStringA", (void*)&sysx_UuidFromStringA},
+      {"UuidEqual", (void*)&sysx_UuidEqual},
+      {"UuidIsNil", (void*)&sysx_UuidIsNil},
+      {"UuidHash", (void*)&sysx_UuidHash},
+      {"UuidCompare", (void*)&sysx_UuidCompare},
+      {"RpcStringFreeW", (void*)&sysx_RpcStringFreeW},
+      {"RpcStringFreeA", (void*)&sysx_RpcStringFreeA},
+      {"NdrServerCall", (void*)&sysx_NdrServerCall},
   };
   trt_module_register("rpcrt4.dll", TRT_ROUTE_BUILTIN, k_rpcrt4,
                       (int)(sizeof(k_rpcrt4) / sizeof(k_rpcrt4[0])));

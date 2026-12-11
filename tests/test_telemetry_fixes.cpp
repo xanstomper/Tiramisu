@@ -1802,7 +1802,11 @@ static void test_batch62_bl2_nidhogg() {
   if (uuid_create && uuid_str) {
     u8 g[16] = {};
     check(uuid_create(g) == 0, "run62: UuidCreate succeeds");
-    check((g[6] >> 4) == 4 && (g[8] >> 6) == 2,
+    // GUID struct: Data3 (time_hi_and_version) is a LE u16 in bytes 6-7,
+    // so the version (top 4 bits of Data3) is byte 7's high nibble, not
+    // byte 6's (the old generator set g[6] and the old UuidToStringW
+    // printed raw bytes, so both were wrong the same way).
+    check((g[7] >> 4) == 4 && (g[8] >> 6) == 2,
           "run62: UuidCreate mints a version-4 UUID");
     u16* s = nullptr;
     check(uuid_str(g, &s) == 0 && s != nullptr,
