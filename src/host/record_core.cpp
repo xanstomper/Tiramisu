@@ -15,6 +15,8 @@ bool record_core::start() {
   std::lock_guard<std::mutex> lock(mu_);
   active_ = true;
   error_.clear();
+  audio_active_ = false;
+  audio_error_.clear();
   std::fill(slot_busy_.begin(), slot_busy_.end(), false);
   dropped_frames_ = 0;
   return true;
@@ -24,6 +26,7 @@ void record_core::stop() {
   {
     std::lock_guard<std::mutex> lock(mu_);
     active_ = false;
+    audio_active_ = false;
     std::fill(slot_busy_.begin(), slot_busy_.end(), false);
     for (auto& s : subs_) {
       s.dropped = true;
@@ -38,6 +41,7 @@ void record_core::fail(const std::string& why) {
   {
     std::lock_guard<std::mutex> lock(mu_);
     active_ = false;
+    audio_active_ = false;
     error_ = why;
     std::fill(slot_busy_.begin(), slot_busy_.end(), false);
     for (auto& s : subs_) {
@@ -106,9 +110,44 @@ void record_core::note_encoded(uint64_t bytes, uint64_t now_us) {
   }
 }
 
+void record_core::note_audio_encoded(uint64_t bytes, uint64_t now_us) {
+  std::lock_guard<std::mutex> lock(mu_);
+  ++audio_frames_encoded_;
+  if (audio_window_start_us_ == 0) audio_window_start_us_ = now_us;
+  ++audio_window_frames_;
+  audio_window_bytes_ += bytes;
+  const uint64_t elapsed =
+      now_us > audio_window_start_us_ ? now_us - audio_window_start_us_ : 0;
+  if (elapsed >= 1000000u) {
+    audio_bitrate_bps_ = static_cast<uint32_t>(
+        static_cast<double>(audio_window_bytes_) * 8.0 * 1e6 /
+        static_cast<double>(elapsed));
+    audio_window_start_us_ = now_us;
+    audio_window_frames_ = 0;
+    audio_window_bytes_ = 0;
+  }
+}
+
+void record_core::set_audio_active(bool active) {
+  std::lock_guard<std::mutex> lock(mu_);
+  audio_active_ = active;
+  if (active) audio_error_.clear();
+}
+
+void record_core::set_audio_error(const std::string& why) {
+  std::lock_guard<std::mutex> lock(mu_);
+  audio_active_ = false;
+  audio_error_ = why;
+}
+
 uint32_t record_core::bitrate_bps() const {
   std::lock_guard<std::mutex> lock(mu_);
   return bitrate_bps_;
+}
+
+uint32_t record_core::audio_bitrate_bps() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return audio_bitrate_bps_;
 }
 
 double record_core::fps() const {
@@ -125,6 +164,10 @@ record_stats record_core::stats() const {
   s.frames_encoded = frames_encoded_;
   s.bytes_sent = bytes_sent_;
   s.error = error_;
+  s.audio_active = audio_active_;
+  s.audio_bitrate_bps = audio_active_ ? audio_bitrate_bps_ : 0;
+  s.audio_frames_encoded = audio_frames_encoded_;
+  s.audio_error = audio_error_;
   return s;
 }
 

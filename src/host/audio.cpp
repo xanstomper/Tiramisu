@@ -7,6 +7,7 @@
 // mastering XAudio2 source voice pumped at 10ms intervals.
 #include "audio.h"
 #include "host_log.h"
+#include "record_encoder.h"
 
 #include "../trt/trt.h"
 #include "../trt/bridge_audio.h"
@@ -212,6 +213,17 @@ int sink_submit(const void* pcm, u32 bytes, u32 rate, u32 channels,
   return 0;
 }
 
+// Steady-clock timestamp in 100 ns units — the same clock the video capture
+// uses (record_encoder.cpp), so the muxer can align the audio track with the
+// video track.
+uint64_t audio_now_100ns() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count() /
+      100);
+}
+
 void mixer_tick() {
   std::vector<int16_t> out_s16;
   bool any_audio = false;
@@ -331,6 +343,14 @@ void mixer_tick() {
     s.busy = true;
     s.submit_seq = ++g_seq;
     ++g_submitted;
+#ifdef TIRAMISU_UWP_HOST
+    // Recorder slice 2: hand the mixed chunk to the recorder. When the
+    // recorder is off this is one atomic load; the mixer never waits on the
+    // encoder. Only chunks that were actually submitted are recorded, so
+    // the stream carries exactly what the TV plays.
+    record_audio_pcm(reinterpret_cast<const uint8_t*>(dst), out_bytes,
+                     audio_now_100ns());
+#endif
   }
 }
 

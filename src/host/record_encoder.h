@@ -13,6 +13,7 @@
 #ifndef TIRAMISU_RECORD_ENCODER_H
 #define TIRAMISU_RECORD_ENCODER_H
 
+#include <cstdint>
 #include <string>
 
 namespace longan {
@@ -31,10 +32,23 @@ bool record_running();
 // "avc1.640028" once the encoder has produced SPS/PPS, "" before that.
 std::string record_codec_string();
 
+// "mp4a.40.2" once the AAC encoder is up, "" when audio is off or failed.
+std::string record_audio_codec_string();
+
 // Called from the bridge Present path after the TFX upscale and the overlay
 // composite, before the real Present. When the recorder is off this is one
 // atomic load and nothing else — the Present path stays exactly as it was.
 void record_capture_present();
+
+// Called from the host audio mixer's submit path (audio.cpp, mixer_tick)
+// with the final mixed PCM the app sends to XAudio2: 48 kHz stereo 16-bit,
+// one 10 ms chunk (1920 bytes) at a time, ts in 100 ns steady-clock units
+// (the same clock the video capture uses, so the muxer can align the two
+// tracks). When the recorder is off, or audio is disabled, this is one
+// atomic load and a return — the mixer thread never waits on the encoder:
+// the chunk is copied into a bounded queue and dropped when the queue is
+// full. Called from the mixer thread, so it must never block.
+void record_audio_pcm(const uint8_t* pcm, size_t bytes, uint64_t ts_100ns);
 
 }  // namespace longan
 

@@ -2069,13 +2069,18 @@ bool stream_send_chunk(sock_t s, const std::string& data) {
 // one <video> fed by Media Source Extensions from /api/stream. The codec
 // string is read out of the stream's own avcC box (no second request, and no
 // guessed profile), because MSE rejects a SourceBuffer whose codecs string
-// does not match the samples.
+// does not match the samples. Slice 2: when the init segment also carries an
+// mp4a track, a second SourceBuffer (audio/mp4; codecs="mp4a.40.2") is
+// created and fed the same segments; each buffer drains its own queue, so
+// audio can never hold up video. Sound is on by default: the page tries to
+// play with audio (OBS browser sources allow it) and falls back to muted
+// with a click-to-unmute hint in a plain browser.
 const char* stream_viewer_page() {
   return R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <title>Tiramisu live stream</title>
 <style>html,body{margin:0;height:100%;background:#000;color:#9a9a9a;font:14px system-ui,sans-serif}video{width:100%;height:100%;background:#000}#msg{position:fixed;left:10px;bottom:10px}</style>
 </head><body>
-<video id="v" autoplay muted playsinline></video><div id="msg">connecting...</div>
+<video id="v" autoplay playsinline></video><div id="msg">connecting...</div>
 <script>
 (function(){
   var v=document.getElementById('v');
@@ -2089,6 +2094,17 @@ const char* stream_viewer_page() {
     }
     return null;
   }
+  // Slice 2: the init segment carries an mp4a sample entry when the AAC
+  // track is present. The audio codec is fixed by the encoder (AAC LC),
+  // so the string is constant; only its presence is detected here.
+  function hasAudioInit(bytes){
+    for(var i=0;i+8<=bytes.length;i++){
+      if(bytes[i+4]===0x6d&&bytes[i+5]===0x70&&bytes[i+6]===0x34&&bytes[i+7]===0x61){
+        return true;
+      }
+    }
+    return false;
+  }
   function connect(){
     if(!window.MediaSource){msg.textContent='This browser has no Media Source Extensions.';return;}
     fetch('/api/stream').then(function(r){
@@ -2096,13 +2112,19 @@ const char* stream_viewer_page() {
       msg.textContent='waiting for video...';
       var rd=r.body.getReader();
       var init=new Uint8Array(0);
-      var ms=null,sb=null,queue=null,busy=false;
+      var ms=null,sb=null,sba=null,queue=null,queueA=null,busy=false,busyA=false;
+      // One queue per SourceBuffer: the same bytes go to both, and each
+      // buffer drains its own queue on its own updateend, so a slow audio
+      // buffer can never hold up the video buffer (or the reverse).
       function pump(){
-        if(!sb||busy||!queue||!queue.length)return;
-        busy=true;
-        var buf=queue;
-        queue=new Uint8Array(0);
-        try{sb.appendBuffer(buf);}catch(e){busy=false;msg.textContent='buffer error: '+e.message;}
+        if(sb&&!busy&&queue&&queue.length){
+          busy=true;var buf=queue;queue=new Uint8Array(0);
+          try{sb.appendBuffer(buf);}catch(e){busy=false;msg.textContent='buffer error: '+e.message;}
+        }
+        if(sba&&!busyA&&queueA&&queueA.length){
+          busyA=true;var bufA=queueA;queueA=new Uint8Array(0);
+          try{sba.appendBuffer(bufA);}catch(e){busyA=false;msg.textContent='audio buffer error: '+e.message;}
+        }
       }
       function trim(){
         if(!sb||sb.updating||!sb.buffered.length)return;
@@ -2120,6 +2142,7 @@ const char* stream_viewer_page() {
             return;
           }
           queue=res.value;
+          queueA=res.value;
           pump();
           return readLoop();
         });
@@ -2131,19 +2154,33 @@ const char* stream_viewer_page() {
           merged.set(init);merged.set(res.value,init.length);init=merged;
           var codec=codecFromInit(init);
           if(!codec)return findCodec();
-          return codec;
+          return {codec:codec,audio:hasAudioInit(init)};
         });
       }
-      findCodec().then(function(codec){
+      findCodec().then(function(found){
+        var codec=found.codec;
         ms=new MediaSource();
         v.src=URL.createObjectURL(ms);
         ms.addEventListener('sourceopen',function(){
           try{sb=ms.addSourceBuffer('video/mp4; codecs="'+codec+'"');}
           catch(e){msg.textContent='this browser cannot play '+codec;return;}
+          if(found.audio){
+            try{sba=ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');}
+            catch(e){msg.textContent='this browser cannot play mp4a.40.2';return;}
+            sba.addEventListener('updateend',function(){busyA=false;pump();});
+          }
           msg.textContent='';
           sb.addEventListener('updateend',function(){busy=false;trim();pump();});
           queue=init;
+          queueA=init;
           pump();
+          // Sound on by default (OBS browser sources autoplay with audio).
+          // A plain browser blocks autoplay with sound: fall back to muted
+          // and let a click unmute, so the video always plays.
+          v.muted=false;
+          var pr=v.play&&v.play();
+          if(pr&&pr.catch){pr.catch(function(){v.muted=true;v.play();msg.textContent='click the video for sound';});}
+          v.addEventListener('click',function(){v.muted=false;msg.textContent='';});
           readLoop().catch(function(e){msg.textContent=e.message;});
         });
       }).catch(function(e){msg.textContent=e.message;setTimeout(connect,2000);});
@@ -2951,15 +2988,21 @@ bool handle_one_request(sock_t s, bool* out_keep_alive) {
       // bridge stats, so this is the same snapshot the dashboard shows.
       trt_record_stats rec{};
       trt_gpu_get_record_stats(&rec);
-      char record_stats[384];
+      char record_stats[512];
       snprintf(record_stats, sizeof(record_stats),
                ",\"record_active\":%u,\"record_fps\":%u,\"record_bitrate_bps\":%u,"
                "\"record_frames_encoded\":%llu,\"record_bytes_sent\":%llu,"
-               "\"record_error\":\"%s\"",
+               "\"record_error\":\"%s\","
+               "\"record_audio_active\":%u,\"record_audio_bitrate_bps\":%u,"
+               "\"record_audio_frames_encoded\":%llu,"
+               "\"record_audio_error\":\"%s\"",
                rec.active, rec.fps, rec.bitrate_bps,
                static_cast<unsigned long long>(rec.frames_encoded),
                static_cast<unsigned long long>(rec.bytes_sent),
-               json_escape(rec.error).c_str());
+               json_escape(rec.error).c_str(),
+               rec.audio_active, rec.audio_bitrate_bps,
+               static_cast<unsigned long long>(rec.audio_frames_encoded),
+               json_escape(rec.audio_error).c_str());
       body += record_stats;
     }
     body += ",\"shader_input_views\":[";

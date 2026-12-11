@@ -1,17 +1,23 @@
 // tiramisu/tests/test_record.cpp
-// Offline gate for issue #16 slice 1 (live video streaming, video only).
+// Offline gate for issue #16 slices 1+2 (live video + audio streaming).
 //
 // What CANNOT run on Linux and is therefore NOT faked here: the Media
-// Foundation H.264 encoder (record_encoder.cpp) and the D3D11 capture that
-// feeds it. They are Windows/UWP-only and are covered by the live console
-// check that follows this gate. What this file proves, with the real code:
+// Foundation H.264/AAC encoders (record_encoder.cpp), the D3D11 capture and
+// the XAudio2 mixer tap that feed them. They are Windows/UWP-only and are
+// covered by the live console check that follows this gate. What this file
+// proves, with the real code:
 //   * the fMP4 writer emits a well-formed ftyp+moov whose avcC carries the
 //     encoder's own SPS/PPS, and one moof+mdat per fragment whose trun says
 //     where the bytes are, whose first sample is a keyframe, and whose tfdt
 //     increases between fragments;
+//   * slice 2: the moov gains an AAC audio track (mp4a+esds carrying the
+//     AudioSpecificConfig), and each fragment carries a second traf whose
+//     samples are the AAC frames inside the fragment's video window, with
+//     the audio payload after the video payload in the mdat;
 //   * the Annex B helpers turn real NAL units into MP4 samples and back;
-//   * streaming settings are off by default, clamp in the ini, and apply
-//     from the dashboard JSON while unknown keys are ignored;
+//   * streaming settings are off by default, audio is on by default, they
+//     clamp in the ini, and apply from the dashboard JSON while unknown
+//     keys are ignored;
 //   * the recorder state machine starts/stop/fails, drops a frame submitted
 //     while off, cuts a slow client instead of blocking, and hands a client
 //     that connected before the encoder started its init segment first.
@@ -410,6 +416,7 @@ static void test_settings() {
   printf("stream settings\n");
   host_settings def;
   CHECK(!def.record_enabled, "streaming is off by default");
+  CHECK(def.record_audio, "audio is on by default");
   CHECK(def.record_bitrate_bps == 12000000, "default bitrate is 12 Mbps");
   CHECK(def.record_width == 0 && def.record_height == 0,
         "default size is native (0x0)");
@@ -417,11 +424,13 @@ static void test_settings() {
 
   {
     host_settings s;
-    CHECK(s.apply_ini("record_enabled=1\nrecord_bitrate_bps=999\n"
+    CHECK(s.apply_ini("record_enabled=1\nrecord_audio=0\n"
+                      "record_bitrate_bps=999\n"
                       "record_width=100\nrecord_height=5000\n"
-                      "record_fps=5\n") == 5,
-          "the ini applies all five stream keys");
+                      "record_fps=5\n") == 6,
+          "the ini applies all six stream keys");
     CHECK(s.record_enabled, "record_enabled=1 turns streaming on");
+    CHECK(!s.record_audio, "record_audio=0 turns audio off");
     CHECK(s.record_bitrate_bps == 1000000, "bitrate clamps up to 1 Mbps");
     CHECK(s.record_width == 320, "width clamps up to 320");
     CHECK(s.record_height == 2160, "height clamps down to 2160");
@@ -446,13 +455,15 @@ static void test_settings() {
     // Round trip through the file format.
     host_settings s;
     s.record_enabled = true;
+    s.record_audio = false;
     s.record_bitrate_bps = 8000000;
     s.record_width = 1280;
     s.record_height = 720;
     s.record_fps = 30;
     host_settings back;
     back.apply_ini(s.to_ini());
-    CHECK(back.record_enabled && back.record_bitrate_bps == 8000000 &&
+    CHECK(back.record_enabled && !back.record_audio &&
+              back.record_bitrate_bps == 8000000 &&
               back.record_width == 1280 && back.record_height == 720 &&
               back.record_fps == 30,
           "to_ini/apply_ini round trip keeps every stream key");
@@ -464,16 +475,20 @@ static void test_settings() {
     const std::string json = longan::dashboard_settings_json(s);
     CHECK(json.find("\"record_enabled\":false") != std::string::npos,
           "dashboard JSON shows record_enabled");
+    CHECK(json.find("\"record_audio\":true") != std::string::npos,
+          "dashboard JSON shows record_audio");
     CHECK(json.find("\"record_bitrate_bps\":12000000") != std::string::npos,
           "dashboard JSON shows the bitrate");
     CHECK(json.find("\"record_fps\":0") != std::string::npos,
           "dashboard JSON shows the frame rate");
     CHECK(longan::apply_dashboard_settings(
-              "{\"record_enabled\":true,\"record_bitrate_bps\":20000000,"
+              "{\"record_enabled\":true,\"record_audio\":false,"
+              "\"record_bitrate_bps\":20000000,"
               "\"record_width\":1920,\"record_height\":1080,\"record_fps\":60}",
               s),
           "dashboard JSON applies the stream keys");
-    CHECK(s.record_enabled && s.record_bitrate_bps == 20000000 &&
+    CHECK(s.record_enabled && !s.record_audio &&
+              s.record_bitrate_bps == 20000000 &&
               s.record_width == 1920 && s.record_height == 1080 &&
               s.record_fps == 60,
           "the applied values are the ones sent");
@@ -482,6 +497,331 @@ static void test_settings() {
           "an unknown dashboard key is ignored, not an error");
     CHECK(s.record_fps == 30, "the known key next to it still applies");
   }
+}
+
+// ---- audio (slice 2) ------------------------------------------------------
+
+static void test_aac_helpers() {
+  printf("AAC helpers\n");
+  std::vector<uint8_t> cfg;
+  CHECK(longan::fmp4_aac_config(2, 48000, 2, &cfg),
+        "AAC LC / 48 kHz / stereo builds a config");
+  CHECK(cfg.size() == 2 && cfg[0] == 0x11 && cfg[1] == 0x90,
+        "LC/48k/stereo is 0x11 0x90");
+  CHECK(longan::fmp4_aac_config(2, 44100, 2, &cfg) && cfg[0] == 0x12 &&
+            cfg[1] == 0x10,
+        "LC/44.1k/stereo is 0x12 0x10");
+  CHECK(!longan::fmp4_aac_config(2, 12345, 2, &cfg),
+        "an unsupported sample rate is refused");
+  CHECK(!longan::fmp4_aac_config(0, 48000, 2, &cfg),
+        "object type 0 is refused");
+  CHECK(longan::fmp4_audio_codec_string({0x11, 0x90}) == "mp4a.40.2",
+        "the audio codec string is mp4a.40.2 for AAC LC");
+  CHECK(longan::fmp4_audio_codec_string({}).empty(),
+        "no config means no audio codec string");
+
+  CHECK(longan::fmp4_100ns_to_samples(10000000, 48000) == 48000,
+        "one second is 48000 samples at 48 kHz");
+  CHECK(longan::fmp4_100ns_to_samples(213333, 48000) == 1024,
+        "one AAC frame is 1024 samples");
+  CHECK(longan::fmp4_samples_to_100ns(1024, 48000) == 213333,
+        "1024 samples is 213333 hundred-nanoseconds");
+  CHECK(longan::fmp4_samples_to_100ns(48000, 48000) == 10000000,
+        "48000 samples is one second");
+  CHECK(longan::fmp4_100ns_to_samples(0, 48000) == 0,
+        "zero stays zero");
+}
+
+static fmp4_config audio_cfg() {
+  fmp4_config cfg;
+  cfg.width = 1280;
+  cfg.height = 720;
+  cfg.sps.assign(k_sps, k_sps + sizeof(k_sps));
+  cfg.pps.assign(k_pps, k_pps + sizeof(k_pps));
+  cfg.has_audio = true;
+  cfg.audio_timescale = 48000;
+  cfg.audio_channels = 2;
+  cfg.audio_bitrate_bps = 128000;
+  CHECK(longan::fmp4_aac_config(2, 48000, 2, &cfg.audio_config),
+        "the test audio config builds");
+  return cfg;
+}
+
+static void test_audio_track() {
+  printf("fMP4 audio track\n");
+  fmp4_writer w;
+  CHECK(w.init(audio_cfg()), "init builds ftyp+moov with an audio track");
+  CHECK(w.has_audio(), "the writer reports the audio track");
+  CHECK(w.audio_codec_string() == "mp4a.40.2",
+        "the audio codec string is mp4a.40.2");
+  const std::string& init = w.init_segment();
+
+  std::vector<box_span> top;
+  CHECK(walk(init, 0, init.size(), &top) && top.size() == 2,
+        "top level is still ftyp+moov");
+  std::vector<box_span> moov;
+  CHECK(walk(init, top[1].at + 8, top[1].at + top[1].size, &moov),
+        "moov children are well formed");
+  int traks = 0;
+  const box_span* audio_trak = nullptr;
+  for (const auto& b : moov) {
+    if (b.type == "trak") {
+      ++traks;
+      if (traks == 2) audio_trak = &b;
+    }
+  }
+  CHECK(traks == 2, "moov carries two tracks");
+  const box_span* mvex = find(moov, "mvex");
+  CHECK(mvex != nullptr, "moov carries mvex");
+  if (mvex) {
+    std::vector<box_span> mvex_boxes;
+    CHECK(walk(init, mvex->at + 8, mvex->at + mvex->size, &mvex_boxes),
+          "mvex children are well formed");
+    int trex = 0;
+    for (const auto& b : mvex_boxes)
+      if (b.type == "trex") ++trex;
+    CHECK(trex == 2, "mvex carries a trex per track");
+  }
+  const box_span* mvhd = find(moov, "mvhd");
+  CHECK(mvhd && be32(init, mvhd->at + 104) == 3,
+        "mvhd next_track_ID is 3 with an audio track");
+
+  // Walk the audio trak down to stsd -> mp4a and check the esds payload.
+  CHECK(audio_trak != nullptr, "the second trak is the audio track");
+  if (audio_trak) {
+    std::vector<box_span> trak_boxes, mdia, minf, stbl, stsd;
+    bool ok = walk(init, audio_trak->at + 8,
+                   audio_trak->at + audio_trak->size, &trak_boxes);
+    const box_span* mdia_b = ok ? find(trak_boxes, "mdia") : nullptr;
+    ok = ok && mdia_b != nullptr &&
+         walk(init, mdia_b->at + 8, mdia_b->at + mdia_b->size, &mdia);
+    const box_span* hdlr_b = ok ? find(mdia, "hdlr") : nullptr;
+    CHECK(hdlr_b != nullptr &&
+              init.compare(hdlr_b->at + 16, 4, "soun") == 0,
+          "the audio track handler is soun");
+    const box_span* minf_b = ok ? find(mdia, "minf") : nullptr;
+    ok = ok && minf_b != nullptr &&
+         walk(init, minf_b->at + 8, minf_b->at + minf_b->size, &minf);
+    const box_span* stbl_b = ok ? find(minf, "stbl") : nullptr;
+    ok = ok && stbl_b != nullptr &&
+         walk(init, stbl_b->at + 8, stbl_b->at + stbl_b->size, &stbl);
+    const box_span* stsd_b = ok ? find(stbl, "stsd") : nullptr;
+    ok = ok && stsd_b != nullptr &&
+         walk(init, stsd_b->at + 16, stsd_b->at + stsd_b->size, &stsd);
+    CHECK(ok && find(stsd, "mp4a") != nullptr,
+          "the audio stsd carries one mp4a sample entry");
+  }
+
+  // The esds box carries the AudioSpecificConfig 0x11 0x90.
+  size_t esds_at = std::string::npos;
+  for (size_t i = 4; i + 4 <= init.size(); ++i) {
+    if (init.compare(i, 4, "esds") == 0) {
+      const uint32_t box_size = be32(init, i - 4);
+      if (box_size == 39 && i - 4 + box_size <= init.size()) {
+        esds_at = i - 4;
+        break;
+      }
+    }
+  }
+  CHECK(esds_at != std::string::npos, "esds box is present");
+  if (esds_at != std::string::npos) {
+    // esds body: version/flags(4) + ES_Descriptor tag/len/ES_ID/flags(5) +
+    // DecoderConfigDescriptor tag/len + 13 fixed bytes(15) +
+    // DecoderSpecificInfo tag/len(2) + the 2-byte AudioSpecificConfig.
+    const size_t cfg_at = esds_at + 8 + 4 + 5 + 15 + 2;
+    CHECK(static_cast<uint8_t>(init[cfg_at]) == 0x11 &&
+              static_cast<uint8_t>(init[cfg_at + 1]) == 0x90,
+          "esds carries the AAC AudioSpecificConfig 0x11 0x90");
+  }
+
+  // An audio track without its decoder config must not be built.
+  fmp4_config bad = audio_cfg();
+  bad.audio_config.clear();
+  fmp4_writer bad_w;
+  CHECK(!bad_w.init(bad), "init refuses an audio track without a config");
+  fmp4_config no_audio = audio_cfg();
+  no_audio.has_audio = false;
+  fmp4_writer video_only;
+  CHECK(video_only.init(no_audio) && !video_only.has_audio() &&
+            video_only.audio_codec_string().empty(),
+        "without has_audio the init segment is video-only");
+}
+
+static void test_audio_fragments() {
+  printf("fMP4 fragments with audio\n");
+  fmp4_writer w;
+  CHECK(w.init(audio_cfg()), "writer is ready with audio");
+
+  // Audio with nowhere to go is refused, never silently dropped.
+  const std::vector<uint8_t> aac = {0xde, 0xad, 0xbe, 0xef};
+  fmp4_writer fresh;
+  CHECK(!fresh.add_audio_sample(aac.data(), aac.size(), 0, 1024),
+        "an audio sample before init is refused");
+  fmp4_config no_audio = audio_cfg();
+  no_audio.has_audio = false;
+  fmp4_writer video_only;
+  CHECK(video_only.init(no_audio), "a video-only writer is ready");
+  CHECK(!video_only.add_audio_sample(aac.data(), aac.size(), 0, 1024),
+        "an audio sample without an audio track is refused");
+
+  const auto au_key1 = annexb({0x65, 0xaa, 0xbb, 0xcc, 0xdd});
+  const auto au_inter = annexb({0x41, 0x11, 0x22, 0x33});
+  const auto au_key2 = annexb({0x65, 0x44, 0x55, 0x66, 0x77, 0x88});
+  std::vector<uint8_t> s1_mp4, s2_mp4, s3_mp4;
+  CHECK(fmp4_annexb_to_sample(au_key1.data(), au_key1.size(), &s1_mp4),
+        "sample 1 converts");
+  CHECK(fmp4_annexb_to_sample(au_inter.data(), au_inter.size(), &s2_mp4),
+        "sample 2 converts");
+  CHECK(fmp4_annexb_to_sample(au_key2.data(), au_key2.size(), &s3_mp4),
+        "sample 3 converts");
+
+  // Six AAC frames: four fall inside the first video window (0..666666
+  // hundred-ns — the closing keyframe starts the next fragment), the last
+  // two (4096 samples = 853333 hundred-ns, 5120 = 1066667) wait for it.
+  const std::vector<uint8_t> frame_a = {0xa0, 0xa1, 0xa2};
+  for (uint64_t dts = 0; dts <= 5120; dts += 1024) {
+    CHECK(w.add_audio_sample(frame_a.data(), frame_a.size(), dts, 1024),
+          "an AAC frame buffers");
+  }
+  CHECK(w.pending_audio_samples() == 6, "six AAC frames are pending");
+
+  std::string frag;
+  CHECK(!w.add_sample(s1_mp4.data(), s1_mp4.size(), 0, 333333, true, &frag),
+        "the first video sample only buffers");
+  CHECK(!w.add_sample(s2_mp4.data(), s2_mp4.size(), 333333, 333333, false,
+                      &frag),
+        "a non-keyframe buffers");
+  CHECK(w.add_sample(s3_mp4.data(), s3_mp4.size(), 666666, 333333, true, &frag),
+        "a keyframe closes the previous fragment");
+  CHECK(w.pending_audio_samples() == 2,
+        "two AAC frames wait for the next fragment");
+
+  std::vector<box_span> top;
+  CHECK(walk(frag, 0, frag.size(), &top) && top.size() == 2,
+        "the fragment is moof+mdat");
+  if (top.size() != 2) return;
+  std::vector<box_span> moof;
+  CHECK(walk(frag, top[0].at + 8, top[0].at + top[0].size, &moof),
+        "moof children are well formed");
+  std::vector<const box_span*> trafs;
+  for (const auto& b : moof)
+    if (b.type == "traf") trafs.push_back(&b);
+  CHECK(trafs.size() == 2, "the moof carries two trafs");
+  if (trafs.size() != 2) return;
+
+  // Video traf.
+  std::vector<box_span> v_traf;
+  CHECK(walk(frag, trafs[0]->at + 8, trafs[0]->at + trafs[0]->size, &v_traf),
+        "the video traf is well formed");
+  const box_span* v_tfhd = find(v_traf, "tfhd");
+  const box_span* v_tfdt = find(v_traf, "tfdt");
+  const box_span* v_trun = find(v_traf, "trun");
+  CHECK(v_tfhd && be32(frag, v_tfhd->at + 12) == 1,
+        "the video traf is track 1");
+  CHECK(v_tfdt && be64(frag, v_tfdt->at + 12) == 0,
+        "the video tfdt is 0");
+  CHECK(v_trun && be32(frag, v_trun->at + 12) == 2,
+        "the video trun lists both video samples");
+  const size_t video_payload = s1_mp4.size() + s2_mp4.size();
+  CHECK(v_trun && be32(frag, v_trun->at + 16) ==
+                      static_cast<uint32_t>(top[0].size + 8),
+        "the video data_offset points at the mdat payload");
+
+  // Audio traf.
+  std::vector<box_span> a_traf;
+  CHECK(walk(frag, trafs[1]->at + 8, trafs[1]->at + trafs[1]->size, &a_traf),
+        "the audio traf is well formed");
+  const box_span* a_tfhd = find(a_traf, "tfhd");
+  const box_span* a_tfdt = find(a_traf, "tfdt");
+  const box_span* a_trun = find(a_traf, "trun");
+  CHECK(a_tfhd && be32(frag, a_tfhd->at + 12) == 2,
+        "the audio traf is track 2");
+  CHECK(a_tfdt && be64(frag, a_tfdt->at + 12) == 0,
+        "the audio tfdt is the first AAC frame's decode time");
+  CHECK(a_trun && be32(frag, a_trun->at + 12) == 4,
+        "the audio trun lists the four in-window AAC frames");
+  CHECK(a_trun && be32(frag, a_trun->at + 16) ==
+                      static_cast<uint32_t>(top[0].size + 8 + video_payload),
+        "the audio data_offset points past the video payload");
+  if (a_trun && be32(frag, a_trun->at + 12) == 4) {
+    for (int i = 0; i < 4; ++i) {
+      const size_t s_at = a_trun->at + 20 + static_cast<size_t>(i) * 12;
+      CHECK(be32(frag, s_at) == 1024, "every AAC frame lasts 1024 samples");
+      CHECK(be32(frag, s_at + 4) == frame_a.size(),
+            "every AAC frame size matches");
+      CHECK(((be32(frag, s_at + 8) >> 24) & 0x3u) == 2,
+            "every AAC frame depends_on = I (independently decodable)");
+      CHECK((be32(frag, s_at + 8) & 0x00010000u) == 0,
+            "every AAC frame is a sync sample");
+    }
+  }
+  const size_t audio_payload = 4 * frame_a.size();
+  CHECK(top[1].size == video_payload + audio_payload + 8,
+        "mdat holds the video payload followed by the audio payload");
+  {
+    std::vector<uint8_t> payload(
+        reinterpret_cast<const uint8_t*>(frag.data()) + top[1].at + 8,
+        reinterpret_cast<const uint8_t*>(frag.data()) + top[1].at + 8 +
+            video_payload + audio_payload);
+    std::vector<uint8_t> expected = cat(s1_mp4, s2_mp4);
+    for (int i = 0; i < 4; ++i) expected = cat(expected, frame_a);
+    CHECK(payload == expected, "mdat payload is video then audio, in order");
+  }
+
+  // Final flush: the deferred keyframe plus the two remaining AAC frames.
+  // The audio traf's tfdt is the fifth frame's decode time.
+  std::string frag2;
+  CHECK(w.flush(&frag2), "flush closes the buffered run");
+  CHECK(w.pending_audio_samples() == 0, "no AAC frame is left behind");
+  std::vector<box_span> top2;
+  CHECK(walk(frag2, 0, frag2.size(), &top2) && top2.size() == 2,
+        "the final fragment is moof+mdat");
+  if (top2.size() == 2) {
+    std::vector<box_span> moof2;
+    walk(frag2, top2[0].at + 8, top2[0].at + top2[0].size, &moof2);
+    std::vector<const box_span*> trafs2;
+    for (const auto& b : moof2)
+      if (b.type == "traf") trafs2.push_back(&b);
+    CHECK(trafs2.size() == 2, "the final fragment has both trafs");
+    if (trafs2.size() == 2) {
+      std::vector<box_span> a_traf2;
+      walk(frag2, trafs2[1]->at + 8, trafs2[1]->at + trafs2[1]->size,
+           &a_traf2);
+      const box_span* a_tfdt2 = find(a_traf2, "tfdt");
+      const box_span* a_trun2 = find(a_traf2, "trun");
+      CHECK(a_tfdt2 && be64(frag2, a_tfdt2->at + 12) == 4096,
+            "the final audio tfdt is the fifth frame's decode time");
+      CHECK(a_trun2 && be32(frag2, a_trun2->at + 12) == 2,
+            "the final audio trun lists the two remaining frames");
+    }
+  }
+}
+
+static void test_audio_stats() {
+  printf("recorder audio stats\n");
+  record_core core(3, 1024);
+  core.start();
+  core.set_audio_active(true);
+  core.note_audio_encoded(1000, 1000000);
+  core.note_audio_encoded(1000, 1500000);
+  core.note_audio_encoded(1000, 2000000);
+  longan::record_stats st = core.stats();
+  CHECK(st.audio_active, "audio is reported active");
+  CHECK(st.audio_frames_encoded == 3, "three AAC frames are counted");
+  CHECK(st.audio_bitrate_bps == 24000,
+        "the audio bitrate is the 1 s window (3000 bytes -> 24 kbps)");
+  core.set_audio_error("the AAC encoder is unavailable");
+  st = core.stats();
+  CHECK(!st.audio_active, "an audio failure clears audio_active");
+  CHECK(st.audio_error == "the AAC encoder is unavailable",
+        "the audio failure reason is kept");
+  CHECK(st.active, "an audio failure does not stop the video recorder");
+  core.start();
+  st = core.stats();
+  CHECK(st.audio_error.empty(), "a fresh start clears the audio error");
+  core.stop();
+  st = core.stats();
+  CHECK(!st.audio_active, "stop clears audio_active");
 }
 
 // ---- recorder state ------------------------------------------------------
@@ -579,10 +919,14 @@ static void test_subscribers() {
 }
 
 int main() {
-  printf("== record (issue #16 slice 1: video only) ==\n");
+  printf("== record (issue #16 slice 2: video + audio) ==\n");
   test_annexb_helpers();
   test_init_segment();
   test_fragments();
+  test_aac_helpers();
+  test_audio_track();
+  test_audio_fragments();
+  test_audio_stats();
   test_settings();
   test_state_machine();
   test_subscribers();

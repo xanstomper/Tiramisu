@@ -86,10 +86,12 @@ struct host_settings {
   bool tfx_disable_camera = false;     // Phase 2 Dispatch B: disable global camera compensation
   std::string tfx_frame_gen = "off";   // Phase 3: off (default) | auto (profile+adaptive) | on (force on)
 
-  // ---- live streaming (issue #16, slice 1: video only) ----
+  // ---- live streaming (issue #16, slice 1 video + slice 2 audio) ----
   // Off by default: the Present path does one atomic flag check until the
-  // player turns this on. Audio is slice 2 and is not captured here.
+  // player turns this on. Audio is captured from the host mixer (slice 2)
+  // and encoded as AAC into the same fMP4 stream.
   bool record_enabled = false;         // serve /api/stream from the game
+  bool record_audio = true;            // include the AAC audio track
   int record_bitrate_bps = 12000000;   // 12 Mbps, clamped 1..50 Mbps
   int record_width = 0;                // 0 = native, clamped 320..3840
   int record_height = 0;               // 0 = native, clamped 180..2160

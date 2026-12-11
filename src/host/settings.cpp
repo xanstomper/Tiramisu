@@ -112,6 +112,7 @@ constexpr dashboard_setting<bool> dashboard_flags[] = {
     {"startup_animation", &host_settings::startup_animation},
     {"tfx_upscale", &host_settings::tfx_upscale},
     {"record_enabled", &host_settings::record_enabled},
+    {"record_audio", &host_settings::record_audio},
     {"dev_drive_games", &host_settings::dev_drive_games},
 };
 constexpr dashboard_setting<int> dashboard_numbers[] = {
@@ -442,6 +443,7 @@ std::string host_settings::to_ini() const {
            tfx_mode.c_str(), tfx_internal_width, tfx_internal_height, tfx_sharpness);
   s += buf;
   s += record_enabled ? "record_enabled=1\n" : "record_enabled=0\n";
+  s += record_audio ? "record_audio=1\n" : "record_audio=0\n";
   s += dev_drive_games ? "dev_drive_games=1\n" : "dev_drive_games=0\n";
   snprintf(buf, sizeof(buf),
            "record_bitrate_bps=%d\nrecord_width=%d\nrecord_height=%d\nrecord_fps=%d\n",
@@ -574,6 +576,8 @@ int host_settings::apply_ini(const std::string& text) {
       tfx_frame_gen = norm;
     } else if (key == "record_enabled") {
       record_enabled = (val == "1" || val == "true");
+    } else if (key == "record_audio") {
+      record_audio = (val == "1" || val == "true");
     } else if (key == "dev_drive_games") {
       dev_drive_games = (val == "1" || val == "true");
     } else if (key == "record_bitrate_bps") {
@@ -636,7 +640,7 @@ static std::string settings_environment_ini() {
       "tfx_internal_height", "tfx_sharpness",
       "tfx_disable_depth", "tfx_disable_hud", "tfx_disable_camera",
       "tfx_frame_gen",
-      "record_enabled", "record_bitrate_bps", "record_width",
+      "record_enabled", "record_audio", "record_bitrate_bps", "record_width",
       "record_height",  "record_fps",
       "mod_profile",    "mod_path",           "mods_enabled",
       "theme_preset",   "bg_style",           "bg_brightness",
