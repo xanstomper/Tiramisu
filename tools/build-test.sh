@@ -302,10 +302,116 @@ EXPORTS
     RegSetValueExW
     RegCloseKey
     RegEnumKeyExW
+    RegCreateKeyExA
+    RegCreateKeyA
+    RegEnumKeyExA
+    RegQueryInfoKeyA
+    RegEnumValueA
+    RegSetValueA
+    RegGetValueA
+    RegGetValueW
+    RegCreateKeyTransactedA
     OpenProcessToken
     GetTokenInformation
     ConvertStringSecurityDescriptorToSecurityDescriptorW
+    InitializeSecurityDescriptor
+    SetSecurityDescriptorSacl
+    SetSecurityDescriptorOwner
+    SetSecurityDescriptorGroup
+    GetSecurityDescriptorDacl
+    GetSecurityDescriptorSacl
+    GetSecurityDescriptorOwner
+    GetSecurityDescriptorGroup
+    GetSecurityDescriptorLength
+    GetSecurityDescriptorControl
+    SetSecurityDescriptorControl
+    IsValidSecurityDescriptor
+    MakeSelfRelativeSD
+    InitializeAcl
+    GetAclInformation
+    SetAclInformation
+    GetAce
+    AddAccessAllowedAce
+    AddAccessDeniedAce
+    AddAccessAllowedAceEx
+    AddAccessDeniedAceEx
+    AddAuditAccessAce
+    AddAuditAccessAceEx
+    DeleteAce
+    FindFirstFreeAce
+    SetEntriesInAclA
+    GetEffectiveRightsFromAclA
+    CreateWellKnownSid
+    InitializeSid
+    GetSidIdentifierAuthority
+    ConvertSidToStringSidA
+    ConvertStringSidToSidW
+    ConvertStringSidToSidA
+    ConvertStringSecurityDescriptorToSecurityDescriptorA
+    ConvertSecurityDescriptorToStringSecurityDescriptorW
+    ConvertSecurityDescriptorToStringSecurityDescriptorA
+    AccessCheck
+    GetSecurityInfo
+    SetSecurityInfo
+    MapGenericMask
+    GetFileSecurityW
+    SetFileSecurityW
+    BuildTrusteeWithNameW
+    BuildTrusteeWithNameA
+    BuildTrusteeWithSidA
+    BuildExplicitAccessWithNameW
+    BuildExplicitAccessWithNameA
+    BuildSecurityDescriptorW
+    BuildSecurityDescriptorA
+    SetThreadToken
+    DuplicateTokenEx
+    SetTokenInformation
+    CreateProcessAsUserW
+    CreateRestrictedToken
+    CreateProcessWithTokenW
+    RegSetKeySecurity
+    InitiateSystemShutdownExW
+    RegDisablePredefinedCache
+    CredReadW
+    CredReadA
+    CredWriteW
+    CredWriteA
+    CredDeleteW
+    CredDeleteA
+    CredFree
+    CredEnumerateW
+    CredEnumerateA
+    OpenSCManagerW
+    OpenSCManagerA
+    OpenServiceW
+    OpenServiceA
+    CreateServiceW
+    CreateServiceA
+    CloseServiceHandle
+    DeleteService
+    StartServiceW
+    StartServiceA
+    ControlService
+    QueryServiceStatus
+    QueryServiceStatusEx
+    QueryServiceConfigW
+    QueryServiceConfigA
+    EnumServicesStatusExW
+    EnumServicesStatusExA
+    StartServiceCtrlDispatcherW
+    StartServiceCtrlDispatcherA
+    SetServiceStatus
+    RegisterServiceCtrlHandlerW
+    RegisterServiceCtrlHandlerA
+    RegisterServiceCtrlHandlerExW
+    RegisterServiceCtrlHandlerExA
+    NotifyServiceStatusChangeW
+    NotifyServiceStatusChangeA
     ConvertSidToStringSidW
+    RegQueryValueExA
+    AllocateAndInitializeSid
+    SetEntriesInAclW
+    SetSecurityDescriptorDacl
 DEOF
 rm -f "$out/advapi32.lib"
 "$LLD_LINK" /lib /def:"$out/advapi32.def" /out:"$out/advapi32.lib" /machine:x64 /noentry
@@ -753,12 +859,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 
 # --- 27. STAGE 5 boot-determinism bridges ------------------------------------
 rm -f "$out/wininet.lib" "$out/psapi.lib" "$out/iphlpapi.lib" \
-      "$out/imm32.lib" "$out/crypt32.lib" "$out/dbghelp.lib"
+      "$out/imm32.lib" "$out/crypt32.lib" "$out/dbghelp.lib" "$out/bcrypt.lib"
 "$LLD_LINK" /lib /def:src/guest/wininet.def /out:"$out/wininet.lib" /machine:x64 /noentry
 "$LLD_LINK" /lib /def:src/guest/psapi.def /out:"$out/psapi.lib" /machine:x64 /noentry
 "$LLD_LINK" /lib /def:src/guest/iphlpapi.def /out:"$out/iphlpapi.lib" /machine:x64 /noentry
 "$LLD_LINK" /lib /def:src/guest/imm32.def /out:"$out/imm32.lib" /machine:x64 /noentry
 "$LLD_LINK" /lib /def:src/guest/crypt32.def /out:"$out/crypt32.lib" /machine:x64 /noentry
+"$LLD_LINK" /lib /def:src/guest/bcrypt.def /out:"$out/bcrypt.lib" /machine:x64 /noentry
 "$LLD_LINK" /lib /def:src/guest/dbghelp.def /out:"$out/dbghelp.lib" /machine:x64 /noentry
 "$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
   -c src/guest/guest_wininet.c -o "$out/guest_wininet.obj"
@@ -784,7 +891,7 @@ rm -f "$out/wininet.lib" "$out/psapi.lib" "$out/iphlpapi.lib" \
 "$LLD_LINK" "$out/guest_imm32.obj" "$out/imm32.lib" \
   /NODEFAULTLIB /ENTRY:guest_imm32_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2700000 /OUT:"$out/guest_imm32.exe"
-"$LLD_LINK" "$out/guest_crypt32.obj" "$out/crypt32.lib" \
+"$LLD_LINK" "$out/guest_crypt32.obj" "$out/crypt32.lib" "$out/bcrypt.lib" \
   /NODEFAULTLIB /ENTRY:guest_crypt32_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2800000 /OUT:"$out/guest_crypt32.exe"
 "$LLD_LINK" "$out/guest_dbghelp.obj" "$out/dbghelp.lib" \
@@ -798,7 +905,7 @@ S5DIR="$out/stage5-gamedir"; rm -rf "$S5DIR"; mkdir -p "$S5DIR"
 "$out/test_stage5" "$out/guest_psapi.exe" 0x017
 "$out/test_stage5" "$out/guest_iphlpapi.exe" 0x03f
 "$out/test_stage5" "$out/guest_imm32.exe" 0x03f
-"$out/test_stage5" "$out/guest_crypt32.exe" 0x07f
+"$out/test_stage5" "$out/guest_crypt32.exe" 0xFFFF
 "$out/test_stage5" "$out/guest_dbghelp.exe" 0x00f "$S5DIR"
 
 # --- 28. Console-pack bridge suite (OpenGL32, HID+SetupAPI, XInput, WASAPI, WinRT) ---

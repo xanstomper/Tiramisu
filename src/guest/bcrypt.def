@@ -1,0 +1,11 @@
+LIBRARY bcrypt
+EXPORTS
+    BCryptOpenAlgorithmProvider
+    BCryptCloseAlgorithmProvider
+    BCryptSetProperty
+    BCryptGenerateSymmetricKey
+    BCryptEncrypt
+    BCryptDecrypt
+    BCryptDestroyKey
+    BCryptDeriveKeyPBKDF2
+    BCryptGenRandom

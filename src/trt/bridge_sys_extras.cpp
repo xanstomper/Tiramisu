@@ -1045,6 +1045,20 @@ i32 TRT_GUEST_ABI sec_CryptoMsgOp(void*, u32, void*, u64) {
   return SEC_E_UNSUPPORTED_;
 }
 
+// No SSPI package can be acquired here (no Schannel/NTLM/Kerberos provider
+// on the console, and a fake TLS/NTLM handshake would be a security lie),
+// so token completion/control on a context that cannot exist is the same
+// honest SEC_E_UNSUPPORTED_FUNCTION the acquire path returns.
+i32 TRT_GUEST_ABI sec_ApplyControlToken(void*, void*) {
+  return SEC_E_UNSUPPORTED_;
+}
+i32 TRT_GUEST_ABI sec_CompleteAuthToken(void*, void*) {
+  return SEC_E_UNSUPPORTED_;
+}
+i32 TRT_GUEST_ABI sec_SetContextAttributes(void*, u32, void*, u32) {
+  return SEC_E_UNSUPPORTED_;
+}
+
 void* TRT_GUEST_ABI sec_InitSecurityInterface(void) { return nullptr; }
 
 i32 TRT_GUEST_ABI sec_LsaConnectUntrusted(void** handle) {
@@ -1149,6 +1163,10 @@ int TRT_GUEST_ABI wt_CryptCATFail(void*) {
 int TRT_GUEST_ABI wt_CryptCATRelease(void*) { return 1; }
 
 void* TRT_GUEST_ABI wt_HelperNull(void*) { return nullptr; }
+
+// WinVerifyTrust never produces provider state here (TRUST_E_NOSIGNATURE),
+// so there is no provider certificate to hand back: NULL is the real answer.
+void* TRT_GUEST_ABI wt_GetProvCertFromChain(void*, u32) { return nullptr; }
 
 // ---- 15. mpr.dll — honest ERROR_NOT_CONNECTED for network drives -----------
 
@@ -3140,6 +3158,10 @@ extern "C" int trt_bridge_register_sys_extras(void) {
       {"DecryptMessage", (void*)&sec_CryptoMsgOp},
       {"MakeSignature", (void*)&sec_CryptoMsgOp},
       {"VerifySignature", (void*)&sec_CryptoMsgOp},
+      {"ApplyControlToken", (void*)&sec_ApplyControlToken},
+      {"CompleteAuthToken", (void*)&sec_CompleteAuthToken},
+      {"SetContextAttributesW", (void*)&sec_SetContextAttributes},
+      {"SetContextAttributesA", (void*)&sec_SetContextAttributes},
       {"InitSecurityInterfaceW", (void*)&sec_InitSecurityInterface},
       {"InitSecurityInterfaceA", (void*)&sec_InitSecurityInterface},
       {"LsaConnectUntrusted", (void*)&sec_LsaConnectUntrusted},
@@ -3194,6 +3216,7 @@ extern "C" int trt_bridge_register_sys_extras(void) {
       {"CryptCATAdminReleaseCatalogContext", (void*)&wt_CryptCATRelease},
       {"WTHelperGetProvSignerFromChain", (void*)&wt_HelperNull},
       {"WTHelperProvDataFromStateData", (void*)&wt_HelperNull},
+      {"WTHelperGetProvCertFromChain", (void*)&wt_GetProvCertFromChain},
   };
   trt_module_register("wintrust.dll", TRT_ROUTE_BUILTIN, k_wintrust,
                       (int)(sizeof(k_wintrust) / sizeof(k_wintrust[0])));
@@ -3308,6 +3331,43 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   };
   trt_module_register("sechost.dll", TRT_ROUTE_BUILTIN, k_sechost,
                       (int)(sizeof(k_sechost) / sizeof(k_sechost[0])));
+
+  // The same SCM surface under advapi32.dll: games import the service
+  // functions from advapi32 (not sechost), so they must resolve there too.
+  // Same implementations (honest ERROR_ACCESS_DENIED / NOT_SUPPORTED);
+  // the names do not collide with bridge_reg's advapi32 table, and
+  // trt_module_register merges into the existing BUILTIN module.
+  static const trt_named_fn k_advapi32_services[] = {
+      {"OpenSCManagerW", (void*)&sc_OpenAccessDenied},
+      {"OpenSCManagerA", (void*)&sc_OpenAccessDenied},
+      {"OpenServiceW", (void*)&sc_OpenAccessDenied},
+      {"OpenServiceA", (void*)&sc_OpenAccessDenied},
+      {"CreateServiceW", (void*)&sc_OpenAccessDenied},
+      {"CreateServiceA", (void*)&sc_OpenAccessDenied},
+      {"CloseServiceHandle", (void*)&sc_CloseServiceHandle},
+      {"DeleteService", (void*)&sc_FailAccessDenied},
+      {"StartServiceW", (void*)&sc_FailAccessDenied},
+      {"StartServiceA", (void*)&sc_FailAccessDenied},
+      {"ControlService", (void*)&sc_FailAccessDenied},
+      {"QueryServiceStatus", (void*)&sc_FailAccessDenied},
+      {"QueryServiceStatusEx", (void*)&sc_FailAccessDenied},
+      {"QueryServiceConfigW", (void*)&sc_FailAccessDenied},
+      {"QueryServiceConfigA", (void*)&sc_FailAccessDenied},
+      {"EnumServicesStatusExW", (void*)&sc_FailAccessDenied},
+      {"EnumServicesStatusExA", (void*)&sc_FailAccessDenied},
+      {"StartServiceCtrlDispatcherW", (void*)&sc_FailAccessDenied},
+      {"StartServiceCtrlDispatcherA", (void*)&sc_FailAccessDenied},
+      {"SetServiceStatus", (void*)&sc_FailAccessDenied},
+      {"RegisterServiceCtrlHandlerW", (void*)&sc_RegisterServiceCtrlHandler},
+      {"RegisterServiceCtrlHandlerA", (void*)&sc_RegisterServiceCtrlHandler},
+      {"RegisterServiceCtrlHandlerExW", (void*)&sc_RegisterServiceCtrlHandler},
+      {"RegisterServiceCtrlHandlerExA", (void*)&sc_RegisterServiceCtrlHandler},
+      {"NotifyServiceStatusChangeW", (void*)&sc_NotifyUnsupported},
+      {"NotifyServiceStatusChangeA", (void*)&sc_NotifyUnsupported},
+  };
+  trt_module_register("advapi32.dll", TRT_ROUTE_BUILTIN, k_advapi32_services,
+                      (int)(sizeof(k_advapi32_services) /
+                            sizeof(k_advapi32_services[0])));
 
   static const trt_named_fn k_ncrypt[] = {
       {"NCryptOpenStorageProvider", (void*)&nc_OpenStorageProvider},
