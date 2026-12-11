@@ -571,92 +571,12 @@ i32 TRT_GUEST_ABI ps_PropVariantToInt16(const void* pv, i16* out) {
   *out = (i16)v;
   return S_OK_;
 }
-i32 TRT_GUEST_ABI ps_PropVariantToInt32(const void* pv, i32* out) {
-  if (!out) return E_POINTER_;
-  i64 v = 0;
-  const i32 hr = propvar_to_i64(pv, &v);
-  if (hr != S_OK_) return hr;
-  *out = (i32)v;
-  return S_OK_;
-}
-i32 TRT_GUEST_ABI ps_PropVariantToInt64(const void* pv, i64* out) {
-  if (!out) return E_POINTER_;
-  return propvar_to_i64(pv, out);
-}
 i32 TRT_GUEST_ABI ps_PropVariantToUInt16(const void* pv, u16* out) {
   if (!out) return E_POINTER_;
   i64 v = 0;
   const i32 hr = propvar_to_i64(pv, &v);
   if (hr != S_OK_) return hr;
   *out = (u16)v;
-  return S_OK_;
-}
-i32 TRT_GUEST_ABI ps_PropVariantToUInt32(const void* pv, u32* out) {
-  if (!out) return E_POINTER_;
-  i64 v = 0;
-  const i32 hr = propvar_to_i64(pv, &v);
-  if (hr != S_OK_) return hr;
-  *out = (u32)v;
-  return S_OK_;
-}
-i32 TRT_GUEST_ABI ps_PropVariantToUInt64(const void* pv, u64* out) {
-  if (!out) return E_POINTER_;
-  i64 v = 0;
-  const i32 hr = propvar_to_i64(pv, &v);
-  if (hr != S_OK_) return hr;
-  *out = (u64)v;
-  return S_OK_;
-}
-i32 TRT_GUEST_ABI ps_PropVariantToDouble(const void* pv, double* out) {
-  if (!out) return E_POINTER_;
-  if (!pv) return E_POINTER_;
-  const u16 vt = *(const u16*)pv;
-  const u8* v = (const u8*)pv + 8;
-  if (vt == 5) { memcpy(out, v, 8); return S_OK_; }
-  if (vt == 4) { float f = 0; memcpy(&f, v, 4); *out = f; return S_OK_; }
-  i64 n = 0;
-  const i32 hr = propvar_to_i64(pv, &n);
-  if (hr != S_OK_) return hr;
-  *out = (double)n;
-  return S_OK_;
-}
-i32 TRT_GUEST_ABI ps_PropVariantToBoolean(const void* pv, int* out) {
-  if (!out) return E_POINTER_;
-  *out = 0;
-  if (!pv) return E_POINTER_;
-  const u16 vt = *(const u16*)pv;
-  const u8* v = (const u8*)pv + 8;
-  if (vt == 11) {  // VT_BOOL
-    i16 b = 0;
-    memcpy(&b, v, 2);
-    *out = b != 0 ? 1 : 0;
-    return S_OK_;
-  }
-  if (vt == 31 || vt == 8) {  // VT_LPWSTR / VT_BSTR
-    const u16* s = *(const u16* const*)v;
-    if (!s) return DISP_E_TYPEMISMATCH_;
-    auto eq_ci = [](const u16* a, const char* b) {
-      for (u32 i = 0;; ++i) {
-        const int ac = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i];
-        if (ac != (u8)b[i]) return false;
-        if (!b[i]) return true;
-      }
-    };
-    if (eq_ci(s, "true") || eq_ci(s, "#TRUE#")) { *out = 1; return S_OK_; }
-    if (eq_ci(s, "false") || eq_ci(s, "#FALSE#")) { *out = 0; return S_OK_; }
-    return DISP_E_TYPEMISMATCH_;
-  }
-  if (vt == 30) {  // VT_LPSTR
-    const char* s = *(const char* const*)v;
-    if (!s) return DISP_E_TYPEMISMATCH_;
-    if (!strcmp(s, "true") || !strcmp(s, "#TRUE#")) { *out = 1; return S_OK_; }
-    if (!strcmp(s, "false") || !strcmp(s, "#FALSE#")) { *out = 0; return S_OK_; }
-    return DISP_E_TYPEMISMATCH_;
-  }
-  i64 n = 0;
-  const i32 hr = propvar_to_i64(pv, &n);
-  if (hr != S_OK_) return hr;
-  *out = n != 0 ? 1 : 0;
   return S_OK_;
 }
 i32 TRT_GUEST_ABI ps_PropVariantToFileTime(const void* pv, u32 flags, u64* out) {

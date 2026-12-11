@@ -1753,9 +1753,11 @@ int TRT_GUEST_ABI trt_wglCopyContext(void* src_h, void* dst_h, u32 mask) {
                // state set below is copied (bindings are share-group
                // dependent and are deliberately NOT copied).
   std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* src = (wgl_ctx*)src_h;
-  wgl_ctx* dst = (wgl_ctx*)dst_h;
-  if (!src || !dst || !src->alive || !dst->alive) return 0;
+  const auto src_it = find_wgl_context(src_h);
+  const auto dst_it = find_wgl_context(dst_h);
+  if (src_it == g_contexts.end() || dst_it == g_contexts.end()) return 0;
+  wgl_ctx* src = *src_it;
+  wgl_ctx* dst = *dst_it;
   dst->rs = src->rs;
   memcpy(dst->clear_color, src->clear_color, sizeof(dst->clear_color));
   dst->clear_depth = src->clear_depth;
