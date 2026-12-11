@@ -34,6 +34,28 @@ extern struct fake_steam_iface g_steam_rs_obj;
 extern struct fake_steam_iface g_steam_rs_obj;
 extern struct fake_steam_iface g_steam_gameserver_obj;
 extern struct fake_steam_iface g_steam_input_obj;
+extern struct fake_steam_iface g_steam_mmservers_obj;
+extern struct fake_steam_iface g_steam_gamesearch_obj;
+extern struct fake_steam_iface g_steam_parties_obj;
+extern struct fake_steam_iface g_steam_shots_obj;
+extern struct fake_steam_iface g_steam_music_obj;
+extern struct fake_steam_iface g_steam_musicremote_obj;
+extern struct fake_steam_iface g_steam_http_obj;
+extern struct fake_steam_iface g_steam_controller_obj;
+extern struct fake_steam_iface g_steam_ugc_obj;
+extern struct fake_steam_iface g_steam_html_obj;
+extern struct fake_steam_iface g_steam_inv_obj;
+extern struct fake_steam_iface g_steam_timeline_obj;
+extern struct fake_steam_iface g_steam_video_obj;
+extern struct fake_steam_iface g_steam_parental_obj;
+extern struct fake_steam_iface g_steam_remoteplay_obj;
+extern struct fake_steam_iface g_steam_netmsg_obj;
+extern struct fake_steam_iface g_steam_netsock_obj;
+extern struct fake_steam_iface g_steam_netutils_obj;
+extern struct fake_steam_iface g_steam_gsstats_obj;
+extern struct fake_steam_iface g_steam_gamecoord_obj;
+extern struct fake_steam_iface g_steam_friends017_obj;
+extern struct fake_steam_iface g_steam_input_legacy_obj;
 
 // Host <-> Bridge Friends & Achievement observation (for in-game overlay & UI)
 struct trt_steam_friend_info {

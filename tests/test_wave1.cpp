@@ -785,11 +785,13 @@ int main() {
               vtbl_ok(s_stats) && vtbl_ok(s_unk),
           "All Steamworks interface singletons expose non-null safe vtables");
 
-    // Calling RequestCurrentStats (slot 0) on ISteamUserStats returns 1 cleanly
-    using vt0_i32 = int(TRT_GUEST_ABI*)(void*);
+    // SDK 1.62 ISteamUserStats slot 0 is GetStat(int32), not the removed
+    // RequestCurrentStats the old bridge placed there.
+    using vt_get_stat = int(TRT_GUEST_ABI*)(void*, const char*, int*);
     const void* const* stats_vt = *(const void* const* const*)s_stats;
-    CHECK(((vt0_i32)stats_vt[0])(s_stats) == 1,
-          "Calling SteamUserStats vtable slot 0 (RequestCurrentStats) returns 1 safely");
+    int stat_value = 123;
+    CHECK(((vt_get_stat)stats_vt[0])(s_stats, "missing", &stat_value) == 1 && stat_value == 0,
+          "Calling SteamUserStats vtable slot 0 (GetStat int32) returns safely");
 
     // DRM / Ownership honesty preserved
     const void* const* apps_vt = *(const void* const* const*)s_apps;

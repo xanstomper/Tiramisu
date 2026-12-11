@@ -1778,13 +1778,14 @@ static void test_batch62_bl2_nidhogg() {
       if (init) {
         check(init(0, 27015, 27016, 27017, 3, "1.0.0.0") == 1,
               "run62: SteamGameServer_Init succeeds");
-        auto get_id = reinterpret_cast<u64(TRT_GUEST_ABI*)(void*)>(vt[0]);
-        auto secure = reinterpret_cast<int(TRT_GUEST_ABI*)(void*)>(vt[1]);
-        auto pipe = reinterpret_cast<int(TRT_GUEST_ABI*)(void*)>(vt[3]);
+        auto get_id = reinterpret_cast<u64(TRT_GUEST_ABI*)(void*)>(vt[10]);
+        auto secure = reinterpret_cast<int(TRT_GUEST_ABI*)(void*)>(vt[9]);
+        auto pipe = resolve_fn<int(TRT_GUEST_ABI*)(void)>(
+            "steam_api64.dll", "SteamGameServer_GetHSteamPipe");
         check(get_id(obj) != 0, "run62: ISteamGameServer GetSteamID is set");
         check(secure(obj) == 1,
               "run62: ISteamGameServer BSecure follows the init mode");
-        check(pipe(obj) != 0,
+        check(pipe && pipe() != 0,
               "run62: ISteamGameServer GetHSteamPipe is set");
         auto shut = resolve_fn<void(TRT_GUEST_ABI*)(void)>(
             "steam_api64.dll", "SteamGameServer_Shutdown");
@@ -1852,10 +1853,10 @@ static void test_batch63_pikuniku_gd() {
       void** vt = *(void***)self;
       auto getter = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*, int, int,
                                                            const char*)>(
-          vt[25]);  // ISteamClient::GetISteamUnifiedMessages slot
+          vt[25]);  // SDK 1.62 slot 25 is GetISteamController; UnifiedMessages was removed
       void* via_vtable = getter(self, 1, 1, "SteamUnifiedMessages001");
-      check(via_vtable != nullptr && flat == via_vtable,
-            "run63: flat UnifiedMessages == ISteamClient vtable getter");
+      check(via_vtable != nullptr && flat != via_vtable,
+            "run63: legacy flat UnifiedMessages remains, SDK slot 25 is Controller");
     }
   }
 
