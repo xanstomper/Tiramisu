@@ -1,0 +1,4 @@
+LIBRARY x3daudio1_7.dll
+EXPORTS
+    X3DAudioInitialize
+    X3DAudioCalculate

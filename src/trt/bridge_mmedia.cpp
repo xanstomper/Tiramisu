@@ -111,7 +111,12 @@ u32 TRT_GUEST_ABI acm_StreamPrepareHeader(void* h, void* hdr, u32 cb) {
     return MMSYSERR_INVALPARAM_;
   *acm_hdr_u32(hdr, 28) = 0;
   *acm_hdr_u32(hdr, 52) = 0;
-  *acm_hdr_u32(hdr, 4) |= kAcmStatusPrepared | kAcmStatusDone;
+  // M-22: PrepareHeader sets PREPARED only. DONE means the conversion
+  // finished (StreamConvert sets it) — the old code marked the header DONE
+  // at prepare time, so a game polling for completion believed an
+  // unconverted buffer was ready.
+  *acm_hdr_u32(hdr, 4) =
+      (*acm_hdr_u32(hdr, 4) | kAcmStatusPrepared) & ~kAcmStatusDone;
   return MMSYSERR_NOERROR_;
 }
 u32 TRT_GUEST_ABI acm_StreamUnprepareHeader(void* h, void* hdr, u32 cb) {

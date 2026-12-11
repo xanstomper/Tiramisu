@@ -124,7 +124,7 @@ u32 GSTD audio_boot(u64 a, u64 b, u64 c) {
   // Submit the extra voices first, so the PCM voice below submits LAST
   // and the legacy sink's last-seen values stay the PCM ones.
   if (voice_f) {
-    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice_f, 22))(voice_f, 0, 0);
+    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice_f, 19))(voice_f, 0, 0);
     struct { u32 flags; u32 audio_bytes; const void* data;
              u32 play_begin, play_length, loop_begin, loop_length, loop_count;
              void* context; } buf_f;
@@ -133,12 +133,12 @@ u32 GSTD audio_boot(u64 a, u64 b, u64 c) {
     buf_f.play_begin = 0; buf_f.play_length = 0;
     buf_f.loop_begin = 0; buf_f.loop_length = 0; buf_f.loop_count = 0;
     buf_f.context = 0;
-    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice_f, 24))(
+    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice_f, 21))(
             voice_f, &buf_f, 0) == 0)
       bits |= 0x200u;
   }
   if (voice_8) {
-    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice_8, 22))(voice_8, 0, 0);
+    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice_8, 19))(voice_8, 0, 0);
     struct { u32 flags; u32 audio_bytes; const void* data;
              u32 play_begin, play_length, loop_begin, loop_length, loop_count;
              void* context; } buf_8;
@@ -147,12 +147,12 @@ u32 GSTD audio_boot(u64 a, u64 b, u64 c) {
     buf_8.play_begin = 0; buf_8.play_length = 0;
     buf_8.loop_begin = 0; buf_8.loop_length = 0; buf_8.loop_count = 0;
     buf_8.context = 0;
-    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice_8, 24))(
+    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice_8, 21))(
             voice_8, &buf_8, 0) == 0)
       bits |= 0x800u;
   }
   if (voice_x) {
-    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice_x, 22))(voice_x, 0, 0);
+    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice_x, 19))(voice_x, 0, 0);
     struct { u32 flags; u32 audio_bytes; const void* data;
              u32 play_begin, play_length, loop_begin, loop_length, loop_count;
              void* context; } buf_x;
@@ -161,14 +161,14 @@ u32 GSTD audio_boot(u64 a, u64 b, u64 c) {
     buf_x.play_begin = 0; buf_x.play_length = 0;
     buf_x.loop_begin = 0; buf_x.loop_length = 0; buf_x.loop_count = 0;
     buf_x.context = 0;
-    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice_x, 24))(
+    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice_x, 21))(
             voice_x, &buf_x, 0) == 0)
       bits |= 0x2000u;
   }
 
   // 4. start it and submit a PCM buffer
   if (voice) {
-    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice, 22))(voice, 0, 0); // Start
+    ((i32 GSTD (*)(void*, u32, u32))vmethod(voice, 19))(voice, 0, 0); // Start
     trt_audio_note_start();
 
     // XAUDIO2_BUFFER
@@ -182,24 +182,24 @@ u32 GSTD audio_boot(u64 a, u64 b, u64 c) {
     buf.play_begin = 0; buf.play_length = 0;
     buf.loop_begin = 0; buf.loop_length = 0; buf.loop_count = 0;
     buf.context = 0;
-    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice, 24))(
+    if (((i32 GSTD (*)(void*, const void*, const void*))vmethod(voice, 21))(
             voice, &buf, 0) == 0)
       bits |= 0x10u;
     trt_audio_note_submit(buf.audio_bytes);
 
     // 5. GetState reflects the queue
     struct { void* ctx; u32 queued; u32 pad; u64 played; } state;
-    ((void GSTD (*)(void*, void*, u32))vmethod(voice, 28))(voice, &state, 0);
+    ((void GSTD (*)(void*, void*, u32))vmethod(voice, 25))(voice, &state, 0);
     bits |= (state.queued == 1) ? 0x20u : 0u;
 
     // 6. flush empties the queue
-    if (((i32 GSTD (*)(void*))vmethod(voice, 25))(voice) == 0) {  // Flush
-      ((void GSTD (*)(void*, void*, u32))vmethod(voice, 28))(voice, &state, 0);
+    if (((i32 GSTD (*)(void*))vmethod(voice, 22))(voice) == 0) {  // Flush
+      ((void GSTD (*)(void*, void*, u32))vmethod(voice, 25))(voice, &state, 0);
       bits |= (state.queued == 0) ? 0x40u : 0u;
     }
 
     // 7. stop
-    if (((i32 GSTD (*)(void*, u32, u32))vmethod(voice, 23))(voice, 0, 0) == 0)
+    if (((i32 GSTD (*)(void*, u32, u32))vmethod(voice, 20))(voice, 0, 0) == 0)
       bits |= 0x80u;
   }
 

@@ -1334,3 +1334,30 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_dev_drive.cpp src/host/dev_drive.cpp src/host/settings.cpp \
   -o "$out/test_dev_drive"
 "$out/test_dev_drive"
+
+# --- 64. Wine audio port: dsound / XAudio2 / WASAPI / winmm / msacm32 --------
+#     The guest drives every surface the way a game does (positions,
+#     volume/pan, lock wrap, 3D listener, enumerate callback, GetState decay,
+#     voice callbacks, PlayBegin slice, freq ratio, X3DAudio Doppler,
+#     24-bit WASAPI, clock QPC, stream/endpoint volume, waveOut float +
+#     WOM_DONE, PlaySound SND_MEMORY, MCI waveaudio, ACM prepare/convert);
+#     the host test also proves the PCM really reached the sink in the right
+#     shape (slice byte count, 24-bit loudness, PlaySound bytes).
+rm -f "$out/xaudio2_9.lib" "$out/x3daudio1_7.lib" "$out/winmm.lib" \
+  "$out/msacm32.lib" "$out/ole32.lib"
+"$LLD_LINK" /lib /def:src/guest/xaudio2_9.def /out:"$out/xaudio2_9.lib" /machine:x64 /noentry
+"$LLD_LINK" /lib /def:src/guest/x3daudio1_7.def /out:"$out/x3daudio1_7.lib" /machine:x64 /noentry
+"$LLD_LINK" /lib /def:src/guest/winmm.def /out:"$out/winmm.lib" /machine:x64 /noentry
+"$LLD_LINK" /lib /def:src/guest/msacm.def /out:"$out/msacm32.lib" /machine:x64 /noentry
+"$LLD_LINK" /lib /def:src/guest/ole32.def /out:"$out/ole32.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_wine_audio.c -o "$out/guest_wine_audio.obj"
+"$LLD_LINK" "$out/guest_wine_audio.obj" "$out/dsound.lib" "$out/xaudio2_9.lib" \
+  "$out/x3daudio1_7.lib" "$out/winmm.lib" "$out/msacm32.lib" "$out/ole32.lib" \
+  "$out/kernel32.lib" \
+  /NODEFAULTLIB /ENTRY:wine_audio_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1D00000 /OUT:"$out/guest_wine_audio.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_wine_audio.cpp "$out/libtrt.a" \
+  -o "$out/test_wine_audio" -lpthread
+"$out/test_wine_audio" "$out/guest_wine_audio.exe"

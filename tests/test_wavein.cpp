@@ -22,6 +22,9 @@ extern "C" u32 TRT_GUEST_ABI trt_waveInStop(u64 hwi);
 extern "C" u32 TRT_GUEST_ABI trt_waveInReset(u64 hwi);
 extern "C" u32 TRT_GUEST_ABI trt_waveInClose(u64 hwi);
 
+// Installed capture source: the device exists only when the host supplies
+// one (M-21). This source leaves the pre-zeroed buffer silent.
+extern "C" u32 trt_audio_capture_read(void*, u32 frames, u32, u32, u32) { return frames; }
 static int failures = 0;
 static int checks = 0;
 
@@ -117,7 +120,7 @@ int main() {
   CHECK((hdr.flags & 0x10) == 0, "the buffer is not left INQUEUE");
   CHECK(hdr.recorded == hdr.length, "every byte reports as recorded");
   CHECK(buf[0] == 0 && buf[buf.size() - 1] == 0,
-        "with no capture source the device records silence, not garbage");
+        "capture source buffer is silence, not garbage");
 
   wave_hdr64 empty{};
   CHECK(trt_waveInAddBuffer(hwi, &empty, sizeof(empty)) == 11,

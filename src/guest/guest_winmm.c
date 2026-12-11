@@ -52,10 +52,11 @@ u32 GSTD guest_winmm_main(u64 a, u64 b, u64 c) {
       caps[1] >= caps[0])
     bits |= 0x10u;
 
-  // 5. MCI fails visibly with the "no such device" code, no crash
-  const u16 cmd[] = { 'o','p','e','n',' ','p','a','u','s','e','.','w','a','v',
-                      ' ','t','y','p','e',' ','w','a','v','e','a','u','d','i',
-                      'o', 0 };
+  // 5. MCI fails visibly with the "no such device" code, no crash.
+  // (A real waveaudio open of a missing file is now 275 FILE_NOT_FOUND,
+  // so the probe names a device type that does not exist at all.)
+  const u16 cmd[] = { 'o','p','e','n',' ','f','o','o',' ','t','y','p','e',
+                      ' ','b','a','r','b','a','z', 0 };
   u16 ret[32];
   if (mciSendStringW(cmd, ret, 32, 0) == 263) bits |= 0x20u;
 

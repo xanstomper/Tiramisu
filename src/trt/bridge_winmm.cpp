@@ -11,6 +11,7 @@
 // midiOut* still answers "no legacy device" instead of failing, because there
 // is no MIDI synthesizer to feed and pretending otherwise would be a lie.
 #include "bridge_winmm.h"
+#include "bridge_msvcrt.h"
 #include "trt.h"
 #include "thunk.h"
 #include "images.h"
@@ -55,10 +56,14 @@ namespace {
   } while (0)
 
 // timeGetTime: ms since boot, wrapping at 2^32 like Windows.
+// M-18: the old code read TIME_UTC (wall clock) — a clock adjustment or
+// NTP step made timeGetTime jump backwards, and games that spin on it
+// deadlocked. A monotonic clock is what Windows guarantees.
 u32 now_ms() {
-  struct timespec ts;
-  timespec_get(&ts, TIME_UTC);  // portable across Windows/UWP and Linux
-  return (u32)((u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000);
+  return (u32)(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count() &
+                0xFFFFFFFFu);
 }
 
 // the requested period (ms), for visibility in logs
@@ -168,6 +173,148 @@ u32 TRT_GUEST_ABI trt_timeGetDevCaps(void* caps, u32 size) {
 
 #include "bridge_audio.h"
 
+// ---- WAV parsing (PlaySound SND_MEMORY / SND_FILENAME, MCI waveaudio) ----
+// Parses a RIFF/WAVE buffer in memory. Supports PCM 8/16-bit and IEEE float
+// 32-bit. Returns false when the buffer is not a WAV we can play.
+struct wav_info {
+  u16 tag = 0;
+  u16 channels = 0;
+  u32 rate = 0;
+  u16 bits = 0;
+  bool is_float = false;
+  const u8* data = nullptr;
+  u32 data_bytes = 0;
+};
+bool parse_wav(const u8* buf, u32 len, wav_info* out) {
+  if (!buf || !out || len < 44) return false;
+  if (memcmp(buf, "RIFF", 4) != 0 || memcmp(buf + 8, "WAVE", 4) != 0)
+    return false;
+  // Bound the walk by the RIFF chunk size itself: a memory block handed to
+  // PlaySound(SND_MEMORY) may be larger than the WAV, and the WAV's own
+  // chunk sizes are the only trustworthy limit.
+  {
+    const u64 riff_total = 8ULL + (u64) * (const u32*)(buf + 4);
+    if (riff_total < len) len = (u32)riff_total;
+  }
+  u32 off = 12;
+  bool have_fmt = false, have_data = false;
+  while (off + 8 <= len) {
+    const u32 chunk_size = *(const u32*)(buf + off + 4);
+    const u8* chunk = buf + off + 8;
+    if ((u64)off + 8 + chunk_size > len) return false;
+    if (memcmp(buf + off, "fmt ", 4) == 0) {
+      if (chunk_size < 16) return false;
+      out->tag = *(const u16*)chunk;
+      out->channels = *(const u16*)(chunk + 2);
+      out->rate = *(const u32*)(chunk + 4);
+      out->bits = *(const u16*)(chunk + 14);
+      if (out->tag == 3) {
+        if (out->bits != 32) return false;
+        out->is_float = true;
+      } else if (out->tag == 1) {
+        if (out->bits != 8 && out->bits != 16 && out->bits != 24 && out->bits != 32) return false;
+      } else if (out->tag == 0xFFFEu) {
+        // WAVE_FORMAT_EXTENSIBLE: SubFormat GUID at fmt+24.
+        if (chunk_size < 40) return false;
+        static const u8 k_sub_float[16] = {0x03, 0x00, 0x00, 0x00, 0x00,
+                                           0x00, 0x10, 0x00, 0x80, 0x00,
+                                           0x00, 0xAA, 0x00, 0x38, 0x9B,
+                                           0x71};
+        static const u8 k_sub_pcm[16] = {0x01, 0x00, 0x00, 0x00, 0x00,
+                                         0x00, 0x10, 0x00, 0x80, 0x00,
+                                         0x00, 0xAA, 0x00, 0x38, 0x9B,
+                                         0x71};
+        if (memcmp(chunk + 24, k_sub_float, 16) == 0) {
+          out->tag = 3;
+          out->is_float = true;
+          if (out->bits != 32) return false;
+        } else if (memcmp(chunk + 24, k_sub_pcm, 16) == 0) {
+          out->tag = 1;
+          if (out->bits != 8 && out->bits != 16 && out->bits != 24 && out->bits != 32) return false;
+        } else {
+          return false;
+        }
+      } else {
+        return false;
+      }
+      if (out->channels < 1 || out->channels > 8) return false;
+      if (out->rate < 8000 || out->rate > 192000) return false;
+      have_fmt = true;
+    } else if (memcmp(buf + off, "data", 4) == 0) {
+      out->data = chunk;
+      out->data_bytes = chunk_size;
+      have_data = true;
+    }
+    { const u64 nxt = (u64)off + 8 + chunk_size + (chunk_size & 1); if (nxt > len) break; off = (u32)nxt; }
+  }
+  return have_fmt && have_data && out->data != nullptr;
+}
+
+// Submit PCM to the audio sink, converting float32 to int16 when the sink
+// only takes integer samples. (The legacy hook has no float flag.)
+void winmm_submit_pcm(const void* pcm, u32 bytes, u32 rate, u32 channels,
+                      u32 bits, bool is_float) {
+  if (!pcm || !bytes) return;
+  void (*submit)(const void*, u32, u32, u32, u32, void*) = nullptr;
+  void* user = nullptr;
+  trt_audio_get_hooks(&submit, &user);
+  if (!submit) return;
+  if (is_float && bits == 32) {
+    // Convert to int16 in a scratch buffer (never modify the guest buffer).
+    const u32 samples = bytes / 4;
+    static thread_local i16* s_i16 = nullptr;
+    static thread_local size_t s_i16_cap = 0;
+    if (samples > s_i16_cap) {
+      i16* nb = (i16*)realloc(s_i16, samples * sizeof(i16));
+      if (!nb) return;
+      s_i16 = nb;
+      s_i16_cap = samples;
+    }
+    const float* src = (const float*)pcm;
+    for (u32 i = 0; i < samples; ++i) {
+      float v = src[i];
+      if (v > 1.0f) v = 1.0f;
+      if (v < -1.0f) v = -1.0f;
+      s_i16[i] = (i16)(v * 32767.0f);
+    }
+    submit(s_i16, samples * 2, rate, channels, 2, user);
+    return;
+  }
+  submit(pcm, bytes, rate, channels, bits / 8, user);
+}
+
+// Read a whole file through the VFS into a malloc'd buffer (caller frees).
+// Returns nullptr when the file cannot be opened or read.
+u8* winmm_read_vfs_file(const char* path, u32* len_out) {
+  if (!path || !len_out) return nullptr;
+  int host_fd = -1, err = 0;
+  FILE* f = trt_crt_open_vfs_stream(path, "rb", &host_fd, &err);
+  if (!f) return nullptr;
+  fseek(f, 0, SEEK_END);
+  const long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (n <= 0 || n > (long)(256u * 1024u * 1024u)) {
+    int e2 = 0;
+    trt_crt_close_host(f, host_fd, &e2);
+    return nullptr;
+  }
+  u8* buf = (u8*)malloc((size_t)n);
+  if (!buf) {
+    int e2 = 0;
+    trt_crt_close_host(f, host_fd, &e2);
+    return nullptr;
+  }
+  const size_t got = fread(buf, 1, (size_t)n, f);
+  int e2 = 0;
+  trt_crt_close_host(f, host_fd, &e2);
+  if (got != (size_t)n) {
+    free(buf);
+    return nullptr;
+  }
+  *len_out = (u32)n;
+  return buf;
+}
+
 // ---- waveOut: one REAL output device ------------------------------------
 // This used to answer "0 devices", which makes a title disable audio entirely.
 // It was the most common gap in the whole corpus (7 PEs import these). The
@@ -180,8 +327,12 @@ struct waveout_state {
   u32 rate = 48000;
   u32 channels = 2;
   u32 bits = 16;
+  bool is_float = false;
   u32 volume = 0xFFFFFFFFu;
   u64 frames = 0;
+  void* cb = nullptr;    // waveOutProc / event handle / window, per flags
+  u64 inst = 0;          // dwInstance passed to the callback
+  u32 flags = 0;         // CALLBACK_FUNCTION/EVENT/WINDOW/NULL
 };
 waveout_state g_waveout;
 // Never 0 and never a host pointer: a guest cannot mistake it for memory.
@@ -213,11 +364,24 @@ void waveout_submit(const void* pcm, u32 bytes) {
   // tests, exactly as a real device's sample counter would.
   const u32 frame_bytes = g_waveout.channels * (g_waveout.bits / 8);
   if (frame_bytes) g_waveout.frames += bytes / frame_bytes;
-  void (*submit)(const void*, u32, u32, u32, u32, void*) = nullptr;
-  void* user = nullptr;
-  trt_audio_get_hooks(&submit, &user);
-  if (!submit) return;
-  submit(pcm, bytes, g_waveout.rate, g_waveout.channels, g_waveout.bits, user);
+  // The sink's 5th argument is BYTES per sample, not bits (the old code
+  // passed g_waveout.bits, so a 16-bit voice arrived as width 16).
+  winmm_submit_pcm(pcm, bytes, g_waveout.rate, g_waveout.channels,
+                   g_waveout.bits, g_waveout.is_float);
+}
+
+// Fire the waveOut completion callback for a finished header (WOM_DONE).
+// CALLBACK_FUNCTION: waveOutProc(hwo, WOM_DONE, dwInstance, hdr, 0).
+// CALLBACK_EVENT: set the caller's event. CALLBACK_WINDOW is not delivered
+// (no window-message post exists on this path) — the buffer still plays.
+void waveout_fire_done(void* hdr) {
+  const u32 type = g_waveout.flags & 0x00070000u;
+  if (type == 0x00030000u /*CALLBACK_FUNCTION*/ && g_waveout.cb) {
+    trt_call_guest(g_waveout.cb, kWaveOutHandle, 0x3BDu /*WOM_DONE*/,
+                   g_waveout.inst, (u64)(uintptr_t)hdr);
+  } else if (type == 0x00050000u /*CALLBACK_EVENT*/ && g_waveout.cb) {
+    trt_SetEvent(g_waveout.cb);
+  }
 }
 }  // namespace
 
@@ -318,33 +482,521 @@ u32 TRT_GUEST_ABI trt_joyConfigChanged(u32 dwFlags) {
   return 0 /* JOYERR_NOERROR */;
 }
 
+// ---- real MCI waveaudio (mciSendString / mciSendCommand) ----
+// A small waveaudio device table: open parses the WAV (via VFS for files),
+// play submits the PCM to the sink, status reports length/position/mode in
+// the device's time format. Anything this table cannot do returns the
+// MCI error code Windows would, never a fake success.
+struct mci_dev {
+  bool in_use = false;
+  u32 id = 0;
+  char alias[64] = {};
+  char filename[512] = {};
+  u8* file_buf = nullptr;  // owned WAV image (null for "open new")
+  wav_info wav{};
+  bool has_wav = false;
+  u64 pos_frames = 0;      // current position, in frames
+  u32 time_format = 0;     // MCI_FORMAT_MILLISECONDS
+  u32 mode = 0x20D;        // MCI_MODE_STOP
+  bool paused = false;
+};
+mci_dev g_mci_devs[8];
+u32 g_mci_next_id = 1;
+
+mci_dev* mci_find_alias(const char* alias) {
+  if (!alias) return nullptr;
+  for (auto& d : g_mci_devs)
+    if (d.in_use && strcmp(d.alias, alias) == 0) return &d;
+  return nullptr;
+}
+mci_dev* mci_find_id(u32 id) {
+  for (auto& d : g_mci_devs)
+    if (d.in_use && d.id == id) return &d;
+  return nullptr;
+}
+mci_dev* mci_alloc() {
+  for (auto& d : g_mci_devs) {
+    if (d.in_use) continue;
+    d = mci_dev{};
+    d.in_use = true;
+    d.id = g_mci_next_id++;
+    return &d;
+  }
+  return nullptr;  // all slots busy: MCIERR_OUT_OF_MEMORY (264)
+}
+
+// Time-format conversion for status values.
+u64 mci_to_format(const mci_dev* d, u64 frames) {
+  switch (d->time_format) {
+    case 0:  // MCI_FORMAT_MILLISECONDS
+      return d->wav.rate ? frames * 1000ULL / d->wav.rate : 0;
+    case 9:  // MCI_FORMAT_SAMPLES
+      return frames;
+    case 8:  // MCI_FORMAT_BYTES
+      return frames * (u64)d->wav.channels * (d->wav.bits / 8);
+    case 3:  // MCI_FORMAT_FRAMES
+      return frames;
+    default:
+      return d->wav.rate ? frames * 1000ULL / d->wav.rate : 0;
+  }
+}
+u64 mci_from_format(const mci_dev* d, u64 value) {
+  switch (d->time_format) {
+    case 0:
+      return d->wav.rate ? value * d->wav.rate / 1000ULL : 0;
+    case 9:
+    case 3:
+      return value;
+    case 8: {
+      const u32 fb = d->wav.channels * (d->wav.bits / 8);
+      return fb ? value / fb : 0;
+    }
+    default:
+      return d->wav.rate ? value * d->wav.rate / 1000ULL : 0;
+  }
+}
+u64 mci_length_frames(const mci_dev* d) {
+  if (!d->has_wav) return 0;
+  const u32 fb = d->wav.channels * (d->wav.bits / 8);
+  return fb ? d->wav.data_bytes / fb : 0;
+}
+
+// Minimal MCI command tokenizer: whitespace-separated, double quotes group.
+struct mci_tokens {
+  char text[1024];
+  char* tok[16];
+  int n = 0;
+};
+bool mci_tokenize(const u16* cmd_w, mci_tokens* t) {
+  if (!cmd_w || !t) return false;
+  size_t i = 0;
+  // UTF-16 -> ASCII (MCI commands are ASCII; non-ASCII becomes '?').
+  while (cmd_w[i] && i + 1 < sizeof(t->text)) {
+    const u16 c = cmd_w[i];
+    t->text[i] = (c >= 0x20 && c < 0x7F) ? (char)c : '?';
+    ++i;
+  }
+  t->text[i] = 0;
+  bool in_quote = false;
+  char* p = t->text;
+  while (*p && t->n < 16) {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) break;
+    if (*p == '"') {
+      in_quote = true;
+      ++p;
+      t->tok[t->n++] = p;
+      while (*p && *p != '"') ++p;
+      if (*p == '"') *p++ = 0;
+      in_quote = false;
+    } else {
+      t->tok[t->n++] = p;
+      while (*p && *p != ' ' && *p != '\t') ++p;
+      if (*p) *p++ = 0;
+    }
+  }
+  (void)in_quote;
+  return t->n > 0;
+}
+bool mci_is(const char* tok, const char* word) {
+  if (!tok || !word) return false;
+  size_t i = 0;
+  for (;; ++i) {
+    const char a = tok[i], b = word[i];
+    if (!b) return a == 0;
+    if (!a) return false;
+    char la = (a >= 'A' && a <= 'Z') ? (char)(a - 'A' + 'a') : a;
+    if (la != b) return false;
+  }
+}
+// The value following a keyword token ("from 100" -> 100), or -1.
+long mci_kw_value(const mci_tokens* t, const char* kw) {
+  for (int i = 0; i + 1 < t->n; ++i)
+    if (mci_is(t->tok[i], kw)) return atol(t->tok[i + 1]);
+  return -1;
+}
+const char* mci_kw_string(const mci_tokens* t, const char* kw) {
+  for (int i = 0; i + 1 < t->n; ++i)
+    if (mci_is(t->tok[i], kw)) return t->tok[i + 1];
+  return nullptr;
+}
+
+// Open a waveaudio device from a file (VFS) or as an empty "new" device.
+// Returns an MCIERR code (0 on success) and fills *out on success.
+u32 mci_open_waveaudio(const char* element, const char* alias, mci_dev** out) {
+  mci_dev* d = mci_alloc();
+  if (!d) return 264;  // MCIERR_OUT_OF_MEMORY
+  if (alias) snprintf(d->alias, sizeof(d->alias), "%s", alias);
+  if (element && !mci_is(element, "new")) {
+    snprintf(d->filename, sizeof(d->filename), "%s", element);
+    u32 len = 0;
+    u8* file = winmm_read_vfs_file(element, &len);
+    if (!file) {
+      d->in_use = false;
+      return 275;  // MCIERR_FILE_NOT_FOUND
+    }
+    if (!parse_wav(file, len, &d->wav)) {
+      free(file);
+      d->in_use = false;
+      return 296;  // MCIERR_INVALID_FILE
+    }
+    d->file_buf = file;
+    d->has_wav = true;
+  }
+  if (out) *out = d;
+  return 0;
+}
+
+u32 mci_play_dev(mci_dev* d, long from, long to) {
+  if (!d) return 257;  // MCIERR_INVALID_DEVICE_ID
+  if (!d->has_wav) {
+    d->mode = 0x20D;
+    return 0;  // empty device: nothing to play, but the open was real
+  }
+  const u64 len_frames = mci_length_frames(d);
+  u64 from_f = from >= 0 ? mci_from_format(d, (u64)from) : d->pos_frames;
+  u64 to_f = to >= 0 ? mci_from_format(d, (u64)to) : len_frames;
+  if (from_f > len_frames) from_f = len_frames;
+  if (to_f > len_frames) to_f = len_frames;
+  if (to_f < from_f) to_f = from_f;
+  const u32 fb = d->wav.channels * (d->wav.bits / 8);
+  const u32 bytes = (u32)((to_f - from_f) * fb);
+  if (bytes > 0)
+    winmm_submit_pcm(d->wav.data + (size_t)(from_f * fb), bytes, d->wav.rate,
+                     d->wav.channels, d->wav.bits, d->wav.is_float);
+  d->pos_frames = to_f;
+  d->mode = 0x20D;  // the sink is synchronous: playback completes at once
+  d->paused = false;
+  return 0;
+}
+
+// The string-command implementation. ret/ret_len receive status strings.
+u32 mci_send_string_impl(const u16* cmd_w, u16* ret, u32 ret_len) {
+  mci_tokens t;
+  if (!mci_tokenize(cmd_w, &t)) return 267;  // MCIERR_MISSING_COMMAND_STRING
+  const char* verb = t.tok[0];
+  char line[192];
+  snprintf(line, sizeof(line), "winmm: mciSendStringW(\"%s\")", t.tok[0]);
+  trt_core_log(line);
+  if (mci_is(verb, "open")) {
+    // open <element> [type <type>] [alias <alias>]
+    // open new type waveaudio alias <alias>
+    const char* type = mci_kw_string(&t, "type");
+    const char* alias = mci_kw_string(&t, "alias");
+    const char* element = t.n > 1 ? t.tok[1] : nullptr;
+    if (mci_is(element, "new")) element = "new";
+    if (type && !mci_is(type, "waveaudio")) {
+      // A known-but-uninstalled type (cdaudio/sequencer) vs an unknown one.
+      if (mci_is(type, "cdaudio") || mci_is(type, "sequencer") ||
+          mci_is(type, "avivideo") || mci_is(type, "mpegvideo"))
+        return 306;  // MCIERR_DEVICE_NOT_INSTALLED
+      return 263;    // MCIERR_INVALID_DEVICE_NAME
+    }
+    if (!type && element) {
+      // No explicit type: the element names a file (waveaudio by extension)
+      // or a device type word.
+      if (mci_is(element, "waveaudio")) {
+        element = "new";
+      } else if (mci_is(element, "cdaudio") || mci_is(element, "sequencer") ||
+                 mci_is(element, "avivideo") || mci_is(element, "mpegvideo")) {
+        return 306;
+      } else if (!strchr(element, '.')) {
+        return 263;  // a bare word that is neither a file nor a device
+      }
+    }
+    if (!element) return 292;  // MCIERR_MISSING_DEVICE_NAME
+    mci_dev* d = nullptr;
+    const u32 rc = mci_open_waveaudio(element, alias, &d);
+    if (rc != 0) return rc;
+    if (ret && ret_len && alias) {
+      // Some callers expect the alias back; the device id is the real handle.
+      (void)ret;
+    }
+    return 0;
+  }
+  if (mci_is(verb, "close")) {
+    if (t.n > 1 && mci_is(t.tok[1], "all")) {
+      for (auto& d : g_mci_devs) {
+        if (!d.in_use) continue;
+        free(d.file_buf);
+        d = mci_dev{};
+      }
+      return 0;
+    }
+    mci_dev* d = t.n > 1 ? mci_find_alias(t.tok[1]) : nullptr;
+    if (!d) return 257;
+    free(d->file_buf);
+    *d = mci_dev{};
+    return 0;
+  }
+  // All remaining verbs take an alias as the first argument.
+  mci_dev* d = t.n > 1 ? mci_find_alias(t.tok[1]) : nullptr;
+  if (!d) return 257;  // MCIERR_INVALID_DEVICE_ID
+  if (mci_is(verb, "play")) {
+    const long from = mci_kw_value(&t, "from");
+    const long to = mci_kw_value(&t, "to");
+    return mci_play_dev(d, from, to);
+  }
+  if (mci_is(verb, "stop")) {
+    d->mode = 0x20D;
+    d->paused = false;
+    return 0;
+  }
+  if (mci_is(verb, "pause")) {
+    d->mode = 0x211;  // MCI_MODE_PAUSE
+    d->paused = true;
+    return 0;
+  }
+  if (mci_is(verb, "resume")) {
+    d->mode = 0x20D;
+    d->paused = false;
+    return 0;
+  }
+  if (mci_is(verb, "seek")) {
+    const long to = mci_kw_value(&t, "to");
+    if (to < 0) return 273;  // MCIERR_MISSING_PARAMETER
+    const u64 len = mci_length_frames(d);
+    u64 f = mci_from_format(d, (u64)to);
+    d->pos_frames = f > len ? len : f;
+    d->mode = 0x20D;
+    return 0;
+  }
+  if (mci_is(verb, "set")) {
+    // set <alias> time format <fmt>
+    const char* fmt = mci_kw_string(&t, "format");
+    if (!fmt) return 273;
+    if (mci_is(fmt, "milliseconds")) d->time_format = 0;
+    else if (mci_is(fmt, "samples")) d->time_format = 9;
+    else if (mci_is(fmt, "bytes")) d->time_format = 8;
+    else if (mci_is(fmt, "frames")) d->time_format = 3;
+    else if (mci_is(fmt, "hms")) d->time_format = 1;
+    else if (mci_is(fmt, "msf")) d->time_format = 2;
+    else if (mci_is(fmt, "tmsf")) d->time_format = 10;
+    else return 293;  // MCIERR_BAD_TIME_FORMAT
+    return 0;
+  }
+  if (mci_is(verb, "status")) {
+    if (t.n < 3) return 273;
+    const char* item = t.tok[2];
+    char out[64];
+    if (mci_is(item, "length")) {
+      snprintf(out, sizeof(out), "%llu",
+               (unsigned long long)mci_to_format(d, mci_length_frames(d)));
+    } else if (mci_is(item, "position")) {
+      snprintf(out, sizeof(out), "%llu",
+               (unsigned long long)mci_to_format(d, d->pos_frames));
+    } else if (mci_is(item, "mode")) {
+      snprintf(out, sizeof(out), "%s",
+               d->mode == 0x211 ? "paused" : "stopped");
+    } else if (mci_is(item, "time") && t.n > 3 && mci_is(t.tok[3], "format")) {
+      snprintf(out, sizeof(out), "%s",
+               d->time_format == 0    ? "milliseconds"
+                : d->time_format == 9 ? "samples"
+               : d->time_format == 8  ? "bytes"
+               : d->time_format == 3  ? "frames"
+                                      : "milliseconds");
+    } else if (mci_is(item, "number") && t.n > 4 &&
+               mci_is(t.tok[3], "of") && mci_is(t.tok[4], "tracks")) {
+      snprintf(out, sizeof(out), "1");
+    } else if (mci_is(item, "current") && t.n > 3 &&
+               mci_is(t.tok[3], "track")) {
+      snprintf(out, sizeof(out), "1");
+    } else if (mci_is(item, "ready")) {
+      snprintf(out, sizeof(out), "TRUE");
+    } else {
+      return 274;  // MCIERR_UNSUPPORTED_FUNCTION
+    }
+    if (ret && ret_len) {
+      u32 i = 0;
+      for (; out[i] && i + 1 < ret_len; ++i) ret[i] = (u16)(u8)out[i];
+      ret[i] = 0;
+    }
+    return 0;
+  }
+  return 261;  // MCIERR_UNRECOGNIZED_COMMAND
+}
+
 // ---- mciSendStringW: engines probe codecs with it; answer "cannot find
 // the device" (MCIERR_INVALID_DEVICE_NAME = 263) visibly rather than crash ----
 
 u32 TRT_GUEST_ABI trt_mciSendStringW(const u16* cmd, u16* ret, u32 ret_len, void*) {
-  WINMM_LOG_UNIMPL_ONCE();
-  char line[192];
-  char u8[96];
-  size_t n = 0;
-  for (size_t i = 0; cmd && cmd[i] && n + 1 < sizeof(u8); ++i)
-    u8[n++] = (cmd[i] >= 0x20 && cmd[i] < 0x7F) ? (char)cmd[i] : '?';
-  u8[n] = 0;
-  snprintf(line, sizeof(line), "winmm: mciSendStringW(\"%s\") -> MCIERR_INVALID_DEVICE_NAME", u8);
-  trt_core_log(line);
-  (void)ret; (void)ret_len;
-  return 263;
+  if (!cmd) return 267;  // MCIERR_MISSING_COMMAND_STRING
+  return mci_send_string_impl(cmd, ret, ret_len);
+}
+
+// MCI command messages.
+constexpr u32 k_mci_open = 0x803;
+constexpr u32 k_mci_close = 0x804;
+constexpr u32 k_mci_play = 0x806;
+constexpr u32 k_mci_seek = 0x807;
+constexpr u32 k_mci_stop = 0x808;
+constexpr u32 k_mci_pause = 0x809;
+constexpr u32 k_mci_resume = 0x855;
+constexpr u32 k_mci_set = 0x80D;
+constexpr u32 k_mci_status = 0x814;
+// MCI_OPEN flags.
+constexpr u32 k_mci_open_type = 0x2000;
+constexpr u32 k_mci_open_element = 0x200;
+constexpr u32 k_mci_open_alias = 0x400;
+// MCI_STATUS items.
+constexpr u32 k_mci_status_length = 0x1;
+constexpr u32 k_mci_status_position = 0x2;
+constexpr u32 k_mci_status_number_of_tracks = 0x3;
+constexpr u32 k_mci_status_mode = 0x4;
+constexpr u32 k_mci_status_time_format = 0x6;
+constexpr u32 k_mci_status_ready = 0x7;
+constexpr u32 k_mci_status_current_track = 0x8;
+
+// Read a NUL-terminated string from the guest (A or W) into a small buffer.
+bool mci_read_guest_str(const void* p, bool is_wide, char* out, size_t cap) {
+  if (!p || !out || cap == 0) return false;
+  if (is_wide) {
+    const u16* w = (const u16*)p;
+    size_t i = 0;
+    for (; w[i] && i + 1 < cap; ++i)
+      out[i] = (w[i] < 0x80) ? (char)w[i] : '?';
+    out[i] = 0;
+  } else {
+    snprintf(out, cap, "%s", (const char*)p);
+  }
+  return true;
+}
+
+u32 mci_send_command_impl(u32 dev_id, u32 msg, u64 flags, u64 p2, bool is_wide) {
+  // MCI_NOTIFY (0x1) asks for an MM_MCINOTIFY window message on completion;
+  // there is no window-message post on this path, so the operation still
+  // completes synchronously and the notification is not delivered.
+  if (msg == k_mci_open) {
+    // MCI_OPEN_PARMS (64-bit): dwCallback@0, wDeviceID@8 (out),
+    // lpstrDeviceType@16, lpstrElementName@24, lpstrAlias@32.
+    const u8* parms = (const u8*)(uintptr_t)p2;
+    if (!parms) return 297;  // MCIERR_NULL_PARAMETER_BLOCK
+    char type[64] = {}, element[512] = {}, alias[64] = {};
+    const void* ptype = *(const void* const*)(parms + 16);
+    const void* pelem = *(const void* const*)(parms + 24);
+    const void* palias = *(const void* const*)(parms + 32);
+    if ((flags & k_mci_open_type) && ptype)
+      mci_read_guest_str(ptype, is_wide, type, sizeof(type));
+    if ((flags & k_mci_open_element) && pelem)
+      mci_read_guest_str(pelem, is_wide, element, sizeof(element));
+    if ((flags & k_mci_open_alias) && palias)
+      mci_read_guest_str(palias, is_wide, alias, sizeof(alias));
+    const char* type_p = type[0] ? type : nullptr;
+    const char* elem_p = element[0] ? element : nullptr;
+    if (type_p && !mci_is(type_p, "waveaudio")) {
+      if (mci_is(type_p, "cdaudio") || mci_is(type_p, "sequencer") ||
+          mci_is(type_p, "avivideo") || mci_is(type_p, "mpegvideo"))
+        return 306;
+      return 263;
+    }
+    if (!type_p && elem_p && !strchr(elem_p, '.') &&
+        !mci_is(elem_p, "waveaudio"))
+      return 263;
+    mci_dev* d = nullptr;
+    const char* open_elem = elem_p ? elem_p : "new";
+    const u32 rc =
+        mci_open_waveaudio(open_elem, alias[0] ? alias : nullptr, &d);
+    if (rc != 0) return rc;
+    *(u32*)(parms + 8) = d->id;
+    return 0;
+  }
+  mci_dev* d = mci_find_id(dev_id);
+  if (!d) return 257;  // MCIERR_INVALID_DEVICE_ID
+  switch (msg) {
+    case k_mci_close: {
+      free(d->file_buf);
+      *d = mci_dev{};
+      return 0;
+    }
+    case k_mci_play: {
+      // MCI_PLAY_PARMS: dwCallback@0, dwFrom@8, dwTo@12.
+      const u8* parms = (const u8*)(uintptr_t)p2;
+      long from = -1, to = -1;
+      if (parms) {
+        if (flags & 0x4u /*MCI_FROM*/) from = (long)*(const u32*)(parms + 8);
+        if (flags & 0x8u /*MCI_TO*/) to = (long)*(const u32*)(parms + 12);
+      }
+      return mci_play_dev(d, from, to);
+    }
+    case k_mci_stop:
+      d->mode = 0x20D;
+      d->paused = false;
+      return 0;
+    case k_mci_pause:
+      d->mode = 0x211;
+      d->paused = true;
+      return 0;
+    case k_mci_resume:
+      d->mode = 0x20D;
+      d->paused = false;
+      return 0;
+    case k_mci_seek: {
+      // MCI_SEEK_PARMS: dwCallback@0, dwTo@8.
+      const u8* parms = (const u8*)(uintptr_t)p2;
+      if (!parms) return 297;
+      const u64 len = mci_length_frames(d);
+      u64 f = mci_from_format(d, *(const u32*)(parms + 8));
+      d->pos_frames = f > len ? len : f;
+      d->mode = 0x20D;
+      return 0;
+    }
+    case k_mci_set: {
+      // MCI_SET_PARMS: dwCallback@0, dwTimeFormat@8, dwAudio@12.
+      const u8* parms = (const u8*)(uintptr_t)p2;
+      if (!parms) return 297;
+      const u32 tf = *(const u32*)(parms + 8);
+      switch (tf) {
+        case 0: case 1: case 2: case 3: case 8: case 9: case 10:
+          d->time_format = tf;
+          return 0;
+        default:
+          return 293;  // MCIERR_BAD_TIME_FORMAT
+      }
+    }
+    case k_mci_status: {
+      // MCI_STATUS_PARMS: dwCallback@0, dwReturn@8 (out), dwItem@16,
+      // dwTrack@20.
+      const u8* parms = (const u8*)(uintptr_t)p2;
+      if (!parms) return 297;
+      const u32 item = *(const u32*)(parms + 16);
+      u64* ret = (u64*)(parms + 8);
+      switch (item) {
+        case k_mci_status_length:
+          *ret = mci_to_format(d, mci_length_frames(d));
+          return 0;
+        case k_mci_status_position:
+          *ret = mci_to_format(d, d->pos_frames);
+          return 0;
+        case k_mci_status_number_of_tracks:
+          *ret = 1;
+          return 0;
+        case k_mci_status_mode:
+          *ret = d->mode;
+          return 0;
+        case k_mci_status_time_format:
+          *ret = d->time_format;
+          return 0;
+        case k_mci_status_ready:
+          *ret = 1;
+          return 0;
+        case k_mci_status_current_track:
+          *ret = 1;
+          return 0;
+        default:
+          return 274;  // MCIERR_UNSUPPORTED_FUNCTION
+      }
+    }
+    default:
+      return 261;  // MCIERR_UNRECOGNIZED_COMMAND
+  }
 }
 
 u32 TRT_GUEST_ABI trt_mciSendCommandA(u32 dev, u32 msg, u64 p1, u64 p2) {
-  WINMM_LOG_UNIMPL_ONCE();
-  (void)dev; (void)msg; (void)p1; (void)p2;
-  return 263;  // MCIERR_INVALID_DEVICE_NAME
+  return mci_send_command_impl(dev, msg, p1, p2, false);
 }
 
 u32 TRT_GUEST_ABI trt_mciSendCommandW(u32 dev, u32 msg, u64 p1, u64 p2) {
-  WINMM_LOG_UNIMPL_ONCE();
-  (void)dev; (void)msg; (void)p1; (void)p2;
-  return 263;  // MCIERR_INVALID_DEVICE_NAME
+  return mci_send_command_impl(dev, msg, p1, p2, true);
 }
 
 // ---- media key helpers some engines import ----
@@ -362,13 +1014,55 @@ u32 TRT_GUEST_ABI trt_GetProfileStringW(const u16* app, const u16* key,
   return n;
 }
 
+// PlaySound flags (winmm): SND_SYNC 0, SND_ASYNC 1, SND_NODEFAULT 2,
+// SND_MEMORY 4, SND_LOOP 8, SND_NOSTOP 0x10, SND_PURGE 0x40,
+// SND_APPLICATION 0x80, SND_NOWAIT 0x2000, SND_ALIAS 0x10000,
+// SND_FILENAME 0x20000, SND_RESOURCE 0x40004, SND_ALIAS_ID 0x110000.
+u32 playsound_impl(const void* name, u32 flags, bool is_wide) {
+  // NULL name stops any currently playing sound.
+  if (!name) return 1;
+  // SND_PURGE stops sounds; nothing is looping here, so it is a no-op.
+  if (flags & 0x40u /*SND_PURGE*/) return 1;
+  if (flags & 0x4u /*SND_MEMORY*/) {
+    // name points at a WAV file image in memory.
+    wav_info w;
+    // The memory block is at least a WAV header; parse with a generous cap.
+    // (The block is guest-owned; parse_wav bounds-checks every read.)
+    if (!parse_wav((const u8*)name, 0x7FFFFFFFu, &w)) return 0;
+    winmm_submit_pcm(w.data, w.data_bytes, w.rate, w.channels, w.bits,
+                     w.is_float);
+    return 1;
+  }
+  if (flags & 0x20000u /*SND_FILENAME*/) {
+    // name is a file path; open it through the VFS and play the WAV.
+    char path[512];
+    if (is_wide) {
+      const u16* wname = (const u16*)name;
+      size_t i = 0;
+      for (; wname[i] && i + 1 < sizeof(path); ++i)
+        path[i] = (wname[i] < 0x80) ? (char)wname[i] : '?';
+      path[i] = 0;
+    } else {
+      snprintf(path, sizeof(path), "%s", (const char*)name);
+    }
+    u32 len = 0;
+    u8* file = winmm_read_vfs_file(path, &len);
+    if (!file) return 0;  // file not found: honest failure, not silence
+    wav_info w;
+    const u32 ok = parse_wav(file, len, &w) ? 1u : 0u;
+    if (ok)
+      winmm_submit_pcm(w.data, w.data_bytes, w.rate, w.channels, w.bits,
+                       w.is_float);
+    free(file);
+    return ok;
+  }
+  // SND_ALIAS / SND_RESOURCE: no system sounds and no resource loader on
+  // this path — honest failure rather than pretending the sound played.
+  return 0;
+}
+
 u32 TRT_GUEST_ABI trt_PlaySoundW(const u16* name, void*, u32 flags) {
-  WINMM_LOG_UNIMPL_ONCE();
-  char line[128];
-  snprintf(line, sizeof(line), "winmm: PlaySoundW(flags=%u) -> no legacy audio, ignored", flags);
-  trt_core_log(line);
-  (void)name;
-  return 1;  // pretend handled so the engine does not retry forever
+  return playsound_impl(name, flags, true);
 }
 
 u32 TRT_GUEST_ABI trt_mciSendStringA(const char* cmd, char* ret, u32 ret_len,
@@ -480,13 +1174,14 @@ u32 TRT_GUEST_ABI trt_mciGetErrorStringA(u32 err, char* out, u32 out_len) {
 }
 
 u32 TRT_GUEST_ABI trt_PlaySoundA(const char* name, void* mod, u32 flags) {
-  if (!name || ((uintptr_t)name >> 16) == 0 || (flags & 0x0004u /*SND_MEMORY*/)) {
-    return trt_PlaySoundW((const u16*)name, mod, flags);
-  }
-  u16 wname[260] = {0};
-  size_t i = 0;
-  for (; name[i] && i + 1 < 260; ++i) wname[i] = (u8)name[i];
-  return trt_PlaySoundW(wname, mod, flags);
+  (void)mod;
+  // SND_MEMORY passes a raw pointer, not a string — do not reinterpret it.
+  // SND_RESOURCE passes a 16-bit resource id — no resource loader here.
+  if (!name) return playsound_impl(nullptr, flags, false);
+  if (flags & 0x4u /*SND_MEMORY*/) return playsound_impl(name, flags, false);
+  if (flags & 0x40004u /*SND_RESOURCE*/) return 0;
+  if (((uintptr_t)name >> 16) == 0) return 0;  // bare resource id
+  return playsound_impl(name, flags, false);
 }
 
 // ---- waveIn: one REAL capture device ------------------------------------
@@ -528,8 +1223,14 @@ void wavein_fill(void* buf, u32 frames) {
 }
 }  // namespace
 
-u32 TRT_GUEST_ABI trt_waveInGetNumDevs(void) { return 1; }
+u32 TRT_GUEST_ABI trt_waveInGetNumDevs(void) {
+  // M-21: the capture device exists only when the host installed a capture
+  // source (trt_audio_capture_read). Without one, 0 is the honest count —
+  // the old code always said 1 and then recorded silence.
+  return trt_audio_capture_read ? 1u : 0u;
+}
 u32 TRT_GUEST_ABI trt_waveInGetDevCapsW(u64 dev, void* caps, u32 size) {
+  if (!trt_audio_capture_read) return 2;  // no capture device installed
   if (dev != 0 && dev != 0xFFFFFFFFull) return 2;  // MMSYSERR_BADDEVICEID
   if (!caps || size < 80) return 11;               // MMSYSERR_INVALPARAM
   u8* p = (u8*)caps;
@@ -545,6 +1246,7 @@ u32 TRT_GUEST_ABI trt_waveInGetDevCapsW(u64 dev, void* caps, u32 size) {
   return 0;
 }
 u32 TRT_GUEST_ABI trt_waveInGetDevCapsA(u64 dev, void* caps, u32 size) {
+  if (!trt_audio_capture_read) return 2;  // no capture device installed
   if (dev != 0 && dev != 0xFFFFFFFFull) return 2;
   if (!caps || size < 48) return 11;
   u8* p = (u8*)caps;
@@ -564,6 +1266,7 @@ u32 TRT_GUEST_ABI trt_waveInOpen(u64* handle, u32 dev, u64 fmt, u64 cb,
   (void)cb; (void)inst; (void)flags;
   if (!handle) return 11;  // MMSYSERR_INVALPARAM
   *handle = 0;
+  if (!trt_audio_capture_read) return 6;  // MMSYSERR_NODRIVER: no mic
   if (dev != 0 && dev != 0xFFFFFFFFu) return 2;
   if (fmt) {
     const u8* f = (const u8*)fmt;
@@ -660,25 +1363,32 @@ u32 TRT_GUEST_ABI trt_waveOutWrite(u64 hwo, void* hdr, u32 cb) {
   const void* data = nullptr;
   u32 bytes = 0, flags = 0;
   if (!wavehdr64(hdr, cb, &data, &bytes, &flags)) {
+    // M-19: an unparseable header is the caller's error (MMSYSERR_INVALPARAM),
+    // not a silent success — the old code returned 0 and the game believed
+    // the buffer played.
     static unsigned s_logged = 0;
     if (++s_logged <= 3)
       trt_core_log("winmm: waveOutWrite: WAVEHDR not parsed (cbwh != 48); "
-                   "counted as silence rather than guessed");
-    return 0;
+                   "MMSYSERR_INVALPARAM");
+    return 11;
   }
+  if (!data || !bytes) return 11;
   waveout_submit(data, bytes);
   wavehdr_set_flags(hdr, cb, (flags | kWhdrDone) & ~kWhdrInQueue);
+  waveout_fire_done(hdr);
   return 0;
 }
 u32 TRT_GUEST_ABI trt_waveOutClose(u64 hwo) {
   if (hwo != kWaveOutHandle) return 4;
   if (!g_waveout.open) return 4;  // MMSYSERR_INVALHANDLE: already closed
   g_waveout.open = false;
+  g_waveout.cb = nullptr;
+  g_waveout.inst = 0;
+  g_waveout.flags = 0;
   return 0;
 }
 u32 TRT_GUEST_ABI trt_waveOutOpen(u64* handle, u32 dev, u64 fmt, u64 cb,
                                   u64 inst, u32 flags) {
-  (void)cb; (void)inst; (void)flags;
   if (!handle) return 11;  // MMSYSERR_INVALPARAM
   *handle = 0;
   if (dev != 0 && dev != 0xFFFFFFFFu) return 2;  // MMSYSERR_BADDEVICEID
@@ -690,19 +1400,47 @@ u32 TRT_GUEST_ABI trt_waveOutOpen(u64* handle, u32 dev, u64 fmt, u64 cb,
     const u16 ch = *(const u16*)(f + 2);
     const u32 rate = *(const u32*)(f + 4);
     const u16 bits = *(const u16*)(f + 14);
-    if (tag != 1) {  // WAVE_FORMAT_PCM is the only thing the sink takes
+    bool is_float = false;
+    if (tag == 3) {  // WAVE_FORMAT_IEEE_FLOAT (M-19)
+      if (bits != 32) return 11;
+      is_float = true;
+    } else if (tag == 0xFFFEu) {  // WAVE_FORMAT_EXTENSIBLE
+      const u16 cb_size = *(const u16*)(f + 16);
+      if (cb_size < 22) return 11;
+      static const u8 k_sub_float[16] = {0x03, 0x00, 0x00, 0x00, 0x00,
+                                         0x00, 0x10, 0x00, 0x80, 0x00,
+                                         0x00, 0xAA, 0x00, 0x38, 0x9B,
+                                         0x71};
+      static const u8 k_sub_pcm[16] = {0x01, 0x00, 0x00, 0x00, 0x00,
+                                       0x00, 0x10, 0x00, 0x80, 0x00,
+                                       0x00, 0xAA, 0x00, 0x38, 0x9B,
+                                       0x71};
+      if (memcmp(f + 24, k_sub_float, 16) == 0) {
+        if (bits != 32) return 11;
+        is_float = true;
+      } else if (memcmp(f + 24, k_sub_pcm, 16) == 0) {
+        if (bits != 8 && bits != 16 && bits != 24) return 11;
+      } else {
+        return 32;
+      }
+    } else if (tag != 1) {
       char line[128];
       snprintf(line, sizeof(line),
-               "winmm: waveOutOpen(format tag 0x%x) -> MMSYSERR_NOTSUPPORTED "
-               "(PCM only)", tag);
+               "winmm: waveOutOpen(format tag 0x%x) -> MMSYSERR_NOTSUPPORTED",
+               tag);
       trt_core_log(line);
       return 32;
     }
-    if (ch == 1 || ch == 2) g_waveout.channels = ch;
+    if (ch >= 1 && ch <= 8) g_waveout.channels = ch;
     if (rate >= 8000 && rate <= 192000) g_waveout.rate = rate;
-    if (bits == 8 || bits == 16) g_waveout.bits = bits;
+    if (bits == 8 || bits == 16 || bits == 24 || bits == 32)
+      g_waveout.bits = bits;
+    g_waveout.is_float = is_float;
   }
   g_waveout.open = true;
+  g_waveout.cb = (void*)cb;
+  g_waveout.inst = inst;
+  g_waveout.flags = flags;
   *handle = kWaveOutHandle;
   return 0;  // MMSYSERR_NOERROR
 }
