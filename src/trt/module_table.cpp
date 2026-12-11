@@ -1188,6 +1188,8 @@ const mod_default k_defaults[] = {
     {"hid.dll", TRT_ROUTE_SYSTEM},
     {"setupapi.dll", TRT_ROUTE_SYSTEM},
     {"avrt.dll", TRT_ROUTE_SYSTEM},
+    {"icuuc.dll", TRT_ROUTE_BUILTIN},     // run82: system ICU ustring
+    {"icu.dll", TRT_ROUTE_BUILTIN},       // run82: same ustring surface
     {"imm32.dll", TRT_ROUTE_BUILTIN},     // STAGE 5: no IME on console —
                                           // honest no-IME bridge
     {"usp10.dll", TRT_ROUTE_BUILTIN},

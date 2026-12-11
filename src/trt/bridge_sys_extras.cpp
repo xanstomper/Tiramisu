@@ -3839,6 +3839,103 @@ static int TRT_STDCALL sysx_NdrServerCall(void* rpc_msg) {
   return 1722;  // RPC_S_SERVER_UNAVAILABLE
 }
 
+// ---- icuuc.dll / icu.dll (run 82, horizon-launcher) ----
+// Windows system ICU (icuuc.dll) ustring surface. horizon-launcher's sole
+// missing import was u_strlen; the rest of the ustring family is the same
+// trivially-real UTF-16 string work, implemented for real so the next
+// ICU-importing guest does not die one symbol later.
+extern "C" {
+i32 TRT_GUEST_ABI icu_u_strlen(const u16* s) {
+  if (!s) return 0;
+  i32 n = 0;
+  while (s[n]) ++n;
+  return n;
+}
+u16* TRT_GUEST_ABI icu_u_strcpy(u16* dst, const u16* src) {
+  if (!dst) return nullptr;
+  if (!src) { dst[0] = 0; return dst; }
+  i32 i = 0;
+  while (src[i]) { dst[i] = src[i]; ++i; }
+  dst[i] = 0;
+  return dst;
+}
+u16* TRT_GUEST_ABI icu_u_strncpy(u16* dst, const u16* src, i32 n) {
+  if (!dst) return nullptr;
+  i32 i = 0;
+  for (; i < n && src && src[i]; ++i) dst[i] = src[i];
+  for (; i < n; ++i) dst[i] = 0;
+  return dst;
+}
+u16* TRT_GUEST_ABI icu_u_strcat(u16* dst, const u16* src) {
+  if (!dst) return nullptr;
+  icu_u_strcpy(dst + icu_u_strlen(dst), src);
+  return dst;
+}
+i32 TRT_GUEST_ABI icu_u_strcmp(const u16* a, const u16* b) {
+  if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+  i32 i = 0;
+  while (a[i] && a[i] == b[i]) ++i;
+  return (i32)a[i] - (i32)b[i];
+}
+i32 TRT_GUEST_ABI icu_u_strncmp(const u16* a, const u16* b, i32 n) {
+  if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+  for (i32 i = 0; i < n; ++i) {
+    if (a[i] != b[i] || !a[i]) return (i32)a[i] - (i32)b[i];
+  }
+  return 0;
+}
+u16* TRT_GUEST_ABI icu_u_strchr(const u16* s, u16 c) {
+  if (!s) return nullptr;
+  for (i32 i = 0;; ++i) {
+    if (s[i] == c) return const_cast<u16*>(s + i);
+    if (!s[i]) return nullptr;
+  }
+}
+u16* TRT_GUEST_ABI icu_u_strrchr(const u16* s, u16 c) {
+  if (!s) return nullptr;
+  const u16* hit = nullptr;
+  for (i32 i = 0;; ++i) {
+    if (s[i] == c) hit = s + i;
+    if (!s[i]) break;
+  }
+  return const_cast<u16*>(hit);
+}
+u16* TRT_GUEST_ABI icu_u_strstr(const u16* s, const u16* sub) {
+  if (!s || !sub) return nullptr;
+  if (!sub[0]) return const_cast<u16*>(s);
+  for (i32 i = 0; s[i]; ++i) {
+    i32 j = 0;
+    while (sub[j] && s[i + j] == sub[j]) ++j;
+    if (!sub[j]) return const_cast<u16*>(s + i);
+  }
+  return nullptr;
+}
+u16* TRT_GUEST_ABI icu_u_memcpy(u16* dst, const u16* src, i32 n) {
+  if (dst && src && n > 0) memcpy(dst, src, (size_t)n * sizeof(u16));
+  return dst;
+}
+u16* TRT_GUEST_ABI icu_u_memmove(u16* dst, const u16* src, i32 n) {
+  if (dst && src && n > 0) memmove(dst, src, (size_t)n * sizeof(u16));
+  return dst;
+}
+u16* TRT_GUEST_ABI icu_u_memset(u16* dst, u16 c, i32 n) {
+  if (dst) for (i32 i = 0; i < n; ++i) dst[i] = c;
+  return dst;
+}
+i32 TRT_GUEST_ABI icu_u_memcmp(const u16* a, const u16* b, i32 n) {
+  if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+  for (i32 i = 0; i < n; ++i)
+    if (a[i] != b[i]) return (i32)a[i] - (i32)b[i];
+  return 0;
+}
+u16* TRT_GUEST_ABI icu_u_memchr(const u16* s, u16 c, i32 n) {
+  if (!s) return nullptr;
+  for (i32 i = 0; i < n; ++i)
+    if (s[i] == c) return const_cast<u16*>(s + i);
+  return nullptr;
+}
+}  // extern "C"
+
 extern "C" int trt_bridge_register_sys_extras(void) {
   static const trt_named_fn k_pwr[] = {
       {"PowerCreateRequest", (void*)&pwr_PowerCreateRequest},
@@ -4601,6 +4698,27 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   };
   trt_module_register("rpcrt4.dll", TRT_ROUTE_BUILTIN, k_rpcrt4,
                       (int)(sizeof(k_rpcrt4) / sizeof(k_rpcrt4[0])));
+  // run82 (horizon-launcher): icuuc.dll ustring family.
+  static const trt_named_fn k_icuuc[] = {
+      {"u_strlen", (void*)&icu_u_strlen},
+      {"u_strcpy", (void*)&icu_u_strcpy},
+      {"u_strncpy", (void*)&icu_u_strncpy},
+      {"u_strcat", (void*)&icu_u_strcat},
+      {"u_strcmp", (void*)&icu_u_strcmp},
+      {"u_strncmp", (void*)&icu_u_strncmp},
+      {"u_strchr", (void*)&icu_u_strchr},
+      {"u_strrchr", (void*)&icu_u_strrchr},
+      {"u_strstr", (void*)&icu_u_strstr},
+      {"u_memcpy", (void*)&icu_u_memcpy},
+      {"u_memmove", (void*)&icu_u_memmove},
+      {"u_memset", (void*)&icu_u_memset},
+      {"u_memcmp", (void*)&icu_u_memcmp},
+      {"u_memchr", (void*)&icu_u_memchr},
+  };
+  trt_module_register("icuuc.dll", TRT_ROUTE_BUILTIN, k_icuuc,
+                      (int)(sizeof(k_icuuc) / sizeof(k_icuuc[0])));
+  trt_module_register("icu.dll", TRT_ROUTE_BUILTIN, k_icuuc,
+                      (int)(sizeof(k_icuuc) / sizeof(k_icuuc[0])));
   trt_module_register("libcef.dll", TRT_ROUTE_BUILTIN, k_libcef,
                       (int)(sizeof(k_libcef) / sizeof(k_libcef[0])));
   return 0;

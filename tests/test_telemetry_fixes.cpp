@@ -10380,6 +10380,41 @@ static void test_net_bridges() {
 #endif  // !defined(_WIN32)
 }
 
+// run82: horizon-launcher sole missing import icuuc!u_strlen (guest_exit
+// code 1 x2 on 0.2.51.0) + Garrys Mod awesomium_process missing
+// IMM32!ImmCreateContext. Both must resolve and behave for real.
+static void test_run82_icu_imm32() {
+  trt_bridge_register_sys_extras();
+  trt_bridge_register_imm32();
+  auto u_strlen = resolve_fn<i32(TRT_GUEST_ABI*)(const u16*)>("icuuc.dll", "u_strlen");
+  auto u_strcpy = resolve_fn<u16*(TRT_GUEST_ABI*)(u16*, const u16*)>("icuuc.dll", "u_strcpy");
+  auto u_strcmp = resolve_fn<i32(TRT_GUEST_ABI*)(const u16*, const u16*)>("icuuc.dll", "u_strcmp");
+  auto u_strstr = resolve_fn<u16*(TRT_GUEST_ABI*)(const u16*, const u16*)>("icu.dll", "u_strstr");
+  check(u_strlen && u_strcpy && u_strcmp && u_strstr,
+        "run82 icuuc/icu ustring imports resolve");
+  const u16 hello[] = {'h', 'e', 'l', 'l', 'o', 0};
+  const u16 ell[] = {'e', 'l', 'l', 0};
+  if (u_strlen) {
+    check(u_strlen(hello) == 5, "run82 u_strlen counts UTF-16 units");
+    check(u_strlen(nullptr) == 0, "run82 u_strlen(null) is 0");
+  }
+  if (u_strcpy && u_strcmp) {
+    u16 buf[8] = {};
+    check(u_strcpy(buf, hello) == buf && u_strcmp(buf, hello) == 0,
+          "run82 u_strcpy/u_strcmp round-trip");
+  }
+  if (u_strstr) check(u_strstr(hello, ell) == hello + 1, "run82 u_strstr finds substring");
+  auto imm_create = resolve_fn<void*(TRT_GUEST_ABI*)()>("imm32.dll", "ImmCreateContext");
+  auto imm_destroy = resolve_fn<i32(TRT_GUEST_ABI*)(void*)>("imm32.dll", "ImmDestroyContext");
+  check(imm_create && imm_destroy, "run82 ImmCreateContext/ImmDestroyContext resolve");
+  if (imm_create && imm_destroy) {
+    void* ctx = imm_create();
+    check(ctx != nullptr, "run82 ImmCreateContext returns a context");
+    check(imm_destroy(ctx) == 1, "run82 ImmDestroyContext frees it (TRUE)");
+    check(imm_destroy(nullptr) == 0, "run82 ImmDestroyContext(null) is FALSE");
+  }
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -10660,10 +10695,13 @@ int main(int argc, char** argv) {
   test_shadow_warrior_worker_arena_lifetime();
   test_run53_spiderman_imports();
   test_badpe_seh_not_bad_pe();
+
+
   test_run54_osrs_imports();
   test_pe32_graphics_wide_arguments();
   test_pe32_wgl_proc_address();
   test_net_bridges();
+  test_run82_icu_imm32();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

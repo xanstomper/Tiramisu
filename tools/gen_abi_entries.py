@@ -306,6 +306,24 @@ def headers_for(mod: str) -> list[str]:
 # is auditable instead of guessed.  (module-independent: these names belong to
 # one API each.)
 PINNED: dict[str, tuple[str, int, int, str]] = {
+    # run82: ICU ustring (unicode/ustring.h, U_EXPORT2 = __cdecl on Windows)
+    # + IMM32 context verbs (Windows SDK imm.h, WINAPI = __stdcall).
+    "u_strlen": ("cdecl", 1, 0, "ICU unicode/ustring.h u_strlen(const UChar*)"),
+    "u_strcpy": ("cdecl", 2, 0, "ICU unicode/ustring.h u_strcpy(UChar*, const UChar*)"),
+    "u_strncpy": ("cdecl", 3, 0, "ICU unicode/ustring.h u_strncpy(UChar*, const UChar*, int32_t)"),
+    "u_strcat": ("cdecl", 2, 0, "ICU unicode/ustring.h u_strcat(UChar*, const UChar*)"),
+    "u_strcmp": ("cdecl", 2, 0, "ICU unicode/ustring.h u_strcmp(const UChar*, const UChar*)"),
+    "u_strncmp": ("cdecl", 3, 0, "ICU unicode/ustring.h u_strncmp(const UChar*, const UChar*, int32_t)"),
+    "u_strchr": ("cdecl", 2, 0, "ICU unicode/ustring.h u_strchr(const UChar*, UChar)"),
+    "u_strrchr": ("cdecl", 2, 0, "ICU unicode/ustring.h u_strrchr(const UChar*, UChar)"),
+    "u_strstr": ("cdecl", 2, 0, "ICU unicode/ustring.h u_strstr(const UChar*, const UChar*)"),
+    "u_memcpy": ("cdecl", 3, 0, "ICU unicode/ustring.h u_memcpy(UChar*, const UChar*, int32_t)"),
+    "u_memmove": ("cdecl", 3, 0, "ICU unicode/ustring.h u_memmove(UChar*, const UChar*, int32_t)"),
+    "u_memset": ("cdecl", 3, 0, "ICU unicode/ustring.h u_memset(UChar*, UChar, int32_t)"),
+    "u_memcmp": ("cdecl", 3, 0, "ICU unicode/ustring.h u_memcmp(const UChar*, const UChar*, int32_t)"),
+    "u_memchr": ("cdecl", 3, 0, "ICU unicode/ustring.h u_memchr(const UChar*, UChar, int32_t)"),
+    "ImmCreateContext": ("stdcall", 0, 0, "Windows SDK imm.h ImmCreateContext(void)"),
+    "ImmDestroyContext": ("stdcall", 1, 0, "Windows SDK imm.h ImmDestroyContext(HIMC)"),
     "D3DX10CreateFontW": (
         "stdcall", 12, 0, "Microsoft DirectX SDK d3dx10core.h (device, font fields, face name, output)"),
     "D3DXMatrixScaling": (
