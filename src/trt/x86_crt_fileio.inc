@@ -74,9 +74,10 @@ static void x86_crt_out64(x86_context* ctx, uint32_t* out, uint64_t v) {
   ctx->regs.edx = (uint32_t)(v >> 32);
 }
 static void x86_crt_out_double(x86_context* ctx, uint32_t* out, double d) {
-  uint64_t bits = 0;
-  memcpy(&bits, &d, sizeof(bits));
-  x86_crt_out64(ctx, out, bits);
+  ctx->regs.fpu_top = (ctx->regs.fpu_top + 7) & 7;
+  ctx->regs.fpu[ctx->regs.fpu_top] = d;
+  ctx->regs.fpu_tags[ctx->regs.fpu_top] = 0;
+  *out = 0;
 }
 // Read a guest double (two little-endian u32s) at va.
 static double x86_crt_read_double(x86_context* ctx, uint32_t va) {
@@ -157,7 +158,8 @@ static size_t x86_crt_expand_va(x86_context* ctx, const char* fmt, uint32_t cur,
     else if (p[0] == 'l' && p[1] == 'l') { len_mod = 2; p += 2; }
     else if (*p == 'l') { ++p; }
     else if (*p == 'h') { ++p; if (*p == 'h') ++p; }
-    else if (*p == 'z' || *p == 't' || *p == 'j' || *p == 'I') { ++p; }
+    else if (*p == 'j') { len_mod = 2; ++p; }
+    else if (*p == 'z' || *p == 't' || *p == 'I') { ++p; }
     else if (*p == 'L' || *p == 'w') { ++p; }
     char conv = *p;
     if (!conv) break;
@@ -212,6 +214,126 @@ static const uint16_t* x86_fmt_map_wstr(void* user, uint64_t ptr_val) {
   return (const uint16_t*)(c->ctx->mem.base + va);
 }
 
+// Validate a bounded guest string in page-sized spans before handing it to
+// the shared CRT. Read at most the number of bytes the operation can consume.
+static const char* x86_crt_bounded_source(x86_context* ctx, u32 va, size_t count) {
+  if (!va || !ctx->mem.base) return nullptr;
+  const char* source = reinterpret_cast<const char*>(ctx->mem.base + va);
+  for (size_t offset = 0; offset < count;) {
+    const u64 address = u64(va) + offset;
+    if (address > UINT32_MAX || !x86_page_mapped(ctx, u32(address) >> X86_PAGE_SHIFT))
+      return nullptr;
+    const size_t bytes = std::min(count - offset,
+        size_t(X86_PAGE_SIZE - (address & (X86_PAGE_SIZE - 1))));
+    if (memchr(source + offset, 0, bytes)) return source;
+    offset += bytes;
+  }
+  return source;
+}
+
+static u32 x86_crt_set_errno(x86_context* ctx, i32 error) {
+  auto& st = x86_crt_for(ctx);
+  if (!st.errno_va) st.errno_va = x86_guest_alloc(ctx, 4, 1);
+  if (st.errno_va) x86_mem_write32(ctx, st.errno_va, u32(error));
+  return u32(error);
+}
+
+struct x86_secure_fmt_reader {
+  x86_context* ctx;
+  u64 next_arg;
+  bool valid = true;
+};
+
+static u64 x86_secure_fmt_int(void* user, bool wide) {
+  auto& reader = *static_cast<x86_secure_fmt_reader*>(user);
+  const u32 bytes = wide ? sizeof(u64) : sizeof(u32);
+  if (reader.next_arg > UINT32_MAX || !x86_nt_span(reader.ctx, u32(reader.next_arg), bytes)) {
+    reader.valid = false;
+    return 0;
+  }
+  const u32 address = u32(reader.next_arg);
+  reader.next_arg += bytes;
+  return wide ? u64(x86_crt_read_i64(reader.ctx, address)) : x86_mem_read32(reader.ctx, address);
+}
+
+static u64 x86_secure_fmt_double(void* user) {
+  return x86_secure_fmt_int(user, true);
+}
+
+static const char* x86_secure_fmt_string(void* user, u64 address) {
+  if (!address) return nullptr;
+  auto& reader = *static_cast<x86_secure_fmt_reader*>(user);
+  u64 end = 0;
+  if (x86_ansi_string_end(reader.ctx, u32(address), &end))
+    return reinterpret_cast<const char*>(reader.ctx->mem.base + u32(address));
+  reader.valid = false;
+  return nullptr;
+}
+
+static const u16* x86_secure_fmt_wstring(void* user, u64 address) {
+  if (!address) return nullptr;
+  auto& reader = *static_cast<x86_secure_fmt_reader*>(user);
+  // The shared formatter converts at most 511 UTF-16 code units.
+  for (u32 i = 0; i < 512; ++i) {
+    const u64 pos = address + i * sizeof(u16);
+    if (pos > UINT32_MAX || !x86_nt_span(reader.ctx, u32(pos), sizeof(u16))) {
+      reader.valid = false;
+      return nullptr;
+    }
+    if (!x86_mem_read16(reader.ctx, u32(pos))) break;
+  }
+  return reinterpret_cast<const u16*>(reader.ctx->mem.base + u32(address));
+}
+
+static int x86_special_secure_crt(x86_context* ctx, const char* symbol,
+                                 const u32* args, u32* out) {
+  const bool copy = sym_eq(symbol, "strcpy_s");
+  const bool copy_n = sym_eq(symbol, "strncpy_s");
+  const bool format = sym_eq(symbol, "_vsnprintf_s");
+  if (!copy && !copy_n && !format) return 0;
+
+  const u32 size = args[1];
+  char* dest = x86_nt_span(ctx, args[0], size) && ctx->mem.base
+      ? reinterpret_cast<char*>(ctx->mem.base + args[0]) : nullptr;
+  const u32 count = copy_n ? args[3] : format ? args[2] : UINT32_MAX;
+  if (copy_n && !count) {
+    if (dest) dest[0] = 0;
+    *out = 0;
+    return 1;
+  }
+  if (!format) {
+    const char* source = x86_crt_bounded_source(ctx, args[2], std::min(size, count));
+    const i32 result = trt_crt_copy_secure(dest, size, source, count,
+                                          copy_n && count == UINT32_MAX);
+    if (result == EINVAL || result == ERANGE) x86_crt_set_errno(ctx, result);
+    *out = u32(result);
+    return 1;
+  }
+
+  // Use the guest vararg reader. The slot widths of PE32 and PE64 differ.
+  u64 fmt_end = 0;
+  if (!x86_ansi_string_end(ctx, args[3], &fmt_end) || (!dest && args[0])) {
+    if (dest) dest[0] = 0;
+    x86_crt_set_errno(ctx, EINVAL);
+    *out = UINT32_MAX;
+    return 1;
+  }
+  const char* fmt = reinterpret_cast<const char*>(ctx->mem.base + args[3]);
+  x86_secure_fmt_reader fr{ctx, args[4]};
+  const trt_crt_va_reader reader{&fr, false, &x86_secure_fmt_int, &x86_secure_fmt_double,
+                                  &x86_secure_fmt_string, &x86_secure_fmt_wstring};
+  i32 error = 0;
+  *out = u32(trt_crt_format_secure(dest, size, count == UINT32_MAX ? SIZE_MAX : count,
+                                   fmt, &reader, &error));
+  if (!fr.valid) {
+    if (dest) dest[0] = 0;
+    *out = UINT32_MAX;
+    error = EINVAL;
+  }
+  if (error) x86_crt_set_errno(ctx, error);
+  return 1;
+}
+
 // The trap-lane CRT file-IO helper. Returns 1 when the symbol was answered,
 // 0 when it is not ours. Only msvcr80/100/120 are handled here.
 static int x86_special_crt_fileio(x86_context* ctx, const char* module,
@@ -221,11 +343,30 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
   if (strncasecmp(module, "msvcr", 5) != 0) return 0;
   // msvcrt.dll already reaches the PE64 bridge via x86_call_fn; only the
   // versioned CRTs (80/100/120) are refused there and need this lane.
+  if (x86_special_secure_crt(ctx, symbol, args, out)) return 1;
   if (mod_eq(module, "msvcrt")) return 0;
 
   char buf_a[1024], buf_b[1024], path[4096], fmt[2048];
 
   // ---- pure scalars (no pointers, no state) ----
+  if (sym_eq(symbol, "_byteswap_ushort")) { *out = trt_crt_byteswap16(u16(args[0])); return 1; }
+  if (sym_eq(symbol, "_byteswap_ulong")) { *out = trt_crt_byteswap32(args[0]); return 1; }
+  if (sym_eq(symbol, "_rotl") || sym_eq(symbol, "_lrotl")) {
+    *out = trt_crt_rotl32(args[0], i32(args[1]));
+    return 1;
+  }
+  if (sym_eq(symbol, "_rotr") || sym_eq(symbol, "_lrotr")) {
+    *out = trt_crt_rotr32(args[0], i32(args[1]));
+    return 1;
+  }
+  if (sym_eq(symbol, "_byteswap_uint64") || sym_eq(symbol, "_rotl64") || sym_eq(symbol, "_rotr64")) {
+    const u64 value = u64(args[0]) | (u64(args[1]) << 32);
+    const i32 shift = i32(args[2]);
+    const u64 result = sym_eq(symbol, "_byteswap_uint64") ? trt_crt_byteswap64(value)
+        : sym_eq(symbol, "_rotl64") ? trt_crt_rotl64(value, shift) : trt_crt_rotr64(value, shift);
+    x86_crt_out64(ctx, out, result);
+    return 1;
+  }
   if (sym_eq(symbol, "abs")) { *out = (uint32_t)trt_crt_abs((i32)args[0]); return 1; }
   if (sym_eq(symbol, "labs")) { *out = (uint32_t)trt_crt_labs((i32)args[0]); return 1; }
   if (sym_eq(symbol, "atoi")) {
@@ -521,6 +662,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "__iob_func")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     // stdin/stdout/stderr _iobuf array (3 x 32 bytes), _file = 0/1/2.
     x86_crt_state& st = x86_crt_for(ctx);
     if (!st.iob_va) {
@@ -533,7 +675,6 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
           st.crt_host_stream[i] = (i == 0) ? stdin : (i == 1) ? stdout : stderr;
           st.crt_textmode[i] = 0x4000;
         }
-        st.crt_next_fd = 3;
         st.iob_va = va;
       }
     }
@@ -567,7 +708,43 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
   }
 
   // ---- file IO (fd model) ----
+  if (sym_eq(symbol, "fopen") || sym_eq(symbol, "fopen_s")) {
+    const bool secure = sym_eq(symbol, "fopen_s");
+    const u32 out_va = secure ? args[0] : 0;
+    const u32 path_va = args[secure ? 1 : 0];
+    const u32 mode_va = args[secure ? 2 : 1];
+    if (secure && !x86_nt_span(ctx, out_va, sizeof(u32))) {
+      *out = x86_crt_set_errno(ctx, EINVAL);
+      return 1;
+    }
+    if (secure) x86_mem_write32(ctx, out_va, 0);
+    int error = EINVAL;
+    u32 file_va = 0;
+    if (x86_crt_read_str(ctx, path_va, path, sizeof(path)) &&
+        x86_crt_read_str(ctx, mode_va, buf_a, sizeof(buf_a)) &&
+        buf_a[0] && strchr("rwa", buf_a[0])) {
+      x86_crt_state& st = x86_crt_for(ctx);
+      std::lock_guard<std::mutex> lock(st.crt_files_mutex);
+      int host_fd = -1;
+      FILE* stream = trt_crt_open_vfs_stream(path, buf_a, &host_fd, &error);
+      if (stream) {
+        file_va = x86_crt_alloc_iobuf(ctx, st.crt_next_fd);
+        if (file_va) {
+          const int fd = x86_crt_alloc_fd(ctx, host_fd, strchr(buf_a, 'b') ? 0x8000 : 0x4000);
+          st.crt_host_stream[fd] = stream;
+        } else {
+          trt_crt_close_host(stream, host_fd, nullptr);
+          error = ENOMEM;
+        }
+      }
+    }
+    if (!file_va) x86_crt_set_errno(ctx, error);
+    if (secure) x86_mem_write32(ctx, out_va, file_va);
+    *out = secure ? (file_va ? 0 : u32(error)) : file_va;
+    return 1;
+  }
   if (sym_eq(symbol, "_open")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     if (!x86_crt_read_str(ctx, args[0], path, sizeof(path))) { *out = (uint32_t)-1; return 1; }
     int err = 0;
     i32 tmode = 0x8000;
@@ -582,7 +759,9 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_fdopen")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
+    if (x86_crt_host_stream(ctx, fd)) { *out = 0; return 1; }
     if (!x86_crt_read_str(ctx, args[1], buf_a, sizeof(buf_a))) { *out = 0; return 1; }
     int err = 0;
     FILE* stream = trt_crt_fdopen_host(x86_crt_host_fd(ctx, fd), buf_a, &err);
@@ -647,6 +826,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_read")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
     if (!args[1] || !x86_span_mapped(ctx, args[1], args[2])) { *out = (uint32_t)-1; return 1; }
     int err = 0;
@@ -659,6 +839,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_lseeki64")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
     int64_t off = x86_crt_read_i64(ctx, ctx->regs.esp + 4 + 4);
     int err = 0;
@@ -671,6 +852,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_fstat64")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
     if (!args[1] || !x86_span_mapped(ctx, args[1], sizeof(trt_crt_stat64))) {
       *out = (uint32_t)-1;
@@ -690,6 +872,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_filelength")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
     int err = 0;
     i32 n = trt_crt_filelength_host(x86_crt_host_fd(ctx, fd), &err);
@@ -706,12 +889,14 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "_get_osfhandle")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
     i64 h = trt_crt_osfhandle_host(x86_crt_host_fd(ctx, fd));
     x86_crt_out64(ctx, out, (uint64_t)h);
     return 1;
   }
   if (sym_eq(symbol, "_setmode")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = (int)args[0];
     i32 mode = (i32)args[1];
     x86_crt_state& st = x86_crt_for(ctx);
@@ -736,11 +921,69 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     *out = (uint32_t)trt_crt_mkdir(path);
     return 1;
   }
-  if (sym_eq(symbol, "feof")) {
-    int fd = x86_crt_iobuf_fd(ctx, args[0]);
+  if (sym_eq(symbol, "fread") || sym_eq(symbol, "fwrite")) {
+    const u64 bytes = u64(args[1]) * args[2];
+    *out = 0;
+    if (!bytes) return 1;
+    if (bytes > UINT32_MAX || !x86_nt_span(ctx, args[0], u32(bytes))) {
+      x86_crt_set_errno(ctx, EINVAL);
+      return 1;
+    }
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
+    FILE* stream = x86_crt_host_stream(ctx, x86_crt_iobuf_fd(ctx, args[3]));
+    if (!stream) {
+      x86_crt_set_errno(ctx, EBADF);
+      return 1;
+    }
+    void* buffer = ctx->mem.base + args[0];
+    *out = u32(sym_eq(symbol, "fread")
+        ? fread(buffer, args[1], args[2], stream) : fwrite(buffer, args[1], args[2], stream));
+    return 1;
+  }
+  const bool at_eof = sym_eq(symbol, "feof");
+  const bool has_error = sym_eq(symbol, "ferror");
+  const bool clear_error = sym_eq(symbol, "clearerr");
+  const bool tell = sym_eq(symbol, "ftell");
+  const bool seek = sym_eq(symbol, "fseek");
+  const bool close_stream = sym_eq(symbol, "fclose");
+  if (at_eof || has_error || clear_error || tell || seek || close_stream) {
+    x86_crt_state& st = x86_crt_for(ctx);
+    std::lock_guard<std::mutex> lock(st.crt_files_mutex);
+    const int fd = x86_crt_iobuf_fd(ctx, args[0]);
     FILE* stream = x86_crt_host_stream(ctx, fd);
-    if (!stream) { *out = 0; return 1; }
-    *out = (uint32_t)feof(stream);
+    if (!stream) {
+      x86_crt_set_errno(ctx, EBADF);
+      *out = tell || seek || close_stream ? UINT32_MAX : 0;
+      return 1;
+    }
+    if (at_eof) *out = u32(feof(stream));
+    else if (has_error) *out = u32(ferror(stream));
+    else if (clear_error) {
+      clearerr(stream);
+      *out = 0;
+    } else if (tell) {
+      const long offset = ftell(stream);
+      *out = UINT32_MAX;
+      if (offset < 0) x86_crt_set_errno(ctx, errno);
+      else if (u64(offset) > INT32_MAX) x86_crt_set_errno(ctx, ERANGE);
+      else *out = u32(offset);
+    } else if (seek) {
+      const int result = fseek(stream, i32(args[1]), i32(args[2]));
+      if (result) x86_crt_set_errno(ctx, errno);
+      *out = result ? UINT32_MAX : 0;
+    } else if (fd < 3) {
+      x86_crt_set_errno(ctx, EBADF);
+      *out = UINT32_MAX;
+    } else {
+      int error = 0;
+      const int result = trt_crt_close_host(stream, -1, &error);
+      st.crt_host_stream.erase(fd);
+      st.crt_host_fd.erase(fd);
+      st.crt_textmode.erase(fd);
+      x86_mem_write32(ctx, args[0] + kX86IobufFileOff, UINT32_MAX);
+      if (error) x86_crt_set_errno(ctx, error);
+      *out = u32(result);
+    }
     return 1;
   }
   if (sym_eq(symbol, "ferror")) {
@@ -765,6 +1008,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "fgetc")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = x86_crt_iobuf_fd(ctx, args[0]);
     FILE* stream = x86_crt_host_stream(ctx, fd);
     if (!stream) { *out = (uint32_t)-1; return 1; }
@@ -772,6 +1016,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "fgets")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = x86_crt_iobuf_fd(ctx, args[2]);
     FILE* stream = x86_crt_host_stream(ctx, fd);
     if (!stream || !args[0] || !x86_span_mapped(ctx, args[0], args[1])) { *out = 0; return 1; }
@@ -780,11 +1025,13 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "fflush")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     FILE* stream = args[0] ? x86_crt_host_stream(ctx, x86_crt_iobuf_fd(ctx, args[0])) : nullptr;
     *out = (uint32_t)(args[0] ? (stream ? fflush(stream) : -1) : fflush(nullptr));
     return 1;
   }
   if (sym_eq(symbol, "fputc")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = x86_crt_iobuf_fd(ctx, args[1]);
     FILE* stream = x86_crt_host_stream(ctx, fd);
     if (!stream) { *out = (uint32_t)-1; return 1; }
@@ -792,6 +1039,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
     return 1;
   }
   if (sym_eq(symbol, "fputs")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     int fd = x86_crt_iobuf_fd(ctx, args[1]);
     FILE* stream = x86_crt_host_stream(ctx, fd);
     if (!stream || !x86_crt_read_str(ctx, args[0], buf_a, sizeof(buf_a))) {
@@ -815,6 +1063,7 @@ static int x86_special_crt_fileio(x86_context* ctx, const char* module,
 
   // ---- formatted IO (shared trt_crt_format_va / trt_crt_sscanf_va) ----
   if (sym_eq(symbol, "fprintf") || sym_eq(symbol, "vfprintf")) {
+    std::lock_guard<std::mutex> lock(x86_crt_for(ctx).crt_files_mutex);
     const bool is_v = sym_eq(symbol, "vfprintf");
     int fd = x86_crt_iobuf_fd(ctx, args[0]);
     FILE* stream = x86_crt_host_stream(ctx, fd);

@@ -12,6 +12,7 @@ extern "C" {
 int trt_bridge_register_msvcrt(void);
 int trt_bridge_register_vcruntime_fallback(void);
 int trt_bridge_register_msvcp120(void);
+u32 trt_crt_type_hash32(const char* name);
 
 // Shared CRT types & host primitives used by both PE64 tables
 // (bridge_msvcrt.cpp) and the PE32 trap lane (x86_bridge.cpp).
@@ -68,10 +69,27 @@ i32   trt_crt_localtime64_fill(const i64* secs, trt_crt_tm* out, int* err_out);
 i32   trt_crt_gmtime64_fill(const i64* secs, trt_crt_tm* out);
 i32   trt_crt_format_va(char* out, size_t cap, const char* fmt, bool terminate,
                         const trt_crt_va_reader* rd);
+i32   trt_crt_format_secure(char* out, size_t size, size_t count, const char* fmt,
+                            const trt_crt_va_reader* rd, i32* error);
+i32   trt_crt_copy_secure(char* out, size_t size, const char* source, size_t count,
+                          bool truncate);
 i32   trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_sizes,
                         const trt_crt_scan_reader* rd);
 
 // Shared scalar / string / ctype / math / CRT implementations
+u16 TRT_GUEST_ABI trt_crt_byteswap16(u16 value);
+u32 TRT_GUEST_ABI trt_crt_byteswap32(u32 value);
+u64 TRT_GUEST_ABI trt_crt_byteswap64(u64 value);
+u32 TRT_GUEST_ABI trt_crt_rotl32(u32 value, i32 shift);
+u32 TRT_GUEST_ABI trt_crt_rotr32(u32 value, i32 shift);
+u64 TRT_GUEST_ABI trt_crt_rotl64(u64 value, i32 shift);
+u64 TRT_GUEST_ABI trt_crt_rotr64(u64 value, i32 shift);
+i16 TRT_GUEST_ABI trt_msvcp_dtest(const double* value);
+i16 TRT_GUEST_ABI trt_msvcp_fdtest(const float* value);
+double TRT_GUEST_ABI trt_msvcp_cosh(double value, double scale);
+double TRT_GUEST_ABI trt_msvcp_sinh(double value, double scale);
+float TRT_GUEST_ABI trt_msvcp_fcosh(float value, float scale);
+float TRT_GUEST_ABI trt_msvcp_fsinh(float value, float scale);
 i32   trt_crt_errno_get(void);
 void  trt_crt_errno_set(i32 err);
 i32   trt_crt_timezone(void);

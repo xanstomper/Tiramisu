@@ -39,6 +39,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <string>
+#include <limits>
 #include <sys/mman.h>
 #include <sys/statvfs.h>
 #include <thread>
@@ -55,6 +56,7 @@ i32 TRT_GUEST_ABI trt_ucrt_open_osfhandle(i64 osf, i32 flags);
 u32 trt_pe32_bind_dynamic(const char* module, const char* symbol, u32 ordinal,
                           void* host_fn);
 extern char trt_pe32_missing_import_marker;
+void* trt_pe32_trap_host_fn(int index);
 void trt_sync_reset_launch_stats(void);
 u32 TRT_STDCALL trt_GetLastError(void);
 void TRT_STDCALL trt_SetLastError(u32 error);
@@ -2166,6 +2168,552 @@ static void test_geometry_dash_crt() {
 // msvcrt __p__*). PE64 = bridge-table resolution; PE32 = trap-lane dispatch
 // (x86_special_crt_fileio). Proving games: Monaco (msvcr100 file IO),
 // POSTAL 2 (msvcr120), Worms Crazy Golf (msvcr80), Slay the Spire (msvcr100).
+static void test_versioned_secure_crt() {
+  using Format = i32(TRT_GUEST_ABI*)(char*, u64, u64, const char*, const u64*);
+  using Copy = i32(TRT_GUEST_ABI*)(char*, u64, const char*);
+  using CopyN = i32(TRT_GUEST_ABI*)(char*, u64, const char*, u64);
+  using Errno = i32*(TRT_GUEST_ABI*)();
+  for (const char* module : {"msvcrt.dll", "msvcr100.dll", "msvcr120.dll"}) {
+    auto format = resolve_fn<Format>(module, "_vsnprintf_s");
+    auto copy = resolve_fn<Copy>(module, "strcpy_s");
+    auto copy_n = resolve_fn<CopyN>(module, "strncpy_s");
+    auto guest_errno = resolve_fn<Errno>(module, "_errno");
+    check(format && copy && copy_n && guest_errno, "secure CRT exports resolve");
+    if (format && guest_errno) {
+      char out[6] = {};
+      out[5] = '!';
+      u64 args[] = {12345};
+      *guest_errno() = 0;
+      check(format(out, 4, ~u64(0), "%u", args) == -1 &&
+                strcmp(out, "123") == 0 && out[5] == '!' && *guest_errno() == 0,
+            "_vsnprintf_s _TRUNCATE terminates and preserves errno");
+      check(format(out, 4, 2, "%u", args) == -1 && strcmp(out, "12") == 0,
+            "_vsnprintf_s count limits output");
+      check(format(out, 5, 8, "%u", args) == -1 && !out[0] &&
+                *guest_errno() == ERANGE && out[5] == '!',
+            "_vsnprintf_s insufficient buffer clears output");
+      check(format(out, 6, 5, "%u", args) == 5 && strcmp(out, "12345") == 0,
+            "_vsnprintf_s fits text and terminator");
+      check(format(out, 6, 5, "%n", args) == -1 && !out[0] &&
+                *guest_errno() == EINVAL,
+            "_vsnprintf_s rejects percent-n");
+    }
+    if (copy && copy_n) {
+      char out[5] = {'!', '!', '!', '!', '!'};
+      check(copy(out, 4, "abc") == 0 && strcmp(out, "abc") == 0 && out[4] == '!',
+            "strcpy_s copies and terminates");
+      check(copy(out, 4, nullptr) == EINVAL && !out[0], "strcpy_s clears on null source");
+      check(copy_n(out, 4, "hello", ~u64(0)) == 80 && strcmp(out, "hel") == 0 &&
+                out[4] == '!', "strncpy_s truncates with STRUNCATE");
+      check(copy_n(out, 4, "hello", 4) == ERANGE && !out[0],
+            "strncpy_s clears on range error");
+      check(copy_n(out, 4, "hello", 2) == 0 && strcmp(out, "he") == 0,
+            "strncpy_s terminates at count");
+    }
+  }
+
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  check(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0, "secure CRT guest memory");
+  constexpr u32 dst = 0x11000, text = 0x12000, args = 0x13000, fmt = 0x14000;
+  ctx.regs.esp = 0x1F000;
+  memcpy(ctx.mem.base + text, "hello", 6);
+  memcpy(ctx.mem.base + fmt, "%I64u:%s", 9);
+  x86_mem_write32(&ctx, args, 5);
+  x86_mem_write32(&ctx, args + 4, 1);
+  x86_mem_write32(&ctx, args + 8, text);
+  for (const char* module : {"msvcr100.dll", "msvcr120.dll"}) {
+    auto call = [&](const char* name, std::initializer_list<u32> values) {
+      u32 pos = ctx.regs.esp + 4;
+      for (u32 v : values) {
+        x86_mem_write32(&ctx, pos, v);
+        pos += 4;
+      }
+      int nargs = 0, cdecl = 0;
+      const u32 result = x86_dispatch_import(&ctx, -1, module, name, &nargs, &cdecl);
+      check(nargs == static_cast<int>(values.size()) && cdecl, "secure CRT x86 cdecl arity");
+      return result;
+    };
+    check(call("_vsnprintf_s", {dst, 32, 31, fmt, args}) == 16u &&
+              strcmp(reinterpret_cast<char*>(ctx.mem.base + dst), "4294967301:hello") == 0,
+          "PE32 _vsnprintf_s reads mixed-width va_list");
+    check(call("_vsnprintf_s", {dst, 4, ~u32(0), fmt, args}) == ~u32(0) &&
+              strcmp(reinterpret_cast<char*>(ctx.mem.base + dst), "429") == 0,
+          "PE32 _vsnprintf_s honors _TRUNCATE");
+    check(call("strncpy_s", {dst, 4, text, ~u32(0)}) == 80u &&
+              strcmp(reinterpret_cast<char*>(ctx.mem.base + dst), "hel") == 0,
+          "PE32 strncpy_s uses 32-bit _TRUNCATE");
+    check(call("strcpy_s", {dst, 4, text}) == ERANGE && !ctx.mem.base[dst],
+          "PE32 strcpy_s signals insufficient buffer");
+  }
+  // Exercise the actual LoadLibrary/GetProcAddress trap path. The engine
+  // must resolve a guest CRT export into a PE32 trap rather than a host VA.
+  constexpr u32 name_va = 0x15000;
+  constexpr u32 symbol_va = 0x16000;
+  memcpy(ctx.mem.base + name_va, "msvcr100.dll", sizeof("msvcr100.dll"));
+  memcpy(ctx.mem.base + symbol_va, "_vsnprintf_s", sizeof("_vsnprintf_s"));
+  x86_mem_write32(&ctx, ctx.regs.esp + 4, name_va);
+  int nargs = 0, cdecl = 0;
+  const u32 module = x86_dispatch_import(&ctx, -1, "kernel32.dll", "LoadLibraryA", &nargs, &cdecl);
+  x86_mem_write32(&ctx, ctx.regs.esp + 4, module);
+  x86_mem_write32(&ctx, ctx.regs.esp + 8, symbol_va);
+  const u32 proc = x86_dispatch_import(&ctx, -1, "kernel32.dll", "GetProcAddress", &nargs, &cdecl);
+  check(module && trt_pe32_is_trap(proc), "PE32 GetProcAddress resolves VC10 secure formatting");
+  if (trt_pe32_is_trap(proc)) {
+    const int slot = int((proc - TRT_PE32_TRAP_BASE) >> 2);
+    x86_mem_write32(&ctx, ctx.regs.esp + 4, dst);
+    x86_mem_write32(&ctx, ctx.regs.esp + 8, 4);
+    x86_mem_write32(&ctx, ctx.regs.esp + 12, UINT32_MAX);
+    x86_mem_write32(&ctx, ctx.regs.esp + 16, fmt);
+    x86_mem_write32(&ctx, ctx.regs.esp + 20, args);
+    check(x86_dispatch_import(&ctx, slot, "msvcr100.dll", "_vsnprintf_s", &nargs, &cdecl) ==
+              UINT32_MAX && strcmp(reinterpret_cast<char*>(ctx.mem.base + dst), "429") == 0,
+          "PE32 dynamic VC10 formatting trap uses the guest va_list");
+  }
+  x86_cpu_reset(&ctx);
+}
+
+static void test_versioned_crt_streams() {
+  char directory[] = "/tmp/tiramisu-crt-streams-XXXXXX";
+  const bool has_directory = mkdtemp(directory) != nullptr;
+  check(has_directory, "create CRT stream fixture directory");
+  if (!has_directory) return;
+  trt_vfs_mount("Y:", directory);
+  constexpr char path[] = "Y:\\seek-test.txt";
+  const std::string host_path = std::string(directory) + "/seek-test.txt";
+  using Open = i32(TRT_GUEST_ABI*)(void**, const char*, const char*);
+  using Read = u64(TRT_GUEST_ABI*)(void*, u64, u64, void*);
+  using Write = u64(TRT_GUEST_ABI*)(const void*, u64, u64, void*);
+  using Query = i32(TRT_GUEST_ABI*)(void*);
+  using Clear = void(TRT_GUEST_ABI*)(void*);
+  using Seek = i32(TRT_GUEST_ABI*)(void*, i32, i32);
+  for (const char* module : {"msvcr100.dll", "msvcr120.dll"}) {
+    auto open = resolve_fn<Open>(module, "fopen_s");
+    auto write = resolve_fn<Write>(module, "fwrite");
+    auto read = resolve_fn<Read>(module, "fread");
+    auto tell = resolve_fn<Query>(module, "ftell");
+    auto eof = resolve_fn<Query>(module, "feof");
+    auto error = resolve_fn<Query>(module, "ferror");
+    auto clear = resolve_fn<Clear>(module, "clearerr");
+    auto close = resolve_fn<Query>(module, "fclose");
+    auto seek = resolve_fn<Seek>(module, "fseek");
+    const bool resolved = open && write && read && tell && eof && error && clear && close && seek;
+    check(resolved, "versioned CRT stdio exports resolve");
+    if (!resolved) continue;
+    void* file = nullptr;
+    const i32 result = open(&file, path, "w+b");
+    const bool opened = result == 0 && file;
+    if (!opened) fprintf(stderr, "CRT stream fixture %s fopen_s returned %d\n", module, result);
+    check(opened, "PE64 fopen_s creates VFS file");
+    if (!opened) continue;
+    char buffer[8] = "abcdef";
+    check(write(buffer, 2, 3, file) == 3 && tell(file) == 6, "PE64 fwrite and ftell");
+    check(seek(file, 0, SEEK_SET) == 0, "PE64 fseek");
+    memset(buffer, 0, sizeof(buffer));
+    check(read(buffer, 1, sizeof(buffer), file) == 6 && strcmp(buffer, "abcdef") == 0 &&
+              eof(file) && !error(file), "PE64 fread sets EOF");
+    clear(file);
+    check(!eof(file) && !error(file), "PE64 clearerr resets EOF");
+    check(close(file) == 0, "PE64 closes the stream");
+    check(open(&file, path, "q") == EINVAL && !file, "PE64 fopen_s clears out on failure");
+  }
+  remove(host_path.c_str());
+
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  const bool allocated = x86_mem_commit(&ctx, 0x10000, 0x10000) == 0;
+  check(allocated, "versioned CRT stdio guest memory");
+  if (!allocated) {
+    rmdir(directory);
+    return;
+  }
+  constexpr u32 filename = 0x11000, mode = 0x12000, output = 0x13000, data = 0x14000;
+  ctx.regs.esp = 0x1F000;
+  memcpy(ctx.mem.base + filename, path, sizeof(path));
+  memcpy(ctx.mem.base + mode, "w+b", 4);
+  for (const char* module : {"msvcr100.dll", "msvcr120.dll"}) {
+    auto call = [&](const char* name, std::initializer_list<u32> values) {
+      u32 pos = ctx.regs.esp + 4;
+      for (u32 value : values) {
+        x86_mem_write32(&ctx, pos, value);
+        pos += 4;
+      }
+      int nargs = 0, cdecl = 0;
+      return x86_dispatch_import(&ctx, -1, module, name, &nargs, &cdecl);
+    };
+    const u32 result = call("fopen_s", {output, filename, mode});
+    if (result) fprintf(stderr, "PE32 CRT stream fixture %s fopen_s returned %u\n", module, result);
+    check(result == 0 && x86_mem_read32(&ctx, output) != 0,
+          "PE32 fopen_s returns a guest FILE");
+    const u32 file = x86_mem_read32(&ctx, output);
+    if (!file) continue;
+    memcpy(ctx.mem.base + data, "abcdef", 6);
+    check(call("fwrite", {data, 2, 3, file}) == 3 && call("ftell", {file}) == 6,
+          "PE32 fwrite and ftell");
+    check(call("fseek", {file, 0, SEEK_SET}) == 0, "PE32 fseek");
+    memset(ctx.mem.base + data, 0, 8);
+    check(call("fread", {data, 1, 8, file}) == 6 &&
+              memcmp(ctx.mem.base + data, "abcdef", 6) == 0 &&
+              call("feof", {file}) && !call("ferror", {file}), "PE32 fread sets EOF");
+    call("clearerr", {file});
+    check(!call("feof", {file}) && !call("ferror", {file}), "PE32 clearerr resets EOF");
+    check(call("fclose", {file}) == 0 && call("fclose", {file}) == UINT32_MAX,
+          "PE32 closes and invalidates the stream");
+    check(call("fopen_s", {output, filename, 0}) == EINVAL &&
+              x86_mem_read32(&ctx, output) == 0, "PE32 fopen_s clears out on failure");
+  }
+  x86_cpu_reset(&ctx);
+  remove(host_path.c_str());
+  rmdir(directory);
+}
+
+static void test_vcruntime_type_identity() {
+  using Hash = u64(TRT_GUEST_ABI*)(const void*);
+  using Compare = int(TRT_GUEST_ABI*)(const void*, const void*);
+  auto hash = resolve_fn<Hash>("vcruntime140.dll", "__std_type_info_hash");
+  auto compare = resolve_fn<Compare>("vcruntime140.dll", "__std_type_info_compare");
+  struct Type { u64 unused; char name[1100]; };
+  Type a{0, ".?AVWidget@@"}, b{};
+  strcpy(b.name, "!?AVWidget@@");
+  check(hash && hash(&a) == 0x938ee6b2c2c2fd93ull, "Win64 folded RTTI hash matches fixed Wine vector");
+  check(compare && compare(&a, &b) == 0, "Win64 type identity skips the decoration prefix");
+  memset(a.name, 'A', sizeof(a.name)-1);
+  b = a;
+  b.name[1050] = 'B';
+  check(hash && hash(&a) != hash(&b), "RTTI hashes full names beyond 1024 characters");
+
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  constexpr u32 left = 0x11ffc, right = 0x13ffc;
+  check(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0, "PE32 RTTI fixture");
+  ctx.regs.esp = 0x1f000;
+  strcpy(reinterpret_cast<char*>(ctx.mem.base + left + 4), ".?AVWidget@@");
+  strcpy(reinterpret_cast<char*>(ctx.mem.base + right + 4), "!?AVWidget@@");
+  x86_mem_write32(&ctx, ctx.regs.esp + 4, left);
+  x86_mem_write32(&ctx, ctx.regs.esp + 8, right);
+  int nargs, cdecl;
+  check(x86_dispatch_import(&ctx, -1, "vcruntime140", "__std_type_info_hash", &nargs, &cdecl) ==
+        0xbcb4e5c1u, "PE32 RTTI hash uses the 32-bit FNV basis");
+  check(x86_dispatch_import(&ctx, -1, "vcruntime140", "__std_type_info_compare", &nargs, &cdecl) ==
+        0, "PE32 RTTI compares guest names across pages");
+  x86_mem_write8(&ctx, right + 6, 'Z');
+  check(static_cast<i32>(x86_dispatch_import(&ctx, -1, "vcruntime140", "__std_type_info_compare",
+        &nargs, &cdecl)) < 0, "PE32 RTTI orders differing mangled names");
+  x86_cpu_reset(&ctx);
+}
+
+static void test_vcruntime_exception_message() {
+  struct Message { const char* what; u8 owned; };
+  using Copy = void(TRT_GUEST_ABI*)(const Message*, Message*);
+  using Destroy = void(TRT_GUEST_ABI*)(Message*);
+  auto copy = resolve_fn<Copy>("vcruntime140.dll", "__std_exception_copy");
+  auto destroy = resolve_fn<Destroy>("vcruntime140.dll", "__std_exception_destroy");
+  std::string text(5000, 'q');
+  text.back() = '!';
+  check(copy && destroy, "VCRuntime exception message pair resolves");
+  if (copy && destroy) {
+    for (const Message source : {Message{text.c_str(), 1}, Message{text.c_str(), 0},
+                                 Message{nullptr, 1}}) {
+      Message dst{nullptr, 0};
+      copy(&source, &dst);
+      const bool owns = source.owned && source.what;
+      check(dst.owned == owns && (owns ? dst.what && dst.what != source.what &&
+            strcmp(dst.what, source.what) == 0 : dst.what == source.what),
+            "Win64 exception copy respects message ownership and full length");
+      destroy(&dst);
+      check(!dst.what && !dst.owned, "Win64 exception destroy clears the message");
+    }
+  }
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  constexpr u32 src = 0x11000, dst = 0x12000, msg = 0x13f00;
+  check(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0, "PE32 exception message fixture");
+  ctx.regs.esp = 0x1e000;
+  memcpy(ctx.mem.base + msg, text.c_str(), text.size() + 1);
+  int nargs, cdecl;
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    const bool owns = kind == 0;
+    u32 address = kind == 2 ? 0 : msg;
+    x86_mem_write32(&ctx, src, address);
+    x86_mem_write8(&ctx, src + 4, kind != 1);
+    x86_mem_write32(&ctx, ctx.regs.esp + 4, src);
+    x86_mem_write32(&ctx, ctx.regs.esp + 8, dst);
+    x86_dispatch_import(&ctx, -1, "vcruntime140", "__std_exception_copy", &nargs, &cdecl);
+    const u32 result = x86_mem_read32(&ctx, dst);
+    check(x86_mem_read8(&ctx, dst + 4) == owns && (owns ?
+          result && result != address && x86_span_mapped(&ctx, result, text.size()+1) &&
+          memcmp(ctx.mem.base + result, text.c_str(), text.size()+1) == 0 : result == address),
+          "PE32 exception copy preserves cross-page messages and normalizes null ownership");
+    x86_mem_write32(&ctx, ctx.regs.esp + 4, dst);
+    x86_dispatch_import(&ctx, -1, "vcruntime140", "__std_exception_destroy", &nargs, &cdecl);
+    check(!x86_mem_read32(&ctx, dst) && !x86_mem_read8(&ctx, dst+4) &&
+          x86_mem_read8(&ctx, msg) == 'q', "PE32 destruction resets fields and preserves source");
+  }
+  x86_cpu_reset(&ctx);
+}
+
+static void test_vc10_exception_imports() {
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  constexpr u32 stack = 0x11000, name = 0x12000, ref = 0x12100, message = 0x13ffe;
+  constexpr u32 source = 0x15000, target = 0x15020, borrowed = 0x15040;
+  check(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0, "VC10 exception guest fixture");
+  ctx.regs.esp = stack;
+  memcpy(ctx.mem.base + message, "cross-page", sizeof("cross-page"));
+  x86_mem_write32(&ctx, ref, message);
+
+  int nargs = 0, cdecl = 0;
+  strcpy(reinterpret_cast<char*>(ctx.mem.base + name), "msvcr100.dll");
+  x86_mem_write32(&ctx, stack + 4, name);
+  const u32 module = x86_dispatch_import(&ctx, -1, "kernel32", "LoadLibraryA", &nargs, &cdecl);
+  const auto resolve = [&](const char* symbol) {
+    strcpy(reinterpret_cast<char*>(ctx.mem.base + name), symbol);
+    x86_mem_write32(&ctx, stack + 4, module);
+    x86_mem_write32(&ctx, stack + 8, name);
+    return x86_dispatch_import(&ctx, -1, "kernel32", "GetProcAddress", &nargs, &cdecl);
+  };
+  const auto invoke = [&](u32 proc, u32 self, int words, u32 first = 0, u32 second = 0) {
+    check(trt_pe32_is_trap(proc), "VC10 exception method resolves to a guest trap");
+    if (!trt_pe32_is_trap(proc)) return u32{0};
+    const int slot = static_cast<int>((proc - TRT_PE32_TRAP_BASE) / 4);
+    char dll[64]{}, symbol[128]{};
+    if (trt_pe32_trap_info(slot, dll, sizeof(dll), symbol, sizeof(symbol), nullptr, nullptr))
+      return u32{0};
+    ctx.regs.ecx = self;
+    x86_mem_write32(&ctx, stack + 4, first);
+    x86_mem_write32(&ctx, stack + 8, second);
+    const u32 result = x86_dispatch_import(&ctx, slot, dll, symbol, &nargs, &cdecl);
+    check(nargs == words && !cdecl, "VC10 thiscall pops explicit arguments and reads this from ECX");
+    return result;
+  };
+
+  const u32 ctor = resolve("??0exception@std@@QAE@ABQBD@Z");
+  const u32 copy = resolve("??0exception@std@@QAE@ABV01@@Z");
+  const u32 empty = resolve("??0exception@std@@QAE@XZ");
+  const u32 borrow = resolve("??0exception@std@@QAE@ABQBDH@Z");
+  const u32 dtor = resolve("??1exception@std@@UAE@XZ");
+  const u32 what = resolve("?what@exception@std@@UBEPBDXZ");
+  const u32 assign = resolve("??4exception@std@@QAEAAV01@ABV01@@Z");
+  check(module && !resolve("??_Eexception@std@@UAEPAXI@Z"),
+        "VC10 internal deleting destructor is private to the synthetic vtable");
+  check(invoke(ctor, source, 1, ref) == source, "VC10 message constructor returns this");
+  check(invoke(copy, target, 1, source) == target, "VC10 exception copy constructor returns this");
+  const u32 source_text = invoke(what, source, 0);
+  const u32 target_text = invoke(what, target, 0);
+  check(source_text && target_text && source_text != message && target_text != source_text &&
+        x86_span_mapped(&ctx, target_text, sizeof("cross-page")) &&
+        strcmp(reinterpret_cast<const char*>(ctx.mem.base + target_text), "cross-page") == 0,
+        "VC10 constructor and copy independently own the complete cross-page message");
+  invoke(dtor, source, 0);
+  check(invoke(borrow, borrowed, 2, ref, 1) == borrowed && invoke(what, borrowed, 0) == message,
+        "VC10 no-allocation constructor keeps the original guest pointer");
+  check(invoke(assign, target, 1, target) == target && invoke(what, target, 0) == target_text,
+        "VC10 self-assignment preserves the original owned message");
+  check(invoke(assign, target, 1, borrowed) == target && invoke(what, target, 0) == message,
+        "VC10 assignment replaces owned storage and preserves a borrowed message");
+  invoke(dtor, borrowed, 0);
+  check(x86_mem_read8(&ctx, message) == 'c', "VC10 destructor leaves borrowed memory alone");
+
+  check(invoke(empty, source, 0) == source, "VC10 default constructor returns this");
+  const u32 vtable = x86_mem_read32(&ctx, source);
+  const u32 virtual_dtor = x86_mem_read32(&ctx, vtable);
+  const u32 virtual_what = x86_mem_read32(&ctx, vtable + 4);
+  const u32 fallback = invoke(virtual_what, source, 0);
+  const u32 heap_object = x86_guest_alloc(&ctx, 12, 1);
+  check(fallback && x86_span_mapped(&ctx, fallback, sizeof("Unknown exception")) &&
+        strcmp(reinterpret_cast<const char*>(ctx.mem.base + fallback), "Unknown exception") == 0,
+        "VC10 default what returns a guest-readable fallback through the virtual slot");
+  check(heap_object && invoke(ctor, heap_object, 1, ref) == heap_object &&
+        invoke(virtual_dtor, heap_object, 1, 1) == heap_object && !x86_guest_blocksize(&ctx, heap_object),
+        "VC10 virtual deleting destructor releases the guest heap object");
+  const u32 array = x86_guest_alloc(&ctx, 28, 1);
+  if (array) x86_mem_write32(&ctx, array, 2);
+  check(array && invoke(ctor, array + 4, 1, ref) == array + 4 &&
+        invoke(ctor, array + 16, 1, ref) == array + 16 &&
+        invoke(virtual_dtor, array + 4, 1, 3) == array + 4 && !x86_guest_blocksize(&ctx, array),
+        "VC10 virtual array destructor consumes the PE32 array cookie and releases the allocation");
+  x86_cpu_reset(&ctx);
+}
+
+// Wine's i386 CRT compiler helpers consume ST(0), or ST(1) and ST(0).
+// Test the public name lookup before invoking its resulting guest trap.
+static void test_versioned_ci_imports() {
+  struct Sample { const char* symbol; double x, y, expected; bool binary; };
+  const Sample samples[] = {
+    {"_CIacos", 1, 0, 0, false}, {"_CIasin", 0, 0, 0, false},
+    {"_CIatan", 1, 0, std::atan(1.), false}, {"_CIatan2", 1, -1, std::atan2(1., -1.), true},
+    {"_CIcos", 0, 0, 1, false}, {"_CIcosh", 0, 0, 1, false},
+    {"_CIexp", 1, 0, std::exp(1.), false}, {"_CIfmod", 17, 5, 2, true},
+    {"_CIlog", 1, 0, 0, false}, {"_CIlog10", 100, 0, 2, false},
+    {"_CIpow", 2, 3, 8, true}, {"_CIsin", .5, 0, std::sin(.5), false},
+    {"_CIsinh", 1, 0, std::sinh(1.), false}, {"_CIsqrt", 49, 0, 7, false},
+    {"_CItan", 1, 0, std::tan(1.), false}, {"_CItanh", 1, 0, std::tanh(1.), false}
+  };
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  constexpr u32 name = 0x11000, symbol = 0x12000, stack = 0x14000;
+  check(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0, "x87 dynamic import fixture");
+  ctx.regs.esp = stack;
+  int nargs, cdecl;
+  for (const char* dll : {"msvcr100.dll", "msvcr120.dll"}) {
+    strcpy(reinterpret_cast<char*>(ctx.mem.base + name), dll);
+    x86_mem_write32(&ctx, stack + 4, name);
+    const u32 mod = x86_dispatch_import(&ctx, -1, "kernel32", "LoadLibraryA", &nargs, &cdecl);
+    for (const auto& sample : samples) {
+      strcpy(reinterpret_cast<char*>(ctx.mem.base + symbol), sample.symbol);
+      x86_mem_write32(&ctx, stack + 4, mod);
+      x86_mem_write32(&ctx, stack + 8, symbol);
+      const u32 proc = x86_dispatch_import(&ctx, -1, "kernel32", "GetProcAddress", &nargs, &cdecl);
+      check(mod && trt_pe32_is_trap(proc), sample.symbol);
+      if (!trt_pe32_is_trap(proc)) continue;
+      ctx.regs.fpu_top = 7;
+      ctx.regs.fpu[7] = sample.binary ? sample.y : sample.x;
+      ctx.regs.fpu[0] = sample.binary ? sample.x : 731.;
+      ctx.regs.fpu[1] = 193.;
+      ctx.regs.fpu_tags[0] = ctx.regs.fpu_tags[7] = 0;
+      const int slot = static_cast<int>((proc - TRT_PE32_TRAP_BASE) / 4);
+      x86_dispatch_import(&ctx, slot, dll, sample.symbol, &nargs, &cdecl);
+      const unsigned top = sample.binary ? 0 : 7;
+      check(ctx.regs.fpu_top == top && std::abs(ctx.regs.fpu[top] - sample.expected) < 1.e-12,
+            "x87 import returns result in ST(0) and consumes exactly its inputs");
+      check(ctx.regs.fpu_tags[top] == 0 && (sample.binary ? ctx.regs.fpu_tags[7] == 3 :
+                ctx.regs.fpu[0] == 731.) && ctx.regs.fpu[1] == 193. &&
+                ctx.regs.esp == stack && nargs == 0 && cdecl, "x87 import preserves adjacent stack and ABI");
+    }
+  }
+  x86_cpu_reset(&ctx);
+}
+
+static void test_versioned_crt_bit_ops() {
+  using Swap16 = u16(TRT_GUEST_ABI*)(u16);
+  using Swap32 = u32(TRT_GUEST_ABI*)(u32);
+  using Swap64 = u64(TRT_GUEST_ABI*)(u64);
+  using Rotate32 = u32(TRT_GUEST_ABI*)(u32, i32);
+  using Rotate64 = u64(TRT_GUEST_ABI*)(u64, i32);
+  constexpr u64 input = 0x0123456789abcdefull;
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  const bool allocated = x86_mem_commit(&ctx, 0x10000, 0x10000) == 0;
+  check(allocated, "versioned CRT bit operations guest memory");
+  if (!allocated) return;
+  ctx.regs.esp = 0x1F000;
+  for (const char* module : {"msvcr100.dll", "msvcr120.dll"}) {
+    auto swap16 = resolve_fn<Swap16>(module, "_byteswap_ushort");
+    auto swap32 = resolve_fn<Swap32>(module, "_byteswap_ulong");
+    auto swap64 = resolve_fn<Swap64>(module, "_byteswap_uint64");
+    auto rotate_left = resolve_fn<Rotate32>(module, "_rotl");
+    auto rotate_right = resolve_fn<Rotate32>(module, "_rotr");
+    auto rotate_long_left = resolve_fn<Rotate32>(module, "_lrotl");
+    auto rotate_long_right = resolve_fn<Rotate32>(module, "_lrotr");
+    auto rotate64_left = resolve_fn<Rotate64>(module, "_rotl64");
+    auto rotate64_right = resolve_fn<Rotate64>(module, "_rotr64");
+    check(swap16 && swap16(0x1234) == 0x3412, "PE64 16-bit CRT byte swap");
+    check(swap32 && swap32(0x12345678) == 0x78563412, "PE64 32-bit CRT byte swap");
+    check(swap64 && swap64(input) == 0xefcdab8967452301ull, "PE64 64-bit CRT byte swap");
+    check(rotate_left && rotate_left(0x80000000, 33) == 1 &&
+              rotate_left(1, 32) == 1, "PE64 CRT rotation masks shift");
+    check(rotate_right && rotate_right(1, 1) == 0x80000000,
+          "PE64 CRT right rotation");
+    check(rotate_long_left && rotate_long_right && rotate_long_left(1, -1) == 0x80000000 &&
+              rotate_long_right(1, -1) == 2, "Windows unsigned long rotates at 32 bits");
+    check(rotate64_left && rotate64_left(input, 64) == input &&
+              rotate64_left(input, 8) == 0x23456789abcdef01ull, "PE64 64-bit left rotation");
+    check(rotate64_right && rotate64_right(1, 1) == (1ull << 63), "PE64 64-bit right rotation");
+    const auto call = [&](const char* symbol, std::initializer_list<u32> values, bool wide) {
+      u32 pos = ctx.regs.esp + 4;
+      for (u32 value : values) {
+        x86_mem_write32(&ctx, pos, value);
+        pos += 4;
+      }
+      int nargs = 0, caller_cleans = 0;
+      const u32 low = x86_dispatch_import(&ctx, -1, module, symbol, &nargs, &caller_cleans);
+      check(nargs == static_cast<int>(values.size()) && caller_cleans,
+            "CRT bit operation uses x86 cdecl stack layout");
+      return wide ? (u64(ctx.regs.edx) << 32) | low : u64(low);
+    };
+    check(call("_byteswap_ushort", {0xabcd1234}, false) == 0x3412, "PE32 16-bit CRT byte swap");
+    check(call("_byteswap_ulong", {0x12345678}, false) == 0x78563412, "PE32 32-bit CRT byte swap");
+    check(call("_byteswap_uint64", {u32(input), u32(input >> 32)}, true) ==
+              0xefcdab8967452301ull, "PE32 64-bit CRT byte swap");
+    check(call("_rotl", {1, ~u32(0)}, false) == 0x80000000, "PE32 CRT left rotation");
+    check(call("_rotr", {1, 33}, false) == 0x80000000, "PE32 CRT right rotation");
+    check(call("_lrotl", {0x80000000, 1}, false) == 1, "PE32 CRT long left rotation");
+    check(call("_lrotr", {1, 1}, false) == 0x80000000, "PE32 CRT long right rotation");
+    check(call("_rotl64", {u32(input), u32(input >> 32), 8}, true) ==
+              0x23456789abcdef01ull, "PE32 64-bit left rotation");
+    check(call("_rotr64", {1, 0, 1}, true) == (1ull << 63), "PE32 64-bit right rotation");
+  }
+  x86_cpu_reset(&ctx);
+}
+
+static void test_vc14_numeric_traits() {
+  using Dtest = i16(TRT_GUEST_ABI*)(const double*);
+  using Ftest = i16(TRT_GUEST_ABI*)(const float*);
+  using Dmath = double(TRT_GUEST_ABI*)(double, double);
+  using Fmath = float(TRT_GUEST_ABI*)(float, float);
+  constexpr char module[] = "msvcp140.dll";
+  const double categories[] = {
+      0., 5., std::numeric_limits<double>::denorm_min(),
+      std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+  constexpr i16 codes[] = {0, -1, -2, 1, 2};
+  for (const char* name : {"_Dtest", "_LDtest"}) {
+    auto test = resolve_fn<Dtest>(module, name);
+    for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i)
+      check(test && test(&categories[i]) == codes[i], "VC14 double classification uses Windows codes");
+  }
+  auto test_float = resolve_fn<Ftest>(module, "_FDtest");
+  const float denormal = std::numeric_limits<float>::denorm_min();
+  check(test_float && test_float(&denormal) == -2, "VC14 float subnormal is not promoted");
+  for (const char* name : {"_Cosh", "_LCosh", "_Sinh", "_LSinh"}) {
+    const double expected = strstr(name, "Cosh") ? 3 * std::cosh(0.5) : 3 * std::sinh(0.5);
+    auto math = resolve_fn<Dmath>(module, name);
+    check(math && std::abs(math(0.5, 3.) - expected) < 1e-12, name);
+  }
+  for (const char* name : {"_FCosh", "_FSinh"}) {
+    const double expected = strstr(name, "Cosh") ? 3 * std::cosh(0.5) : 3 * std::sinh(0.5);
+    auto math = resolve_fn<Fmath>(module, name);
+    check(math && std::abs(math(.5f, 3.f) - expected) < 1e-6, name);
+  }
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  const bool allocated = x86_mem_commit(&ctx, 0x10000, 0x10000) == 0;
+  check(allocated, "VC14 numeric traits guest memory");
+  if (!allocated) return;
+  ctx.regs.esp = 0x1F000;
+  const u32 value = 0x11000;
+  const auto call = [&](const char* name, const void* args, size_t bytes) {
+    memcpy(ctx.mem.base + ctx.regs.esp + 4, args, bytes);
+    int nargs = 0, cdecl = 0;
+    const u32 result = x86_dispatch_import(&ctx, -1, module, name, &nargs, &cdecl);
+    check(nargs == int(bytes / sizeof(u32)) && cdecl, "VC14 cdecl numeric arity");
+    return result;
+  };
+  memcpy(ctx.mem.base + value, &denormal, sizeof(denormal));
+  check(i16(call("_FDtest", &value, sizeof(value))) == -2, "PE32 VC14 classifies float subnormal");
+  memcpy(ctx.mem.base + value, &categories[3], sizeof(double));
+  for (const char* name : {"_Dtest", "_LDtest"})
+    check(i16(call(name, &value, sizeof(value))) == 1, "PE32 VC14 classifies double infinity");
+  const double doubles[] = {.5, 3.};
+  for (const char* name : {"_Cosh", "_LCosh", "_Sinh", "_LSinh"}) {
+    const u32 top = ctx.regs.fpu_top;
+    call(name, doubles, sizeof(doubles));
+    const double expected = strstr(name, "Cosh") ? 3 * std::cosh(0.5) : 3 * std::sinh(0.5);
+    check(ctx.regs.fpu_top == ((top + 7) & 7) &&
+              std::abs(ctx.regs.fpu[ctx.regs.fpu_top] - expected) < 1e-12,
+          "PE32 VC14 double math returns ST(0)");
+  }
+  const float floats[] = {.5f, 3.f};
+  for (const char* name : {"_FCosh", "_FSinh"}) {
+    const u32 top = ctx.regs.fpu_top;
+    call(name, floats, sizeof(floats));
+    const double expected = strstr(name, "Cosh") ? 3 * std::cosh(0.5) : 3 * std::sinh(0.5);
+    check(ctx.regs.fpu_top == ((top + 7) & 7) &&
+              std::abs(ctx.regs.fpu[ctx.regs.fpu_top] - expected) < 1e-6,
+          "PE32 VC14 float math returns ST(0)");
+  }
+  x86_cpu_reset(&ctx);
+}
+
 static void test_wineport_crt() {
   // ---- PE64: the new symbols resolve in the bridge tables ----
   static const char* const k_msvcrt_syms[] = {
@@ -2256,26 +2804,24 @@ static void test_wineport_crt() {
   uint32_t r1 = call1("msvcr120.dll", "rand", 0u);
   check(call1("msvcr120.dll", "srand", 42u) == 0u, "wineport srand again");
   check(call1("msvcr120.dll", "rand", 0u) == r1, "wineport rand deterministic");
-  // atof("3.5") -> double in EAX:EDX.
+  // Windows x86 cdecl returns floating-point results at ST(0).
   {
-    uint32_t s = guest_str("3.5");
-    uint32_t lo = call1("msvcr120.dll", "atof", s);
-    uint64_t bits = (uint64_t)lo | ((uint64_t)ctx.regs.edx << 32);
-    double d = 0;
-    memcpy(&d, &bits, sizeof(d));
-    check(std::fabs(d - 3.5) < 1e-9, "wineport msvcr120 atof 3.5");
+    const u32 top = ctx.regs.fpu_top;
+    call1("msvcr120.dll", "atof", guest_str("3.5"));
+    const u32 result = ctx.regs.fpu_top;
+    check(result == ((top + 7) & 7) && ctx.regs.fpu[result] == 3.5 &&
+              ctx.regs.fpu_tags[result] == 0, "wineport msvcr120 atof returns x87 double");
   }
-  // floor(3.7) -> 3.0 (double arg = two u32s on the stack).
   {
+    const u32 top = ctx.regs.fpu_top;
     double in = 3.7;
-    uint64_t bits = 0;
+    u64 bits = 0;
     memcpy(&bits, &in, sizeof(bits));
-    uint32_t a[2] = {(uint32_t)bits, (uint32_t)(bits >> 32)};
-    uint32_t lo = call("msvcr120.dll", "floor", a, 2);
-    uint64_t ob = (uint64_t)lo | ((uint64_t)ctx.regs.edx << 32);
-    double d = 0;
-    memcpy(&d, &ob, sizeof(d));
-    check(std::fabs(d - 3.0) < 1e-9, "wineport msvcr120 floor 3.7");
+    u32 args[] = {u32(bits), u32(bits >> 32)};
+    call("msvcr100.dll", "floor", args, 2);
+    const u32 result = ctx.regs.fpu_top;
+    check(result == ((top + 7) & 7) && ctx.regs.fpu[result] == 3.0 &&
+              ctx.regs.fpu_tags[result] == 0, "wineport msvcr100 floor returns x87 double");
   }
   // atoi / _strtoi64 / _strtoui64.
   check(call1("msvcr80.dll", "atoi", guest_str("42")) == 42u, "wineport msvcr80 atoi");
@@ -5016,6 +5562,45 @@ static void test_delay_import_handle_binding(const trt_backend* be) {
           "delay-bind PE32: genuinely absent delay DLL keeps 0x1000 fallback");
     trt_unmap(be, exe32);
   }
+}
+
+// Bind the same x87 intrinsic through import and delay descriptors, using
+// a resolver with no native DLL available. Neither IAT may point at host code.
+static void test_ci_image_binding(const trt_backend* be) {
+  std::vector<u8> file;
+  init_minimal_pe32(file, 0x2000);
+  auto* nt = reinterpret_cast<trt_nt_headers32*>(file.data() + 0x80);
+  nt->optional_header.directories[TRT_PE_DIR_IMPORT] = {0x1000, 2 * sizeof(trt_import_descriptor)};
+  nt->optional_header.directories[TRT_PE_DIR_DELAY_IMPORT] = {0x1050, 2 * sizeof(trt_delayload_descriptor)};
+  auto* imp = reinterpret_cast<trt_import_descriptor*>(file.data() + 0x1000);
+  imp->name = 0x1200;
+  imp->original_first_thunk = 0x1100;
+  imp->first_thunk = 0x1120;
+  auto* delay = reinterpret_cast<trt_delayload_descriptor*>(file.data() + 0x1050);
+  delay->attributes = 1;
+  delay->name_rva = imp->name;
+  delay->int_rva = 0x1100;
+  delay->iat_rva = 0x1140;
+  delay->module_handle_rva = 0x1160;
+  strcpy(reinterpret_cast<char*>(file.data() + 0x1200), "MsVcR120.DLL");
+  const u32 hint = 0x1250;
+  memcpy(file.data() + 0x1100, &hint, 4);
+  strcpy(reinterpret_cast<char*>(file.data() + hint + 2), "_CIsqrt");
+
+  trt_resolver resolver{};
+  resolver.resolve = [](void*, const char*, const char*, u16) -> void* { return nullptr; };
+  trt_image* image = nullptr;
+  check(trt_map_pe(be, &resolver, file.data(), file.size(), &image) == TRT_OK && image,
+        "static and delayed x87 fixture maps");
+  if (!image) return;
+  const u32 eager = rd32_raw(image->base + 0x1120);
+  const u32 delayed = rd32_raw(image->base + 0x1140);
+  check(trt_pe32_is_trap(eager) && delayed == eager, "both x87 IATs share the interpreter binding");
+  if (trt_pe32_is_trap(eager)) {
+    void* target = trt_pe32_trap_host_fn(int((eager - TRT_PE32_TRAP_BASE) / 4));
+    check(target && target != &trt_pe32_missing_import_marker, "x87 import binds a known interpreter implementation");
+  }
+  trt_unmap(be, image);
 }
 
 static void test_forwarded_ordinal_export(const trt_backend* be) {
@@ -8130,6 +8715,14 @@ int main(int argc, char** argv) {
   test_game_api_resolutions();
   test_geometry_dash_crt();
   test_wineport_crt();
+  test_versioned_secure_crt();
+  test_versioned_crt_streams();
+  test_vcruntime_type_identity();
+  test_vcruntime_exception_message();
+  test_vc10_exception_imports();
+  test_versioned_ci_imports();
+  test_versioned_crt_bit_ops();
+  test_vc14_numeric_traits();
   test_wineport_msvcp140();
   test_nebula_query_perf();
   test_run20_msvcp140_imports();
@@ -8139,6 +8732,7 @@ int main(int argc, char** argv) {
   test_wineport_msvcp_cnd();
   test_d3dx10_matrix_math();
   test_delay_import_handle_binding(&be);
+  test_ci_image_binding(&be);
   test_forwarded_ordinal_export(&be);
   test_unknown_handle_proc_and_ldr_logs(&be);
   test_undertale_msvcrt_ci();

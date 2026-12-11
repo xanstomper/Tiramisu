@@ -155,6 +155,9 @@ int trt_pe32_trap_info(int index, char* mod_out, size_t mod_cap,
 // 1 iff `guest_va` is inside the reserved trap range.
 int trt_pe32_is_trap(u32 guest_va);
 
+// Return an interpreter-only binding for a documented PE32 CRT intrinsic.
+void* trt_pe32_crt_intrinsic(const char* module, const char* symbol);
+
 // Bind a symbol the guest resolved AT RUNTIME (GetProcAddress) and return the
 // guest VA to hand back: a trap address, which the x86 trap dispatcher turns
 // into a bridge call with the guest's own stacked arguments. Deduped with the

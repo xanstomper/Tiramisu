@@ -15,6 +15,8 @@
 #include "images.h"
 #include "pe.h"
 #include "pe_exports.h"
+#include "pe32_crt_intrinsics.h"
+#include "pe32_vc10_exception.h"
 #include "dynamic_api.h"
 
 #include <algorithm>
@@ -268,9 +270,22 @@ static int x86_create_process(x86_context* ctx, const char* module, const char* 
                               const u32* args, u32* out);
 
 static bool x86_vc10_guest_export(const char* symbol) {
-    return sym_eq(symbol, "malloc") || sym_eq(symbol, "_malloc_crt") ||
-           sym_eq(symbol, "calloc") || sym_eq(symbol, "realloc") || sym_eq(symbol, "free") ||
-           sym_eq(symbol, "_initterm") || sym_eq(symbol, "_initterm_e");
+    if (!symbol) return false;
+    if (trt_pe32_find_ci(symbol)) return true;
+    // Restrict dynamic probes and legacy calls to exports with a PE32
+    // implementation. Returning a native CRT address can corrupt guest FILE
+    // and heap layouts even when the symbol's name matches.
+    constexpr const char* supported[] = {
+        "malloc", "_malloc_crt", "calloc", "realloc", "free", "_initterm", "_initterm_e",
+        "_vsnprintf_s", "strcpy_s", "strncpy_s", "_errno",
+        "fopen", "fopen_s", "fclose", "fread", "fwrite", "clearerr", "feof", "ferror",
+        "ftell", "fseek", "fflush", "fgetc", "fgets", "fputc", "fputs", "__iob_func",
+        "_byteswap_ushort", "_byteswap_ulong", "_byteswap_uint64",
+        "_rotl", "_rotr", "_lrotl", "_lrotr", "_rotl64", "_rotr64", "floor",
+    };
+    for (const char* name : supported)
+        if (sym_eq(symbol, name)) return true;
+    return false;
 }
 
 // Resolve then call (public entry used by the older direct-call path).
@@ -282,11 +297,19 @@ uint32_t x86_call_bridge(x86_context* ctx, const char* module, const char* symbo
     if (nargs == 10 && x86_create_process(ctx, module, symbol, args, &result))
         return result;
     if (mod_eq(module, "msvcr100")) {
-        if (x86_vc10_guest_export(symbol) && special_import(ctx, module, symbol, args, &result))
+        if ((x86_vc10_guest_export(symbol) || trt_pe32_find_vc10_exception(symbol)) &&
+            special_import(ctx, module, symbol, args, &result))
             return result;
         if (ctx->log) ctx->log("x86_bridge: unsupported PE32 VC10 direct call");
         return 0;
     }
+    if (mod_eq(module, "msvcr120") && x86_vc10_guest_export(symbol) &&
+        special_import(ctx, module, symbol, args, &result))
+        return result;
+    if (mod_eq(module, "msvcrt") &&
+        (sym_eq(symbol, "_vsnprintf_s") || sym_eq(symbol, "strcpy_s") || sym_eq(symbol, "strncpy_s")) &&
+        special_import(ctx, module, symbol, args, &result))
+        return result;
     void* fn = trt_resolve_symbol(module, symbol);
     if (!fn) {
         char buf[256];
@@ -694,7 +717,20 @@ static bool x86_toolhelp_module_export(const char* module, const char* symbol) {
 }
 
 // Maps "module!symbol" -> number of arguments (for __stdcall)
+static int x86_msvcp_math_arg_count(const char* module, const char* symbol) {
+    if (!symbol || (!mod_eq(module, "msvcp140") && !mod_eq(module, "msvcp140_app"))) return -1;
+    if (sym_eq(symbol, "_Dtest") || sym_eq(symbol, "_FDtest") || sym_eq(symbol, "_LDtest")) return 1;
+    if (sym_eq(symbol, "_FCosh") || sym_eq(symbol, "_FSinh")) return 2;
+    if (sym_eq(symbol, "_Cosh") || sym_eq(symbol, "_LCosh") ||
+        sym_eq(symbol, "_Sinh") || sym_eq(symbol, "_LSinh")) return 4;
+    return -1;
+}
+
 static int lookup_arg_count(const char* module, const char* symbol) {
+    if (module && mod_eq(module, "msvcr100"))
+        if (const auto* method = trt_pe32_find_vc10_exception(symbol, true))
+            return method->stack_words;
+    if (const int n = x86_msvcp_math_arg_count(module, symbol); n >= 0) return n;
     const char* module_in = module;  // before the alias rewrites below
     if (symbol) {
         int launcher_arity = -1;
@@ -2323,6 +2359,11 @@ static int lookup_arg_count(const char* module, const char* symbol) {
     // Extended PE32 / game / Win32 exports covered by bridges or special_import.
     static const arg_ent k_extra_args[] = {
         // MSVC CRT / UCRT / VCRuntime / MSVCP140 C exports & special_import
+        {"msvcrt","_vsnprintf_s",5},{"msvcrt","strcpy_s",3},{"msvcrt","strncpy_s",4},
+        {"msvcrt","clearerr",1},{"msvcrt","ferror",1},{"msvcrt","fopen_s",3},
+        {"msvcrt","_byteswap_ushort",1},{"msvcrt","_byteswap_ulong",1},
+        {"msvcrt","_byteswap_uint64",2},{"msvcrt","_rotl64",3},{"msvcrt","_rotr64",3},
+        {"msvcrt","_rotl",2},{"msvcrt","_rotr",2},{"msvcrt","_lrotl",2},{"msvcrt","_lrotr",2},
         {"msvcrt","_CIexp",0},{"msvcrt","_CIlog",0},{"msvcrt","_CIlog10",0},
         {"msvcrt","_CIatan",0},{"msvcrt","_CIcos",0},{"msvcrt","_CIasin",0},
         {"msvcrt","_CIsin",0},{"msvcrt","_CIatan2",0},{"msvcrt","_CIacos",0},
@@ -2370,6 +2411,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"msvcrt","_XcptFilter",2},{"msvcrt","_open_osfhandle",2},{"msvcrt","_close",1},
         {"msvcrt","qsort",4},{"msvcrt","bsearch",5},{"msvcrt","signal",2},
         {"vcruntime140","__std_exception_copy",2},{"vcruntime140","__std_exception_destroy",1},
+        {"vcruntime140","__std_type_info_compare",2},{"vcruntime140","__std_type_info_hash",1},
         {"vcruntime140","__current_exception",0},{"vcruntime140","__current_exception_context",0},
         {"vcruntime140","_except_handler4_common",6},{"vcruntime140","__RTDynamicCast",5},
         {"vcruntime140","__RTtypeid",1},{"vcruntime140","__RTCastToVoid",1},
@@ -2652,6 +2694,9 @@ static bool x86_ansi_crt(const char* module) {
 // __cdecl / variadic exports: the CALLER cleans the stack, so the trap
 // dispatcher pops only the return address.
 static int lookup_cdecl(const char* module, const char* symbol) {
+    if (module && mod_eq(module, "msvcr100") && trt_pe32_find_vc10_exception(symbol, true))
+        return 0;
+    if (x86_msvcp_math_arg_count(module, symbol) >= 0) return 1;
     if (symbol && sym_eq(symbol, "_CxxThrowException")) return 0; // __stdcall
     if (symbol && symbol[0] == '?') {
         int mc = 0;
@@ -2911,6 +2956,9 @@ static void* x86_resolve_dynamic(const char* module, const char* symbol,
     // target name, so the arg-count database finds it.
     if (const char* target = trt_apiset_target(module)) module = target;
     if (resolved_module) *resolved_module = module;
+    if (!ordinal) {
+        if (void* intrinsic = trt_pe32_crt_intrinsic(module, symbol)) return intrinsic;
+    }
     if (mod_eq(module, "msvcr100") && (ordinal || !x86_vc10_guest_export(symbol))) return nullptr;
     void* fn = trt_resolve_export(module, symbol, (unsigned short)ordinal);
     if (fn) return fn;
@@ -4087,6 +4135,8 @@ static int x86_pe32_runtime(x86_context* ctx, const char* module,
 
 struct x86_crt_state {
     uint8_t* mem_tag = nullptr;
+    std::mutex vc10_exception_guard;
+    u32 vc10_exception_vtable = 0;
     uint32_t cur_exc_va = 0;
     uint32_t argc_va = 0;
     uint32_t argv_va = 0;
@@ -4120,6 +4170,7 @@ struct x86_crt_state {
     uint32_t se_translator = 0;
     // Wine-port (msvcr80/100/120 file IO): per-context fd table + guest cells.
     // Small int fd -> host fd (from _open) / host FILE* (from _fdopen).
+    std::mutex crt_files_mutex;
     std::unordered_map<int, int> crt_host_fd;
     std::unordered_map<int, FILE*> crt_host_stream;
     std::unordered_map<int, i32> crt_textmode;  // fd -> _O_TEXT(0x4000)/_O_BINARY
@@ -4160,6 +4211,15 @@ struct x86_crt_state {
     uint32_t msvcp120_nan_va = 0;
 
     std::vector<uint32_t> atexit_fns;
+
+    ~x86_crt_state() {
+        for (const auto& [fd, host_fd] : crt_host_fd) {
+            if (fd < 3) continue;
+            const auto stream = crt_host_stream.find(fd);
+            trt_crt_close_host(stream == crt_host_stream.end() ? nullptr : stream->second,
+                               host_fd, nullptr);
+        }
+    }
 };
 
 static std::mutex g_x86_crt_states_mtx;
@@ -4251,42 +4311,21 @@ static void x86_crt_ensure_argv(x86_context* ctx, x86_crt_state& st) {
 }
 
 static bool x86_handle_ci_math(x86_context* ctx, const char* symbol, uint32_t* out) {
-    struct ci1_ent { const char* name; double (*fn)(double); };
-    static const ci1_ent k_ci1[] = {
-        {"_CIexp", ::exp}, {"_CIlog", ::log}, {"_CIlog10", ::log10},
-        {"_CIatan", ::atan}, {"_CIcos", ::cos}, {"_CIasin", ::asin},
-        {"_CIsin", ::sin}, {"_CIacos", ::acos}, {"_CIsqrt", ::sqrt},
-        {"_CItan", ::tan}, {"_CIsinh", ::sinh}, {"_CIcosh", ::cosh},
-        {"_CItanh", ::tanh},
-    };
-    for (const auto& e : k_ci1) {
-        if (sym_eq(symbol, e.name)) {
-            int top = ctx->regs.fpu_top & 7;
-            ctx->regs.fpu[top] = e.fn(ctx->regs.fpu[top]);
-            ctx->regs.fpu_tags[top] = 0;
-            *out = 0;
-            return true;
-        }
+    const auto* helper = trt_pe32_find_ci(symbol);
+    if (!helper) return false;
+    unsigned top = ctx->regs.fpu_top & 7u;
+    if (helper->binary) {
+        const double right = ctx->regs.fpu[top];
+        ctx->regs.fpu_tags[top] = 3;
+        top = (top + 1) & 7u;
+        ctx->regs.fpu_top = top;
+        ctx->regs.fpu[top] = helper->binary(ctx->regs.fpu[top], right);
+    } else {
+        ctx->regs.fpu[top] = helper->unary(ctx->regs.fpu[top]);
     }
-    struct ci2_ent { const char* name; double (*fn)(double, double); };
-    static const ci2_ent k_ci2[] = {
-        {"_CIpow", ::pow}, {"_CIatan2", ::atan2}, {"_CIfmod", ::fmod},
-    };
-    for (const auto& e : k_ci2) {
-        if (sym_eq(symbol, e.name)) {
-            int t0 = ctx->regs.fpu_top & 7;
-            int t1 = (ctx->regs.fpu_top + 1) & 7;
-            double v1 = ctx->regs.fpu[t1];
-            double v0 = ctx->regs.fpu[t0];
-            ctx->regs.fpu_tags[t0] = 3;
-            ctx->regs.fpu_top = (uint32_t)t1;
-            ctx->regs.fpu[t1] = e.fn(v1, v0);
-            ctx->regs.fpu_tags[t1] = 0;
-            *out = 0;
-            return true;
-        }
-    }
-    return false;
+    ctx->regs.fpu_tags[top] = 0;
+    *out = 0;
+    return true;
 }
 
 // Wine dlls/msvcrt/math.c (__libm_sse2_*, @ 42c95e676ec8);
@@ -4471,10 +4510,16 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
     return true;
 }
 
+#include "x86_vc10_exception.inc"
+
 static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
                                        const char* symbol, const uint32_t* args,
                                        uint32_t* out) {
     if (!symbol) return 0;
+
+    if (mod_eq(module, "msvcr100"))
+        if (const auto* method = trt_pe32_find_vc10_exception(symbol, true))
+            return x86_handle_vc10_exception(ctx, *method, args, out);
 
     // RaiseException: handle entirely inside 32-bit guest SEH, never host OS ::RaiseException.
     if (mod_eq(module, "kernel32") || mod_eq(module, "kernelbase")) {
@@ -4841,34 +4886,52 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
     }
 
     // vcruntime140* runtime & SEH / C++ EH / RTTI
-    if (sym_eq(symbol, "__std_exception_copy")) {
-        if (args[0] && args[1] && x86_span_mapped(ctx, args[0], 8) &&
-            x86_span_mapped(ctx, args[1], 8)) {
-            uint32_t what = x86_mem_read32(ctx, args[0]);
-            uint8_t do_free = x86_mem_read8(ctx, args[0] + 4u);
-            uint32_t out_what = what;
-            if (do_free && what && x86_span_mapped(ctx, what, 1)) {
-                char msg[512] = {0};
-                x86_read_cstr(ctx, what, msg, sizeof(msg));
-                size_t l = strlen(msg);
-                out_what = x86_guest_alloc(ctx, (uint32_t)l + 1u, 1);
-                if (out_what) memcpy(ctx->mem.base + out_what, msg, l + 1u);
-            }
-            x86_mem_write32(ctx, args[1], out_what);
-            x86_mem_write8(ctx, args[1] + 4u, do_free);
-        }
+    if (is_vcrt && (sym_eq(symbol, "__std_type_info_compare") ||
+                    sym_eq(symbol, "__std_type_info_hash"))) {
+        const bool compare = sym_eq(symbol, "__std_type_info_compare");
         *out = 0;
+        if (compare && args[0] == args[1]) return 1;
+        const char* names[2]{};
+        for (unsigned i = 0; i < (compare ? 2u : 1u); ++i) {
+            u64 end = args[i];
+            // Skip the cached name pointer and the first byte of the mangled name.
+            if (!x86_nt_span(ctx, args[i], 6u) || !x86_ansi_string_end(ctx, args[i] + 5u, &end)) {
+                const u32 params[] = {0, static_cast<u32>(end)};
+                x86_raise_guest_or_halt(ctx, 0xc0000005u, 0, 2, params, symbol);
+                return 1;
+            }
+            names[i] = reinterpret_cast<const char*>(ctx->mem.base + args[i] + 5u);
+        }
+        *out = compare ? static_cast<u32>(strcmp(names[0], names[1]))
+                       : trt_crt_type_hash32(names[0]);
         return 1;
     }
-    if (sym_eq(symbol, "__std_exception_destroy")) {
-        if (args[0] && x86_span_mapped(ctx, args[0], 8)) {
-            uint32_t what = x86_mem_read32(ctx, args[0]);
-            uint8_t do_free = x86_mem_read8(ctx, args[0] + 4u);
-            if (do_free && what) x86_guest_free(ctx, what);
-            x86_mem_write32(ctx, args[0], 0);
-            x86_mem_write8(ctx, args[0] + 4u, 0);
-        }
+    if (sym_eq(symbol, "__std_exception_copy") || sym_eq(symbol, "__std_exception_destroy")) {
+        const bool copy = sym_eq(symbol, "__std_exception_copy");
+        const u32 source = args[0];
+        const u32 target = copy ? args[1] : source;
         *out = 0;
+        const auto fault = [&](u32 address, bool write) {
+            const u32 params[] = {write ? 1u : 0u, address};
+            x86_raise_guest_or_halt(ctx, 0xc0000005u, 0, 2, params, symbol);
+            return 1;
+        };
+        if (!x86_nt_span(ctx, source, 5u)) return fault(source, false);
+        if (!x86_nt_span(ctx, target, 5u)) return fault(target, true);
+        u32 what = x86_mem_read32(ctx, source);
+        const bool owns = what && x86_mem_read8(ctx, source + 4u);
+        if (owns && copy) {
+            u64 end;
+            if (!x86_ansi_string_end(ctx, what, &end)) return fault(static_cast<u32>(end), false);
+            const u32 bytes = static_cast<u32>(end - what + 1u);
+            const u32 message = x86_guest_alloc(ctx, bytes, 0);
+            if (message) memcpy(ctx->mem.base + message, ctx->mem.base + what, bytes);
+            what = message;
+        } else if (owns) {
+            x86_guest_free(ctx, what);
+        }
+        x86_mem_write32(ctx, target, copy ? what : 0);
+        x86_mem_write8(ctx, target + 4u, copy && owns);
         return 1;
     }
     if (sym_eq(symbol, "__current_exception") || sym_eq(symbol, "__current_exception_context")) {
@@ -5610,16 +5673,17 @@ extern "C" uint32_t x86_dispatch_import(x86_context* ctx, int trap_index,
     int nargs = lookup_arg_count(module, symbol);
     void* fn = (trap_index >= 0) ? trt_pe32_trap_host_fn(trap_index) : nullptr;
     const bool missing = fn == &trt_pe32_missing_import_marker;
-    if (missing) fn = nullptr;
+    const bool intrinsic = fn == &trt_pe32_intrinsic_marker;
+    if (missing || intrinsic) fn = nullptr;
 
     uint32_t result = 0;
     const bool handled = special_import(ctx, module, symbol, args, &result) != 0;
     const bool unknown_ordinal_abi = symbol && symbol[0] == '#' && nargs < 0 && !cdecl_call;
-    if ((missing || unknown_ordinal_abi) && !handled) {
+    if ((missing || intrinsic || unknown_ordinal_abi) && !handled) {
         // A guessed return or stdcall cleanup can leave a corrupt guest stack.
         char buf[256];
         snprintf(buf, sizeof(buf), "x86_bridge: %s for %s!%s; guest stopped",
-                 missing ? "unresolved import" : "unknown ordinal ABI",
+                 missing ? "unresolved import" : intrinsic ? "unhandled CRT intrinsic" : "unknown ordinal ABI",
                  module, symbol && symbol[0] ? symbol : "#ordinal");
         if (ctx->log) ctx->log(buf);
         *out_nargs = 0;

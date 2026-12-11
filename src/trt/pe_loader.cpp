@@ -11,6 +11,8 @@
 #include "trt.h"
 #include "apiset.h"
 #include "thunk.h"
+#include "pe32_crt_intrinsics.h"
+#include "pe32_vc10_exception.h"
 #include "dynamic_api.h"
 #include "images.h"
 
@@ -523,6 +525,7 @@ static std::vector<pe32_trap_binding> g_pe32_traps;
 // valid bridge after the linker folds identical code in an optimized build.
 extern "C" {
 char trt_pe32_missing_import_marker;
+char trt_pe32_intrinsic_marker;
 }
 
 static bool pe32_mod_ieq(const char* a, const char* b) {
@@ -535,6 +538,17 @@ static bool pe32_mod_ieq(const char* a, const char* b) {
     ++b;
   }
   return *a == *b;
+}
+
+// The interpreter supplies these CRT exports with a guest-specific ABI.
+extern "C" void* trt_pe32_crt_intrinsic(const char* module, const char* symbol) {
+  if (!module) return nullptr;
+  const bool vc10 = pe32_mod_ieq(module, "msvcr100.dll") || pe32_mod_ieq(module, "msvcr100");
+  if (vc10 && trt_pe32_find_vc10_exception(symbol)) return &trt_pe32_intrinsic_marker;
+  if (trt_pe32_find_ci(symbol) &&
+      (vc10 || pe32_mod_ieq(module, "msvcr120.dll") || pe32_mod_ieq(module, "msvcr120")))
+    return &trt_pe32_intrinsic_marker;
+  return nullptr;
 }
 
 // Allocate (or reuse) the trap address for one bound import. Returns 0 on
@@ -1572,6 +1586,7 @@ extern "C" int trt_map_pe32(const trt_backend* be, const trt_resolver* rs,
             return fail_out(TRT_ERR_IMPORT, "symbol name not terminated");
         }
         void* fn = rs->resolve(rs->user, mod_name, sym_name, ordinal);
+        if (!fn && !ordinal) fn = trt_pe32_crt_intrinsic(mod_name, sym_name);
         if (!fn) {
           // Keep unused gaps mappable. Stop in the interpreter if reached.
           char line[256];
@@ -1756,6 +1771,7 @@ extern "C" int trt_map_pe32(const trt_backend* be, const trt_resolver* rs,
           if (strnlen(sym_name, 256) == 256) break;
         }
         void* fn = rs->resolve(rs->user, mod_name, sym_name, ordinal);
+        if (!fn && !ordinal) fn = trt_pe32_crt_intrinsic(mod_name, sym_name);
         if (!fn) {
           // Dynamic API Blanket: synthesize intelligent adaptive thunk with deduced return value
           fn = trt_dynamic_synthesize_api(mod_name, sym_name, ordinal);
