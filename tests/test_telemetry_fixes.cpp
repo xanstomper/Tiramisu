@@ -9196,6 +9196,17 @@ static void test_run53_spiderman_imports() {
   }
   if (cm_prop) check(cm_prop(0, 0, nullptr, nullptr, nullptr, 0) == 0x0D,
                      "run53 CM_Get_DevNode_PropertyW returns CR_NO_SUCH_DEVNODE");
+  {  // cfgmgr32 alias: Locate/Parent/Get_Device_IDA resolve from cfgmgr32.dll too
+    auto cm_locate = resolve_fn<i32(TRT_GUEST_ABI*)(u32*, const char*, u32)>("cfgmgr32.dll", "CM_Locate_DevNodeA");
+    auto cm_parent = resolve_fn<i32(TRT_GUEST_ABI*)(u32*, u32, u32)>("cfgmgr32.dll", "CM_Get_Parent");
+    auto cm_id = resolve_fn<i32(TRT_GUEST_ABI*)(u32, char*, u32, u32)>("cfgmgr32.dll", "CM_Get_Device_IDA");
+    u32 devinst = 0, parent = 1; char idbuf[128] = {};
+    check(cm_locate && cm_parent && cm_id &&
+              cm_locate(&devinst, "HID\\VID_045E", 0) == 0 && devinst != 0 &&
+              cm_parent(&parent, devinst, 0) == 0x0D && parent == 0 &&
+              cm_id(devinst, idbuf, sizeof(idbuf), 0) == 0 && idbuf[0] != 0,
+          "cfgmgr32 CM_Locate_DevNodeA/CM_Get_Parent/CM_Get_Device_IDA resolve and behave");
+  }
   // --- faultrep + type_info hash ---
   if (report_fault) check(report_fault(nullptr, 0) != 0, "run53 ReportFault returns TRUE");
   if (type_hash) {

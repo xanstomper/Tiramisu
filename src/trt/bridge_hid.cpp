@@ -1903,6 +1903,9 @@ int trt_bridge_register_hid(void) {
       {"CM_Get_DevNode_PropertyW", (void*)&hid_CM_Get_DevNode_PropertyW},
   };
   static const trt_named_fn k_cfgmgr32_fns[] = {
+      {"CM_Locate_DevNodeA", (void*)&hid_CM_Locate_DevNodeA},
+      {"CM_Get_Parent", (void*)&hid_CM_Get_Parent},
+      {"CM_Get_Device_IDA", (void*)&hid_CM_Get_Device_IDA},
       {"CM_MapCrToWin32Err", (void*)&hid_CM_MapCrToWin32Err},
       {"CM_Get_DevNode_PropertyW", (void*)&hid_CM_Get_DevNode_PropertyW},
   };
