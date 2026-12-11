@@ -595,6 +595,19 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_comctl"
 "$out/test_comctl" "$out/guest_comctl.exe"
 
+# --- 25b. propsys: in-memory IPropertyStore + PropVariantTo* (Wine shell) ---
+rm -f "$out/propsys.lib"
+"$LLD_LINK" /lib /def:src/guest/propsys.def /out:"$out/propsys.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_propsys.c -o "$out/guest_propsys.obj"
+"$LLD_LINK" "$out/guest_propsys.obj" "$out/propsys.lib" "$out/kernel32.lib" \
+  /NODEFAULTLIB /ENTRY:guest_propsys_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x2300000 /OUT:"$out/guest_propsys.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_propsys.cpp "$out/libtrt.a" \
+  -o "$out/test_propsys"
+"$out/test_propsys" "$out/guest_propsys.exe"
+
 # --- 26. gdi: the GDI object/state lifecycle (fonts, DCs, stock objects) ----
 rm -f "$out/gdi32.lib"
 "$LLD_LINK" /lib /def:src/guest/gdi32.def /out:"$out/gdi32.lib" /machine:x64 /noentry

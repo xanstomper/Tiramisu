@@ -7,3 +7,25 @@ EXPORTS
     ShellExecuteExW
     ShellExecuteW
     ShellExecuteA
+    SHGetSpecialFolderPathW
+    SHGetSpecialFolderPathA
+    SHGetSpecialFolderLocation
+    SHGetFolderLocation
+    SHGetPathFromIDListW
+    SHGetPathFromIDListA
+    SHCreateDirectoryExW
+    SHCreateDirectoryExA
+    SHGetFileInfoW
+    SHGetFileInfoA
+    SHGetDiskFreeSpaceExW
+    SHGetSettings
+    DragQueryFileW
+    DragQueryFileA
+    DragQueryPoint
+    DragFinish
+    SHBrowseForFolderW
+    SHCreateItemFromParsingName
+    SHFileOperationW
+    SHFileOperationA
+    SHChangeNotify
+    SHAppBarMessage

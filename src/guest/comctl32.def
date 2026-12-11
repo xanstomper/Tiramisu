@@ -2,3 +2,26 @@ LIBRARY comctl32.dll
 EXPORTS
     InitCommonControls
     InitCommonControlsEx
+    ImageList_Create
+    ImageList_Destroy
+    ImageList_Add
+    ImageList_Draw
+    ImageList_DrawEx
+    ImageList_GetImageCount
+    ImageList_GetIconSize
+    ImageList_SetIconSize
+    ImageList_Remove
+    ImageList_RemoveAll
+    ImageList_ReplaceIcon
+    ImageList_SetImageCount
+    ImageList_GetImageInfo
+    ImageList_GetIcon
+    ImageList_GetBkColor
+    ImageList_SetBkColor
+    ImageList_BeginDrag
+    ImageList_DragEnter
+    ImageList_DragMove
+    ImageList_DragLeave
+    ImageList_EndDrag
+    ImageList_DragShowNolock
+    ImageList_SetDragCursorImage

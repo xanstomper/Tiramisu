@@ -7,8 +7,9 @@
 //   CSIDL_LOCAL_APPDATA      -> C:\users\player\AppData\Local
 //   CSIDL_ROAMING_APPDATA    -> C:\users\player\AppData\Roaming
 //   CSIDL_COMMON_APPDATA     -> C:\ProgramData
-//   CSIDL_PERSONAL == MYDOCUMENTS; the rest fail visibly with the csidl in
-//   the log (a game that needs CSIDL_PROGRAM_FILES is telling us something).
+//   CSIDL_PERSONAL == MYDOCUMENTS; CSIDL_PROGRAM_FILES -> C:\Program Files
+//   (trans-audit D-07: 0x0026 was wrongly mapped to AppData\Local\Low).
+//   The rest fail visibly with the csidl in the log.
 //
 // SHGetKnownFolderPath maps the FOLDERID_* GUIDs games actually pass
 // (Documents {FDD39AD0..}, LocalAppData {F1B32785..}, Profile {5E6C858F..},
@@ -28,6 +29,7 @@
 #include <vector>
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
+#include <sys/stat.h>  // struct _stat (shfi_stat)
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -66,6 +68,9 @@ constexpr int E_INVALIDARG_ = (int)0x80070057;
 [[maybe_unused]] constexpr int E_HANDLE_ = (int)0x80070006;
 constexpr u32 k_max_path = 260;
 constexpr u32 CSIDL_FLAG_CREATE = 0x8000;
+
+// Forward: defined in the PIDL section below; SHGetPathFromIDListW/A use it.
+int pidl_to_path(const void* pidl, char* out, u32 cap);
 
 void TRT_STDCALL shell_SHGetSettings(u32* flags, u32 mask) {
   if (!flags || (mask & 0xFFABu) == 0) return;
@@ -132,8 +137,62 @@ int csidl_path(u32 csidl, char* out, u32 cap) {
     case 0x0023:  // CSIDL_COMMON_APPDATA
       snprintf(out, cap, "C:\\ProgramData");
       break;
-    case 0x0026:  // CSIDL_LOCAL_APPDATA low integrity is the same dir here
-      snprintf(out, cap, "C:\\users\\player\\AppData\\Local\\Low");
+    case 0x0026:  // CSIDL_PROGRAM_FILES (trans-audit D-07: was LocalLow)
+      snprintf(out, cap, "C:\\Program Files");
+      break;
+    case 0x002A:  // CSIDL_PROGRAM_FILESX86
+      snprintf(out, cap, "C:\\Program Files (x86)");
+      break;
+    case 0x0024:  // CSIDL_WINDOWS
+      snprintf(out, cap, "C:\\Windows");
+      break;
+    case 0x0025:  // CSIDL_SYSTEM
+      snprintf(out, cap, "C:\\Windows\\System32");
+      break;
+    case 0x0014:  // CSIDL_FONTS
+      snprintf(out, cap, "C:\\Windows\\Fonts");
+      break;
+    case 0x000B:  // CSIDL_STARTMENU
+      snprintf(out, cap, "C:\\users\\player\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu");
+      break;
+    case 0x0002:  // CSIDL_PROGRAMS
+      snprintf(out, cap, "C:\\users\\player\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs");
+      break;
+    case 0x0007:  // CSIDL_STARTUP
+      snprintf(out, cap, "C:\\users\\player\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup");
+      break;
+    case 0x000D:  // CSIDL_MYMUSIC
+      snprintf(out, cap, "C:\\users\\player\\Music");
+      break;
+    case 0x000E:  // CSIDL_MYVIDEO
+      snprintf(out, cap, "C:\\users\\player\\Videos");
+      break;
+    case 0x0000:  // CSIDL_DESKTOP
+      snprintf(out, cap, "C:\\users\\player\\Desktop");
+      break;
+    case 0x0015:  // CSIDL_TEMPLATES
+      snprintf(out, cap, "C:\\users\\player\\AppData\\Roaming\\Microsoft\\Windows\\Templates");
+      break;
+    case 0x0008:  // CSIDL_RECENT
+      snprintf(out, cap, "C:\\users\\player\\AppData\\Roaming\\Microsoft\\Windows\\Recent");
+      break;
+    case 0x0009:  // CSIDL_SENDTO
+      snprintf(out, cap, "C:\\users\\player\\AppData\\Roaming\\Microsoft\\Windows\\SendTo");
+      break;
+    case 0x002E:  // CSIDL_COMMON_DOCUMENTS
+      snprintf(out, cap, "C:\\Users\\Public\\Documents");
+      break;
+    case 0x0021:  // CSIDL_COMMON_FAVORITES
+      snprintf(out, cap, "C:\\Users\\Public\\Favorites");
+      break;
+    case 0x001D:  // CSIDL_COMMON_PICTURES
+      snprintf(out, cap, "C:\\Users\\Public\\Pictures");
+      break;
+    case 0x001E:  // CSIDL_COMMON_MUSIC
+      snprintf(out, cap, "C:\\Users\\Public\\Music");
+      break;
+    case 0x001F:  // CSIDL_COMMON_VIDEO
+      snprintf(out, cap, "C:\\Users\\Public\\Videos");
       break;
     case 0x0020:  // CSIDL_DESKTOPDIRECTORY
       snprintf(out, cap, "C:\\users\\player\\Desktop");
@@ -248,7 +307,17 @@ int knownfolder_path(const u8* g, char* out, u32 cap) {
       // FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
       {0x374DE290u, 0x123F, 0x4565, "C:\\users\\player\\Downloads"},
       // FOLDERID_Public {DFDF76A2-C82A-4D63-906A-5644AC457385}
-      {0xDFDF76A2u, 0xC82A, 0x4D63, "C:\\users\\Public"},
+      {0xDFDF76A2u, 0xC82A, 0x4D63, "C:\\Users\\Public"},
+      // FOLDERID_ProgramFiles {905E63B6-C1BF-494E-B29C-65B732D3D21A}
+      {0x905E63B6u, 0xC1BF, 0x494E, "C:\\Program Files"},
+      // FOLDERID_ProgramFilesX86 {7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA1E}
+      {0x7C5A40EFu, 0xA0FB, 0x4BFC, "C:\\Program Files (x86)"},
+      // FOLDERID_Windows {F38BF404-1D43-42F2-9305-67DE0B28FC23}
+      {0xF38BF404u, 0x1D43, 0x42F2, "C:\\Windows"},
+      // FOLDERID_System {1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}
+      {0x1AC14E77u, 0x02E7, 0x4E5D, "C:\\Windows\\System32"},
+      // FOLDERID_Fonts {FD228CB7-AE11-4AE3-864C-16F3910AB8FE}
+      {0xFD228CB7u, 0xAE11, 0x4AE3, "C:\\Windows\\Fonts"},
   };
   for (u32 i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
     if (id->a == table[i].a && id->b == table[i].b && id->c == table[i].c) {
@@ -383,6 +452,15 @@ int TRT_GUEST_ABI shell_SHCreateDirectoryExW(void* hwnd, const u16* path,
     return (int)0x8007000B;  // E_INVALIDARG-shaped: named failure
   }
   char line[224];
+  // SHCreateDirectoryEx creates the whole chain, not just the leaf.
+  for (char* p = host + 1; *p; ++p) {
+    if ((*p == '/' || *p == '\\') && p[1]) {
+      const char saved = *p;
+      *p = 0;
+      shellhelpers::mk_dir(host);  // EEXIST is fine; leaf reports real errors
+      *p = saved;
+    }
+  }
   const int rc = shellhelpers::mk_dir(host);
   if (rc == 0) {
     snprintf(line, sizeof(line), "shell: SHCreateDirectoryExW %s -> created", host);
@@ -480,11 +558,21 @@ void* TRT_GUEST_ABI shell_SHBrowseForFolderW(const void* /*browse_info*/) {
 }
 
 int TRT_GUEST_ABI shell_SHGetPathFromIDListW(const void* pidl, u16* path) {
-  (void)pidl;
-  if (path) path[0] = 0;
-  // No PIDLs are ever handed out (SHBrowseForFolderW returns NULL), so no
-  // PIDL can resolve to a path — FALSE is the honest answer.
-  return 0;
+  if (!path) return 0;
+  path[0] = 0;
+  char p8[k_max_path];
+  if (pidl_to_path(pidl, p8, sizeof(p8)) != 0) return 0;
+  utf8_to_utf16(p8, path, k_max_path);
+  return 1;
+}
+
+int TRT_GUEST_ABI shell_SHGetPathFromIDListA(const void* pidl, char* path) {
+  if (!path) return 0;
+  path[0] = 0;
+  char p8[k_max_path];
+  if (pidl_to_path(pidl, p8, sizeof(p8)) != 0) return 0;
+  snprintf(path, k_max_path, "%s", p8);
+  return 1;
 }
 
 int TRT_GUEST_ABI shell_SHCreateItemFromParsingName(const u16* path, void* pbc,
@@ -723,6 +811,531 @@ void* TRT_GUEST_ABI shell_ExtractIconA(void* inst, const char* file, u32 index) 
   return ico;
 }
 
+
+// ---- Tiramisu PIDL ---------------------------------------------------------
+// The only PIDLs in the system are the ones SHGetFolderLocation creates
+// (SHBrowseForFolderW returns NULL, so no real Windows PIDL ever arrives).
+// Format: one SHITEMID, then the zero terminator.
+//   SHITEMID: u16 cb (= 2 + 1 + payload), u8 type, payload...
+//   type 0x31: payload is a NUL-terminated UTF-16 file path.
+//   type 0x32: payload is a u32 CSIDL (virtual folder).
+// SHGetPathFromIDListW/A decodes both; anything else returns FALSE.
+constexpr u8 k_pidl_file = 0x31;
+constexpr u8 k_pidl_csidl = 0x32;
+
+void* pidl_from_path(const char* utf8_path) {
+  u16 wide[k_max_path];
+  u32 n = 0;
+  for (; utf8_path[n] && n < k_max_path - 1; ++n) wide[n] = (u16)(u8)utf8_path[n];
+  wide[n] = 0;
+  const u16 cb = (u16)(2 + 1 + (n + 1) * 2);
+  const size_t total = (size_t)cb + 2;
+  u8* pidl = (u8*)malloc(total);
+  if (!pidl) return nullptr;
+  memcpy(pidl, &cb, 2);
+  pidl[2] = k_pidl_file;
+  memcpy(pidl + 3, wide, (n + 1) * 2);
+  pidl[cb] = 0; pidl[cb + 1] = 0;
+  return pidl;
+}
+
+void* pidl_from_csidl(u32 csidl) {
+  const u16 cb = (u16)(2 + 1 + 4);
+  const size_t total = (size_t)cb + 2;
+  u8* pidl = (u8*)malloc(total);
+  if (!pidl) return nullptr;
+  memcpy(pidl, &cb, 2);
+  pidl[2] = k_pidl_csidl;
+  memcpy(pidl + 3, &csidl, 4);
+  pidl[cb] = 0; pidl[cb + 1] = 0;
+  return pidl;
+}
+
+// Decode a Tiramisu PIDL into a UTF-8 path. Returns 0 on success.
+int pidl_to_path(const void* pidl, char* out, u32 cap) {
+  if (!pidl || !out) return 1;
+  const u8* p = (const u8*)pidl;
+  u16 cb = 0;
+  memcpy(&cb, p, 2);
+  if (cb < 3) return 1;
+  if (p[2] == k_pidl_file) {
+    const u16* wide = (const u16*)(p + 3);
+    const u32 max_chars = (cb - 3) / 2;
+    u32 i = 0;
+    for (; i < max_chars && wide[i] && i + 1 < cap; ++i) out[i] = (char)wide[i];
+    out[i] = 0;
+    return 0;
+  }
+  if (p[2] == k_pidl_csidl) {
+    u32 csidl = 0;
+    memcpy(&csidl, p + 3, 4);
+    return csidl_path(csidl, out, cap);
+  }
+  return 1;
+}
+
+// ---- SHGetSpecialFolderPathW/A (Wine shellpath.c: SHGetFolderPath + BOOL) --
+int TRT_GUEST_ABI shell_SHGetSpecialFolderPathW(void* hwnd, u16* path,
+                                                u32 csidl, int create) {
+  u16 tmp[k_max_path];
+  const int hr = shell_SHGetFolderPathW(
+      hwnd, csidl | (create ? CSIDL_FLAG_CREATE : 0), nullptr, 0, tmp);
+  if (hr != 0) return 0;
+  u32 i = 0;
+  for (; tmp[i]; ++i) path[i] = tmp[i];
+  path[i] = 0;
+  return 1;
+}
+
+int TRT_GUEST_ABI shell_SHGetSpecialFolderPathA(void* hwnd, char* path,
+                                                u32 csidl, int create) {
+  char tmp[k_max_path];
+  const int hr = shell_SHGetFolderPathA(
+      hwnd, csidl | (create ? CSIDL_FLAG_CREATE : 0), nullptr, 0, tmp);
+  if (hr != 0) return 0;
+  u32 i = 0;
+  for (; tmp[i]; ++i) path[i] = tmp[i];
+  path[i] = 0;
+  return 1;
+}
+
+// ---- SHCreateDirectoryExA (A twin of the W form) --------------------------
+int TRT_GUEST_ABI shell_SHCreateDirectoryExA(void* hwnd, const char* path,
+                                             void* attr) {
+  (void)hwnd; (void)attr;
+  if (!path || !path[0]) return (int)0x8007000B;
+  u16 wide[k_max_path];
+  u32 i = 0;
+  for (; path[i] && i < k_max_path - 1; ++i) wide[i] = (u16)(u8)path[i];
+  wide[i] = 0;
+  return shell_SHCreateDirectoryExW(hwnd, wide, attr);
+}
+
+// ---- SHGetFileInfoW/A ------------------------------------------------------
+// Wine shell32_main.c, trimmed to what a game can observe on the console:
+// stat the VFS file (unless USEFILEATTRIBUTES), fill display name, type
+// name, attributes, and an icon handle for executables via the existing
+// PE .rsrc extraction. SHFILEINFOW is 696 bytes on x64, SHFILEINFOA 356.
+constexpr u32 SHGFI_ICON = 0x100;
+constexpr u32 SHGFI_DISPLAYNAME = 0x200;
+constexpr u32 SHGFI_TYPENAME = 0x400;
+constexpr u32 SHGFI_ATTRIBUTES = 0x800;
+constexpr u32 SHGFI_EXETYPE = 0x2000;
+constexpr u32 SHGFI_PIDL = 0x8;
+constexpr u32 SHGFI_USEFILEATTRIBUTES = 0x10;
+constexpr u32 FILE_ATTRIBUTE_DIRECTORY_ = 0x10;
+constexpr u32 FILE_ATTRIBUTE_NORMAL_ = 0x80;
+constexpr u32 FILE_ATTRIBUTE_READONLY_ = 0x1;
+constexpr u32 FILE_ATTRIBUTE_ARCHIVE_ = 0x20;
+
+static void shfi_type_name(const char* path, bool is_dir, char* out, u32 cap) {
+  if (is_dir) { snprintf(out, cap, "File Folder"); return; }
+  const char* dot = nullptr;
+  for (const char* p = path; *p; ++p) if (*p == '.') dot = p;
+  if (!dot || !dot[1]) { snprintf(out, cap, "File"); return; }
+  char ext[16];
+  u32 i = 0;
+  for (; dot[i + 1] && i < 14; ++i) {
+    char c = dot[i + 1];
+    ext[i] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+  }
+  ext[i] = 0;
+  if (!strcmp(ext, "exe")) snprintf(out, cap, "Application");
+  else if (!strcmp(ext, "dll")) snprintf(out, cap, "Application Extension");
+  else if (!strcmp(ext, "txt")) snprintf(out, cap, "Text Document");
+  else if (!strcmp(ext, "bat") || !strcmp(ext, "cmd")) snprintf(out, cap, "Windows Batch File");
+  else if (!strcmp(ext, "ico")) snprintf(out, cap, "Icon");
+  else if (!strcmp(ext, "lnk")) snprintf(out, cap, "Shortcut");
+  else if (!strcmp(ext, "zip")) snprintf(out, cap, "Compressed Folder");
+  else if (!strcmp(ext, "ini") || !strcmp(ext, "cfg")) snprintf(out, cap, "Configuration File");
+  else snprintf(out, cap, "%s File", ext);
+}
+
+// Returns the SHGFI_EXETYPE value for a PE file (Wine shgfi_get_exe_type):
+// 0x4d5a for DOS/PIF, 0x5a4d for a PE exe, 0 for a DLL or a non-exe.
+static u32 shfi_exe_type(const char* host_path) {
+  FILE* f = fopen(host_path, "rb");
+  if (!f) return 0;
+  u8 head[64];
+  const size_t got = fread(head, 1, sizeof(head), f);
+  if (got < 2 || head[0] != 'M' || head[1] != 'Z') { fclose(f); return 0; }
+  if (got < 64) { fclose(f); return 0x4d5a; }
+  u32 lfanew = 0;
+  memcpy(&lfanew, head + 60, 4);
+  if (fseek(f, (long)lfanew, SEEK_SET) != 0) { fclose(f); return 0x4d5a; }
+  u8 sig[4];
+  if (fread(sig, 1, 4, f) != 4 || sig[0] != 'P' || sig[1] != 'E') {
+    fclose(f);
+    return 0x4d5a;
+  }
+  u16 chars = 0;
+  if (fread(&chars, 1, 2, f) != 2) { fclose(f); return 0x5a4d; }
+  // FileHeader follows the 4-byte signature; Characteristics is at +18
+  // from the COFF header start. We read 20 bytes of COFF header total.
+  u8 coff[20];
+  if (fseek(f, (long)lfanew + 4, SEEK_SET) != 0) { fclose(f); return 0x5a4d; }
+  if (fread(coff, 1, 20, f) != 20) { fclose(f); return 0x5a4d; }
+  u16 characteristics = 0;
+  memcpy(&characteristics, coff + 18, 2);
+  fclose(f);
+  if (characteristics & 0x2000) return 0;  // IMAGE_FILE_DLL
+  return 0x5a4d;
+}
+
+struct shfi_fill {
+  bool is_dir;
+  u32 attributes;
+  char display[260];
+  char type[80];
+  void* icon;
+  int icon_index;
+};
+
+static bool shfi_stat(const char* host_path, bool* is_dir, bool* readonly) {
+#ifdef _WIN32
+  struct _stat st;
+  if (_stat(host_path, &st) != 0) return false;
+  *is_dir = (st.st_mode & _S_IFDIR) != 0;
+  *readonly = (st.st_mode & 0222) == 0;
+  return true;
+#else
+  struct stat st;
+  if (stat(host_path, &st) != 0) return false;
+  *is_dir = S_ISDIR(st.st_mode);
+  *readonly = (st.st_mode & 0222) == 0;
+  return true;
+#endif
+}
+
+static bool shfi_resolve(const char* guest_utf8, u32 file_attrs, u32 flags,
+                         shfi_fill* out, char* host_out, size_t host_cap) {
+  memset(out, 0, sizeof(*out));
+  out->icon_index = 0;
+  if (flags & SHGFI_USEFILEATTRIBUTES) {
+    out->is_dir = (file_attrs & FILE_ATTRIBUTE_DIRECTORY_) != 0;
+    out->attributes = file_attrs ? file_attrs : FILE_ATTRIBUTE_NORMAL_;
+    const char* base = guest_utf8;
+    for (const char* p = guest_utf8; *p; ++p)
+      if (*p == '\\' || *p == '/') base = p + 1;
+    snprintf(out->display, sizeof(out->display), "%s", base);
+    shfi_type_name(guest_utf8, out->is_dir, out->type, sizeof(out->type));
+    return true;
+  }
+  u16 wide[k_max_path];
+  u32 i = 0;
+  for (; guest_utf8[i] && i < k_max_path - 1; ++i) wide[i] = (u16)(u8)guest_utf8[i];
+  wide[i] = 0;
+  if (trt_vfs_resolve_utf16(wide, host_out, host_cap) != 0) return false;
+  bool is_dir = false, readonly = false;
+  if (!shfi_stat(host_out, &is_dir, &readonly)) return false;
+  out->is_dir = is_dir;
+  out->attributes = FILE_ATTRIBUTE_ARCHIVE_;
+  if (out->is_dir) out->attributes = FILE_ATTRIBUTE_DIRECTORY_;
+  if (readonly) out->attributes |= FILE_ATTRIBUTE_READONLY_;
+  const char* base = guest_utf8;
+  for (const char* p = guest_utf8; *p; ++p)
+    if (*p == '\\' || *p == '/') base = p + 1;
+  snprintf(out->display, sizeof(out->display), "%s", base);
+  shfi_type_name(guest_utf8, out->is_dir, out->type, sizeof(out->type));
+  return true;
+}
+
+u64 TRT_GUEST_ABI shell_SHGetFileInfoW(const u16* path, u32 file_attrs,
+                                       void* psfi, u32 psfi_size, u32 flags) {
+  if (!path) return 0;
+  if (flags == SHGFI_EXETYPE) {
+    char host[1024];
+    u16 wide[k_max_path];
+    u32 i = 0;
+    for (; path[i] && i < k_max_path - 1; ++i) wide[i] = path[i];
+    wide[i] = 0;
+    if (trt_vfs_resolve_utf16(wide, host, sizeof(host)) != 0) return 0;
+    return shfi_exe_type(host);
+  }
+  if (!psfi || psfi_size < 696) return 0;
+  char guest8[512];
+  if (flags & SHGFI_PIDL) {
+    if (pidl_to_path(path, guest8, sizeof(guest8)) != 0) return 0;
+  } else {
+    if (trt_utf16_to_utf8(path, guest8, sizeof(guest8)) != 0) return 0;
+  }
+  char host[1024];
+  shfi_fill f;
+  if (!shfi_resolve(guest8, file_attrs, flags, &f, host, sizeof(host))) return 0;
+  u8* s = (u8*)psfi;
+  memset(s, 0, 696);
+  void* icon = nullptr;
+  if ((flags & SHGFI_ICON) && !f.is_dir) {
+    const std::vector<pe_icon_dim> icons = scan_pe_group_icons(guest8);
+    if (!icons.empty()) icon = trt_user32_icon_alloc(icons[0].w, icons[0].h);
+  }
+  memcpy(s + 0, &icon, 8);
+  const i32 zero = 0;
+  memcpy(s + 8, &zero, 4);
+  if (flags & SHGFI_ATTRIBUTES) memcpy(s + 12, &f.attributes, 4);
+  if (flags & SHGFI_DISPLAYNAME) {
+    u16 w[260];
+    utf8_to_utf16(f.display, w, 260);
+    memcpy(s + 16, w, 520);
+  }
+  if (flags & SHGFI_TYPENAME) {
+    u16 w[80];
+    utf8_to_utf16(f.type, w, 80);
+    memcpy(s + 536, w, 160);
+  }
+  return 1;
+}
+
+u64 TRT_GUEST_ABI shell_SHGetFileInfoA(const char* path, u32 file_attrs,
+                                       void* psfi, u32 psfi_size, u32 flags) {
+  if (!path) return 0;
+  if (flags == SHGFI_EXETYPE) {
+    char host[1024];
+    u16 wide[k_max_path];
+    u32 i = 0;
+    for (; path[i] && i < k_max_path - 1; ++i) wide[i] = (u16)(u8)path[i];
+    wide[i] = 0;
+    if (trt_vfs_resolve_utf16(wide, host, sizeof(host)) != 0) return 0;
+    return shfi_exe_type(host);
+  }
+  if (!psfi || psfi_size < 356) return 0;
+  char guest8[512];
+  if (flags & SHGFI_PIDL) {
+    if (pidl_to_path((const void*)path, guest8, sizeof(guest8)) != 0) return 0;
+  } else {
+    snprintf(guest8, sizeof(guest8), "%s", path);
+  }
+  char host[1024];
+  shfi_fill f;
+  if (!shfi_resolve(guest8, file_attrs, flags, &f, host, sizeof(host))) return 0;
+  u8* s = (u8*)psfi;
+  memset(s, 0, 356);
+  void* icon = nullptr;
+  if ((flags & SHGFI_ICON) && !f.is_dir) {
+    const std::vector<pe_icon_dim> icons = scan_pe_group_icons(guest8);
+    if (!icons.empty()) icon = trt_user32_icon_alloc(icons[0].w, icons[0].h);
+  }
+  memcpy(s + 0, &icon, 8);
+  const i32 zero = 0;
+  memcpy(s + 8, &zero, 4);
+  if (flags & SHGFI_ATTRIBUTES) memcpy(s + 12, &f.attributes, 4);
+  if (flags & SHGFI_DISPLAYNAME)
+    memcpy(s + 16, f.display, strlen(f.display) + 1);
+  if (flags & SHGFI_TYPENAME)
+    memcpy(s + 276, f.type, strlen(f.type) + 1);
+  return 1;
+}
+
+// ---- DragQueryPoint / DragQueryFileA ---------------------------------------
+// DragQueryFileW hands back synthetic records (no real HDROP), so
+// DragQueryPoint reads the DROPFILES struct when the caller really passes
+// one, and reports (0,0)/FALSE otherwise — the honest answer for a
+// synthetic drop.
+struct dropfiles_hdr { u32 size; int x; int y; u32 f_nc; int f_wide; };
+
+int TRT_GUEST_ABI shell_DragQueryPoint(void* hdrop, int* pt) {
+  if (!hdrop || !pt) return 0;
+  const dropfiles_hdr* d = (const dropfiles_hdr*)hdrop;
+  if (d->size < 20) return 0;
+  pt[0] = d->x;
+  pt[1] = d->y;
+  return 1;
+}
+
+u32 TRT_GUEST_ABI shell_DragQueryFileA(void* hdrop, u32 idx, char* buf, u32 cch) {
+  (void)hdrop; (void)idx;
+  if (buf && cch > 0) buf[0] = 0;
+  return 0;
+}
+
+// ---- SHFileOperationA (A twin of the named-failure W form) ----------------
+int TRT_GUEST_ABI shell_SHFileOperationA(void* op) {
+  return shell_SHFileOperationW(op);
+}
+
+// ---- Shell_NotifyIconA (A twin of the W form) ------------------------------
+int TRT_GUEST_ABI shell_Shell_NotifyIconA(u32 msg, void* nid) {
+  return shell_Shell_NotifyIconW(msg, nid);
+}
+
+// ---- SHAppBarMessage -------------------------------------------------------
+// No taskbar on the console. ABM_GETSTATE reports no autohide /
+// always-on-top; ABM_GETTASKBARPOS reports an empty bottom-edge rect;
+// everything else is accepted as a no-op or fails visibly.
+int TRT_GUEST_ABI shell_SHAppBarMessage(u32 msg, void* data) {
+  // APPBARDATA (x64): cbSize u32@0, hWnd ptr@8, uCallbackMessage u32@16,
+  // uEdge u32@20, rc RECT (4xi32)@24, lParam i64@40.
+  if (!data) return 0;
+  u8* d = (u8*)data;
+  switch (msg) {
+    case 4:  // ABM_GETSTATE
+      return 0;
+    case 5: {  // ABM_GETTASKBARPOS
+      u32 edge = 3;  // ABE_BOTTOM
+      memcpy(d + 20, &edge, 4);
+      i32 rect[4] = {0, 0, 0, 0};
+      memcpy(d + 24, rect, 16);
+      return 1;
+    }
+    case 7:  // ABM_GETAUTOHIDEBAR
+      return 0;
+    case 0: case 1: case 2: case 3: case 6: case 8: case 9: case 10:
+      return 1;  // accepted, no taskbar to move
+    default: {
+      char line[96];
+      snprintf(line, sizeof(line), "shell: SHAppBarMessage msg=%u -> FALSE (unknown)", msg);
+      log_line(line);
+      return 0;
+    }
+  }
+}
+
+// ---- SHChangeNotify / Register / Deregister --------------------------------
+// No shell to notify: SHChangeNotify logs and returns (broadcast with no
+// listeners is a no-op). Register/Deregister keep a small real table so a
+// game that registers then deregisters sees its own id come back.
+struct change_reg { u32 event; u32 flags; int used; };
+static change_reg g_change_regs[32];
+
+void TRT_GUEST_ABI shell_SHChangeNotify(u32 event, u32 flags, const void* item1,
+                                        const void* item2) {
+  (void)item1; (void)item2;
+  char line[128];
+  snprintf(line, sizeof(line),
+           "shell: SHChangeNotify event=0x%x flags=0x%x (no shell listeners)", event, flags);
+  log_line(line);
+}
+
+u32 TRT_GUEST_ABI shell_SHChangeNotifyRegister(void* hwnd, u32 sources, u32 events,
+                                               u32 msg, u32 entries, void* items) {
+  (void)hwnd; (void)sources; (void)msg; (void)entries; (void)items;
+  for (u32 i = 0; i < 32; ++i) {
+    if (!g_change_regs[i].used) {
+      g_change_regs[i].used = 1;
+      g_change_regs[i].event = events;
+      g_change_regs[i].flags = sources;
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+int TRT_GUEST_ABI shell_SHChangeNotifyDeregister(u32 id) {
+  if (id == 0 || id > 32) return 0;
+  if (!g_change_regs[id - 1].used) return 0;
+  g_change_regs[id - 1].used = 0;
+  return 1;
+}
+
+// ---- SHCreateStdEnumFmtEtc (shell32 #74) -----------------------------------
+// A real IEnumFORMATETC over a caller-supplied FORMATETC array (x64:
+// cfFormat u16@0, ptd ptr@8, dwAspect u32@16, lindex i32@20, tymed u32@24).
+struct fmtetc_enum {
+  void** vtbl;
+  u32 ref;
+  u32 count;
+  u32 index;
+  u8 items[1];
+};
+
+static u32 TRT_GUEST_ABI fmtetc_QueryInterface(void*, const void*, void**) { return (u32)0x80004002; }
+static u32 TRT_GUEST_ABI fmtetc_AddRef(void* self) {
+  auto* e = (fmtetc_enum*)self;
+  return ++e->ref;
+}
+static u32 TRT_GUEST_ABI fmtetc_Release(void* self) {
+  auto* e = (fmtetc_enum*)self;
+  if (--e->ref == 0) { free(e); return 0; }
+  return e->ref;
+}
+static int TRT_GUEST_ABI fmtetc_Next(void* self, u32 celt, void* rgelt, u32* fetched) {
+  auto* e = (fmtetc_enum*)self;
+  u32 got = 0;
+  while (got < celt && e->index < e->count) {
+    memcpy((u8*)rgelt + (size_t)got * 32, e->items + (size_t)e->index * 32, 32);
+    ++e->index;
+    ++got;
+  }
+  if (fetched) *fetched = got;
+  return got == celt ? 0 : 1;  // S_OK : S_FALSE
+}
+static int TRT_GUEST_ABI fmtetc_Skip(void* self, u32 celt) {
+  auto* e = (fmtetc_enum*)self;
+  const u32 avail = e->count - e->index;
+  if (celt > avail) { e->index = e->count; return 1; }
+  e->index += celt;
+  return 0;
+}
+static int TRT_GUEST_ABI fmtetc_Reset(void* self) {
+  ((fmtetc_enum*)self)->index = 0;
+  return 0;
+}
+static int TRT_GUEST_ABI fmtetc_Clone(void* self, void** out) {
+  auto* e = (fmtetc_enum*)self;
+  if (!out) return (int)0x80070057;
+  *out = nullptr;
+  auto* c = (fmtetc_enum*)malloc(sizeof(fmtetc_enum) + (size_t)e->count * 32);
+  if (!c) return (int)0x8007000E;
+  *c = *e;
+  c->ref = 1;
+  memcpy(c->items, e->items, (size_t)e->count * 32);
+  *out = c;
+  return 0;
+}
+
+static void* g_fmtetc_vtbl[7] = {
+    (void*)&fmtetc_QueryInterface, (void*)&fmtetc_AddRef,
+    (void*)&fmtetc_Release, (void*)&fmtetc_Next,
+    (void*)&fmtetc_Skip, (void*)&fmtetc_Reset, (void*)&fmtetc_Clone};
+
+int TRT_GUEST_ABI shell_SHCreateStdEnumFmtEtc(u32 count, const void* items,
+                                              void** out) {
+  if (!out) return (int)0x80070057;
+  *out = nullptr;
+  if (count > 1024) return (int)0x80070057;
+  auto* e = (fmtetc_enum*)malloc(sizeof(fmtetc_enum) + (size_t)count * 32);
+  if (!e) return (int)0x8007000E;
+  e->vtbl = g_fmtetc_vtbl;
+  e->ref = 1;
+  e->count = count;
+  e->index = 0;
+  if (items && count) memcpy(e->items, items, (size_t)count * 32);
+  *out = e;
+  return 0;
+}
+
+// ---- SHGetFolderLocation / SHGetSpecialFolderLocation ----------------------
+// Wine shellpath.c: virtual folders get their own PIDL; everything else is
+// SHGetFolderPathW + a PIDL built from the path. Our PIDLs round-trip
+// through SHGetPathFromIDListW/A below.
+int TRT_GUEST_ABI shell_SHGetFolderLocation(void* hwnd, int csidl, void* token,
+                                            u32 reserved, void** ppidl) {
+  (void)hwnd; (void)token;
+  if (!ppidl) return (int)0x80070057;
+  if (reserved) return (int)0x80070057;
+  *ppidl = nullptr;
+  const u32 base = (u32)csidl & 0xFFFF;
+  switch (base) {
+    case 0x0000: case 0x0011: case 0x0012: case 0x0013: case 0x0014:
+    case 0x0022: case 0x0023: {
+      // virtual folders (Desktop, Drives, Network, Controls, BitBucket...)
+      *ppidl = pidl_from_csidl(base);
+      return *ppidl ? 0 : (int)0x8007000E;
+    }
+    default: {
+      char p8[k_max_path];
+      if (csidl_path((u32)csidl, p8, sizeof(p8)) != 0) return (int)0x80004005;
+      *ppidl = pidl_from_path(p8);
+      return *ppidl ? 0 : (int)0x8007000E;
+    }
+  }
+}
+
+int TRT_GUEST_ABI shell_SHGetSpecialFolderLocation(void* hwnd, int csidl,
+                                                   void** ppidl) {
+  return shell_SHGetFolderLocation(hwnd, csidl, nullptr, 0, ppidl);
+}
+
 }  // namespace
 
 extern "C" {
@@ -753,6 +1366,26 @@ int trt_bridge_register_shell(void) {
        (void*)&shell_SetCurrentProcessExplicitAppUserModelID},
       {"Shell_NotifyIconGetRect", (void*)&shell_Shell_NotifyIconGetRect},
       {"Shell_NotifyIconW", (void*)&shell_Shell_NotifyIconW},
+      {"Shell_NotifyIconA", (void*)&shell_Shell_NotifyIconA},
+      {"SHGetSpecialFolderPathW", (void*)&shell_SHGetSpecialFolderPathW},
+      {"SHGetSpecialFolderPathA", (void*)&shell_SHGetSpecialFolderPathA},
+      {"SHCreateDirectoryExA", (void*)&shell_SHCreateDirectoryExA},
+      {"SHGetFileInfoW", (void*)&shell_SHGetFileInfoW},
+      {"SHGetFileInfoA", (void*)&shell_SHGetFileInfoA},
+      {"DragQueryPoint", (void*)&shell_DragQueryPoint},
+      {"DragQueryFileA", (void*)&shell_DragQueryFileA},
+      {"SHFileOperationA", (void*)&shell_SHFileOperationA},
+      {"SHAppBarMessage", (void*)&shell_SHAppBarMessage},
+      {"SHChangeNotify", (void*)&shell_SHChangeNotify},
+      {"SHChangeNotifyRegister", (void*)&shell_SHChangeNotifyRegister},
+      {"#2", (void*)&shell_SHChangeNotifyRegister},
+      {"SHChangeNotifyDeregister", (void*)&shell_SHChangeNotifyDeregister},
+      {"#4", (void*)&shell_SHChangeNotifyDeregister},
+      {"SHCreateStdEnumFmtEtc", (void*)&shell_SHCreateStdEnumFmtEtc},
+      {"#74", (void*)&shell_SHCreateStdEnumFmtEtc},
+      {"SHGetFolderLocation", (void*)&shell_SHGetFolderLocation},
+      {"SHGetSpecialFolderLocation", (void*)&shell_SHGetSpecialFolderLocation},
+      {"SHGetPathFromIDListA", (void*)&shell_SHGetPathFromIDListA},
       {"ExtractIconExW", (void*)&shell_ExtractIconExW},
       {"ExtractIconExA", (void*)&shell_ExtractIconExA},
       {"ExtractIconW", (void*)&shell_ExtractIconW},

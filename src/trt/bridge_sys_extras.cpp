@@ -536,6 +536,259 @@ i32 TRT_GUEST_ABI ps_PropVariantToString(const void* pv, u16* out, u32 cap) {
   return TYPE_E_ELEMENTNOTFOUND_;
 }
 
+
+// ---- PropVariantTo* (Wine dlls/propsys/propvar.c, trimmed) ------------------
+// PROPVARIANT (x64): vt u16@0, reserved u16@2/4/6, value union at 8
+// (24 bytes total). PROPVAR_ConvertNumber converts the numeric VTs;
+// the string/bool/filetime/guid forms are handled per-VT below.
+// VT codes: EMPTY=0, NULL=1, I2=2, I4=3, R4=4, R8=5, BOOL=11, I1=16,
+// UI1=17, UI2=18, UI4=19, I8=20, UI8=21, FILETIME=64, LPSTR=30,
+// LPWSTR=31, BSTR=8, CLSID=72.
+constexpr i32 DISP_E_TYPEMISMATCH_ = (i32)0x80020005u;
+
+// Convert a numeric PROPVARIANT to a signed 64-bit value.
+// Returns S_OK_ on success, DISP_E_TYPEMISMATCH_ when the VT is not a
+// number (Wine PROPVAR_ConvertNumber).
+static i32 propvar_to_i64(const void* pv, i64* out) {
+  if (!pv || !out) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  const u8* v = (const u8*)pv + 8;
+  i64 val = 0;
+  switch (vt) {
+    case 2: { i16 x = 0; memcpy(&x, v, 2); val = x; break; }
+    case 3: { i32 x = 0; memcpy(&x, v, 4); val = x; break; }
+    case 20: memcpy(&val, v, 8); break;
+    case 16: { signed char x = 0; memcpy(&x, v, 1); val = x; break; }
+    case 17: { u8 x = 0; memcpy(&x, v, 1); val = x; break; }
+    case 18: { u16 x = 0; memcpy(&x, v, 2); val = x; break; }
+    case 19: { u32 x = 0; memcpy(&x, v, 4); val = x; break; }
+    case 21: { u64 x = 0; memcpy(&x, v, 8); val = (i64)x; break; }
+    case 4: { float x = 0; memcpy(&x, v, 4); val = (i64)x; break; }
+    case 5: { double x = 0; memcpy(&x, v, 8); val = (i64)x; break; }
+    case 11: { i16 x = 0; memcpy(&x, v, 2); val = x ? 1 : 0; break; }
+    case 64: { u64 x = 0; memcpy(&x, v, 8); val = (i64)x; break; }
+    default: return DISP_E_TYPEMISMATCH_;
+  }
+  *out = val;
+  return S_OK_;
+}
+
+i32 TRT_GUEST_ABI ps_PropVariantToInt16(const void* pv, i16* out) {
+  if (!out) return E_POINTER_;
+  i64 v = 0;
+  const i32 hr = propvar_to_i64(pv, &v);
+  if (hr != S_OK_) return hr;
+  *out = (i16)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToInt32(const void* pv, i32* out) {
+  if (!out) return E_POINTER_;
+  i64 v = 0;
+  const i32 hr = propvar_to_i64(pv, &v);
+  if (hr != S_OK_) return hr;
+  *out = (i32)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToInt64(const void* pv, i64* out) {
+  if (!out) return E_POINTER_;
+  return propvar_to_i64(pv, out);
+}
+i32 TRT_GUEST_ABI ps_PropVariantToUInt16(const void* pv, u16* out) {
+  if (!out) return E_POINTER_;
+  i64 v = 0;
+  const i32 hr = propvar_to_i64(pv, &v);
+  if (hr != S_OK_) return hr;
+  *out = (u16)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToUInt32(const void* pv, u32* out) {
+  if (!out) return E_POINTER_;
+  i64 v = 0;
+  const i32 hr = propvar_to_i64(pv, &v);
+  if (hr != S_OK_) return hr;
+  *out = (u32)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToUInt64(const void* pv, u64* out) {
+  if (!out) return E_POINTER_;
+  i64 v = 0;
+  const i32 hr = propvar_to_i64(pv, &v);
+  if (hr != S_OK_) return hr;
+  *out = (u64)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToDouble(const void* pv, double* out) {
+  if (!out) return E_POINTER_;
+  if (!pv) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  const u8* v = (const u8*)pv + 8;
+  if (vt == 5) { memcpy(out, v, 8); return S_OK_; }
+  if (vt == 4) { float f = 0; memcpy(&f, v, 4); *out = f; return S_OK_; }
+  i64 n = 0;
+  const i32 hr = propvar_to_i64(pv, &n);
+  if (hr != S_OK_) return hr;
+  *out = (double)n;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToBoolean(const void* pv, int* out) {
+  if (!out) return E_POINTER_;
+  *out = 0;
+  if (!pv) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  const u8* v = (const u8*)pv + 8;
+  if (vt == 11) {  // VT_BOOL
+    i16 b = 0;
+    memcpy(&b, v, 2);
+    *out = b != 0 ? 1 : 0;
+    return S_OK_;
+  }
+  if (vt == 31 || vt == 8) {  // VT_LPWSTR / VT_BSTR
+    const u16* s = *(const u16* const*)v;
+    if (!s) return DISP_E_TYPEMISMATCH_;
+    auto eq_ci = [](const u16* a, const char* b) {
+      for (u32 i = 0;; ++i) {
+        const int ac = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i];
+        if (ac != (u8)b[i]) return false;
+        if (!b[i]) return true;
+      }
+    };
+    if (eq_ci(s, "true") || eq_ci(s, "#TRUE#")) { *out = 1; return S_OK_; }
+    if (eq_ci(s, "false") || eq_ci(s, "#FALSE#")) { *out = 0; return S_OK_; }
+    return DISP_E_TYPEMISMATCH_;
+  }
+  if (vt == 30) {  // VT_LPSTR
+    const char* s = *(const char* const*)v;
+    if (!s) return DISP_E_TYPEMISMATCH_;
+    if (!strcmp(s, "true") || !strcmp(s, "#TRUE#")) { *out = 1; return S_OK_; }
+    if (!strcmp(s, "false") || !strcmp(s, "#FALSE#")) { *out = 0; return S_OK_; }
+    return DISP_E_TYPEMISMATCH_;
+  }
+  i64 n = 0;
+  const i32 hr = propvar_to_i64(pv, &n);
+  if (hr != S_OK_) return hr;
+  *out = n != 0 ? 1 : 0;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToFileTime(const void* pv, u32 flags, u64* out) {
+  (void)flags;
+  if (!out) return E_POINTER_;
+  if (!pv) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  if (vt != 64) return DISP_E_TYPEMISMATCH_;  // VT_FILETIME only
+  memcpy(out, (const u8*)pv + 8, 8);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ps_PropVariantToGUID(const void* pv, void* out) {
+  if (!out) return E_POINTER_;
+  if (!pv) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  if (vt != 72) return DISP_E_TYPEMISMATCH_;  // VT_CLSID only
+  const void* g = *(const void* const*)((const u8*)pv + 8);
+  if (!g) return DISP_E_TYPEMISMATCH_;
+  memcpy(out, g, 16);
+  return S_OK_;
+}
+// PropVariantToStringAlloc: heap-allocated UTF-16 string (CoTaskMemAlloc).
+i32 TRT_GUEST_ABI ps_PropVariantToStringAlloc(const void* pv, u16** out) {
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  if (!pv) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  const u8* v = (const u8*)pv + 8;
+  if (vt == 31 || vt == 8) {  // VT_LPWSTR / VT_BSTR
+    const u16* s = *(const u16* const*)v;
+    if (!s) return DISP_E_TYPEMISMATCH_;
+    u32 n = 0;
+    while (s[n]) ++n;
+    u16* p = (u16*)ole_CoTaskMemAlloc((u32)((n + 1) * 2));
+    if (!p) return (i32)0x8007000E;
+    for (u32 i = 0; i <= n; ++i) p[i] = s[i];
+    *out = p;
+    return S_OK_;
+  }
+  if (vt == 30) {  // VT_LPSTR
+    const char* s = *(const char* const*)v;
+    if (!s) return DISP_E_TYPEMISMATCH_;
+    u32 n = 0;
+    while (s[n]) ++n;
+    u16* p = (u16*)ole_CoTaskMemAlloc((u32)((n + 1) * 2));
+    if (!p) return (i32)0x8007000E;
+    for (u32 i = 0; i <= n; ++i) p[i] = (u16)(u8)s[i];
+    *out = p;
+    return S_OK_;
+  }
+  // Numbers render as decimal text (Wine PropVariantToStringAlloc does the
+  // same conversion for the numeric VTs).
+  i64 n = 0;
+  const i32 hr = propvar_to_i64(pv, &n);
+  if (hr != S_OK_) return hr;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%lld", (long long)n);
+  u32 len = 0;
+  while (buf[len]) ++len;
+  u16* p = (u16*)ole_CoTaskMemAlloc((u32)((len + 1) * 2));
+  if (!p) return (i32)0x8007000E;
+  for (u32 i = 0; i <= len; ++i) p[i] = (u16)(u8)buf[i];
+  *out = p;
+  return S_OK_;
+}
+// PropVariantToBSTR: a real BSTR ([u32 byte length][UTF-16 chars][NUL],
+// pointer at the chars) holding the string form. The OLE bridge's
+// SysAllocString is file-local, so allocate the same layout here; the
+// guest can release it with SysFreeString.
+i32 TRT_GUEST_ABI ps_PropVariantToBSTR(const void* pv, u16** out) {
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  u16* s = nullptr;
+  const i32 hr = ps_PropVariantToStringAlloc(pv, &s);
+  if (hr != S_OK_) return hr;
+  u32 chars = 0;
+  while (s[chars]) ++chars;
+  u8* raw = (u8*)malloc((chars + 1) * 2 + 4);
+  if (!raw) {
+    ole_CoTaskMemFree(s);
+    return (i32)0x8007000E;
+  }
+  const u32 bytes = chars * 2;
+  memcpy(raw, &bytes, 4);
+  u16* bstr = (u16*)(raw + 4);
+  memcpy(bstr, s, bytes);
+  bstr[chars] = 0;
+  ole_CoTaskMemFree(s);
+  *out = bstr;
+  return S_OK_;
+}
+// PropVariantToBuffer: copy the raw value bytes (VT_UI1|VT_VECTOR or a
+// fixed-size value) into the caller's buffer.
+i32 TRT_GUEST_ABI ps_PropVariantToBuffer(const void* pv, void* out, u32 cap) {
+  if (!out) return E_POINTER_;
+  if (!pv) return E_POINTER_;
+  const u16 vt = *(const u16*)pv;
+  const u8* v = (const u8*)pv + 8;
+  if (vt == 65) {  // VT_UI1|VT_VECTOR (0x1000|17)
+    u32 count = 0;
+    memcpy(&count, v, 4);
+    const u8* data = *(const u8* const*)(v + 8);
+    if (!data) return DISP_E_TYPEMISMATCH_;
+    if (count > cap) return (i32)0x8007007A;  // ERROR_INSUFFICIENT_BUFFER
+    memcpy(out, data, count);
+    return S_OK_;
+  }
+  // Fixed-size scalar values copy their in-place bytes.
+  u32 n = 0;
+  switch (vt) {
+    case 2: case 18: n = 2; break;
+    case 3: case 19: case 4: n = 4; break;
+    case 20: case 21: case 5: case 64: n = 8; break;
+    case 16: case 17: n = 1; break;
+    case 11: n = 2; break;
+    default: return DISP_E_TYPEMISMATCH_;
+  }
+  if (n > cap) return (i32)0x8007007A;
+  memcpy(out, v, n);
+  return S_OK_;
+}
+
 i32 TRT_GUEST_ABI ps_PSGetPropertyKeyFromName(const u16* name, void* pkey_out) {
   (void)name;
   if (!pkey_out) return E_POINTER_;
@@ -3003,6 +3256,19 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   static const trt_named_fn k_propsys[] = {
       {"PSCreateMemoryPropertyStore", (void*)&ps_PSCreateMemoryPropertyStore},
       {"PropVariantToString", (void*)&ps_PropVariantToString},
+      {"PropVariantToStringAlloc", (void*)&ps_PropVariantToStringAlloc},
+      {"PropVariantToBSTR", (void*)&ps_PropVariantToBSTR},
+      {"PropVariantToInt16", (void*)&ps_PropVariantToInt16},
+      {"PropVariantToInt32", (void*)&ps_PropVariantToInt32},
+      {"PropVariantToInt64", (void*)&ps_PropVariantToInt64},
+      {"PropVariantToUInt16", (void*)&ps_PropVariantToUInt16},
+      {"PropVariantToUInt32", (void*)&ps_PropVariantToUInt32},
+      {"PropVariantToUInt64", (void*)&ps_PropVariantToUInt64},
+      {"PropVariantToDouble", (void*)&ps_PropVariantToDouble},
+      {"PropVariantToBoolean", (void*)&ps_PropVariantToBoolean},
+      {"PropVariantToFileTime", (void*)&ps_PropVariantToFileTime},
+      {"PropVariantToGUID", (void*)&ps_PropVariantToGUID},
+      {"PropVariantToBuffer", (void*)&ps_PropVariantToBuffer},
       {"PSGetPropertyKeyFromName", (void*)&ps_PSGetPropertyKeyFromName},
   };
   trt_module_register("propsys.dll", TRT_ROUTE_BUILTIN, k_propsys,

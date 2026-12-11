@@ -1,0 +1,18 @@
+LIBRARY propsys.dll
+EXPORTS
+    PSCreateMemoryPropertyStore
+    PropVariantToString
+    PropVariantToStringAlloc
+    PropVariantToBSTR
+    PropVariantToInt16
+    PropVariantToInt32
+    PropVariantToInt64
+    PropVariantToUInt16
+    PropVariantToUInt32
+    PropVariantToUInt64
+    PropVariantToDouble
+    PropVariantToBoolean
+    PropVariantToFileTime
+    PropVariantToGUID
+    PropVariantToBuffer
+    PSGetPropertyKeyFromName
