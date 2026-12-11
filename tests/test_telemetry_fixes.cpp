@@ -12,6 +12,7 @@
 #include "../src/trt/bridge_msvcrt.h"
 #include "../src/trt/cxx_eh.h"
 #include "../src/trt/bridge_audio.h"
+#include "../src/trt/bridge_avifil32.h"
 #include "../src/trt/bridge_miles.h"
 #include "../src/trt/bridge_opengl32.h"
 #include "../src/trt/pe.h"
@@ -1638,8 +1639,11 @@ static void test_batch3_small_sets() {
   check(avi_open != nullptr, "batch3: avifil32!AVIFileOpenA resolves");
   if (avi_open) {
     void* f = (void*)(uintptr_t)1;
-    check(avi_open(&f, "x.avi", 0, nullptr) == (i32)0x80044066 && !f,
-          "batch3: AVIFileOpenA fails BADFORMAT and nulls the handle");
+    // A missing file honestly fails AVIERR_FILEOPEN now (the old stub
+    // answered AVIERR_BADFORMAT for every open); a non-AVI file still
+    // fails AVIERR_BADFORMAT (covered by test_avifil32).
+    check(avi_open(&f, "x.avi", 0, nullptr) == (i32)0x8004406f && !f,
+          "batch3: AVIFileOpenA fails FILEOPEN and nulls the handle");
   }
   check(resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, const void*, void*, u32)>(
             "msvfw32.dll", "ICLocate") != nullptr,
@@ -8081,6 +8085,373 @@ static void test_run54_osrs_imports() {
   check(tg_id != nullptr, "run54 time_get::id DATA resolves");
 }
 
+
+// AVIFIL32 (Wine dlls/avifil32 port): write/read round-trip + failure paths.
+// Must FAIL on the old stub surface (every open returned AVIERR_BADFORMAT)
+// and PASS on the real parser. Files land in the worktree root (the gate
+// runs from there) and are removed at the end of the test.
+static void test_avifil32() {
+  trt_bridge_register_avifil32();
+  // Mount Z: to the absolute cwd: the VFS case-insensitive resolver turns
+  // a relative "." mount into "/./..." for files that do not exist yet,
+  // which points at the filesystem root and breaks OF_CREATE.
+  char avi_cwd[1024];
+  if (!getcwd(avi_cwd, sizeof(avi_cwd))) {
+    check(false, "avifil32 test cwd");
+    return;
+  }
+  trt_vfs_mount("Z:", avi_cwd);
+  trt_vfs_set_cwd("Z:\\");
+
+  // Local Win32 layouts (must match the bridge's exactly).
+  struct avi_bih {
+    u32 size;
+    i32 width, height;
+    u16 planes, bit_count;
+    u32 compression, size_image;
+    i32 x_pels, y_pels;
+    u32 clr_used, clr_important;
+  };
+  struct __attribute__((packed)) avi_wfx {
+    u16 format_tag, channels;
+    u32 samples_per_sec, avg_bytes_per_sec;
+    u16 block_align, bits_per_sample, size;
+  };
+  struct avi_sinfo_a {
+    u32 fcc_type, fcc_handler, flags, caps;
+    u16 priority, language;
+    u32 scale, rate, start, length, initial_frames, suggested_buffer_size;
+    u32 quality, sample_size;
+    i32 left, top, right, bottom;
+    u32 edit_count, format_change_count;
+    char name[64];
+  };
+  struct avi_finfo_a {
+    u32 max_bytes_per_sec, flags, caps, streams, suggested_buffer_size;
+    u32 width, height, scale, rate, length, edit_count;
+    char file_type[64];
+  };
+  struct avi_comp_opt {
+    u32 fcc_type, fcc_handler, key_frame_every, quality, bytes_per_sec, flags;
+    void* format;
+    u32 format_size;
+    void* parms;
+    u32 parms_size;
+    u32 interleave_every;
+  };
+  static_assert(sizeof(avi_bih) == 40, "BITMAPINFOHEADER is 40 bytes");
+  static_assert(sizeof(avi_wfx) == 18, "WAVEFORMATEX is 18 bytes");
+  static_assert(sizeof(avi_sinfo_a) == 140, "AVISTREAMINFOA is 140 bytes");
+  static_assert(sizeof(avi_finfo_a) == 108, "AVIFILEINFOA is 108 bytes");
+
+  constexpr i32 kOk = 0;
+  constexpr i32 kBadFormat = (i32)0x80044066u;
+  constexpr i32 kFileOpen = (i32)0x8004406Fu;
+  constexpr i32 kNoData = (i32)0x80044073u;
+  constexpr i32 kUnsupported = (i32)0x80044065u;
+  constexpr u32 kOfReadWrite = 2;
+  constexpr u32 kOfCreate = 0x1000;
+  constexpr u32 kVids = 0x73646976u;  // 'vids'
+  constexpr u32 kAuds = 0x73647561u;  // 'auds'
+  constexpr u32 kKeyFrame = 0x10;
+
+  std::filesystem::remove("avifil32-test.avi");
+  std::filesystem::remove("avifil32-audio.avi");
+  std::filesystem::remove("avifil32-comp.avi");
+  std::filesystem::remove("avifil32-nope.avi");
+
+  // ---- failure paths ----
+  check(avi_AVIFileInit() == kOk, "avifil32 AVIFileInit is a no-op success");
+  void* f = nullptr;
+  check(avi_AVIFileOpenA(&f, "Z:\\\\avifil32-nope.avi", 0, nullptr) == kFileOpen &&
+            f == nullptr,
+        "avifil32 open of a missing file -> AVIERR_FILEOPEN");
+  {
+    FILE* g = fopen("avifil32-nope.avi", "wb");
+    const char junk[32] = "this is not an avi file";
+    if (g) {
+      fwrite(junk, 1, sizeof(junk), g);
+      fclose(g);
+    }
+  }
+  check(avi_AVIFileOpenA(&f, "Z:\\\\avifil32-nope.avi", 0, nullptr) == kBadFormat &&
+            f == nullptr,
+        "avifil32 open of garbage -> AVIERR_BADFORMAT");
+  std::filesystem::remove("avifil32-nope.avi");
+
+  // ---- write path: 2x2 BI_RGB video, 3 frames of 16 bytes ----
+  void* file = nullptr;
+  check(avi_AVIFileOpenA(&file, "Z:\\\\avifil32-test.avi", kOfCreate | kOfReadWrite,
+                          nullptr) == kOk &&
+            file != nullptr,
+        "avifil32 create AVI file");
+  if (!file) return;
+  avi_sinfo_a vsi{};
+  vsi.fcc_type = kVids;
+  vsi.fcc_handler = 0;
+  vsi.scale = 1;
+  vsi.rate = 30;
+  vsi.start = 0;
+  vsi.length = 0;
+  vsi.right = 2;
+  vsi.bottom = 2;
+  void* stream = nullptr;
+  check(avi_AVIFileCreateStreamA(file, &stream, &vsi) == kOk && stream != nullptr,
+        "avifil32 create video stream");
+  if (!stream) {
+    avi_AVIFileRelease(file);
+    return;
+  }
+  avi_bih bih{};
+  bih.size = 40;
+  bih.width = 2;
+  bih.height = 2;
+  bih.planes = 1;
+  bih.bit_count = 24;
+  bih.compression = 0;  // BI_RGB
+  bih.size_image = 16;
+  check(avi_AVIStreamSetFormat(stream, 0, &bih, 40) == kOk,
+        "avifil32 set video format");
+  u8 frame0[16], frame1[16], frame2[16];
+  memset(frame0, 0x11, sizeof(frame0));
+  memset(frame1, 0x22, sizeof(frame1));
+  memset(frame2, 0x33, sizeof(frame2));
+  i32 sw = 0, bw = 0;
+  check(avi_AVIStreamWrite(stream, 0, 1, frame0, 16, kKeyFrame, &sw, &bw) == kOk &&
+            sw == 1 && bw == 16,
+        "avifil32 write keyframe");
+  check(avi_AVIStreamWrite(stream, 1, 1, frame1, 16, 0, &sw, &bw) == kOk && sw == 1,
+        "avifil32 write frame 1");
+  check(avi_AVIStreamWrite(stream, 2, 1, frame2, 16, 0, &sw, &bw) == kOk && sw == 1,
+        "avifil32 write frame 2");
+  check(avi_AVIStreamLength(stream) == 3 && avi_AVIStreamStart(stream) == 0,
+        "avifil32 video stream length 3 start 0");
+  check(avi_AVIStreamSampleToTime(stream, 30) == 100,
+        "avifil32 SampleToTime clamps sample 30 to 3-frame end (100ms)");
+  check(avi_AVIStreamTimeToSample(stream, 1000) == 3,
+        "avifil32 TimeToSample clamps 1000ms to 3-frame end");
+  // AVISaveOptionsFree really frees.
+  avi_comp_opt opt{};
+  opt.fcc_type = kVids;
+  opt.fcc_handler = 0;
+  opt.flags = 8;  // AVICOMPRESSF_VALID
+  opt.format = malloc(16);
+  opt.format_size = 16;
+  opt.parms = malloc(8);
+  opt.parms_size = 8;
+  void* opts[1] = {&opt};
+  check(avi_AVISaveOptionsFree(1, opts) == kOk && opt.format == nullptr &&
+            opt.parms == nullptr && (opt.flags & 8) == 0,
+        "avifil32 AVISaveOptionsFree frees format+parms and clears VALID");
+  check(avi_AVISaveOptions(nullptr, 0, 0, nullptr, nullptr) == 0,
+        "avifil32 AVISaveOptions returns FALSE (no UI on console)");
+  // AVIMakeCompressedStream: DIB passthrough vs unknown handler.
+  void* comp = nullptr;
+  avi_comp_opt dib{};
+  dib.fcc_type = kVids;
+  dib.fcc_handler = 0;
+  check(avi_AVIMakeCompressedStream(&comp, stream, &dib, nullptr) == kOk &&
+            comp == stream,
+        "avifil32 AVIMakeCompressedStream DIB passthrough");
+  if (comp) avi_AVIStreamRelease(comp);
+  avi_comp_opt divx{};
+  divx.fcc_type = kVids;
+  divx.fcc_handler = 0x58564944u;  // 'DIVX'
+  check(avi_AVIMakeCompressedStream(&comp, stream, &divx, nullptr) == kUnsupported &&
+            comp == nullptr,
+        "avifil32 AVIMakeCompressedStream unknown handler -> UNSUPPORTED");
+  void* standalone = stream;
+  check(avi_AVIStreamCreate(&standalone, 0, 0, nullptr) == kUnsupported &&
+            standalone == nullptr,
+        "avifil32 AVIStreamCreate -> UNSUPPORTED");
+  // Release triggers SaveFile (dirty).
+  check(avi_AVIStreamRelease(stream) == 0, "avifil32 stream release drops to 0");
+  check(avi_AVIFileRelease(file) == 0,
+        "avifil32 file release drops to 0 (saves)");
+
+  // ---- reopen and verify the round-trip ----
+  file = nullptr;
+  check(avi_AVIFileOpenA(&file, "Z:\\\\avifil32-test.avi", 0, nullptr) == kOk &&
+            file != nullptr,
+        "avifil32 reopen written AVI");
+  if (!file) return;
+  avi_finfo_a fi{};
+  check(avi_AVIFileInfoA(file, &fi, (i32)sizeof(fi)) == kOk && fi.streams == 1 &&
+            fi.width == 2 && fi.height == 2,
+        "avifil32 file info: 1 stream, 2x2");
+  void* vs = nullptr;
+  check(avi_AVIFileGetStream(file, &vs, kVids, 0) == kOk && vs != nullptr,
+        "avifil32 get video stream");
+  void* no = nullptr;
+  check(avi_AVIFileGetStream(file, &no, kAuds, 0) == kNoData && no == nullptr,
+        "avifil32 get missing audio stream -> NODATA");
+  if (!vs) {
+    avi_AVIFileRelease(file);
+    return;
+  }
+  avi_sinfo_a si{};
+  check(avi_AVIStreamInfoA(vs, &si, (i32)sizeof(si)) == kOk && si.length == 3 &&
+            si.rate == 30 && si.scale == 1,
+        "avifil32 stream info: length 3, 30fps");
+  avi_bih rf{};
+  i32 rfsize = (i32)sizeof(rf);
+  check(avi_AVIStreamReadFormat(vs, 0, &rf, &rfsize) == kOk && rfsize == 40 &&
+            rf.width == 2 && rf.height == 2 && rf.bit_count == 24,
+        "avifil32 read format round-trips");
+  u8 buf[16] = {};
+  i32 br = 0, sr = 0;
+  check(avi_AVIStreamRead(vs, 1, 1, buf, 16, &br, &sr) == kOk && br == 16 &&
+            sr == 1 && memcmp(buf, frame1, 16) == 0,
+        "avifil32 read frame 1 bytes match");
+  check(avi_AVIStreamFindSample(vs, 0, 0x1 | 0x10) == 0,
+        "avifil32 FindSample keyframe at 0");
+  check(avi_AVIStreamFindSample(vs, 1, 0x1 | 0x20) == 1,
+        "avifil32 FindSample any at 1");
+  check(avi_AVIStreamFindSample(vs, 0, 0x1000) == 16,
+        "avifil32 FindSample length of frame 0 is 16");
+  void* pg = avi_AVIStreamGetFrameOpen(vs, nullptr);
+  check(pg != nullptr, "avifil32 GetFrameOpen on BI_RGB succeeds");
+  if (pg) {
+    void* fr = avi_AVIStreamGetFrame(pg, 1);
+    check(fr != nullptr && memcmp((u8*)fr + 40, frame1, 16) == 0,
+          "avifil32 GetFrame(1) returns frame 1 pixels");
+    void* fr0 = avi_AVIStreamGetFrame(pg, 0);
+    check(fr0 != nullptr && memcmp((u8*)fr0 + 40, frame0, 16) == 0,
+          "avifil32 GetFrame(0) returns frame 0 pixels");
+    check(avi_AVIStreamGetFrameClose(pg) == kOk, "avifil32 GetFrameClose ok");
+  }
+  void* ofs = nullptr;
+  check(avi_AVIStreamOpenFromFileA(&ofs, "Z:\\\\avifil32-test.avi", kVids, 0, 0,
+                                   nullptr) == kOk &&
+            ofs != nullptr,
+        "avifil32 AVIStreamOpenFromFileA opens video stream");
+  if (ofs) avi_AVIStreamRelease(ofs);
+  void* tmp = nullptr;
+  void* streams[1] = {vs};
+  check(avi_AVIMakeFileFromStreams(&tmp, 1, streams) == kOk && tmp != nullptr,
+        "avifil32 AVIMakeFileFromStreams ok");
+  if (tmp) {
+    avi_finfo_a tfi{};
+    check(avi_AVIFileInfoA(tmp, &tfi, (i32)sizeof(tfi)) == kOk && tfi.streams == 1,
+          "avifil32 tmpfile info: 1 stream");
+    avi_AVIFileRelease(tmp);
+  }
+  avi_AVIStreamRelease(vs);
+  avi_AVIFileRelease(file);
+
+  // ---- compressed video: GetFrameOpen must fail honestly ----
+  file = nullptr;
+  check(avi_AVIFileOpenA(&file, "Z:\\\\avifil32-comp.avi", kOfCreate | kOfReadWrite,
+                          nullptr) == kOk &&
+            file != nullptr,
+        "avifil32 create compressed-video AVI");
+  if (file) {
+    avi_sinfo_a csi{};
+    csi.fcc_type = kVids;
+    csi.scale = 1;
+    csi.rate = 30;
+    void* cs = nullptr;
+    check(avi_AVIFileCreateStreamA(file, &cs, &csi) == kOk && cs != nullptr,
+          "avifil32 create compressed video stream");
+    if (cs) {
+      avi_bih cbih{};
+      cbih.size = 40;
+      cbih.width = 2;
+      cbih.height = 2;
+      cbih.planes = 1;
+      cbih.bit_count = 24;
+      cbih.compression = 0x47504A4Du;  // 'MJPG'
+      cbih.size_image = 16;
+      check(avi_AVIStreamSetFormat(cs, 0, &cbih, 40) == kOk,
+            "avifil32 set compressed format");
+      u8 cframe[16];
+      memset(cframe, 0x44, sizeof(cframe));
+      check(avi_AVIStreamWrite(cs, 0, 1, cframe, 16, kKeyFrame, &sw, &bw) == kOk,
+            "avifil32 write compressed frame");
+      avi_AVIStreamRelease(cs);
+    }
+    avi_AVIFileRelease(file);
+    file = nullptr;
+    check(avi_AVIFileOpenA(&file, "Z:\\\\avifil32-comp.avi", 0, nullptr) == kOk &&
+              file != nullptr,
+          "avifil32 reopen compressed AVI");
+    if (file) {
+      void* cvs = nullptr;
+      check(avi_AVIFileGetStream(file, &cvs, kVids, 0) == kOk && cvs != nullptr,
+            "avifil32 get compressed video stream");
+      if (cvs) {
+        check(avi_AVIStreamGetFrameOpen(cvs, nullptr) == nullptr,
+              "avifil32 GetFrameOpen on compressed video -> NULL (no codec)");
+        avi_AVIStreamRelease(cvs);
+      }
+      avi_AVIFileRelease(file);
+    }
+  }
+
+  // ---- audio stream round-trip (fixed sample size) ----
+  file = nullptr;
+  check(avi_AVIFileOpenA(&file, "Z:\\\\avifil32-audio.avi", kOfCreate | kOfReadWrite,
+                          nullptr) == kOk &&
+            file != nullptr,
+        "avifil32 create audio AVI");
+  if (file) {
+    avi_sinfo_a asi{};
+    asi.fcc_type = kAuds;
+    asi.scale = 1;
+    asi.rate = 8000;
+    asi.sample_size = 2;
+    void* as = nullptr;
+    check(avi_AVIFileCreateStreamA(file, &as, &asi) == kOk && as != nullptr,
+          "avifil32 create audio stream");
+    if (as) {
+      avi_wfx wfx{};
+      wfx.format_tag = 1;
+      wfx.channels = 1;
+      wfx.samples_per_sec = 8000;
+      wfx.avg_bytes_per_sec = 16000;
+      wfx.block_align = 2;
+      wfx.bits_per_sample = 16;
+      wfx.size = 0;
+      check(avi_AVIStreamSetFormat(as, 0, &wfx, 18) == kOk,
+            "avifil32 set audio format");
+      u8 ablock[8] = {1, 0, 2, 0, 3, 0, 4, 0};
+      check(avi_AVIStreamWrite(as, 0, 4, ablock, 8, 0, &sw, &bw) == kOk && sw == 4,
+            "avifil32 write audio block (4 samples)");
+      check(avi_AVIStreamWrite(as, 4, 4, ablock, 8, 0, &sw, &bw) == kOk && sw == 4,
+            "avifil32 append audio block (4 samples)");
+      check(avi_AVIStreamLength(as) == 8, "avifil32 audio stream length 8 samples");
+      check(avi_AVIStreamSampleToTime(as, 8000) == 1,
+            "avifil32 audio SampleToTime clamps to 8-sample end (1ms)");
+      check(avi_AVIStreamTimeToSample(as, 500) == 8,
+            "avifil32 audio TimeToSample clamps 500ms to 8-sample end");
+      avi_AVIStreamRelease(as);
+    }
+    avi_AVIFileRelease(file);
+    file = nullptr;
+    check(avi_AVIFileOpenA(&file, "Z:\\\\avifil32-audio.avi", 0, nullptr) == kOk &&
+              file != nullptr,
+          "avifil32 reopen audio AVI");
+    if (file) {
+      void* avs = nullptr;
+      check(avi_AVIFileGetStream(file, &avs, kAuds, 0) == kOk && avs != nullptr,
+            "avifil32 get audio stream");
+      if (avs) {
+        u8 abuf[16] = {};
+        check(avi_AVIStreamRead(avs, 0, 8, abuf, 16, &br, &sr) == kOk && br == 16 &&
+                  sr == 8 && abuf[0] == 1 && abuf[2] == 2 && abuf[4] == 3 &&
+                  abuf[6] == 4 && abuf[8] == 1,
+              "avifil32 read audio samples round-trip");
+        avi_AVIStreamRelease(avs);
+      }
+      avi_AVIFileRelease(file);
+    }
+  }
+
+  std::filesystem::remove("avifil32-test.avi");
+  std::filesystem::remove("avifil32-audio.avi");
+  std::filesystem::remove("avifil32-comp.avi");
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -8144,6 +8515,7 @@ int main(int argc, char** argv) {
   test_undertale_msvcrt_ci();
   test_system_parameters_info();
   test_create_event_guest_name_translation();
+  test_avifil32();
 
   // LEGO Pirates regression: D3DXSaveSurfaceToFileInMemory + nvapi_QueryInterface
   {

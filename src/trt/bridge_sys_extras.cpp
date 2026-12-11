@@ -2790,36 +2790,13 @@ static void TRT_GUEST_ABI cef_log_fn(const char*, int, int, const char*) {}
 
 }  // namespace
 
-// ---- avifil32.dll / msvfw32.dll / avicap32.dll: Video for Windows -------
-// Telemetry-named by older games probing for cutscene playback and camera
-// capture at startup. The console has no AVI codec stack and no capture
-// devices; the honest surface is that the modules resolve, init is a
-// no-op, and opens/queries return the API's own failure values so games
-// take their no-video path instead of dying on a missing import.
-static void TRT_GUEST_ABI avi_AVIFileInit(void) {}
-static i32 TRT_GUEST_ABI avi_AVIFileOpenA(void** out, const char* file, u32,
-                                          void*) {
-  (void)file;
-  if (out) *out = nullptr;
-  return (i32)0x80044066;  // AVIERR_BADFORMAT: no AVI parser on the console
-}
-static u32 TRT_GUEST_ABI avi_AVIFileRelease(void*) { return 0; }
-static i32 TRT_GUEST_ABI avi_AVIFileGetStream(void*, void** out, u32, i32) {
-  if (out) *out = nullptr;
-  return (i32)0x8004406C;  // AVIERR_BADHANDLE
-}
-static u32 TRT_GUEST_ABI avi_AVIStreamRelease(void*) { return 0; }
-static i32 TRT_GUEST_ABI avi_AVIStreamInfoA(void*, void*, i32) {
-  return (i32)0x8004406C;  // AVIERR_BADHANDLE
-}
-static void* TRT_GUEST_ABI avi_AVIStreamGetFrameOpen(void*, void*) {
-  return nullptr;  // no decompressor available
-}
-static void* TRT_GUEST_ABI avi_AVIStreamGetFrame(void*, i32) {
-  return nullptr;
-}
-static i32 TRT_GUEST_ABI avi_AVIStreamGetFrameClose(void*) { return 0; }
-
+// ---- msvfw32.dll / avicap32.dll: Video for Windows (capture side) -------
+// Telemetry-named by older games probing for camera capture at startup.
+// The console has no codec stack and no capture devices; the honest
+// surface is that the modules resolve and queries return the API's own
+// failure values so games take their no-video path instead of dying on a
+// missing import. avifil32.dll itself is a real implementation now —
+// see src/trt/bridge_avifil32.cpp (Wine dlls/avifil32 port).
 static u32 TRT_GUEST_ABI vfw_ICLocate(u32, u32, const void*, void*, u32) {
   return 0;  // no installable codecs: no compressor handle
 }
@@ -2919,20 +2896,6 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   };
   trt_module_register("faultrep.dll", TRT_ROUTE_BUILTIN, k_faultrep,
                       (int)(sizeof(k_faultrep) / sizeof(k_faultrep[0])));
-
-  static const trt_named_fn k_avifil[] = {
-      {"AVIFileInit", (void*)&avi_AVIFileInit},
-      {"AVIFileOpenA", (void*)&avi_AVIFileOpenA},
-      {"AVIFileRelease", (void*)&avi_AVIFileRelease},
-      {"AVIFileGetStream", (void*)&avi_AVIFileGetStream},
-      {"AVIStreamRelease", (void*)&avi_AVIStreamRelease},
-      {"AVIStreamInfoA", (void*)&avi_AVIStreamInfoA},
-      {"AVIStreamGetFrameOpen", (void*)&avi_AVIStreamGetFrameOpen},
-      {"AVIStreamGetFrame", (void*)&avi_AVIStreamGetFrame},
-      {"AVIStreamGetFrameClose", (void*)&avi_AVIStreamGetFrameClose},
-  };
-  trt_module_register("avifil32.dll", TRT_ROUTE_BUILTIN, k_avifil,
-                      (int)(sizeof(k_avifil) / sizeof(k_avifil[0])));
 
   static const trt_named_fn k_msvfw[] = {
       {"ICLocate", (void*)&vfw_ICLocate},

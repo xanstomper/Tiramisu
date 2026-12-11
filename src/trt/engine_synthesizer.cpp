@@ -44,6 +44,7 @@
 #include "bridge_d3dx.h"
 #include "bridge_gdiplus.h"
 #include "bridge_mmedia.h"
+#include "bridge_avifil32.h"
 #include "bridge_mf.h"
 #include "bridge_dinput.h"
 #include "bridge_comctl.h"
@@ -2038,6 +2039,7 @@ int trt_autonomous_provision_runtime(const trt_backend* be, const trt_engine_pro
   trt_bridge_register_ktmw32();
   trt_bridge_register_wldap32();
   trt_bridge_register_sys_extras();
+  trt_bridge_register_avifil32();
 
   // 5. Ensure core OS subsystems & network/security bridges are provisioned
   trt_bridge_register_psapi();
