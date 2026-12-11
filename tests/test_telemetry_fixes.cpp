@@ -20,6 +20,7 @@
 #include "../src/trt/x86_cpu.h"
 #include "../src/trt/bridge_reg.h"
 #include "../src/trt/bridge_crypt32.h"
+#include "../src/trt/bridge_msi.h"
 #include "../src/trt/bridge_d3d9.h"
 #include "../src/trt/engine_synthesizer.h"
 #include "../src/trt/images.h"
@@ -1197,15 +1198,210 @@ static void model_launcher_child(const char* exe, const char* cmdline, int* pid)
          strcmp(cmdline, "launcher-fixture.exe --probe") == 0 ? 7300 : -1;
 }
 
+static void test_msi_records() {
+  // All 24 telemetry ordinals resolve (Brawlhalla imports msi.dll by
+  // ordinal; the UploadedGame record adds #169).
+  for (u16 ord : {8, 16, 17, 20, 32, 37, 72, 78, 84, 88, 90, 92, 96, 113,
+                  121, 125, 137, 141, 151, 153, 159, 169, 173, 205}) {
+    check(trt_resolve_export("msi.dll", nullptr, ord) != nullptr,
+          "msi: telemetry ordinal resolves");
+  }
+  check(trt_resolve_export("msi.dll", "MsiCreateRecord", 0) != nullptr,
+        "msi: MsiCreateRecord resolves by name");
+  check(trt_resolve_export("msi.dll", "MsiRecordSetStringW", 0) != nullptr,
+        "msi: MsiRecordSetStringW resolves by name");
+  check(trt_resolve_export("msi.dll", "MsiFormatRecordW", 0) != nullptr,
+        "msi: MsiFormatRecordW resolves by name");
+  check(trt_resolve_export("msi.dll", "MsiCloseHandle", 0) != nullptr,
+        "msi: MsiCloseHandle resolves by name");
+
+  auto create = resolve_fn<u32(TRT_GUEST_ABI*)(u32)>("msi.dll",
+                                                     "MsiCreateRecord");
+  auto set_int =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, i32)>("msi.dll",
+                                                     "MsiRecordSetInteger");
+  auto set_str_w = resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, const u16*)>(
+      "msi.dll", "MsiRecordSetStringW");
+  auto set_str_a = resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, const char*)>(
+      "msi.dll", "MsiRecordSetStringA");
+  auto get_int =
+      resolve_fn<i32(TRT_GUEST_ABI*)(u32, u32)>("msi.dll",
+                                                "MsiRecordGetInteger");
+  auto get_str_w = resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, u16*, u32*)>(
+      "msi.dll", "MsiRecordGetStringW");
+  auto get_count =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32)>("msi.dll",
+                                           "MsiRecordGetFieldCount");
+  auto clear =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32)>("msi.dll", "MsiRecordClearData");
+  auto is_null =
+      resolve_fn<i32(TRT_GUEST_ABI*)(u32, u32)>("msi.dll", "MsiRecordIsNull");
+  auto data_size =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32)>("msi.dll",
+                                                "MsiRecordDataSize");
+  auto format_w = resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, u16*, u32*)>(
+      "msi.dll", "MsiFormatRecordW");
+  auto close =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32)>("msi.dll", "MsiCloseHandle");
+  auto close_all =
+      resolve_fn<u32(TRT_GUEST_ABI*)()>("msi.dll", "MsiCloseAllHandles");
+  check(create && set_int && set_str_w && set_str_a && get_int && get_str_w &&
+            get_count && clear && is_null && data_size && format_w && close &&
+            close_all,
+        "msi: record entry points resolve");
+  if (!create || !set_int || !set_str_w || !set_str_a || !get_int ||
+      !get_str_w || !get_count || !clear || !is_null || !data_size ||
+      !format_w || !close || !close_all) {
+    return;
+  }
+
+  // CreateRecord(0) is a live handle; >65535 params fails (Wine).
+  const u32 h = create(3);
+  check(h != 0, "msi: MsiCreateRecord returns a live handle");
+  check(create(65536) == 0, "msi: MsiCreateRecord rejects >65535 params");
+  if (!h) return;
+  check(get_count(h) == 3, "msi: field count is the param count");
+  check(get_count(0) == (u32)-1, "msi: field count of a bad handle is -1");
+  check(is_null(h, 1) == 1, "msi: fresh field is null");
+  check(data_size(h, 1) == 0, "msi: null field has size 0");
+
+  // Integer round-trip, including the NULL_INTEGER sentinel -> NULL field.
+  check(set_int(h, 1, 42) == 0, "msi: set integer succeeds");
+  check(get_int(h, 1) == 42, "msi: integer round-trips");
+  check(data_size(h, 1) == 4, "msi: integer field size is sizeof(int)");
+  check(set_int(h, 1, (i32)0x80000000) == 0,
+        "msi: set MSI_NULL_INTEGER succeeds");
+  check(is_null(h, 1) == 1, "msi: MSI_NULL_INTEGER makes the field null");
+  check(get_int(h, 1) == (i32)0x80000000,
+        "msi: null integer field reads as MSI_NULL_INTEGER");
+  check(set_int(h, 9, 1) == 87,
+        "msi: set integer past the field count is ERROR_INVALID_PARAMETER");
+  check(get_int(h, 9) == (i32)0x80000000,
+        "msi: get integer past the field count is MSI_NULL_INTEGER");
+
+  // String round-trip (W and A), GetString buffer rules, DataSize.
+  const u16 hello[] = {u'H', u'i', 0};
+  check(set_str_w(h, 2, hello) == 0, "msi: set wide string succeeds");
+  check(is_null(h, 2) == 0, "msi: string field is not null");
+  check(data_size(h, 2) == 2, "msi: string field size is the char count");
+  check(get_int(h, 2) == (i32)0x80000000,
+        "msi: non-numeric string reads as MSI_NULL_INTEGER");
+  u16 buf[16] = {};
+  u32 cap = 16;
+  check(get_str_w(h, 2, buf, &cap) == 0 && cap == 2 && buf[0] == u'H' &&
+            buf[1] == u'i' && buf[2] == 0,
+        "msi: wide string round-trips with length");
+  cap = 2;  // Too small (needs len+1 for the NUL): MORE_DATA + truncated.
+  check(get_str_w(h, 2, buf, &cap) == 234 && cap == 2,
+        "msi: short buffer is ERROR_MORE_DATA with the length");
+  check(set_str_a(h, 2, "Yo") == 0, "msi: set ANSI string succeeds");
+  char abuf[16] = {};
+  cap = 16;
+  auto get_str_a =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32, u32, char*, u32*)>(
+          "msi.dll", "MsiRecordGetStringA");
+  check(get_str_a && get_str_a(h, 2, abuf, &cap) == 0 && cap == 2 &&
+            std::strcmp(abuf, "Yo") == 0,
+        "msi: ANSI string round-trips");
+  check(set_str_w(h, 2, nullptr) == 0, "msi: set NULL string clears field");
+  check(is_null(h, 2) == 1, "msi: NULL string makes the field null");
+  check(set_str_w(h, 9, hello) == 1616,
+        "msi: set string past the field count is ERROR_INVALID_FIELD");
+
+  // FormatRecord: field 0 is the format, [N] substitutes field N.
+  const u16 fmt[] = {u'F', u'i', u'l', u'e', u' ', u'[', u'1', u']', u' ',
+                     u'n', u'o', u't', u' ', u'f', u'o', u'u', u'n', u'd', 0};
+  const u16 name[] = {u'x', u'.', u'm', u's', u'i', 0};
+  check(set_str_w(h, 0, fmt) == 0, "msi: set format string succeeds");
+  check(set_str_w(h, 1, name) == 0, "msi: set format field succeeds");
+  u16 fbuf[64] = {};
+  cap = 64;
+  check(format_w(0, h, fbuf, &cap) == 0,
+        "msi: FormatRecord succeeds with a null install handle");
+  {
+    std::u16string got;
+    for (u32 i = 0; i < cap; ++i) got += (char16_t)fbuf[i];
+    check(got == u"File x.msi not found",
+          "msi: FormatRecord substitutes [1]");
+  }
+  cap = 4;  // Short buffer: MORE_DATA, length reported.
+  check(format_w(0, h, fbuf, &cap) == 234 && cap == 20,
+        "msi: FormatRecord short buffer is MORE_DATA with the length");
+  // No format string in field 0: Wine's default "N: [N] " format.
+  check(set_str_w(h, 0, nullptr) == 0, "msi: clear format field");
+  check(set_int(h, 1, 7) == 0, "msi: set integer for default format");
+  cap = 64;
+  check(format_w(0, h, fbuf, &cap) == 0, "msi: default format succeeds");
+  {
+    std::u16string got;
+    for (u32 i = 0; i < cap; ++i) got += (char16_t)fbuf[i];
+    check(got == u"1: 7 2:  3:  ",
+          "msi: default format lists the fields with values");
+  }
+
+  // ClearData + bad-handle behaviour.
+  check(clear(h) == 0, "msi: ClearData succeeds");
+  check(is_null(h, 0) == 1 && is_null(h, 1) == 1,
+        "msi: ClearData nulls every field");
+  check(clear(0) == 6, "msi: ClearData on a bad handle is INVALID_HANDLE");
+  check(set_int(0, 1, 1) == 6, "msi: set on a bad handle is INVALID_HANDLE");
+  check(get_str_w(0, 1, buf, &cap) == 6,
+        "msi: get on a bad handle is INVALID_HANDLE");
+
+  // Installer-service calls: truthful errors, never fake success.
+  auto install_w = resolve_fn<u32(TRT_GUEST_ABI*)(const u16*, const u16*)>(
+      "msi.dll", "MsiInstallProductW");
+  auto query_state =
+      resolve_fn<i32(TRT_GUEST_ABI*)(const u16*)>("msi.dll",
+                                                  "MsiQueryProductStateW");
+  auto enum_products =
+      resolve_fn<u32(TRT_GUEST_ABI*)(u32, u16*)>("msi.dll",
+                                                 "MsiEnumProductsW");
+  check(install_w && install_w(nullptr, nullptr) == 1619,
+        "msi: InstallProduct is ERROR_INSTALL_SERVICE_FAILURE");
+  check(query_state && query_state(nullptr) == -1,
+        "msi: QueryProductState is INSTALLSTATE_UNKNOWN");
+  check(enum_products && enum_products(0, nullptr) == 259,
+        "msi: EnumProducts is ERROR_NO_MORE_ITEMS");
+  auto get_info = resolve_fn<u32(TRT_GUEST_ABI*)(const u16*, const u16*,
+                                                  u16*, u32*)>(
+      "msi.dll", "MsiGetProductInfoW");
+  check(get_info && get_info(nullptr, nullptr, nullptr, nullptr) == 1605,
+        "msi: GetProductInfo is ERROR_UNKNOWN_PRODUCT");
+  auto open_db = resolve_fn<u32(TRT_GUEST_ABI*)(const u16*, const u16*,
+                                                 u32*)>(
+      "msi.dll", "MsiOpenDatabaseW");
+  check(open_db && open_db(nullptr, nullptr, nullptr) == 87,
+        "msi: OpenDatabase with a null path is ERROR_INVALID_PARAMETER");
+  const u16 missing[] = {u'C', u':', u'\\', u'n', u'o', u's', u'u', u'c',
+                         u'h', u'.', u'm', u's', u'i', 0};
+  check(open_db && open_db(missing, nullptr, nullptr) == 2,
+        "msi: OpenDatabase of a missing file is ERROR_FILE_NOT_FOUND");
+
+  // CloseHandle: live handle closes, then it is invalid.
+  check(close(h) == 0, "msi: CloseHandle succeeds on a live handle");
+  check(close(h) == 6, "msi: CloseHandle on a closed handle is INVALID_HANDLE");
+  check(close(0) == 6, "msi: CloseHandle(0) is INVALID_HANDLE");
+  check(trt_msi_test_live_handles() == 0,
+        "msi: no handles leak after the record test");
+}
+
 static void test_pe32_ordinal_dispatch() {
   x86_context ctx{};
   x86_cpu_init(&ctx);
   if (!ctx.mem.base) { check(false, "reserve PE32 ordinal test address space"); return; }
   constexpr u32 stack = 0x30000u, resume = 0x10000u;
   struct ordinal_case { u32 number, args, result; };
-  for (const auto item : {ordinal_case{8, 1, 1603}, ordinal_case{17, 1, 0},
+  // MSI ordinals now return REAL values (bridge_msi.cpp): CloseHandle(0)
+  // is ERROR_INVALID_HANDLE (6), QueryProductState is INSTALLSTATE_UNKNOWN
+  // (-1), SetExternalUI returns the previous handler (NULL),
+  // SummaryInfoSetProperty on an invalid handle is ERROR_INVALID_HANDLE (6).
+  // The old 1603 values pinned the previous honest-error stubs.
+  // MsiCreateRecord (ordinal 17) is checked separately below: it now
+  // returns a LIVE handle instead of 0.
+  for (const auto item : {ordinal_case{8, 1, 6},
                           ordinal_case{113, 1, UINT32_MAX}, ordinal_case{137, 3, 0},
-                          ordinal_case{153, 6, 1603}}) {
+                          ordinal_case{153, 6, 6}}) {
     auto fn = trt_resolve_export("msi.dll", nullptr, (u16)item.number);
     check(fn != nullptr, "resolve the MSI ordinal referenced by telemetry");
     if (!fn) continue;
@@ -1218,6 +1414,37 @@ static void test_pe32_ordinal_dispatch() {
     check(x86_step(&ctx) == 0 && ctx.running && ctx.regs.eip == resume &&
               ctx.regs.esp == stack + (item.args + 1) * 4 && ctx.regs.eax == item.result,
           "PE32 MSI ordinal uses the real stack arity and its documented failure value");
+  }
+  // MsiCreateRecord (ordinal 17) now returns a LIVE handle: create one
+  // via the PE32 dispatcher, check it is non-zero, then close it and check
+  // ERROR_SUCCESS.
+  {
+    auto fn = trt_resolve_export("msi.dll", nullptr, (u16)17);
+    check(fn != nullptr, "resolve the MSI ordinal referenced by telemetry");
+    if (fn) {
+      ctx.regs.eip = trt_pe32_bind_dynamic("msi.dll", nullptr, 17, fn);
+      ctx.regs.esp = stack;
+      ctx.execution = X86_EXEC_OK;
+      ctx.running = 1;
+      x86_mem_write32(&ctx, stack, resume);
+      x86_mem_write32(&ctx, stack + 4, 2);  // cParams = 2
+      check(x86_step(&ctx) == 0 && ctx.running && ctx.regs.eip == resume &&
+                ctx.regs.esp == stack + 8 && ctx.regs.eax != 0,
+            "PE32 MsiCreateRecord returns a live handle");
+      const u32 handle = ctx.regs.eax;
+      if (handle) {
+        auto close_fn = trt_resolve_export("msi.dll", nullptr, (u16)8);
+        ctx.regs.eip = trt_pe32_bind_dynamic("msi.dll", nullptr, 8, close_fn);
+        ctx.regs.esp = stack;
+        ctx.execution = X86_EXEC_OK;
+        ctx.running = 1;
+        x86_mem_write32(&ctx, stack, resume);
+        x86_mem_write32(&ctx, stack + 4, handle);
+        check(x86_step(&ctx) == 0 && ctx.running && ctx.regs.eip == resume &&
+                  ctx.regs.esp == stack + 8 && ctx.regs.eax == 0,
+              "PE32 MsiCloseHandle closes a live record handle");
+      }
+    }
   }
   // A resolved address alone does not establish the calling convention.
   auto unused = trt_resolve_export("msi.dll", nullptr, 8);
@@ -8212,6 +8439,7 @@ int main(int argc, char** argv) {
   test_ldr_get_procedure_address();
   test_batch3_small_sets();
   test_batch67_crt_d3dx();
+  test_msi_records();
   test_batch62_bl2_nidhogg();
   test_batch63_pikuniku_gd();
   test_legacy_crt_and_dwm();

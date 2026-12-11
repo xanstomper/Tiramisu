@@ -47,6 +47,7 @@
 #include "bridge_mf.h"
 #include "bridge_dinput.h"
 #include "bridge_comctl.h"
+#include "bridge_msi.h"
 #include "bridge_ktmw32.h"
 #include "bridge_wldap32.h"
 #include "bridge_sys_extras.h"
@@ -2035,6 +2036,7 @@ int trt_autonomous_provision_runtime(const trt_backend* be, const trt_engine_pro
   trt_bridge_register_steam();
   trt_bridge_register_eos();
   trt_bridge_register_comctl();
+  trt_bridge_register_msi();
   trt_bridge_register_ktmw32();
   trt_bridge_register_wldap32();
   trt_bridge_register_sys_extras();
