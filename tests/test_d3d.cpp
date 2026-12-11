@@ -3260,7 +3260,8 @@ int main(int argc, char** argv) {
         trt_gpu_set_tfx_config(nullptr);
         trt_gpu_reset_render_stats();
         trt_gpu_set_tfx_forced_headroom(0, 0.0f);
-        trt_gpu_set_tfx_adaptive_cooldown_ms(120);
+        constexpr u32 recovery_cooldown_ms = 120;
+        trt_gpu_set_tfx_adaptive_cooldown_ms(recovery_cooldown_ms);
         trt_gpu_report_tfx_timing(2.5f, 18.0f);  // 33.33 - 18.0 = 15.33ms headroom
         for (int f = 0; f < 3; ++f) {
           std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -3276,12 +3277,17 @@ int main(int argc, char** argv) {
         trt_tfx_stats st_gpu_drop{};
         trt_gpu_get_tfx_stats(&st_gpu_drop);
         trt_gpu_report_tfx_timing(2.5f, 18.0f);  // 15.33ms >= 9.0ms after cooldown
-        for (int f = 0; f < 18; ++f) {
+        trt_tfx_stats st_gpu_rec{};
+        // Recovery counts healthy presents only after the cooldown. Budget for
+        // the whole streak at the longest frame duration the governor accepts.
+        const auto recovery_budget = std::chrono::duration<double, std::milli>(
+            recovery_cooldown_ms + (TRT_TFX_ADAPTIVE_REENABLE_STREAK + 2) * TRT_TFX_ADAPTIVE_OVERRUN_MS);
+        const auto recovery_deadline = std::chrono::steady_clock::now() + recovery_budget;
+        do {
           std::this_thread::sleep_for(std::chrono::milliseconds(4));
           CHECK(((pres_t)tvt[8])(tfx_sc, 2, 0) == 0, "tfx_p4 (d): reported GPU recovery Present succeeds");
-        }
-        trt_tfx_stats st_gpu_rec{};
-        trt_gpu_get_tfx_stats(&st_gpu_rec);
+          trt_gpu_get_tfx_stats(&st_gpu_rec);
+        } while (st_gpu_rec.fg_adaptive_disabled && std::chrono::steady_clock::now() < recovery_deadline);
         printf("  [p4 real guest_gpu_ms] ok_hr=%.2f drop_dis=%u(%s,hr=%.2f) rec_dis=%u(hr=%.2f)\n",
                st_gpu_ok.last_headroom_ms, st_gpu_drop.fg_adaptive_disabled,
                st_gpu_drop.fg_adaptive_reason, st_gpu_drop.last_headroom_ms,

@@ -395,68 +395,157 @@ u32 TRT_GUEST_ABI trt_mciSendStringA(const char* cmd, char* ret, u32 ret_len,
 // semantics: TRUE + the code's text for a known MCIERR code, FALSE +
 // nothing written for an unknown code.
 static const char* mci_error_text(u32 err) {
+  // English resources from Wine winmm.rc (Eric Pouech, LGPL-2.1-or-later),
+  // numeric IDs from include/mmsystem.h, at 42c95e676ec8.
   switch (err) {
-    case 257: return "invalid device ID";
-    case 259: return "unrecognized keyword";
-    case 261: return "unrecognized command";
-    case 262: return "hardware error";
-    case 263: return "invalid device name";
-    case 264: return "out of memory";
-    case 265: return "device already open";
-    case 266: return "cannot load driver";
-    case 267: return "missing command string";
-    case 268: return "parameter overflow";
-    case 269: return "missing string argument";
-    case 270: return "bad integer";
-    case 271: return "parser internal error";
-    case 272: return "driver internal error";
-    case 273: return "missing parameter";
-    case 274: return "unsupported function";
-    case 275: return "file not found";
-    case 276: return "device not ready";
-    case 277: return "internal error";
-    case 278: return "driver error";
-    case 279: return "cannot use all";
-    case 280: return "multiple devices";
-    case 281: return "extension not found";
-    case 282: return "out of range";
-    case 283: return "flags not compatible";
-    case 286: return "file not saved";
-    case 287: return "device type required";
-    case 288: return "device locked";
-    case 289: return "duplicate alias";
-    case 290: return "bad constant";
-    case 291: return "must use shareable";
-    case 292: return "missing device name";
-    case 293: return "bad time format";
-    case 294: return "no closing quote";
-    case 295: return "duplicate flags";
-    case 296: return "invalid file";
-    case 297: return "null parameter block";
-    case 298: return "unnamed resource";
-    case 299: return "new requires alias";
-    case 300: return "notify on auto open";
-    case 301: return "no element allowed";
-    case 302: return "nonapplicable function";
-    case 303: return "illegal for auto open";
-    case 304: return "filename required";
-    case 305: return "extra characters";
-    case 306: return "device not installed";
-    case 307: return "get CD";
-    case 308: return "set CD";
-    case 309: return "set drive";
-    case 310: return "device length";
-    case 311: return "device ord length";
-    case 312: return "no integer";
-    case 320: return "wave output error";
-    case 321: return "wave input error";
-    case 322: return "wave sequencer error";
-    case 323: return "wave table synth error";
-    case 324: return "AVI video error";
-    case 325: return "cannot create window";
-    case 326: return "file read error";
-    case 327: return "file write error";
-    case 329: return "no device ID";
+    case 257: // MCIERR_INVALID_DEVICE_ID
+      return "Invalid MCI device ID. Use the ID returned when opening the MCI device.";
+    case 259: // MCIERR_UNRECOGNIZED_KEYWORD
+      return "The driver cannot recognize the specified command parameter.";
+    case 261: // MCIERR_UNRECOGNIZED_COMMAND
+      return "The driver cannot recognize the specified command.";
+    case 262: // MCIERR_HARDWARE
+      return "There is a problem with your media device. Make sure it is working correctly or contact the device manufacturer.";
+    case 263: // MCIERR_INVALID_DEVICE_NAME
+      return "The specified device is not open or is not recognized by MCI.";
+    case 264: // MCIERR_OUT_OF_MEMORY
+      return "Not enough memory available for this task. Quit one or more applications to increase available memory, and then try again.";
+    case 265: // MCIERR_DEVICE_OPEN
+      return "The device name is already being used as an alias by this application. Use a unique alias.";
+    case 266: // MCIERR_CANNOT_LOAD_DRIVER
+      return "There is an undetectable problem in loading the specified device driver.";
+    case 267: // MCIERR_MISSING_COMMAND_STRING
+      return "No command was specified.";
+    case 268: // MCIERR_PARAM_OVERFLOW
+      return "The output string was too large to fit in the return buffer. Increase the size of the buffer.";
+    case 269: // MCIERR_MISSING_STRING_ARGUMENT
+      return "The specified command requires a character-string parameter. Please provide one.";
+    case 270: // MCIERR_BAD_INTEGER
+      return "The specified integer is invalid for this command.";
+    case 271: // MCIERR_PARSER_INTERNAL
+      return "The device driver returned an invalid return type. Check with the device manufacturer about obtaining a new driver.";
+    case 272: // MCIERR_DRIVER_INTERNAL
+      return "There is a problem with the device driver. Check with the device manufacturer about obtaining a new driver.";
+    case 273: // MCIERR_MISSING_PARAMETER
+      return "The specified command requires a parameter. Please supply one.";
+    case 274: // MCIERR_UNSUPPORTED_FUNCTION
+      return "The MCI device you are using does not support the specified command.";
+    case 275: // MCIERR_FILE_NOT_FOUND
+      return "Cannot find the specified file. Make sure the path and filename are correct.";
+    case 276: // MCIERR_DEVICE_NOT_READY
+      return "The device driver is not ready.";
+    case 277: // MCIERR_INTERNAL
+      return "A problem occurred in initializing MCI. Try restarting Windows.";
+    case 278: // MCIERR_DRIVER
+      return "There is a problem with the device driver. The driver has closed. Cannot access error.";
+    case 279: // MCIERR_CANNOT_USE_ALL
+      return "Cannot use 'all' as the device name with the specified command.";
+    case 280: // MCIERR_MULTIPLE
+      return "Errors occurred in more than one device. Specify each command and device separately to determine which devices caused the error.";
+    case 281: // MCIERR_EXTENSION_NOT_FOUND
+      return "Cannot determine the device type from the given filename extension.";
+    case 282: // MCIERR_OUTOFRANGE
+      return "The specified parameter is out of range for the specified command.";
+    case 284: // MCIERR_FLAGS_NOT_COMPATIBLE
+      return "The specified parameters cannot be used together.";
+    case 286: // MCIERR_FILE_NOT_SAVED
+      return "Cannot save the specified file. Make sure you have enough disk space or are still connected to the network.";
+    case 287: // MCIERR_DEVICE_TYPE_REQUIRED
+      return "Cannot find the specified device. Make sure it is installed and that the device name is spelled correctly.";
+    case 288: // MCIERR_DEVICE_LOCKED
+      return "The specified device is now being closed. Wait a few seconds, and then try again.";
+    case 289: // MCIERR_DUPLICATE_ALIAS
+      return "The specified alias is already being used in this application. Use a unique alias.";
+    case 290: // MCIERR_BAD_CONSTANT
+      return "The specified parameter is invalid for this command.";
+    case 291: // MCIERR_MUST_USE_SHAREABLE
+      return "The device driver is already in use. To share it, use the 'shareable' parameter with each 'open' command.";
+    case 292: // MCIERR_MISSING_DEVICE_NAME
+      return "The specified command requires an alias, file, driver, or device name. Please supply one.";
+    case 293: // MCIERR_BAD_TIME_FORMAT
+      return "The specified value for the time format is invalid. Refer to the MCI documentation for valid formats.";
+    case 294: // MCIERR_NO_CLOSING_QUOTE
+      return "A closing double-quotation mark is missing from the parameter value. Please supply one.";
+    case 295: // MCIERR_DUPLICATE_FLAGS
+      return "A parameter or value was specified twice. Only specify it once.";
+    case 296: // MCIERR_INVALID_FILE
+      return "The specified file cannot be played on the specified MCI device. The file may be corrupt, or not in the correct format.";
+    case 297: // MCIERR_NULL_PARAMETER_BLOCK
+      return "A null parameter block was passed to MCI.";
+    case 298: // MCIERR_UNNAMED_RESOURCE
+      return "Cannot save an unnamed file. Supply a filename.";
+    case 299: // MCIERR_NEW_REQUIRES_ALIAS
+      return "You must specify an alias when using the 'new' parameter.";
+    case 300: // MCIERR_NOTIFY_ON_AUTO_OPEN
+      return "Cannot use the 'notify' flag with auto-opened devices.";
+    case 301: // MCIERR_NO_ELEMENT_ALLOWED
+      return "Cannot use a filename with the specified device.";
+    case 302: // MCIERR_NONAPPLICABLE_FUNCTION
+      return "Cannot carry out the commands in the order specified. Correct the command sequence, and then try again.";
+    case 303: // MCIERR_ILLEGAL_FOR_AUTO_OPEN
+      return "Cannot carry out the specified command on an auto-opened device. Wait until the device is closed, and then try again.";
+    case 304: // MCIERR_FILENAME_REQUIRED
+      return "The filename is invalid. Make sure the filename is not longer than 8 characters, followed by a period and an extension.";
+    case 305: // MCIERR_EXTRA_CHARACTERS
+      return "Cannot specify extra characters after a string enclosed in quotation marks.";
+    case 306: // MCIERR_DEVICE_NOT_INSTALLED
+      return "The specified device is not installed on the system. Use the Drivers option in Control Panel to install the device.";
+    case 307: // MCIERR_GET_CD
+      return "Cannot access the specified file or MCI device. Try changing directories or restarting your computer.";
+    case 308: // MCIERR_SET_CD
+      return "Cannot access the specified file or MCI device because the application cannot change directories.";
+    case 309: // MCIERR_SET_DRIVE
+      return "Cannot access specified file or MCI device because the application cannot change drives.";
+    case 310: // MCIERR_DEVICE_LENGTH
+      return "Specify a device or driver name that is less than 79 characters.";
+    case 311: // MCIERR_DEVICE_ORD_LENGTH
+      return "Specify a device or driver name that is less than 69 characters.";
+    case 312: // MCIERR_NO_INTEGER
+      return "The specified command requires an integer parameter. Please provide one.";
+    case 320: // MCIERR_WAVE_OUTPUTSINUSE
+      return "All wave devices that can play files in the current format are in use. Wait until a wave device is free, and then try again.";
+    case 321: // MCIERR_WAVE_SETOUTPUTINUSE
+      return "Cannot set the current wave device for play back because it is in use. Wait until the device is free, and then try again.";
+    case 322: // MCIERR_WAVE_INPUTSINUSE
+      return "All wave devices that can record files in the current format are in use. Wait until a wave device is free, and then try again.";
+    case 323: // MCIERR_WAVE_SETINPUTINUSE
+      return "Cannot set the current wave device for recording because it is in use. Wait until the device is free, and then try again.";
+    case 324: // MCIERR_WAVE_OUTPUTUNSPECIFIED
+      return "Any compatible waveform playback device may be used.";
+    case 325: // MCIERR_WAVE_INPUTUNSPECIFIED
+      return "Any compatible waveform recording device may be used.";
+    case 326: // MCIERR_WAVE_OUTPUTSUNSUITABLE
+      return "No wave device that can play files in the current format is installed. Use the Drivers option to install the wave device.";
+    case 327: // MCIERR_WAVE_SETOUTPUTUNSUITABLE
+      return "The device you are trying to play to cannot recognize the current file format.";
+    case 328: // MCIERR_WAVE_INPUTSUNSUITABLE
+      return "No wave device that can record files in the current format is installed. Use the Drivers option to install the wave device.";
+    case 329: // MCIERR_WAVE_SETINPUTUNSUITABLE
+      return "The device you are trying to record from cannot recognize the current file format.";
+    case 336: // MCIERR_SEQ_DIV_INCOMPATIBLE
+      return "The time formats of the \"song pointer\" and SMPTE are mutually exclusive. You can't use them together.";
+    case 337: // MCIERR_SEQ_PORT_INUSE
+      return "The specified MIDI port is already in use. Wait until it is free, and then try again.";
+    case 338: // MCIERR_SEQ_PORT_NONEXISTENT
+      return "The specified MIDI device is not installed on the system. Use the Drivers option from the Control Panel to install a MIDI device.";
+    case 339: // MCIERR_SEQ_PORT_MAPNODEVICE
+      return "The current MIDI Mapper setup refers to a MIDI device that is not installed on the system.";
+    case 340: // MCIERR_SEQ_PORT_MISCERROR
+      return "An error occurred with the specified port.";
+    case 341: // MCIERR_SEQ_TIMER
+      return "All multimedia timers are being used by other applications. Quit one of these applications, and then try again.";
+    case 342: // MCIERR_SEQ_PORTUNSPECIFIED
+      return "The system doesn't have a current MIDI port specified.";
+    case 343: // MCIERR_SEQ_NOMIDIPRESENT
+      return "The system has no installed MIDI devices. Use the Drivers option from the Control Panel to install a MIDI driver.";
+    case 346: // MCIERR_NO_WINDOW
+      return "There is no display window.";
+    case 347: // MCIERR_CREATEWINDOW
+      return "Could not create or use window.";
+    case 348: // MCIERR_FILE_READ
+      return "Cannot read the specified file. Make sure the file is still present, or check your disk or network connection.";
+    case 349: // MCIERR_FILE_WRITE
+      return "Cannot write to the specified file. Make sure you have enough disk space or are still connected to the network.";
     default: return nullptr;
   }
 }
@@ -467,7 +556,7 @@ u32 TRT_GUEST_ABI trt_mciGetErrorStringW(u32 err, u16* out, u32 out_len) {
   u32 i = 0;
   for (; s[i] && i + 1 < out_len; ++i) out[i] = (u8)s[i];
   out[i] = 0;
-  return 1;
+  return i != 0;
 }
 
 u32 TRT_GUEST_ABI trt_mciGetErrorStringA(u32 err, char* out, u32 out_len) {
@@ -476,7 +565,7 @@ u32 TRT_GUEST_ABI trt_mciGetErrorStringA(u32 err, char* out, u32 out_len) {
   u32 i = 0;
   for (; s[i] && i + 1 < out_len; ++i) out[i] = s[i];
   out[i] = 0;
-  return 1;
+  return i != 0;
 }
 
 u32 TRT_GUEST_ABI trt_PlaySoundA(const char* name, void* mod, u32 flags) {

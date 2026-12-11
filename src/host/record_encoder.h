@@ -3,7 +3,7 @@
 //
 //   Present hook -> record_capture_present() -> backbuffer copy into a 3-slot
 //   ring (+ GPU NV12 conversion) -> encoder thread -> Media Foundation H.264
-//   (CLSID_CMSH264EncoderMFT, DXGI device manager) -> fMP4 fragments -> the
+//   (CLSID_MSH264EncoderMFT, DXGI device manager) -> fMP4 fragments -> the
 //   HTTP stream subscribers.
 //
 // Everything here is Windows/UWP only (D3D11 + Media Foundation); the fMP4

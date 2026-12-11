@@ -12,6 +12,8 @@ extern "C" {
 int trt_bridge_register_msvcrt(void);
 int trt_bridge_register_vcruntime_fallback(void);
 int trt_bridge_register_msvcp120(void);
+i64 TRT_GUEST_ABI trt_msvcp_query_perf_counter(void);
+i64 TRT_GUEST_ABI trt_msvcp_query_perf_frequency(void);
 
 // Shared CRT types & host primitives used by both PE64 tables
 // (bridge_msvcrt.cpp) and the PE32 trap lane (x86_bridge.cpp).

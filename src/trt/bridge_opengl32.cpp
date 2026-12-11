@@ -14,7 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <type_traits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -570,8 +573,11 @@ struct gl_share_group {
   std::map<u32, gl_display_list> dls;
 };
 
+struct wgl_binding;
+
 struct wgl_ctx {
-  bool alive = true;
+  u32 handle = 0;
+  const wgl_binding* binding = nullptr;
   void* hdc = nullptr;
   gl_share_group* share = nullptr;
   u32 last_error = GL_NO_ERROR_V;
@@ -623,6 +629,7 @@ struct wgl_ctx {
   float cur_index = 0.0f;
   bool cur_edge_flag = true;
   float raster_pos[4] = {0, 0, 0, 1};
+  bool raster_valid = true;
   float fog_coord = 0.0f;
   u32 logic_op = 0x1503;
   float point_size_min = 0.0f, point_size_max = 1.0f, point_fade_threshold = 1.0f;
@@ -679,9 +686,38 @@ struct wgl_ctx {
 };
 
 static std::vector<wgl_ctx*> g_contexts;
+static u32 g_next_context_handle = 0xc6000001u;
 static std::map<void*, int> g_pixel_formats;
 static std::string g_ext_string_cache;
-static thread_local wgl_ctx* t_cur_ctx = nullptr;
+
+struct wgl_binding {
+  wgl_ctx* context = nullptr;
+
+  void set(wgl_ctx* next) {
+    if (context) context->binding = nullptr;
+    context = next;
+    if (next) next->binding = this;
+  }
+
+  ~wgl_binding() {
+    if (!context) return;
+    std::lock_guard<std::mutex> lock(g_gl_mu);
+    set(nullptr);
+  }
+};
+
+static thread_local wgl_binding t_wgl;
+
+// HGLRC is opaque. Use the same 32-bit-safe handles for both guest ABIs.
+static auto find_wgl_context(void* handle) {
+  return std::find_if(g_contexts.begin(), g_contexts.end(), [handle](const wgl_ctx* c) {
+    return c->handle == reinterpret_cast<uintptr_t>(handle);
+  });
+}
+
+static void* wgl_context_handle(const wgl_ctx* c) {
+  return c ? reinterpret_cast<void*>(uintptr_t(c->handle)) : nullptr;
+}
 
 static void init_ctx_defaults(wgl_ctx* c) {
   c->vaos[0].alive = true;
@@ -720,7 +756,7 @@ static void init_ctx_defaults(wgl_ctx* c) {
 }
 
 static wgl_ctx* cur_ctx() {
-  return t_cur_ctx;
+  return t_wgl.context;
 }
 
 static void set_gl_err(wgl_ctx* c, u32 err) {
@@ -1585,15 +1621,28 @@ extern const gl_proc_entry k_all_gl_procs[];
 extern const size_t k_all_gl_proc_count;
 
 // ---- WGL Implementations ---------------------------------------------------
-void* TRT_GUEST_ABI trt_wglCreateContext(void* hdc) {
+static void* create_wgl_context(void* hdc, void* share_ctx) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = new wgl_ctx();
-  c->hdc = hdc;
-  c->share = new gl_share_group();
-  init_ctx_defaults(c);
-  g_contexts.push_back(c);
+  const auto share = find_wgl_context(share_ctx);
+  if (share_ctx && share == g_contexts.end()) return nullptr;
+  if (g_next_context_handle == 0xc7000000u) return nullptr;
+  auto context = std::make_unique<wgl_ctx>();
+  context->handle = g_next_context_handle;
+  context->hdc = hdc;
+  auto group = share_ctx ? nullptr : std::make_unique<gl_share_group>();
+  context->share = share_ctx ? (*share)->share : group.get();
+  init_ctx_defaults(context.get());
+  g_contexts.push_back(context.get());
+  if (share_ctx) ++context->share->refs;
+  else group.release();
+  ++g_next_context_handle;
+  const auto handle = wgl_context_handle(context.release());
   opengl_log("opengl32: wglCreateContext -> created D3D11-backed GL context");
-  return (void*)c;
+  return handle;
+}
+
+void* TRT_GUEST_ABI trt_wglCreateContext(void* hdc) {
+  return create_wgl_context(hdc, nullptr);
 }
 
 void* TRT_GUEST_ABI trt_wglCreateLayerContext(void* hdc, int layer_plane) {
@@ -1604,29 +1653,17 @@ void* TRT_GUEST_ABI trt_wglCreateLayerContext(void* hdc, int layer_plane) {
 void* TRT_GUEST_ABI trt_wglCreateContextAttribsARB(void* hdc, void* share_ctx,
                                                    const int* attrib_list) {
   (void)attrib_list;
-  std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = new wgl_ctx();
-  c->hdc = hdc;
-  wgl_ctx* sh = (wgl_ctx*)share_ctx;
-  if (sh && sh->alive && sh->share) {
-    c->share = sh->share;
-    c->share->refs++;
-  } else {
-    c->share = new gl_share_group();
-  }
-  init_ctx_defaults(c);
-  g_contexts.push_back(c);
-  opengl_log("opengl32: wglCreateContextAttribsARB -> created GL 4.3 compat D3D11 context");
-  return (void*)c;
+  return create_wgl_context(hdc, share_ctx);
 }
 
 int TRT_GUEST_ABI trt_wglDeleteContext(void* hglrc) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = (wgl_ctx*)hglrc;
-  if (!c) return 0;
-  if (t_cur_ctx == c) t_cur_ctx = nullptr;
-  auto it = std::find(g_contexts.begin(), g_contexts.end(), c);
-  if (it != g_contexts.end()) g_contexts.erase(it);
+  const auto it = find_wgl_context(hglrc);
+  if (it == g_contexts.end()) return 0;
+  wgl_ctx* c = *it;
+  if (c->binding && c->binding != &t_wgl) return 0;
+  if (c->binding) t_wgl.set(nullptr);
+  g_contexts.erase(it);
   if (c->share) {
     if (--c->share->refs == 0) delete c->share;
   }
@@ -1637,26 +1674,31 @@ int TRT_GUEST_ABI trt_wglDeleteContext(void* hglrc) {
 int TRT_GUEST_ABI trt_wglMakeCurrent(void* hdc, void* hglrc) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (!hglrc) {
-    t_cur_ctx = nullptr;
+    t_wgl.set(nullptr);
     return 1;
   }
-  wgl_ctx* c = (wgl_ctx*)hglrc;
-  if (!c->alive) return 0;
+  const auto it = find_wgl_context(hglrc);
+  if (it == g_contexts.end()) return 0;
+  wgl_ctx* c = *it;
+  if (c->binding && c->binding != &t_wgl) return 0;
   c->hdc = hdc;
-  t_cur_ctx = c;
+  t_wgl.set(c);
   return 1;
 }
 
-void* TRT_GUEST_ABI trt_wglGetCurrentContext(void) { return (void*)t_cur_ctx; }
+void* TRT_GUEST_ABI trt_wglGetCurrentContext(void) { return wgl_context_handle(cur_ctx()); }
 void* TRT_GUEST_ABI trt_wglGetCurrentDC(void) {
-  return t_cur_ctx ? t_cur_ctx->hdc : nullptr;
+  const auto* c = cur_ctx();
+  return c ? c->hdc : nullptr;
 }
 
 int TRT_GUEST_ABI trt_wglShareLists(void* ctx1, void* ctx2) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c1 = (wgl_ctx*)ctx1;
-  wgl_ctx* c2 = (wgl_ctx*)ctx2;
-  if (!c1 || !c2 || !c1->share) return 0;
+  const auto first = find_wgl_context(ctx1);
+  const auto second = find_wgl_context(ctx2);
+  if (first == g_contexts.end() || second == g_contexts.end()) return 0;
+  wgl_ctx* c1 = *first;
+  wgl_ctx* c2 = *second;
   if (c2->share == c1->share) return 1;
   if (c2->share && --c2->share->refs == 0) delete c2->share;
   c2->share = c1->share;
@@ -1750,11 +1792,7 @@ int TRT_GUEST_ABI trt_wglGetSwapIntervalEXT(void) {
 }
 
 void* TRT_GUEST_ABI trt_wglGetProcAddress(const char* name) {
-  if (!name || !name[0]) return nullptr;
-  for (size_t i = 0; i < k_all_gl_proc_count; ++i) {
-    if (strcmp(k_all_gl_procs[i].name, name) == 0) return k_all_gl_procs[i].fn;
-  }
-  return nullptr;
+  return trt_gl_find_proc(name);
 }
 
 // ---- GL Core State & Queries -----------------------------------------------
@@ -1789,46 +1827,66 @@ const u8* TRT_GUEST_ABI trt_glGetStringi(u32 name, u32 index) {
   return nullptr;
 }
 
-void TRT_GUEST_ABI trt_glGetIntegerv(u32 pname, int* data) {
-  if (!data) return;
-  std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = cur_ctx();
+static int gl_scalar_integer(wgl_ctx* c, u32 pname) {
   switch (pname) {
-    case GL_MAJOR_VERSION_V: data[0] = 4; break;
-    case GL_MINOR_VERSION_V: data[0] = 3; break;
-    case GL_NUM_EXTENSIONS_V: data[0] = (int)(sizeof(k_gl_exts) / sizeof(k_gl_exts[0])); break;
-    case GL_MAX_TEXTURE_SIZE_V: data[0] = 16384; break;
-    case GL_MAX_TEXTURE_IMAGE_UNITS_V: data[0] = 16; break;
-    case GL_MAX_VERTEX_ATTRIBS_V: data[0] = 16; break;
+    case GL_MAJOR_VERSION_V: return 4;
+    case GL_MINOR_VERSION_V: return 3;
+    case GL_NUM_EXTENSIONS_V: return (int)(sizeof(k_gl_exts) / sizeof(k_gl_exts[0]));
+    case GL_MAX_TEXTURE_SIZE_V: return 16384;
+    case GL_MAX_TEXTURE_IMAGE_UNITS_V: return 16;
+    case GL_MAX_VERTEX_ATTRIBS_V: return 16;
     case GL_MAX_COLOR_ATTACHMENTS_V:
-    case GL_MAX_DRAW_BUFFERS_V: data[0] = 8; break;
-    case GL_VIEWPORT_V:
-      if (c) { memcpy(data, c->rs.vp, sizeof(int) * 4); }
-      break;
-    case GL_SCISSOR_BOX_V:
-      if (c) { memcpy(data, c->rs.sc, sizeof(int) * 4); }
-      break;
-    case GL_CURRENT_PROGRAM_V: data[0] = c ? (int)c->cur_prog : 0; break;
-    case GL_VERTEX_ARRAY_BINDING_V: data[0] = c ? (int)c->cur_vao : 0; break;
-    case GL_ARRAY_BUFFER_BINDING_V: data[0] = c ? (int)c->cur_vbo : 0; break;
+    case GL_MAX_DRAW_BUFFERS_V: return 8;
+    case GL_CURRENT_PROGRAM_V: return c ? (int)c->cur_prog : 0;
+    case GL_VERTEX_ARRAY_BINDING_V: return c ? (int)c->cur_vao : 0;
+    case GL_ARRAY_BUFFER_BINDING_V: return c ? (int)c->cur_vbo : 0;
     case GL_ELEMENT_ARRAY_BUFFER_BINDING_V:
-      data[0] = c ? (int)get_cur_vao(c)->ibo : 0; break;
-    case GL_FRAMEBUFFER_BINDING_V: data[0] = c ? (int)c->cur_draw_fbo : 0; break;
-    case GL_ACTIVE_TEXTURE_V: data[0] = c ? (int)(0x84C0u + c->active_tex_unit) : 0x84C0; break;
+      return c ? (int)get_cur_vao(c)->ibo : 0;
+    case GL_FRAMEBUFFER_BINDING_V: return c ? (int)c->cur_draw_fbo : 0;
+    case GL_ACTIVE_TEXTURE_V: return c ? (int)(0x84C0u + c->active_tex_unit) : 0x84C0;
     case GL_TEXTURE_BINDING_2D_V:
-      data[0] = c ? (int)c->bound_tex_2d[std::min(c->active_tex_unit, 31u)] : 0; break;
-    case 0x8037: data[0] = 4; break; // GL_SAMPLE_BUFFERS / context flags fallback
-    case 0x821E: data[0] = 2; break; // GL_CONTEXT_FLAGS
-    case 0x9126: data[0] = 2; break; // GL_CONTEXT_PROFILE_MASK = COMPATIBILITY
-    default: data[0] = 0; break;
+      return c ? (int)c->bound_tex_2d[std::min(c->active_tex_unit, 31u)] : 0;
+    case 0x8037: return 4; // GL_SAMPLE_BUFFERS / context flags fallback
+    case 0x821E: return 2; // GL_CONTEXT_FLAGS
+    case 0x9126: return 2; // GL_CONTEXT_PROFILE_MASK = COMPATIBILITY
+    default: return 0;
   }
 }
 
-void TRT_GUEST_ABI trt_glGetInteger64v(u32 pname, i64* data) {
-  int v = 0;
-  trt_glGetIntegerv(pname, &v);
-  if (data) *data = v;
+template<typename T> static T gl_query_convert(double value) {
+  if constexpr (std::is_same_v<T, u8>) return value != 0;
+  if constexpr (std::is_integral_v<T>) {
+    if (std::isnan(value)) return 0;
+    if (value >= double(std::numeric_limits<T>::max())) return std::numeric_limits<T>::max();
+    if (value <= double(std::numeric_limits<T>::lowest())) return std::numeric_limits<T>::lowest();
+    return static_cast<T>(std::round(value));
+  }
+  return static_cast<T>(value);
 }
+
+template<typename T> static void gl_query_state(u32 pname, T* data) {
+  if (!data) return;
+  std::lock_guard<std::mutex> lock(g_gl_mu);
+  auto* c = cur_ctx();
+  if (c) {
+    auto copy = [&](const auto& values) {
+      for (size_t i = 0; i < sizeof(values)/sizeof(values[0]); ++i)
+        data[i] = gl_query_convert<T>(values[i]);
+    };
+    switch (pname) {
+      case GL_VIEWPORT_V: copy(c->rs.vp); return;
+      case GL_SCISSOR_BOX_V: copy(c->rs.sc); return;
+      case 0x0ba6: copy(c->mv_stack.back().m); return; // GL_MODELVIEW_MATRIX
+      case 0x0ba7: copy(c->proj_stack.back().m); return; // GL_PROJECTION_MATRIX
+      case 0x0b07: copy(c->raster_pos); return; // GL_CURRENT_RASTER_POSITION
+      case 0x0b08: *data = T(c->raster_valid); return; // GL_CURRENT_RASTER_POSITION_VALID
+    }
+  }
+  *data = gl_query_convert<T>(gl_scalar_integer(c, pname));
+}
+
+void TRT_GUEST_ABI trt_glGetIntegerv(u32 pname, int* data) { gl_query_state(pname, data); }
+void TRT_GUEST_ABI trt_glGetInteger64v(u32 pname, i64* data) { gl_query_state(pname, data); }
 void TRT_GUEST_ABI trt_glGetIntegeri_v(u32 pname, u32 idx, int* data) {
   if (!data) return;
   if (pname == 0x91BE) { // GL_MAX_COMPUTE_WORK_GROUP_COUNT
@@ -1838,31 +1896,9 @@ void TRT_GUEST_ABI trt_glGetIntegeri_v(u32 pname, u32 idx, int* data) {
   if (pname == 0x91BF) { data[0] = (idx == 2) ? 64 : 1024; return; }
   trt_glGetIntegerv(pname, data);
 }
-void TRT_GUEST_ABI trt_glGetBooleanv(u32 pname, u8* data) {
-  int v[4] = {};
-  trt_glGetIntegerv(pname, v);
-  if (data) *data = v[0] ? 1 : 0;
-}
-void TRT_GUEST_ABI trt_glGetFloatv(u32 pname, float* data) {
-  if (!data) return;
-  std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = cur_ctx();
-  if (!c) { *data = 0.0f; return; }
-  if (pname == 0x0BA6) { memcpy(data, c->mv_stack.back().m, 64); return; }
-  if (pname == 0x0BA7) { memcpy(data, c->proj_stack.back().m, 64); return; }
-  if (pname == GL_VIEWPORT_V) {
-    for (int i = 0; i < 4; ++i) data[i] = (float)c->rs.vp[i];
-    return;
-  }
-  int iv = 0;
-  trt_glGetIntegerv(pname, &iv);
-  *data = (float)iv;
-}
-void TRT_GUEST_ABI trt_glGetDoublev(u32 pname, double* data) {
-  float f[16] = {};
-  trt_glGetFloatv(pname, f);
-  if (data) *data = (double)f[0];
-}
+void TRT_GUEST_ABI trt_glGetBooleanv(u32 pname, u8* data) { gl_query_state(pname, data); }
+void TRT_GUEST_ABI trt_glGetFloatv(u32 pname, float* data) { gl_query_state(pname, data); }
+void TRT_GUEST_ABI trt_glGetDoublev(u32 pname, double* data) { gl_query_state(pname, data); }
 
 static void set_cap(wgl_ctx* c, u32 cap, bool en) {
   switch (cap) {
@@ -1938,8 +1974,8 @@ void TRT_GUEST_ABI trt_glScissor(int x, int y, int w, int h) {
 void TRT_GUEST_ABI trt_glDepthRange(double zmin, double zmax) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) {
-    c->rs.depth_min = (float)zmin;
-    c->rs.depth_max = (float)zmax;
+    c->rs.depth_min = float(std::clamp(zmin, 0., 1.));
+    c->rs.depth_max = float(std::clamp(zmax, 0., 1.));
   }
 }
 void TRT_GUEST_ABI trt_glDepthRangef(float zmin, float zmax) {
@@ -2533,8 +2569,22 @@ void TRT_GUEST_ABI trt_glEdgeFlagv(const u8* flag) { if (flag) trt_glEdgeFlag(*f
 void TRT_GUEST_ABI trt_glRasterPos4d(double x, double y, double z, double w) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) {
-    c->raster_pos[0] = (float)x; c->raster_pos[1] = (float)y;
-    c->raster_pos[2] = (float)z; c->raster_pos[3] = (float)w;
+    if (c->in_begin) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+    const gl_mat4 transform = mat4_mul(c->proj_stack.back(), c->mv_stack.back());
+    double clip[4];
+    for (int i = 0; i < 4; ++i) {
+      clip[i] = transform.m[i] * x + transform.m[4+i] * y +
+                transform.m[8+i] * z + transform.m[12+i] * w;
+    }
+    const double cw = clip[3];
+    c->raster_valid = cw > 0 && std::abs(clip[0]) <= cw && std::abs(clip[1]) <= cw &&
+                      std::abs(clip[2]) <= cw;
+    if (!c->raster_valid) return;
+    c->raster_pos[0] = float(c->rs.vp[0] + (clip[0]/cw + 1) * .5 * c->rs.vp[2]);
+    c->raster_pos[1] = float(c->rs.vp[1] + (clip[1]/cw + 1) * .5 * c->rs.vp[3]);
+    c->raster_pos[2] = float(c->rs.depth_min + (clip[2]/cw + 1) * .5 *
+                            (c->rs.depth_max - c->rs.depth_min));
+    c->raster_pos[3] = float(cw);
   }
 }
 void TRT_GUEST_ABI trt_glRasterPos4dv(const double* v) { if (v) trt_glRasterPos4d(v[0], v[1], v[2], v[3]); }
@@ -2564,6 +2614,7 @@ void TRT_GUEST_ABI trt_glBitmap(u32, u32, float, float, float xmove, float ymove
   // Bitmap pixels are not drawn (no bitmap rasterizer); advance raster position per spec.
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) {
+    if (!c->raster_valid) return;
     c->raster_pos[0] += xmove;
     c->raster_pos[1] += ymove;
   }
@@ -4538,6 +4589,14 @@ const size_t k_all_gl_proc_count = sizeof(k_all_gl_procs) / sizeof(k_all_gl_proc
 }  // namespace
 
 extern "C" {
+
+void* trt_gl_find_proc(const char* name) {
+  if (!name || !name[0]) return nullptr;
+  for (const auto& proc : k_all_gl_procs) {
+    if (strcmp(proc.name, name) == 0) return proc.fn;
+  }
+  return nullptr;
+}
 
 void trt_gl_set_hooks(const trt_gl_hooks* hooks) {
   std::lock_guard<std::mutex> lk(g_gl_mu);

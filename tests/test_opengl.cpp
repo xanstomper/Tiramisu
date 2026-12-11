@@ -12,6 +12,7 @@
 #include <cstring>
 #include <string>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -287,6 +288,15 @@ int main(int argc, char** argv) {
           "wglChoosePixelFormatARB picks format 1");
     void* ctx = cctx_arb((void*)1, nullptr, nullptr);
     CHECK(ctx && mkcur((void*)1, ctx) == 1, "wglCreateContextAttribsARB creates & activates");
+    bool rejected = false;
+    std::thread conflicting([&] { rejected = !mkcur((void*)1, ctx) && !delctx(ctx); });
+    conflicting.join();
+    CHECK(rejected, "A WGL context current on another thread cannot be bound or deleted");
+    CHECK(mkcur(nullptr, nullptr), "WGL clears the current thread's context");
+    bool transferred = false;
+    std::thread owner([&] { transferred = mkcur((void*)1, ctx) != 0; });
+    owner.join();
+    CHECK(transferred && mkcur((void*)1, ctx), "WGL releases a worker's binding when it exits");
     CHECK(strstr(ext_arb((void*)1), "WGL_ARB_create_context") != nullptr,
           "WGL extensions list WGL_ARB_create_context");
 
@@ -610,6 +620,50 @@ int main(int argc, char** argv) {
       ((p_n3s)gpa("glNormal3s"))(0, 0, 32767);
       ((p_idxf)gpa("glIndexf"))(1.0f);
       ((p_ef)gpa("glEdgeFlag"))(1);
+      {
+        using Query = void (TRT_GUEST_ABI*)(u32, double*);
+        using Viewport = void (TRT_GUEST_ABI*)(int,int,int,int);
+        using MatrixMode = void (TRT_GUEST_ABI*)(u32);
+        using Identity = void (TRT_GUEST_ABI*)();
+        using Translate = void (TRT_GUEST_ABI*)(float,float,float);
+        auto get = (Query)gpa("glGetDoublev");
+        auto viewport = (Viewport)gpa("glViewport");
+        auto matrix = (MatrixMode)gpa("glMatrixMode");
+        auto identity = (Identity)gpa("glLoadIdentity");
+        auto position = (p_rp2d)gpa("glRasterPos2d");
+        viewport(10, 20, 80, 40);
+        double vec[17]{};
+        vec[4] = 791.;
+        get(0x0ba2, vec);
+        bool vectors = vec[0] == 10 && vec[1] == 20 && vec[2] == 80 && vec[3] == 40;
+        CHECK(vectors && vec[4] == 791., "double viewport query writes exactly four components");
+        if (vectors) {
+          matrix(0x1701); identity();
+          matrix(0x1700); identity();
+          ((Translate)gpa("glTranslatef"))(.5f, 0.f, 0.f);
+          vec[16] = 712.;
+          get(0x0ba6, vec);
+          CHECK(vec[0] == 1 && vec[12] == .5 && vec[15] == 1 && vec[16] == 712.,
+                "double modelview query returns all sixteen matrix components");
+          position(0, 0);
+          get(0x0b07, vec);
+          CHECK(vec[0] == 70 && vec[1] == 40 && vec[2] == .5 && vec[3] == 1,
+                "raster position is transformed and mapped to window coordinates");
+          ((p_bmp)gpa("glBitmap"))(0, 0, 0, 0, 2, 3, nullptr);
+          get(0x0b07, vec);
+          CHECK(vec[0] == 72 && vec[1] == 43, "bitmap advances valid raster position");
+          position(3, 0);
+          get(0x0b08, vec);
+          CHECK(vec[0] == 0, "homogeneous clipping invalidates raster position");
+          position(-.5, 0);
+          get(0x0b08, vec);
+          CHECK(vec[0] == 1, "an in-bounds position restores raster validity");
+          get(0x821b, vec);
+          CHECK(vec[0] == 4, "typed scalar GL query completes with current context");
+          identity();
+        }
+        viewport(0, 0, 1280, 720);
+      }
       ((p_rp2d)gpa("glRasterPos2d"))(0.0, 0.0);
       using p_rp2f = void (TRT_GUEST_ABI*)(float, float);
       using p_rp2dv = void (TRT_GUEST_ABI*)(const double*);

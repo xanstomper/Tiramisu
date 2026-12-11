@@ -12,6 +12,7 @@
 #include "bridge_ws2.h"
 #include "trt.h"
 #include "bridge_msvcrt.h"
+#include "bridge_opengl32.h"
 #include "images.h"
 #include "pe.h"
 #include "pe_exports.h"
@@ -124,10 +125,59 @@ static const x86_sync_name_spec* lookup_sync_name_spec(const char* module,
 
 // Call an already-resolved 64-bit bridge function with 32-bit arguments.
 static unsigned lookup_wide_mask(const char* module, const char* symbol);
+static u32 x86_static_gl_string(x86_context* ctx, const char* text);
+
+// These OpenGL 1.x commands have only GLdouble parameters and return void.
+// The generic wide-integer path would pass their bit patterns in GPRs.
+static bool gl_double_command(const char* symbol) {
+    static const char* const names[] = {
+        "glClearDepth", "glColor3d", "glColor4d", "glDepthRange",
+        "glFrustum", "glIndexd", "glNormal3d", "glOrtho",
+        "glRasterPos2d", "glRasterPos3d", "glRasterPos4d", "glRotated",
+        "glScaled", "glTexCoord2d", "glTranslated", "glVertex2d",
+        "glVertex3d",
+    };
+    for (const char* name : names) if (sym_eq(name, symbol)) return true;
+    return false;
+}
+
+static void call_gl_doubles(void* fn, const uint32_t* words, int slots) {
+    if (slots < 2 || slots > 12 || slots % 2) return;
+    double d[6]{};
+    memcpy(d, words, slots * sizeof(uint32_t));
+    switch (slots / 2) {
+        case 1: reinterpret_cast<void (TRT_BRIDGE_ABI *)(double)>(fn)(d[0]); break;
+        case 2: reinterpret_cast<void (TRT_BRIDGE_ABI *)(double, double)>(fn)(d[0], d[1]); break;
+        case 3: reinterpret_cast<void (TRT_BRIDGE_ABI *)(double, double, double)>(fn)(d[0], d[1], d[2]); break;
+        case 4: reinterpret_cast<void (TRT_BRIDGE_ABI *)(double, double, double, double)>(fn)(d[0], d[1], d[2], d[3]); break;
+        case 6: reinterpret_cast<void (TRT_BRIDGE_ABI *)(double, double, double, double, double, double)>(fn)(d[0], d[1], d[2], d[3], d[4], d[5]); break;
+    }
+}
 
 // Call an already-resolved 64-bit bridge function with 32-bit arguments.
 static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
                             const char* symbol, uint32_t* args, int nargs) {
+    if (mod_eq(module, "opengl32")) {
+        if (sym_eq(symbol, "glGetString")) {
+            using Query = const u8* (TRT_BRIDGE_ABI*)(u32);
+            const auto* text = reinterpret_cast<Query>(fn)(args[0]);
+            return x86_static_gl_string(ctx, reinterpret_cast<const char*>(text));
+        }
+        if (sym_eq(symbol, "glGetStringi")) {
+            using Query = const u8* (TRT_BRIDGE_ABI*)(u32, u32);
+            const auto* text = reinterpret_cast<Query>(fn)(args[0], args[1]);
+            return x86_static_gl_string(ctx, reinterpret_cast<const char*>(text));
+        }
+        if (sym_eq(symbol, "wglGetExtensionsStringARB")) {
+            using Query = const char* (TRT_BRIDGE_ABI*)(void*);
+            return x86_static_gl_string(ctx, reinterpret_cast<Query>(fn)(
+                reinterpret_cast<void*>(uintptr_t(args[0]))));
+        }
+        if (sym_eq(symbol, "wglGetExtensionsStringEXT")) {
+            using Query = const char* (TRT_BRIDGE_ABI*)();
+            return x86_static_gl_string(ctx, reinterpret_cast<Query>(fn)());
+        }
+    }
     if (nargs == 3 && mod_eq(module, "opengl32") &&
         sym_eq(symbol, "glGetTexParameteriv")) {
         if (ctx->mem.base && x86_nt_span(ctx, args[2], sizeof(int))) {
@@ -189,6 +239,10 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
     // it shifts down by a slot.  Only entries the table marks wide take this
     // path, so an ordinary call still widens slot-for-slot.
     const unsigned wide = lookup_wide_mask(module, symbol);
+    if (wide && mod_eq(module, "opengl32") && gl_double_command(symbol)) {
+        call_gl_doubles(fn, args, nargs);
+        return 0;
+    }
     int ncall = nargs;
     if (wide) {
         int slot = 0, p = 0;
@@ -266,6 +320,20 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
                                  const uint32_t* args, uint32_t* out);
 static int x86_create_process(x86_context* ctx, const char* module, const char* symbol,
                               const u32* args, u32* out);
+static bool x86_gl_get_proc(x86_context* ctx, const char* module, const char* symbol,
+                            u32 name_va, u32* out);
+
+static bool x86_msvcp_clock(const char* module, const char* symbol) {
+    return module && symbol && (mod_eq(module, "msvcp140") || mod_eq(module, "msvcp140_app")) &&
+           (sym_eq(symbol, "_Query_perf_counter") || sym_eq(symbol, "_Query_perf_frequency"));
+}
+
+static u32 x86_msvcp_clock_result(x86_context* ctx, const char* symbol) {
+    const u64 value = sym_eq(symbol, "_Query_perf_frequency") ?
+        trt_msvcp_query_perf_frequency() : trt_msvcp_query_perf_counter();
+    ctx->regs.edx = u32(value >> 32);
+    return u32(value);
+}
 
 static bool x86_vc10_guest_export(const char* symbol) {
     return sym_eq(symbol, "malloc") || sym_eq(symbol, "_malloc_crt") ||
@@ -277,6 +345,8 @@ static bool x86_vc10_guest_export(const char* symbol) {
 uint32_t x86_call_bridge(x86_context* ctx, const char* module, const char* symbol,
                          uint32_t* args, int nargs) {
     uint32_t result = 0;
+    if (nargs == 1 && x86_gl_get_proc(ctx, module, symbol, args[0], &result)) return result;
+    if (x86_msvcp_clock(module, symbol)) return x86_msvcp_clock_result(ctx, symbol);
     if (nargs == 2 && x86_guest_string_copy(ctx, module, symbol, args, &result))
         return result;
     if (nargs == 10 && x86_create_process(ctx, module, symbol, args, &result))
@@ -376,22 +446,10 @@ static int lookup_generated_abi(const char* module, const char* symbol,
     return -1;
 }
 
-// Wide mask for a call, memoised on the table's own string pointers: the trap
-// path runs per guest API call, and re-searching the table each time would be
-// a needless cost on hot imports like GetTickCount.
+// Module and symbol strings can originate in transient guest buffers.
 static unsigned lookup_wide_mask(const char* module, const char* symbol) {
-    if (!module || !symbol) return 0;
-    static const char* c_mod[8];
-    static const char* c_sym[8];
-    static unsigned c_wide[8];
-    size_t slot = ((uintptr_t)module ^ ((uintptr_t)symbol >> 3)) & 7;
-    if (c_mod[slot] == module && c_sym[slot] == symbol) return c_wide[slot];
     unsigned wide = 0;
-    int n = lookup_generated_abi(module, symbol, nullptr, &wide);
-    if (n < 0) wide = 0;
-    c_mod[slot] = module;
-    c_sym[slot] = symbol;
-    c_wide[slot] = wide;
+    lookup_generated_abi(module, symbol, nullptr, &wide);
     return wide;
 }
 
@@ -695,6 +753,7 @@ static bool x86_toolhelp_module_export(const char* module, const char* symbol) {
 
 // Maps "module!symbol" -> number of arguments (for __stdcall)
 static int lookup_arg_count(const char* module, const char* symbol) {
+    if (x86_msvcp_clock(module, symbol)) return 0;
     const char* module_in = module;  // before the alias rewrites below
     if (symbol) {
         int launcher_arity = -1;
@@ -2652,6 +2711,7 @@ static bool x86_ansi_crt(const char* module) {
 // __cdecl / variadic exports: the CALLER cleans the stack, so the trap
 // dispatcher pops only the return address.
 static int lookup_cdecl(const char* module, const char* symbol) {
+    if (x86_msvcp_clock(module, symbol)) return 1;
     if (symbol && sym_eq(symbol, "_CxxThrowException")) return 0; // __stdcall
     if (symbol && symbol[0] == '?') {
         int mc = 0;
@@ -2777,7 +2837,13 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
         if (sym_eq(symbol, "TextOutA") || sym_eq(symbol, "TextOutW")) P(0x8);
         if (sym_eq(symbol, "SelectObject")) P(0x0);
     }
-    if (mod_eq(module, "opengl32") && sym_eq(symbol, "wglSwapBuffers")) P(0x0);
+    if (mod_eq(module, "opengl32")) {
+        if (sym_eq(symbol, "wglCreateContextAttribsARB")) P(0x4);
+        if (sym_eq(symbol, "wglCreateContext") || sym_eq(symbol, "wglCreateLayerContext") ||
+            sym_eq(symbol, "wglDeleteContext") || sym_eq(symbol, "wglMakeCurrent") ||
+            sym_eq(symbol, "wglShareLists") || sym_eq(symbol, "wglCopyContext") ||
+            sym_eq(symbol, "wglSwapBuffers") || sym_eq(symbol, "wglSwapLayerBuffers")) P(0x0);
+    }
     if (mod_eq(module, "advapi32")) {
         if (sym_eq(symbol, "RegOpenKeyExA") || sym_eq(symbol, "RegOpenKeyExW")) P(0x2);
         if (sym_eq(symbol, "RegQueryValueExA") || sym_eq(symbol, "RegQueryValueExW")) P(0x32);
@@ -2814,7 +2880,8 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
         if (sym_eq(symbol, "strspn")) P(0x3);
     }
     if (mod_eq(module, "winmm") || mod_eq(module, "winmmbase")) {
-        if (sym_eq(symbol, "midiOutGetErrorTextA") ||
+        if (sym_eq(symbol, "mciGetErrorStringA") || sym_eq(symbol, "mciGetErrorStringW") ||
+            sym_eq(symbol, "midiOutGetErrorTextA") ||
             sym_eq(symbol, "midiOutGetErrorTextW")) P(0x2);
     }
     #undef P
@@ -4087,6 +4154,8 @@ static int x86_pe32_runtime(x86_context* ctx, const char* module,
 
 struct x86_crt_state {
     uint8_t* mem_tag = nullptr;
+    std::mutex gl_strings_mutex;
+    std::unordered_map<const char*, u32> gl_strings;
     uint32_t cur_exc_va = 0;
     uint32_t argc_va = 0;
     uint32_t argv_va = 0;
@@ -4175,6 +4244,22 @@ static x86_crt_state& x86_crt_for(x86_context* ctx) {
         ptr->mem_tag = ctx->mem.base;
     }
     return *ptr;
+}
+
+// These GL/WGL queries return immutable bridge strings. Keep one guest copy
+// for the arena's lifetime, including when several guest threads query it.
+static u32 x86_static_gl_string(x86_context* ctx, const char* text) {
+    if (!text || !ctx->mem.base) return 0;
+    auto& state = x86_crt_for(ctx);
+    std::lock_guard lock(state.gl_strings_mutex);
+    const auto cached = state.gl_strings.find(text);
+    if (cached != state.gl_strings.end()) return cached->second;
+    const u32 bytes = static_cast<u32>(strlen(text) + 1);
+    const u32 guest = x86_guest_alloc(ctx, bytes, 0);
+    if (!guest) return 0;
+    memcpy(ctx->mem.base + guest, text, bytes);
+    state.gl_strings.emplace(text, guest);
+    return guest;
 }
 
 void x86_crt_reset(x86_context* ctx) {
@@ -5511,11 +5596,33 @@ void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32
     }
 }
 
+static bool x86_gl_get_proc(x86_context* ctx, const char* module, const char* symbol,
+                            u32 name_va, u32* out) {
+    if (!mod_eq(module, "opengl32") || !sym_eq(symbol, "wglGetProcAddress")) return false;
+    *out = 0;
+    if (!name_va) return true;
+
+    // Trap symbols have 128 bytes of storage. Reject an incomplete name.
+    char name[128];
+    for (u32 i = 0; i < sizeof(name); ++i) {
+        const u64 address = u64(name_va) + i;
+        if (address > UINT32_MAX || !x86_nt_span(ctx, u32(address), 1)) break;
+        name[i] = char(x86_mem_read8(ctx, u32(address)));
+        if (name[i]) continue;
+        if (lookup_arg_count(module, name) < 0) break;
+        if (void* fn = trt_gl_find_proc(name))
+            *out = trt_pe32_bind_dynamic("opengl32.dll", name, 0, fn);
+        break;
+    }
+    return true;
+}
+
 static int special_import(x86_context* ctx, const char* module, const char* symbol,
                           const uint32_t* args, uint32_t* out) {
     // The 32-bit guest needs its OWN runtime loader and allocator semantics;
     // both are answered before any 64-bit bridge sees the call.
     if (x86_create_process(ctx, module, symbol, args, out)) return 1;
+    if (x86_gl_get_proc(ctx, module, symbol, args[0], out)) return 1;
     if (x86_guest_string_copy(ctx, module, symbol, args, out)) return 1;
     if (x86_pe32_runtime(ctx, module, symbol, args, out)) return 1;
     if (x86_special_msvcp140(ctx, module, symbol, args, out)) return 1;

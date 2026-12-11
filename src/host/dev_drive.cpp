@@ -55,13 +55,13 @@ bool dev_drive_available() {
     return false;
   // Prove writability with a probe file (removed immediately). A directory
   // that exists but is read-only must not be chosen as the games root.
-  const std::string probe =
-      std::string(kDevDriveGames) + "\\.tiramisu_write_probe";
-  HANDLE h = CreateFileA(probe.c_str(), GENERIC_WRITE, 0, nullptr,
-                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  std::wstring probe(kDevDriveGames, kDevDriveGames + sizeof(kDevDriveGames) - 1);
+  probe += L"\\.tiramisu_write_probe-" + std::to_wstring(GetCurrentProcessId()) +
+           L"-" + std::to_wstring(GetTickCount64());
+  HANDLE h = CreateFile2(probe.c_str(), GENERIC_WRITE, 0, CREATE_NEW, nullptr);
   if (h == INVALID_HANDLE_VALUE) return false;
   CloseHandle(h);
-  DeleteFileA(probe.c_str());
+  DeleteFileW(probe.c_str());
   return true;
 #else
   // No D: drive off Windows (Linux gate host). Never probe the filesystem

@@ -191,13 +191,8 @@ bool g_be_ready = false;
 
 // ---- QPC ----
 i64 now_qpc_ticks() {
-  struct timespec ts;
-#if defined(CLOCK_MONOTONIC)
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-#else
-  timespec_get(&ts, TIME_UTC);
-#endif
-  return (i64)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+  using namespace std::chrono;
+  return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
 // A continuation can repair memory without changing RIP. Permit retries while

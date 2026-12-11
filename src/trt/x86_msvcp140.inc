@@ -798,6 +798,10 @@ static int x86_special_msvcp140(x86_context* ctx, const char* module,
                                 const char* symbol, const uint32_t* args,
                                 uint32_t* out) {
   if (!ctx || !module || !symbol) return 0;
+  if (x86_msvcp_clock(module, symbol)) {
+    *out = x86_msvcp_clock_result(ctx, symbol);
+    return 1;
+  }
   const bool is_msvcp140 = strncasecmp(module, "msvcp140", 8) == 0;
   const bool is_msvcp120 = strncasecmp(module, "msvcp120", 8) == 0;
   if (!is_msvcp140 && !is_msvcp120 && symbol[0] != '?') return 0;

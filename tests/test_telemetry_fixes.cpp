@@ -77,6 +77,124 @@ static void check(bool ok, const char* name) {
   }
 }
 
+// Capture the arguments *after* normal PE32 trap dispatch. No GPU required.
+static u64 observed_vk_args[3];
+static double observed_translation[3];
+static i32 TRT_GUEST_ABI capture_bind_buffer(void*, u64 buffer, u64 memory, u64 offset) {
+  observed_vk_args[0] = buffer;
+  observed_vk_args[1] = memory;
+  observed_vk_args[2] = offset;
+  return 41;
+}
+static void TRT_GUEST_ABI capture_translation(double x, double y, double z) {
+  observed_translation[0] = x;
+  observed_translation[1] = y;
+  observed_translation[2] = z;
+}
+static void test_pe32_graphics_wide_arguments() {
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  if (x86_mem_commit(&ctx, 0x10000, 0x10000) != 0) {
+    check(false, "PE32 graphics test stack"); x86_cpu_reset(&ctx); return;
+  }
+  ctx.regs.esp = 0x1f000;
+  auto dispatch = [&](const char* module, const char* symbol, void* target,
+                      const u32* words, int count, u32 expected_result) {
+    for (int i=0; i<count; ++i)
+      x86_mem_write32(&ctx, ctx.regs.esp + 4 + i*4, words[i]);
+    u32 va=trt_pe32_bind_dynamic(module, symbol, 0, target);
+    if (!trt_pe32_is_trap(va)) { check(false, "graphics probe bound to trap"); return; }
+    int arity=-1, caller=-1;
+    u32 result=x86_dispatch_import(&ctx, (va-TRT_PE32_TRAP_BASE)/4, module, symbol, &arity, &caller);
+    check(arity==count && !caller, "graphics trap reports exact DWORD stack cleanup");
+    check(result==expected_result, "graphics trap completes the registered operation");
+  };
+  const u32 words[]{0,0x11223344,0x55667788,0xaabbccdd,0x12345678,0x98765432,0xfedcba98};
+  dispatch("vulkan-1", "vkBindBufferMemory", (void*)capture_bind_buffer, words,7,41);
+  check(observed_vk_args[0]==0x5566778811223344ULL &&
+        observed_vk_args[1]==0x12345678aabbccddULL &&
+        observed_vk_args[2]==0xfedcba9898765432ULL, "Vulkan receives two complete handles and offset");
+  double values[]{-0.25, 1.125, 16385.5}; u32 doubles[6]{};
+  memcpy(doubles, values, sizeof(values));
+  dispatch("opengl32", "glTranslated", (void*)capture_translation,doubles,6,0);
+  check(!memcmp(observed_translation,values,sizeof(values)), "GL doubles reach the host floating-point ABI");
+  x86_cpu_reset(&ctx);
+}
+
+static void test_pe32_wgl_proc_address() {
+  x86_context ctx{};
+  x86_cpu_init(&ctx);
+  constexpr u32 stack = 0x1f000, name = 0x11000, high_name = 0x80010ff8;
+  if (x86_mem_commit(&ctx, 0x10000, 0x10000) != 0 ||
+      x86_mem_commit(&ctx, 0x80010000, 0x2000) != 0) {
+    check(false, "PE32 WGL lookup fixture maps guest name and stack pages");
+    x86_cpu_reset(&ctx);
+    return;
+  }
+  ctx.regs.esp = stack;
+  int nargs = -1, cdecl = -1;
+  const auto lookup = [&](u32 address) {
+    x86_mem_write32(&ctx, stack + 4, address);
+    return x86_dispatch_import(&ctx, -1, "opengl32.dll", "wglGetProcAddress", &nargs, &cdecl);
+  };
+  constexpr char swap[] = "wglSwapIntervalEXT";
+  memcpy(ctx.mem.base + name, swap, sizeof(swap));
+  const u32 proc = lookup(name);
+  check(trt_pe32_is_trap(proc) && nargs == 1 && !cdecl,
+        "PE32 wglGetProcAddress returns a callable guest trap with the correct ABI");
+  if (trt_pe32_is_trap(proc)) {
+    memcpy(ctx.mem.base + high_name, swap, sizeof(swap));
+    check(lookup(high_name) == proc, "PE32 WGL lookup reads names across high guest pages");
+    const int index = (proc - TRT_PE32_TRAP_BASE) / 4;
+    char module[64]{}, symbol[128]{};
+    check(trt_pe32_trap_info(index, module, sizeof(module), symbol, sizeof(symbol), nullptr, nullptr) == 0 &&
+          strcmp(symbol, swap) == 0, "PE32 WGL trap records the actual extension name");
+    x86_mem_write32(&ctx, stack + 4, 1);
+    const u32 result = x86_dispatch_import(&ctx, index, module, symbol, &nargs, &cdecl);
+    check(result == 1 && nargs == 1 && !cdecl, "PE32 WGL extension dispatches through its returned address");
+
+    constexpr char unknown[] = "glTiramisuUnknownFunction";
+    memcpy(ctx.mem.base + name, unknown, sizeof(unknown));
+    x86_mem_write8(&ctx, 0x80011fff, 'g');
+    check(!lookup(name) && !lookup(0x80011fff) && !lookup(0),
+          "PE32 WGL lookup rejects unknown, unterminated, and null names");
+  }
+
+  const auto call = [&](const char* symbol, u32 first = 0, u32 second = 0, u32 third = 0) {
+    x86_mem_write32(&ctx, stack + 4, first);
+    x86_mem_write32(&ctx, stack + 8, second);
+    x86_mem_write32(&ctx, stack + 12, third);
+    return x86_dispatch_import(&ctx, -1, "opengl32.dll", symbol, &nargs, &cdecl);
+  };
+  const auto contains = [&](u32 address, const char* text) {
+    const auto size = static_cast<u32>(strlen(text));
+    return address && x86_span_mapped(&ctx, address, size) &&
+           memcmp(ctx.mem.base + address, text, size) == 0;
+  };
+  constexpr u32 dc = name;  // A numeric HDC can coincide with a mapped guest address.
+  const u32 context = call("wglCreateContext", dc);
+  check(context && call("wglMakeCurrent", dc, context) &&
+        call("wglGetCurrentContext") == context && call("wglGetCurrentDC") == dc,
+        "PE32 WGL round-trips an opaque context and a numeric device context");
+  const u32 shared = call("wglCreateContextAttribsARB", dc, context);
+  check(shared && shared != context && call("wglShareLists", context, shared),
+        "PE32 WGL creates a distinct context with shared resources");
+  const u32 version = call("glGetString", 0x1f02);
+  check(contains(version, "4.3.0 Tiramisu") && call("glGetString", 0x1f02) == version,
+        "PE32 GL version is readable and stable in guest memory");
+  check(contains(call("glGetStringi", 0x1f03, 0), "GL_") &&
+        !call("glGetStringi", 0x1f03, UINT32_MAX), "PE32 indexed GL extensions preserve valid and null results");
+  const u32 wgl = call("wglGetExtensionsStringARB", dc);
+  check(contains(wgl, "WGL_ARB_extensions_string") && call("wglGetExtensionsStringEXT") == wgl,
+        "PE32 WGL extension names point to a shared readable guest string");
+  check(call("wglDeleteContext", context) && !call("wglGetCurrentContext") &&
+        !call("wglMakeCurrent", dc, context) && !call("wglDeleteContext", context) &&
+        !call("wglCreateContextAttribsARB", dc, context), "Deleted WGL handles are rejected consistently");
+  check(call("wglMakeCurrent", dc, shared) && call("wglDeleteContext", shared),
+        "A shared WGL context survives the deletion of its creator");
+  x86_cpu_reset(&ctx);
+}
+
 static void* test_alloc(size_t bytes, u64) {
   void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1024,6 +1142,66 @@ static void test_game_api_resolutions() {
     check(trt_resolve_module(nullptr, ms.mod, ms.sym, 0) != nullptr, lbl);
   }
 
+  // Wine's x3daudio1_4..7 and xaudio2_8..9 specs declare these
+  // factories and helpers cdecl on PE32. The caller reclaims every slot.
+  for (const char* module : {"x3daudio1_4", "x3daudio1_5", "x3daudio1_6",
+                             "x3daudio1_7", "xaudio2_8", "xaudio2_9"}) {
+    check(x86_is_cdecl(module, "X3DAudioInitialize") &&
+          trt_abi_arg_count(module, "X3DAudioInitialize") == 3,
+          "PE32 X3DAudioInitialize leaves three slots for the caller");
+    check(x86_is_cdecl(module, "X3DAudioCalculate") &&
+          trt_abi_arg_count(module, "X3DAudioCalculate") == 5,
+          "PE32 X3DAudioCalculate leaves five slots for the caller");
+    if (strncmp(module, "xaudio2", 7) == 0) {
+      check(x86_is_cdecl(module, "CreateFX") && trt_abi_arg_count(module, "CreateFX") == 4,
+            "PE32 CreateFX leaves four slots for the caller");
+    }
+  }
+
+  // MCI messages use the numeric IDs in mmsystem.h. A single-character
+  // output is a terminator with zero copied characters (FALSE).
+  {
+    auto ansi = resolve_fn<u32(TRT_GUEST_ABI*)(u32, char*, u32)>("winmm", "mciGetErrorStringA");
+    auto wide = resolve_fn<u32(TRT_GUEST_ABI*)(u32, u16*, u32)>("winmm", "mciGetErrorStringW");
+    if (ansi && wide) {
+      char text[64]{};
+      u16 output[5]{0,0,0,0,0xfafa};
+      check(ansi(346, text, sizeof(text)) && !strcmp(text, "There is no display window."),
+            "MCI maps MCIERR_NO_WINDOW to its WinMM resource");
+      check(wide(349, output, 4) && output[0]=='C' && output[1]=='a' && output[2]=='n' &&
+            !output[3] && output[4]==0xfafa, "MCI wide truncation counts UTF-16 units");
+      text[0]='x'; text[1]='!';
+      check(!ansi(261, text, 1) && !text[0] && text[1]=='!', "MCI reports no ANSI text for size one");
+      output[0]='x'; output[1]='!';
+      check(!wide(261, output, 1) && !output[0] && output[1]=='!', "MCI reports no wide text for size one");
+      check(ansi(336, text, sizeof(text)) && strstr(text, "song pointer"), "MCI sequencer error has correct ID");
+      check(!wide(9999, output, 2) && !ansi(261, nullptr, 50), "MCI invalid arguments return false");
+    }
+  }
+
+  {
+    x86_context ctx{};
+    x86_cpu_init(&ctx);
+    check(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0, "PE32 chrono test stack");
+    ctx.regs.esp = 0x1f000;
+    auto qpc = resolve_fn<int(TRT_STDCALL*)(i64*)>("kernel32", "QueryPerformanceCounter");
+    auto qpf = resolve_fn<int(TRT_STDCALL*)(i64*)>("kernel32", "QueryPerformanceFrequency");
+    for (const char* symbol : {"_Query_perf_counter", "_Query_perf_frequency"}) {
+      const bool frequency = !strcmp(symbol, "_Query_perf_frequency");
+      auto query = frequency ? qpf : qpc;
+      if (!query) { check(false, "kernel32 performance clock resolves"); continue; }
+      i64 before = 0, after = 0;
+      query(&before);
+      ctx.regs.edx = 0xabababab;
+      int nargs, cdecl;
+      u32 lo = x86_dispatch_import(&ctx, -1, "msvcp140.dll", symbol, &nargs, &cdecl);
+      i64 result = i64((u64(ctx.regs.edx) << 32) | lo);
+      query(&after);
+      check(before <= result && result <= after && before > 0, "PE32 chrono returns kernel clock in EDX:EAX");
+      check(cdecl && nargs == 0, "PE32 chrono preserves zero-argument cdecl ABI");
+    }
+    x86_cpu_reset(&ctx);
+  }
   // Regression: Undertale probes WINMM!mciGetErrorStringA at startup.
   auto fn_mci_err = resolve_fn<u32(TRT_GUEST_ABI*)(u32, char*, u32)>("WINMM.dll", "mciGetErrorStringA");
   check(fn_mci_err != nullptr, "mciGetErrorStringA resolves");
@@ -1697,12 +1875,15 @@ static void test_batch3_small_sets() {
 // checks for the new bridge functions, not just resolution.
 static void test_batch62_bl2_nidhogg() {
   // d3dx9_43: the four new functions behave like D3DX.
-  auto check_ver = resolve_fn<int(TRT_GUEST_ABI*)(u32)>(
-      "d3dx9_43.dll", "D3DXCheckVersion");
-  check(check_ver != nullptr, "run62: D3DXCheckVersion resolves");
-  if (check_ver) {
-    check(check_ver(43) == 1 && check_ver(39) == 1 && check_ver(44) == 0,
-          "run62: D3DXCheckVersion serves 43 and below only");
+  for (unsigned sdk = 24; sdk <= 43; ++sdk) {
+    char dll[24];
+    snprintf(dll, sizeof(dll), "d3dx9_%u.dll", sdk);
+    auto check_ver = resolve_fn<int(TRT_GUEST_ABI*)(u32, u32)>(dll, "D3DXCheckVersion");
+    check(check_ver && check_ver(32, sdk) && !check_ver(31, sdk) &&
+          !check_ver(32, sdk - 1) && !check_ver(32, sdk + 1),
+          "D3DX checks both SDK versions against the requested DLL");
+    check(trt_abi_arg_count(dll, "D3DXCheckVersion") == 2 &&
+          !x86_is_cdecl(dll, "D3DXCheckVersion"), "PE32 D3DX version check consumes two DWORDs");
   }
   auto mute = resolve_fn<int(TRT_GUEST_ABI*)(int)>(
       "d3dx9_43.dll", "D3DXDebugMute");
@@ -1753,7 +1934,7 @@ static void test_batch62_bl2_nidhogg() {
     }
   }
   // d3dx9_43 + rpcrt4 ABI entries (the conformance ratchet needs them).
-  check(trt_abi_arg_count("d3dx9_43.dll", "D3DXCheckVersion") == 1 &&
+  check(trt_abi_arg_count("d3dx9_43.dll", "D3DXCheckVersion") == 2 &&
             trt_abi_arg_count("d3dx9_43.dll", "D3DXDebugMute") == 1 &&
             trt_abi_arg_count("d3dx9_43.dll", "D3DXPreprocessShader") == 6 &&
             trt_abi_arg_count("d3dx9_43.dll", "D3DXVec2TransformCoord") == 3,
@@ -8350,6 +8531,8 @@ int main(int argc, char** argv) {
   test_run53_spiderman_imports();
   test_badpe_seh_not_bad_pe();
   test_run54_osrs_imports();
+  test_pe32_graphics_wide_arguments();
+  test_pe32_wgl_proc_address();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

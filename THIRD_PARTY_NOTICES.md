@@ -142,3 +142,7 @@ The adapted code in this project is provided under the same LGPL-2.1 terms
 for those portions; the project as a whole remains open source (see
 `LICENSE`). The Wine source is available at
 https://github.com/wine-mirror/wine.
+
+## Wine WinMM message resources
+
+The English MCI error strings in `src/trt/bridge_winmm.cpp` are adapted from Wine's `dlls/winmm/winmm.rc`, copyright 1999 Eric Pouech, under LGPL-2.1-or-later. [Upstream source](https://github.com/wine-mirror/wine/blob/42c95e676ec8d00245af5839d39ba330dc6576d0/dlls/winmm/winmm.rc)
