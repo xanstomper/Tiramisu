@@ -177,7 +177,7 @@ int sink_submit_voice(u64 voice_id, const void* pcm, u32 bytes, u32 rate,
   (void)user;
   static std::atomic<unsigned> submits{0};
   const unsigned submit_no = submits.fetch_add(1, std::memory_order_relaxed);
-  if (submit_no < 16) {
+  if (submit_no < 16 || submit_no % 500 == 0) {
     const uint8_t* data = static_cast<const uint8_t*>(pcm);
     const u32 count = bytes / bps;
     double sum_sq = 0.0;
@@ -336,8 +336,26 @@ void mixer_tick() {
 
 void mixer_thread_main() {
   auto next = std::chrono::steady_clock::now();
+  unsigned tick_no = 0;
   while (!g_mix_stop.load(std::memory_order_acquire)) {
     mixer_tick();
+    // Health heartbeat even when idle: separates "mixer alive, no audio"
+    // from "mixer thread dead" (the 5 s window peak only logs on submit).
+    if (++tick_no % 500 == 0) {
+      size_t fifo_samples = 0;
+      size_t voices = 0;
+      {
+        std::lock_guard<std::mutex> lk(g_mix_mu);
+        voices = g_voices.size();
+        for (const auto& kv : g_voices) fifo_samples += kv.second.fifo.size();
+      }
+      char line[160];
+      snprintf(line, sizeof(line),
+               "audio: mixer health ticks=%u submits=%u voices=%zu "
+               "fifo_samples=%zu dropped=%u",
+               tick_no, g_submitted, voices, fifo_samples, g_dropped);
+      log_line(line);
+    }
     next += std::chrono::milliseconds(10);
     const auto now = std::chrono::steady_clock::now();
     if (next < now) next = now;

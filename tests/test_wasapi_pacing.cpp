@@ -25,6 +25,7 @@
 // point the same way the guest calls it (test_audio.cpp pattern).
 #include "../src/trt/trt.h"
 #include "../src/trt/bridge_wasapi.h"
+#include "../src/trt/bridge_audio.h"
 
 #include <atomic>
 #include <stdio.h>
@@ -116,6 +117,34 @@ u64 now_ms() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (u64)ts.tv_sec * 1000u + (u64)ts.tv_nsec / 1000000u;
+}
+
+// ---- Unity-audio capture: records what render_ReleaseBuffer submits ----
+struct audio_capture {
+  u8 buf[8192];
+  u32 bytes = 0;
+  u32 calls = 0;
+  u64 voice_id = 0;
+  u32 rate = 0;
+  u32 channels = 0;
+  u32 bps = 0;
+};
+audio_capture g_cap;
+
+int capture_voice(u64 voice_id, const void* pcm, u32 bytes, u32 rate,
+                  u32 channels, u32 bytes_per_sample, u32 is_float,
+                  float volume, void* user) {
+  (void)is_float;
+  (void)volume;
+  (void)user;
+  g_cap.voice_id = voice_id;
+  g_cap.rate = rate;
+  g_cap.channels = channels;
+  g_cap.bps = bytes_per_sample;
+  g_cap.bytes = bytes <= sizeof(g_cap.buf) ? bytes : (u32)sizeof(g_cap.buf);
+  if (pcm && g_cap.bytes) memcpy(g_cap.buf, pcm, g_cap.bytes);
+  ++g_cap.calls;
+  return 0;
 }
 
 } // namespace
@@ -351,6 +380,133 @@ int main() {
       CHECK(g_large_allocation_logged.load(std::memory_order_relaxed),
             "the refused allocation is named in the log");
     }
+  }
+
+  // ---- test 5: Unity/Cuphead 16-bit PCM passthrough ----
+  // Cuphead initializes WASAPI at 48 kHz stereo 16-bit PCM. The bridge must
+  // deliver the guest-written samples to the voice sink verbatim (volume 1.0,
+  // no SILENT flag). If the guest writes a known pattern, the submitted
+  // PCM16 must match it exactly and be non-zero. This locks in the exact
+  // format path the game uses; it also pins the SILENT-flag and
+  // master-volume-0 zeroing behaviour so a console run can tell "guest
+  // wrote zeros" apart from "the bridge zeroed the data".
+  {
+    trt_audio_set_voice_hook(&capture_voice, nullptr);
+    void* client2 = nullptr;
+    const int act2_hr =
+        ((i32(TRT_GUEST_ABI*)(void*, const void*, u32, void*, void**))(
+            *(void***)dev)[3])(dev, nullptr, 0, nullptr, &client2);
+    CHECK(act2_hr == 0 && client2 != nullptr,
+          "unity-audio: second IAudioClient created");
+    if (client2) {
+      void** cvt2 = *(void***)client2;
+      // Plain WAVEFORMATEX, 48 kHz stereo 16-bit PCM (the Cuphead format).
+      struct wavefmt_pcm {
+        u16 tag;
+        u16 ch;
+        u32 rate;
+        u32 avg;
+        u16 align;
+        u16 bits;
+        u16 cb;
+      };
+      wavefmt_pcm fmt16{};
+      fmt16.tag = 1;
+      fmt16.ch = 2;
+      fmt16.rate = 48000;
+      fmt16.avg = 48000 * 4;
+      fmt16.align = 4;
+      fmt16.bits = 16;
+      fmt16.cb = 0;
+      const int init16_hr =
+          ((initialize_t)cvt2[3])(client2, 0, 0, 1000000, 0, &fmt16, nullptr);
+      CHECK(init16_hr == 0, "unity-audio: Initialize(16-bit PCM) accepted");
+      const u8 iid_render2[16] = {0xFC, 0xAC, 0x94, 0xF2, 0x46, 0x31, 0x83,
+                                  0x44, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2,
+                                  0x60, 0xE2};
+      void* render2 = nullptr;
+      const int svc2_hr =
+          ((GetService_t)cvt2[14])(client2, iid_render2, &render2);
+      CHECK(svc2_hr == 0 && render2 != nullptr,
+            "unity-audio: GetService(IAudioRenderClient)");
+      if (render2) {
+        void** rvt2 = *(void***)render2;
+        // Known non-zero pattern: deterministic, covers negative/positive.
+        const u32 frames = 512;
+        u8* data = nullptr;
+        const int gb_hr = ((RenderGetBuffer_t)rvt2[3])(render2, frames, &data);
+        CHECK(gb_hr == 0 && data != nullptr, "unity-audio: GetBuffer(512)");
+        i16 pattern[1024];
+        for (u32 i = 0; i < frames * 2; ++i)
+          pattern[i] = (i16)(((i * 1234) % 20000) - 10000);
+        if (data) memcpy(data, pattern, sizeof(pattern));
+        g_cap.calls = 0;
+        g_cap.bytes = 0;
+        const int rb_hr = ((RenderReleaseBuffer_t)rvt2[4])(render2, frames, 0);
+        CHECK(rb_hr == 0, "unity-audio: ReleaseBuffer(512, flags=0)");
+        CHECK(g_cap.calls == 1, "unity-audio: voice hook got the submit");
+        CHECK(g_cap.bytes == frames * 4,
+              "unity-audio: submitted bytes == 512 frames stereo i16");
+        bool match = g_cap.bytes == frames * 4;
+        if (match) {
+          match = memcmp(g_cap.buf, pattern, sizeof(pattern)) == 0;
+        }
+        CHECK(match, "unity-audio: submitted PCM16 == guest-written pattern");
+        bool nonzero = false;
+        for (u32 i = 0; i < g_cap.bytes / 2 && !nonzero; ++i) {
+          if (((const i16*)g_cap.buf)[i] != 0) nonzero = true;
+        }
+        CHECK(nonzero, "unity-audio: submitted PCM16 is non-zero (audible)");
+
+        // SILENT flag: the bridge must submit zeros even when the guest
+        // wrote a pattern (that is what the flag means).
+        u8* data2 = nullptr;
+        ((RenderGetBuffer_t)rvt2[3])(render2, frames, &data2);
+        if (data2) memcpy(data2, pattern, sizeof(pattern));
+        g_cap.calls = 0;
+        ((RenderReleaseBuffer_t)rvt2[4])(render2, frames, 0x2u);
+        bool allzero = g_cap.calls == 1;
+        for (u32 i = 0; i < g_cap.bytes / 2 && allzero; ++i) {
+          if (((const i16*)g_cap.buf)[i] != 0) allzero = false;
+        }
+        CHECK(allzero, "unity-audio: SILENT flag submits zeros");
+
+        // Master volume 0 must silence; back to 1.0 must restore.
+        void* vol2 = nullptr;
+        const u8 iid_vol[16] = {0x98, 0x54, 0xCE, 0x87, 0xD6, 0x68, 0xE5,
+                                0x44, 0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8,
+                                0x83, 0xD8};
+        const int vol_hr = ((GetService_t)cvt2[14])(client2, iid_vol, &vol2);
+        CHECK(vol_hr == 0 && vol2 != nullptr,
+              "unity-audio: GetService(ISimpleAudioVolume)");
+        if (vol2) {
+          void** vvt = *(void***)vol2;
+          using SetVol_t = i32(TRT_GUEST_ABI*)(void*, float, const void*);
+          ((SetVol_t)vvt[3])(vol2, 0.0f, nullptr);
+          u8* data3 = nullptr;
+          ((RenderGetBuffer_t)rvt2[3])(render2, frames, &data3);
+          if (data3) memcpy(data3, pattern, sizeof(pattern));
+          g_cap.calls = 0;
+          ((RenderReleaseBuffer_t)rvt2[4])(render2, frames, 0);
+          bool vol0zero = g_cap.calls == 1;
+          for (u32 i = 0; i < g_cap.bytes / 2 && vol0zero; ++i) {
+            if (((const i16*)g_cap.buf)[i] != 0) vol0zero = false;
+          }
+          CHECK(vol0zero, "unity-audio: master volume 0 submits zeros");
+          ((SetVol_t)vvt[3])(vol2, 1.0f, nullptr);
+          u8* data4 = nullptr;
+          ((RenderGetBuffer_t)rvt2[3])(render2, frames, &data4);
+          if (data4) memcpy(data4, pattern, sizeof(pattern));
+          g_cap.calls = 0;
+          ((RenderReleaseBuffer_t)rvt2[4])(render2, frames, 0);
+          bool restored = g_cap.calls == 1 && g_cap.bytes == frames * 4 &&
+                          memcmp(g_cap.buf, pattern, sizeof(pattern)) == 0;
+          CHECK(restored, "unity-audio: master volume 1.0 restores pattern");
+        }
+      }
+      ((i32(TRT_GUEST_ABI*)(void*))cvt2[2])(client2);
+    }
+    trt_audio_set_voice_hook(nullptr, nullptr);
   }
 
   printf("\nRESULT: %s\n", failures ? "FAILURES" : "ALL PASS");
