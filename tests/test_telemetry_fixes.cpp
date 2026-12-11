@@ -10621,8 +10621,10 @@ int main(int argc, char** argv) {
             "D3DXSaveTextureToFileW -> E_NOTIMPL");
     }
     if (create_fx) {
-      check(create_fx(nullptr, nullptr, 0u, nullptr, nullptr, 0u, nullptr, nullptr, nullptr) == (i32)0x80004001u,
-            "D3DXCreateEffect -> E_NOTIMPL");
+      // d3dx9-full implements D3DXCreateEffect for real; null device/src
+      // is D3DERR_INVALIDCALL now, not the old E_NOTIMPL stub answer.
+      check(create_fx(nullptr, nullptr, 0u, nullptr, nullptr, 0u, nullptr, nullptr, nullptr) == (i32)0x8876086cu,
+            "D3DXCreateEffect null device/src -> D3DERR_INVALIDCALL");
     }
     if (create_tex_exa) {
       void* tex = nullptr;
