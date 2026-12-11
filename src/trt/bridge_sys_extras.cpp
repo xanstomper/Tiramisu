@@ -2484,44 +2484,6 @@ static u32 TRT_GUEST_ABI bth_BluetoothSdpGetContainerElementData(const void*, u3
   return 259u;  // ERROR_NO_MORE_ITEMS
 }
 
-// ---- msi.dll: Windows Installer, imported BY ORDINAL by Brawlhalla's
-// updater component (telemetry: 23 distinct ordinals). Ordinal->name map
-// from Wine's dlls/msi/msi.spec. No installer database exists on the
-// console. Status-returning operations fail with ERROR_INSTALL_FAILURE;
-// record, product state and UI calls use their own return types. ----
-static u32 TRT_GUEST_ABI msi_fail() { return 1603; }
-static u32 TRT_GUEST_ABI msi_no_record(u32) { return 0; }
-static i32 TRT_GUEST_ABI msi_product_unknown(const u16*) { return -1; }
-static i32 TRT_GUEST_ABI msi_component_unknown(const u16*, u16*, u32*) { return -1; }
-static i32 TRT_GUEST_ABI msi_product_component_unknown(const u16*, const u16*, u16*, u32*) { return -1; }
-static void* TRT_GUEST_ABI msi_no_external_ui(void*, u32, void*) { return nullptr; }
-static u32 TRT_GUEST_ABI msi_no_internal_ui_change(u32, void**) { return 0; }
-static const trt_named_fn k_msi_fns[] = {
-    {"#8", (void*)&msi_fail},     // MsiCloseHandle
-    {"#16", (void*)&msi_fail},    // MsiConfigureProductW
-    {"#17", (void*)&msi_no_record},    // MsiCreateRecord
-    {"#20", (void*)&msi_fail},    // MsiDatabaseCommit
-    {"#32", (void*)&msi_fail},    // MsiDatabaseOpenViewW
-    {"#37", (void*)&msi_fail},    // MsiEnumClientsW
-    {"#72", (void*)&msi_fail},    // MsiGetProductPropertyW
-    {"#78", (void*)&msi_fail},    // MsiGetSummaryInformationW
-    {"#84", (void*)&msi_fail},    // MsiInstallMissingComponentW
-    {"#88", (void*)&msi_fail},    // MsiInstallProductW
-    {"#90", (void*)&msi_component_unknown},    // MsiLocateComponentW
-    {"#92", (void*)&msi_fail},    // MsiOpenDatabaseW
-    {"#96", (void*)&msi_fail},    // MsiOpenProductW
-    {"#113", (void*)&msi_product_unknown},   // MsiQueryProductStateW
-    {"#121", (void*)&msi_fail},   // MsiRecordSetInteger
-    {"#125", (void*)&msi_fail},   // MsiRecordSetStringW
-    {"#137", (void*)&msi_no_external_ui},   // MsiSetExternalUIW
-    {"#141", (void*)&msi_no_internal_ui_change},   // MsiSetInternalUI
-    {"#151", (void*)&msi_fail},   // MsiSummaryInfoPersist
-    {"#153", (void*)&msi_fail},   // MsiSummaryInfoSetPropertyW
-    {"#159", (void*)&msi_fail},   // MsiViewExecute
-    {"#173", (void*)&msi_product_component_unknown},   // MsiGetComponentPathW
-    {"#205", (void*)&msi_fail},   // MsiEnumRelatedProductsW
-};
-
 // ---- dsetup.dll: legacy DirectX setup version query (Icy Tower). Reports
 // the DirectX 9.0c version identity (4.09.00.0904). ----
 static void TRT_GUEST_ABI dsetup_get_version(u32* version, u32* release) {
@@ -3470,8 +3432,6 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   };
   trt_module_register("bluetoothapis.dll", TRT_ROUTE_BUILTIN, k_bluetoothapis,
                       (int)(sizeof(k_bluetoothapis) / sizeof(k_bluetoothapis[0])));
-  trt_module_register("msi.dll", TRT_ROUTE_BUILTIN, k_msi_fns,
-                      (int)(sizeof(k_msi_fns) / sizeof(k_msi_fns[0])));
   trt_module_register("dsetup.dll", TRT_ROUTE_BUILTIN, k_dsetup_fns, 1);
 
   static const trt_named_fn k_ndfapi[] = {

@@ -66,6 +66,7 @@ extern "C" int trt_cs_size_for_guest(void);
 #include "bridge_audio.h"
 #include "bridge_steam.h"
 #include "bridge_comctl.h"
+#include "bridge_msi.h"
 #include "bridge_gdi.h"
 #include "bridge_gdiplus.h"
 #include "bridge_fmod.h"
@@ -2005,6 +2006,7 @@ void trt_bridge_boot(const trt_backend* be) {
   trt_bridge_register_eos();
   // comctl32: common-controls acceptance (OrTMM imports ordinal #380)
   trt_bridge_register_comctl();
+  trt_bridge_register_msi();
   // gdi32: the GDI object/state surface (fonts, DC-coupled state)
   trt_bridge_register_gdi();
   // gdiplus: GDI+ 2D flat API (BotW-Native launcher/setup UI, recorded)
