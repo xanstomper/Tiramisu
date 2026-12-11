@@ -17,6 +17,12 @@ extern "C" {
 
 int trt_bridge_register_hid(void);
 
+// CreateFileW hook (bridge_kernel32.cpp): returns 1 when `path` is a
+// \\?\HID#... / \\.\HID#... device path (handled -- *handle_out is the
+// device handle, or INVALID_HANDLE_VALUE with the last error set), 0 when
+// the path is not HID-shaped at all.
+int trt_hid_try_open(const unsigned short* path, void** handle_out);
+
 #ifdef __cplusplus
 }
 #endif

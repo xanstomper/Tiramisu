@@ -143,9 +143,13 @@ int main() {
     CHECK(hdev != nullptr && hdev != (void*)(intptr_t)-1,
           "SetupDiGetClassDevsW returns valid HDEVINFO record");
     u8 ifdata[32] = {};
+    *(u32*)ifdata = 32;  // sizeof(SP_DEVICE_INTERFACE_DATA)
     int ok = fn_enum(hdev, nullptr, guid, 0, ifdata);
+    CHECK(ok == 1,
+          "SetupDiEnumDeviceInterfaces(0) -> synthesized keyboard is present");
+    ok = fn_enum(hdev, nullptr, guid, 99, ifdata);
     CHECK(ok == 0 && trt_GetLastError() == 259u,
-          "SetupDiEnumDeviceInterfaces(0) -> FALSE + ERROR_NO_MORE_ITEMS (259)");
+          "SetupDiEnumDeviceInterfaces(99) -> FALSE + ERROR_NO_MORE_ITEMS (259)");
     CHECK(fn_free(hdev) == 1, "SetupDiDestroyDeviceInfoList frees HDEVINFO record");
   }
 

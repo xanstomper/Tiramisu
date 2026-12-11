@@ -148,11 +148,11 @@ const char* bit_name(const char* guest, u32 bit) {
     }
   } else if (strstr(guest, "imm32")) {
     switch (bit) {
-      case 0x001: return "ImmGetContext -> NULL (no IME)";
-      case 0x002: return "ImmAssociateContext -> 0";
-      case 0x004: return "ImmAssociateContextEx -> FALSE";
-      case 0x008: return "ImmGetCompositionStringW -> -1";
-      case 0x010: return "ImmReleaseContext -> TRUE (nothing held)";
+      case 0x001: return "ImmGetContext -> default context";
+      case 0x002: return "ImmAssociateContext(invalid) -> 0";
+      case 0x004: return "ImmAssociateContextEx -> TRUE";
+      case 0x008: return "ImmGetCompositionStringW -> 0";
+      case 0x010: return "ImmReleaseContext -> TRUE";
       case 0x020: return "ImmNotifyIME -> FALSE";
     }
   } else if (strstr(guest, "crypt32")) {
