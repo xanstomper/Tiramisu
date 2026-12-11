@@ -133,8 +133,12 @@ static_assert(sizeof(wave_format_extensible) == 40,
               "WAVEFORMATEXTENSIBLE size mismatch");
 
 wave_format_extensible* alloc_mix_format(void) {
-  wave_format_extensible* fmt =
-      (wave_format_extensible*)malloc(sizeof(wave_format_extensible));
+  // CoTaskMemAlloc: GetMixFormat / GetCurrentSharedModeEnginePeriod / the
+  // VT_BLOB property all hand the format to the caller, who frees it with
+  // CoTaskMemFree (M-51: CoTaskMemAlloc now carries an 8-byte size header,
+  // so a plain malloc here would abort in CoTaskMemFree).
+  wave_format_extensible* fmt = (wave_format_extensible*)ole_CoTaskMemAlloc(
+      (u32)sizeof(wave_format_extensible));
   if (!fmt) return nullptr;
   fmt->wFormatTag = 0xFFFEu;
   fmt->nChannels = 2;

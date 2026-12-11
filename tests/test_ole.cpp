@@ -160,8 +160,8 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x020u, "VariantInit -> VT_EMPTY + VariantClear");
   CHECK(ret & 0x040u, "SafeArray bounds + element put/get round-trip");
   CHECK(ret & 0x080u, "SafeArrayDestroy");
-  CHECK(ret & 0x100u, "OleInitialize (already-initialized S_FALSE)");
-  CHECK(ret & 0x200u, "CoUninitialize nesting unwind (no crash)");
+  CHECK(ret & 0x100u, "OleInitialize after MTA -> RPC_E_CHANGED_MODE");
+  CHECK(ret & 0x200u, "OleInitialize fresh STA S_OK/S_FALSE + unwind");
 
   // ---- CoWaitForMultipleHandles: the STA wait (work-order item 16) ----
   // Called directly on the host — the bridge is TRT_GUEST_ABI (ms_abi), the

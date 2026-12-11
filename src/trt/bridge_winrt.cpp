@@ -2141,6 +2141,7 @@ int trt_bridge_register_winrt(void) {
       {"WindowsCompareStringOrdinal", (void*)&wrt_WindowsCompareStringOrdinal},
       {"WindowsConcatString", (void*)&wrt_WindowsConcatString},
 #endif
+      {"CoInitialize", (void*)&ole_CoInitialize},
       {"CoInitializeEx", (void*)&ole_CoInitializeEx},
       {"CoUninitialize", (void*)&ole_CoUninitialize},
       {"CoCreateInstance", (void*)&ole_CoCreateInstance},
@@ -2149,6 +2150,7 @@ int trt_bridge_register_winrt(void) {
       {"CoTaskMemAlloc", (void*)&ole_CoTaskMemAlloc},
       {"CoTaskMemRealloc", (void*)&ole_CoTaskMemRealloc},
       {"CoTaskMemFree", (void*)&ole_CoTaskMemFree},
+      {"CoTaskMemSize", (void*)&ole_CoTaskMemSize},
       {"CoCreateFreeThreadedMarshaler",
        (void*)&ole_CoCreateFreeThreadedMarshaler},
       {"PropVariantClear", (void*)&ole_PropVariantClear},

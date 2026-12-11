@@ -10,8 +10,8 @@
 //   0x020 VariantInit -> vt VT_EMPTY, VariantClear ok
 //   0x040 SafeArrayCreateVector + bounds + element put/get round-trip
 //   0x080 SafeArrayDestroy ok
-//   0x100 OleInitialize -> S_OK
-//   0x200 CoUninitialize nests down without crash
+//   0x100 OleInitialize after MTA init -> RPC_E_CHANGED_MODE
+//   0x200 fresh OleInitialize S_OK + nested S_FALSE, unwind without crash
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -118,12 +118,20 @@ u32 GSTD guest_ole_main(u64 a, u64 b, u64 c) {
   }
 
   // ---- 7. OleInitialize + unwind ----
-  if (OleInitialize(0) == 1 /*S_FALSE, already initialized*/) bits |= 0x100u;
+  // The thread is MTA (steps 1-2); OleInitialize wants STA, so real COM
+  // answers RPC_E_CHANGED_MODE — not S_FALSE. (M-53: the old bridge
+  // returned S_FALSE for any re-init, hiding the model conflict.)
+  if (OleInitialize(0) == (i32)0x80010106 /*RPC_E_CHANGED_MODE*/)
+    bits |= 0x100u;
 
   CoUninitialize();
   CoUninitialize();
   CoUninitialize();  // one extra: must not crash
-  bits |= 0x200u;
+  // Apartment fully torn down: a fresh OleInitialize inits STA (S_OK),
+  // a nested one answers S_FALSE.
+  if (OleInitialize(0) == 0 && OleInitialize(0) == 1) bits |= 0x200u;
+  CoUninitialize();
+  CoUninitialize();
 
   return bits;
 }

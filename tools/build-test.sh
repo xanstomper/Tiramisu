@@ -1525,3 +1525,15 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_xinput.cpp "$out/libtrt.a" \
   -o "$out/test_xinput"
 "$out/test_xinput"
+# --- 64. Wine COM/OLE port: VARIANT deep copy/clear (D-11/M-54), SafeArray
+#         element sizes + deep copy/destroy/redim, PropVariant deep copy +
+#         PropVariantTo* converters, CoInitializeEx apartment rules (M-53),
+#         CoTaskMemSize (M-51), CoGetClassObject real IClassFactory (M-52),
+#         real v4 GUIDs, the rpcrt4 UUID family, msvbvm60 BSTR lengths.
+#         Functions resolve through the module tables, which also proves
+#         registration; fake IUnknown/IRecordInfo vtables are ms_abi so
+#         trt_call_guest delivers args correctly on Linux.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_com.cpp "$out/libtrt.a" \
+  -o "$out/test_com"
+"$out/test_com"

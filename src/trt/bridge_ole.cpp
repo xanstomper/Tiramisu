@@ -7,6 +7,7 @@
 // classes a game actually needs on console.
 #include "bridge_ole.h"
 #include "bridge_wasapi.h"
+#include "images.h"
 #include "thunk.h"
 
 #include <stdio.h>
@@ -60,6 +61,7 @@ constexpr u32 COINIT_APARTMENTTHREADED = 0x2;
 // main thread's own S_FALSE). Every guest thread now carries its own.
 thread_local int t_init_count = 0;  // CoInitialize nesting on this thread
 thread_local int t_init_mta = 0;    // this thread's model (0=STA 1=MTA)
+thread_local int t_init_model = -1;  // model of first init (-1 = never)
 
 // Thread id for the apartment log lines, so a guest's two apartments are
 // distinguishable in the log instead of looking like one thread re-initing.
@@ -145,8 +147,16 @@ void trt_ole_register_class(const void* clsid, trt_com_factory factory,
 int TRT_GUEST_ABI ole_CoInitializeEx(void* reserved, u32 model) {
   gap_trace_record("CoInitializeEx");
   (void)reserved;
+  // M-53: a thread that initialized STA cannot re-init MTA (and vice
+  // versa) — real COM returns RPC_E_CHANGED_MODE (0x80010106), not
+  // S_FALSE. Only the COINIT_APARTMENTTHREADED bit selects the model;
+  // other flags (SPEED_OVER_MEMORY etc.) do not change the apartment.
+  const int want_mta = (model & COINIT_APARTMENTTHREADED) ? 0 : 1;
+  if (t_init_count > 0 && t_init_model != want_mta)
+    return (int)0x80010106;  // RPC_E_CHANGED_MODE
   ++t_init_count;
-  t_init_mta = (model & COINIT_APARTMENTTHREADED) ? 0 : 1;
+  t_init_model = want_mta;
+  t_init_mta = want_mta;
   char line[128];
   snprintf(line, sizeof(line),
            "ole: CoInitializeEx(model=%s) count=%d tid=%llu",
@@ -161,6 +171,7 @@ int TRT_GUEST_ABI ole_CoInitialize(void* reserved) {
 }
 void TRT_GUEST_ABI ole_CoUninitialize(void) {
   if (t_init_count) --t_init_count;
+  if (!t_init_count) t_init_model = -1;  // apartment gone: either model may init next
 }
 void TRT_GUEST_ABI ole_CoFreeUnusedLibraries(void) {}
 void TRT_GUEST_ABI ole_CoFreeUnusedLibrariesEx(u32 delay, u32 reserved) {
@@ -205,25 +216,152 @@ int TRT_GUEST_ABI ole_CoCreateInstance(const void* clsid, void* outer,
   log_line(line);
   return REGDB_E_CLASSNOTREG_;
 }
+// ---- IClassFactory for CoGetClassObject (M-52) ----
+// CoGetClassObject must return an IClassFactory, not the created object.
+// The factory is a tiny host object with a real vtable (IUnknown 3 slots
+// + IClassFactory CreateInstance/LockServer). CreateInstance delegates to
+// the registered CLSID personality; LockServer is an S_OK no-op. The guest
+// calls the vtable through the translator exactly like the WASAPI objects.
+struct ole_class_factory {
+  void** vtbl;
+  u32 ref;
+  u8 clsid[16];
+};
+int TRT_GUEST_ABI ole_factory_QueryInterface(void* self, const void* iid,
+                                            void** out);
+u32 TRT_GUEST_ABI ole_factory_AddRef(void* self);
+u32 TRT_GUEST_ABI ole_factory_Release(void* self);
+int TRT_GUEST_ABI ole_factory_CreateInstance(void* self, void* outer,
+                                            const void* iid, void** out);
+int TRT_GUEST_ABI ole_factory_LockServer(void* self, int lock);
+void* ole_factory_vtbl_[5] = {
+    (void*)&ole_factory_QueryInterface, (void*)&ole_factory_AddRef,
+    (void*)&ole_factory_Release, (void*)&ole_factory_CreateInstance,
+    (void*)&ole_factory_LockServer,
+};
+// GUIDs in memory order (Data1 LE u32, Data2/3 LE u16, Data4 bytes).
+const u8 k_iid_iunknown[16] = {0, 0, 0, 0, 0, 0, 0, 0,
+                               0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+const u8 k_iid_iclassfactory[16] = {1, 0, 0, 0, 0, 0, 0, 0,
+                                    0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+bool ole_iid_is(const void* iid, const u8* bytes) {
+  return iid && memcmp(iid, bytes, 16) == 0;
+}
+int TRT_GUEST_ABI ole_factory_QueryInterface(void* self, const void* iid,
+                                            void** out) {
+  if (!self || !iid || !out) return E_INVALIDARG_;
+  *out = nullptr;
+  if (ole_iid_is(iid, k_iid_iunknown) ||
+      ole_iid_is(iid, k_iid_iclassfactory)) {
+    ole_factory_AddRef(self);
+    *out = self;
+    return S_OK_;
+  }
+  return E_NOINTERFACE_;
+}
+u32 TRT_GUEST_ABI ole_factory_AddRef(void* self) {
+  if (!self) return 0;
+  return ++((ole_class_factory*)self)->ref;
+}
+u32 TRT_GUEST_ABI ole_factory_Release(void* self) {
+  if (!self) return 0;
+  ole_class_factory* f = (ole_class_factory*)self;
+  if (!f->ref) return 0;
+  if (--f->ref == 0) {
+    free(f);
+    return 0;
+  }
+  return f->ref;
+}
+int TRT_GUEST_ABI ole_factory_CreateInstance(void* self, void* outer,
+                                            const void* iid, void** out) {
+  if (!self || !iid || !out) return E_INVALIDARG_;
+  *out = nullptr;
+  if (outer) return (int)0x80040110;  // CLASS_E_NOAGGREGATION
+  ole_class_factory* f = (ole_class_factory*)self;
+  return ole_CoCreateInstance(f->clsid, nullptr, 1 /* CLSCTX_INPROC_SERVER */,
+                              iid, out);
+}
+int TRT_GUEST_ABI ole_factory_LockServer(void* self, int lock) {
+  (void)self;
+  (void)lock;
+  return S_OK_;
+}
 int TRT_GUEST_ABI ole_CoGetClassObject(const void* clsid, u32 context,
                                        void* reserved, const void* iid,
                                        void** out) {
   (void)reserved;
-  return ole_CoCreateInstance(clsid, nullptr, context, iid, out);
+  (void)context;
+  if (!clsid || !iid || !out) return E_INVALIDARG_;
+  *out = nullptr;
+  // No personality registered for the CLSID: fail exactly like
+  // CoCreateInstance does (REGDB_E_CLASSNOTREG, GUID in the log).
+  {
+    std::lock_guard<std::mutex> lk(g_classes_mu);
+    bool known = false;
+    for (const auto& c : g_classes)
+      if (memcmp(c.clsid, clsid, 16) == 0) {
+        known = true;
+        break;
+      }
+    if (!known) {
+      char guid[40];
+      clsid_to_str((const u8*)clsid, guid);
+      char line[160];
+      snprintf(line, sizeof(line),
+               "ole: CoGetClassObject(%s) -> REGDB_E_CLASSNOTREG "
+               "(no personality registered)",
+               guid);
+      log_line(line);
+      return REGDB_E_CLASSNOTREG_;
+    }
+  }
+  ole_class_factory* f =
+      (ole_class_factory*)malloc(sizeof(ole_class_factory));
+  if (!f) return E_OUTOFMEMORY_;
+  f->vtbl = ole_factory_vtbl_;
+  f->ref = 1;
+  memcpy(f->clsid, clsid, 16);
+  // The caller asked for an interface on the factory itself (usually
+  // IClassFactory); QI through it so the refcount is right. QI AddRefs on
+  // success, so drop that ref afterwards: the factory starts at 1 for the
+  // caller. On failure QI did not AddRef, so free the factory.
+  int hr = ole_factory_QueryInterface(f, iid, out);
+  if (hr == S_OK_) ole_factory_Release(f);
+  else free(f);
+  return hr;
 }
 
 // ---- task memory (CoTaskMem*) ----
+// M-51: CoTaskMemSize always returned 0. The size lives in an 8-byte
+// header before the returned pointer (the same shape Wine's heap
+// allocator uses), so Size answers the alloc size and Realloc keeps it.
+// All CoTaskMemAlloc results in-tree go to the guest, freed by the
+// guest's CoTaskMemFree — no host code plain-free()s one.
 void* TRT_GUEST_ABI ole_CoTaskMemAlloc(u32 bytes) {
   if (!bytes) return nullptr;
-  return malloc(bytes);
+  u64* raw = (u64*)malloc((size_t)bytes + 8);
+  if (!raw) return nullptr;
+  raw[0] = bytes;
+  return raw + 1;
 }
 void* TRT_GUEST_ABI ole_CoTaskMemRealloc(void* p, u32 bytes) {
-  return realloc(p, bytes);
+  if (!p) return ole_CoTaskMemAlloc(bytes);
+  if (!bytes) {
+    ole_CoTaskMemFree(p);
+    return nullptr;
+  }
+  u64* raw = (u64*)realloc((u64*)p - 1, (size_t)bytes + 8);
+  if (!raw) return nullptr;
+  raw[0] = bytes;
+  return raw + 1;
 }
-void TRT_GUEST_ABI ole_CoTaskMemFree(void* p) { free(p); }
+void TRT_GUEST_ABI ole_CoTaskMemFree(void* p) {
+  if (p) free((u64*)p - 1);
+}
 u32 TRT_GUEST_ABI ole_CoTaskMemSize(void* p) {
-  (void)p;
-  return 0;  // Windows answers the alloc size; nothing depends on it here
+  if (!p) return 0;
+  return (u32)*((u64*)p - 1);
 }
 
 namespace {
@@ -293,15 +431,217 @@ int TRT_GUEST_ABI ole_SysReAllocStringLen(u16** p, const u16* s, u32 chars) {
   return 1;
 }
 
-// ---- OLEAUT: variants ----
+// ---- OLEAUT: variants (Wine dlls/oleaut32/variant.c semantics) ----
+// VARIANT is 24 bytes on x64 (verified against the Wine 10.0 oaidl.idl
+// definition and by compiling the struct on the VM: vt u16 @0, reserved
+// u16 x3 @2/4/6, value union @8 — the union is 16 bytes because it holds
+// __tagBRECORD { pvRecord @8, pRecInfo @16 }). The audit's D-11 claim
+// that VARIANT is 16 bytes is WRONG: the old memcpy(dst, src, 24) had
+// the right size. The real D-11 bug is the SHALLOW copy: BSTR/interface/
+// array/record pointers were copied without AddRef/deep-copy, so a later
+// VariantClear double-freed them. VariantInit's memset(v, 0, 16) was
+// also wrong — it left bytes 16-23 (pRecInfo) uninitialized. PROPVARIANT
+// is 24 bytes too (verified the same way from propidl.idl).
+i32 TRT_GUEST_ABI ole_SafeArrayDestroy(u16* h);
+i32 TRT_GUEST_ABI ole_SafeArrayCopy(u16* src, u16** out);
+
+constexpr u16 kVtEmpty = 0;
+constexpr u16 kVtI2 = 2;
+constexpr u16 kVtI4 = 3;
+constexpr u16 kVtR4 = 4;
+constexpr u16 kVtR8 = 5;
+constexpr u16 kVtBstr = 8;
+constexpr u16 kVtDispatch = 9;
+constexpr u16 kVtBool = 11;
+constexpr u16 kVtVariant = 12;
+constexpr u16 kVtUnknown = 13;
+constexpr u16 kVtI1 = 16;
+constexpr u16 kVtUi1 = 17;
+constexpr u16 kVtUi2 = 18;
+constexpr u16 kVtUi4 = 19;
+constexpr u16 kVtI8 = 20;
+constexpr u16 kVtUi8 = 21;
+constexpr u16 kVtInt = 22;
+constexpr u16 kVtUint = 23;
+constexpr u16 kVtRecord = 36;
+constexpr u16 kVtVector = 0x1000;
+constexpr u16 kVtArray = 0x2000;
+constexpr u16 kVtByref = 0x4000;
+constexpr i32 kDispEBadVartype = (i32)0x80020008u;
+constexpr i32 kOleDispETypeMismatch = (i32)0x80020005u;
+constexpr i32 kEOutOfMemory = (i32)0x8007000Eu;
+
+// IUnknown AddRef/Release through a guest or host vtable: slot 1 AddRef,
+// slot 2 Release. trt_call_guest is a plain call on the console (so host
+// vtables work too) and marshals to Win64 in the Linux harness.
+u32 ole_iunknown_addref(void* punk) {
+  if (!punk) return 0;
+  void** vtbl = *(void***)punk;
+  if (!vtbl || !vtbl[1]) return 0;
+  return (u32)trt_call_guest(vtbl[1], (u64)(uintptr_t)punk, 0, 0, 0);
+}
+u32 ole_iunknown_release(void* punk) {
+  if (!punk) return 0;
+  void** vtbl = *(void***)punk;
+  if (!vtbl || !vtbl[2]) return 0;
+  return (u32)trt_call_guest(vtbl[2], (u64)(uintptr_t)punk, 0, 0, 0);
+}
+
+// Byte size of a VARIANT's by-value data (Wine VARIANT_DataSize).
+u32 ole_variant_data_size(u16 vt) {
+  switch (vt) {
+    case kVtI1: case kVtUi1: return 1;
+    case kVtI2: case kVtUi2: case kVtBool: return 2;
+    case kVtI4: case kVtUi4: case kVtR4: case 10 /* VT_ERROR */:
+    case kVtInt: case kVtUint: return 4;
+    case kVtI8: case kVtUi8: case kVtR8: case 6 /* VT_CY */:
+    case 7 /* VT_DATE */: return 8;
+    case kVtDispatch: case kVtUnknown: case kVtBstr: return 8;
+    case kVtVariant: return 24;  // sizeof(VARIANT)
+    default: return 0;
+  }
+}
+
+// Wine VARIANT_ValidateType: the base type (flags stripped) must be one
+// the VARIANT type system knows. An unknown vt is DISP_E_BADVARTYPE.
+bool ole_variant_type_valid(u16 vt) {
+  const u16 base = vt & 0x0FFF;
+  if (base <= 14) return true;            // EMPTY..DECIMAL
+  if (base >= 16 && base <= 31) return true;  // I1..LPWSTR
+  if (base >= 36 && base <= 38) return true;  // RECORD, INT_PTR, UINT_PTR
+  if (base >= 64 && base <= 72) return true;  // FILETIME..CLSID
+  if (base == 4095) return true;          // BSTR_BLOB
+  return false;
+}
+
 void TRT_GUEST_ABI ole_VariantInit(void* v) {
-  if (v) memset(v, 0, 16);  // VARIANT is 24 bytes on x64
+  if (v) memset(v, 0, 24);
 }
-void TRT_GUEST_ABI ole_VariantClear(void* v) {
-  if (v) memset((u16*)v, 0, 2);  // vt = VT_EMPTY
+
+// Wine VariantClear: validate, free what the value owns (array, BSTR,
+// record via IRecordInfo::RecordClear + Release, interface via Release),
+// byref values own nothing, then the whole VARIANT is zeroed. M-54: the
+// old code only zeroed the 2-byte vt and leaked every BSTR/interface/
+// array the variant held. Returns HRESULT now (was void).
+i32 TRT_GUEST_ABI ole_VariantClear(void* v) {
+  if (!v) return S_OK_;
+  const u16 vt = *(u16*)v;
+  if (!ole_variant_type_valid(vt)) return kDispEBadVartype;
+  i32 hr = S_OK_;
+  if (!(vt & kVtByref)) {
+    void* data = *(void**)((u8*)v + 8);
+    if ((vt & kVtArray) || vt == 27 /* VT_SAFEARRAY */) {
+      hr = ole_SafeArrayDestroy((u16*)data);
+    } else if (vt == kVtBstr) {
+      ole_SysFreeString((u16*)data);
+    } else if (vt == kVtRecord) {
+      // IRecordInfo vtable (Wine recinfo.c): RecordClear slot 4, Release
+      // slot 2. pvRecord @8, pRecInfo @16 (verified struct layout).
+      // Wine does NOT free V_RECORD here — the record buffer is owned by
+      // whoever allocated it; RecordClear + Release is the contract.
+      void* info = *(void**)((u8*)v + 16);
+      if (info) {
+        void** vtbl = *(void***)info;
+        if (vtbl && vtbl[4])
+          hr = (i32)trt_call_guest(vtbl[4], (u64)(uintptr_t)info,
+                                   (u64)(uintptr_t)data, 0, 0);
+        ole_iunknown_release(info);
+      }
+    } else if (vt == kVtDispatch || vt == kVtUnknown) {
+      if (data) ole_iunknown_release(data);
+    }
+  }
+  memset(v, 0, 24);
+  return hr;
 }
-void TRT_GUEST_ABI ole_VariantCopy(void* dst, const void* src) {
-  if (dst && src) memcpy(dst, src, 24);
+
+// Wine VariantCopy: validate, clear the destination, copy the 24 bytes,
+// then deep-copy what the value owns — BSTR is re-allocated, interfaces
+// are AddRef'd, arrays are SafeArrayCopy'd, records go through
+// IRecordInfo::GetSize (slot 8) + CoTaskMemAlloc + RecordCopy (slot 5)
+// with the info AddRef'd. Returns HRESULT now (was void).
+i32 TRT_GUEST_ABI ole_VariantCopy(void* dst, const void* src) {
+  if (!dst || !src) return E_INVALIDARG_;
+  const u16 svt = *(const u16*)src;
+  if (svt == 0x48 /* VT_CLSID */ || !ole_variant_type_valid(svt))
+    return kDispEBadVartype;
+  if (dst == src) return S_OK_;
+  i32 hr = ole_VariantClear(dst);
+  if (hr != S_OK_) return hr;
+  memcpy(dst, src, 24);
+  if (svt & kVtByref) return S_OK_;
+  switch (svt) {
+    case kVtBstr: {
+      const u16* b = *(const u16* const*)((const u8*)src + 8);
+      u16* nb = ole_SysAllocStringByteLen((const char*)b,
+                                          ole_SysStringByteLen(b));
+      *(void**)((u8*)dst + 8) = nb;
+      if (!nb) return kEOutOfMemory;
+      return S_OK_;
+    }
+    case kVtRecord: {
+      void* info = *(void**)((const u8*)src + 16);
+      void* rec = *(void**)((const u8*)src + 8);
+      if (!info) {
+        if (rec) return E_INVALIDARG_;
+        return S_OK_;
+      }
+      void** vtbl = *(void***)info;
+      if (!vtbl || !vtbl[8] || !vtbl[5]) return E_INVALIDARG_;
+      u32 size = 0;
+      hr = (i32)trt_call_guest(vtbl[8], (u64)(uintptr_t)info,
+                               (u64)(uintptr_t)&size, 0, 0);
+      if (hr != S_OK_) return hr;
+      void* nrec = ole_CoTaskMemAlloc(size);
+      if (!nrec) return kEOutOfMemory;
+      if (size) memset(nrec, 0, size);
+      *(void**)((u8*)dst + 8) = nrec;
+      *(void**)((u8*)dst + 16) = info;
+      ole_iunknown_addref(info);
+      return (i32)trt_call_guest(vtbl[5], (u64)(uintptr_t)info,
+                                 (u64)(uintptr_t)rec, (u64)(uintptr_t)nrec,
+                                 0);
+    }
+    case kVtDispatch:
+    case kVtUnknown: {
+      void* punk = *(void**)((const u8*)src + 8);
+      if (punk) ole_iunknown_addref(punk);
+      return S_OK_;
+    }
+    default:
+      if (svt & kVtArray) {
+        u16* sa = *(u16**)((const u8*)src + 8);
+        u16* nsa = nullptr;
+        hr = ole_SafeArrayCopy(sa, &nsa);
+        *(void**)((u8*)dst + 8) = nsa;
+        return hr;
+      }
+      return S_OK_;
+  }
+}
+
+// Wine VariantCopyInd (oleaut32 ordinal 11): like VariantCopy, but a
+// byref source is dereferenced into a plain value first.
+i32 TRT_GUEST_ABI ole_VariantCopyInd(void* dst, const void* src) {
+  if (!dst || !src) return E_INVALIDARG_;
+  const u16 svt = *(const u16*)src;
+  if (!(svt & kVtByref)) return ole_VariantCopy(dst, src);
+  const u16 base = svt & ~kVtByref;
+  const void* p = *(const void* const*)((const u8*)src + 8);
+  if (!p) return kOleDispETypeMismatch;
+  if (base == kVtVariant) return ole_VariantCopyInd(dst, p);
+  u8 tmp[24];
+  memset(tmp, 0, sizeof(tmp));
+  *(u16*)tmp = base;
+  if (base & kVtArray) {
+    // Byref to a SAFEARRAY*: the pointer itself is the value.
+    *(void**)(tmp + 8) = *(void* const*)p;
+  } else {
+    const u32 sz = ole_variant_data_size(base & 0x0FFF);
+    if (!sz) return kDispEBadVartype;
+    memcpy(tmp + 8, p, sz);
+  }
+  return ole_VariantCopy(dst, tmp);
 }
 
 // ---- OLEAUT: VariantChangeType (oleaut32 ordinal 12) ----
@@ -327,10 +667,7 @@ i32 TRT_GUEST_ABI ole_VariantChangeType(void* dst, const void* src, u16 flags,
   const u16 svt = *(const u16*)src;
   const u8* sdata = (const u8*)src + 8;
   u8* ddata = (u8*)dst + 8;
-  if (svt == vt) {
-    ole_VariantCopy(dst, src);
-    return S_OK_;
-  }
+  if (svt == vt) return ole_VariantCopy(dst, src);
 
   // A textual view of the source, used by every numeric target.
   char text[64];
@@ -399,7 +736,7 @@ i32 TRT_GUEST_ABI ole_VariantChangeType(void* dst, const void* src, u16 flags,
   return OLE_DISP_E_TYPEMISMATCH_;
 }
 
-// ---- OLEAUT: safe arrays (minimal: 1D, no lock tracking) ----
+// ---- OLEAUT: safe arrays (1D, no lock tracking; Wine dlls/oleaut32/safearray.c) ----
 struct safearray {
   u32 dims;
   u32 features;
@@ -408,23 +745,36 @@ struct safearray {
   void* data;
   u32 elements;
   u32 lower;
+  u16 vt;  // element vartype (the old GetVartype always answered VT_VARIANT)
 };
-u16* TRT_GUEST_ABI ole_SafeArrayCreateVector(u32 vt, u32 lower, u32 elements) {
-  u32 eb = 0;
+
+// Wine SAFEARRAY_GetVTSize: byte size of one element of type vt, 0 for a
+// type that cannot be an array element. The old table was wrong in eight
+// places (I4/R4 2->4, BOOL 1->2, UI1 2->1, UI2 4->2, UI4 8->4, BSTR 4->8,
+// and DISPATCH/VARIANT/UNKNOWN/DECIMAL/ERROR/UI8 were missing entirely),
+// so every array of those types read and wrote at the wrong stride.
+u32 ole_safearray_elem_size(u16 vt) {
   switch (vt) {
-    case 2: case 3: case 4: eb = 2; break;
-    case 5: case 6: case 7: eb = 8; break;
-    case 11: eb = 1; break;
-    case 16: eb = 1; break;
-    case 17: eb = 2; break;
-    case 18: eb = 4; break;
-    case 19: eb = 8; break;
-    case 20: eb = 8; break;
-    case 22: eb = 4; break;
-    case 23: eb = 4; break;
-    case 8: eb = 4; break;
-    default: eb = 4; break;
+    case kVtI1: case kVtUi1: return 1;
+    case kVtI2: case kVtUi2: case kVtBool: return 2;
+    case kVtI4: case kVtUi4: case kVtR4: case 10 /* VT_ERROR */:
+    case kVtInt: case kVtUint: return 4;
+    case kVtI8: case kVtUi8: case kVtR8: case 6 /* VT_CY */:
+    case 7 /* VT_DATE */: return 8;
+    case kVtBstr: case kVtDispatch: case kVtUnknown: return 8;
+    case kVtVariant: return 24;  // sizeof(VARIANT), per Wine GetVTSize
+    case 14 /* VT_DECIMAL */: return 16;
+    case 37 /* VT_INT_PTR */: case 38 /* VT_UINT_PTR */: return 8;
+    default: return 0;
   }
+}
+u16* TRT_GUEST_ABI ole_SafeArrayCreateVector(u32 vt, u32 lower, u32 elements) {
+  // VT_RECORD: Wine uses a 32-byte placeholder element size here, but the
+  // real size comes from IRecordInfo, which CreateVector does not take —
+  // returning NULL is the honest answer instead of a wrong stride. Any
+  // vt GetVTSize does not know also returns NULL.
+  const u32 eb = ole_safearray_elem_size((u16)vt);
+  if (!eb) return nullptr;
   safearray* sa = (safearray*)malloc(sizeof(safearray));
   if (!sa) return nullptr;
   sa->dims = 1;
@@ -433,8 +783,60 @@ u16* TRT_GUEST_ABI ole_SafeArrayCreateVector(u32 vt, u32 lower, u32 elements) {
   sa->locks = 0;
   sa->elements = elements;
   sa->lower = lower;
+  sa->vt = (u16)vt;
   sa->data = elements ? calloc(elements, eb) : nullptr;
   return (u16*)sa;
+}
+
+// Free one element's owned data (BSTR / VARIANT contents / interface),
+// then zero the element slot. Scalars own nothing.
+void ole_safearray_clear_element(safearray* sa, u32 i) {
+  u8* el = (u8*)sa->data + (size_t)i * sa->element_bytes;
+  switch (sa->vt) {
+    case kVtBstr:
+      ole_SysFreeString(*(u16**)el);
+      break;
+    case kVtVariant:
+      ole_VariantClear(el);
+      break;
+    case kVtDispatch:
+    case kVtUnknown: {
+      void* punk = *(void**)el;
+      if (punk) ole_iunknown_release(punk);
+      break;
+    }
+    default:
+      break;
+  }
+  memset(el, 0, sa->element_bytes);
+}
+
+// Deep-copy one element from src to dst (dst already cleared): BSTR is
+// re-allocated, VARIANT goes through VariantCopy, interfaces AddRef.
+i32 ole_safearray_copy_element(safearray* sa, u32 i, const void* from) {
+  u8* el = (u8*)sa->data + (size_t)i * sa->element_bytes;
+  switch (sa->vt) {
+    case kVtBstr: {
+      const u16* b = *(const u16* const*)from;
+      u16* nb = ole_SysAllocStringByteLen((const char*)b,
+                                          ole_SysStringByteLen(b));
+      if (!nb) return kEOutOfMemory;
+      *(u16**)el = nb;
+      return S_OK_;
+    }
+    case kVtVariant:
+      return ole_VariantCopy(el, from);
+    case kVtDispatch:
+    case kVtUnknown: {
+      void* punk = *(void* const*)from;
+      if (punk) ole_iunknown_addref(punk);
+      *(void**)el = punk;
+      return S_OK_;
+    }
+    default:
+      memcpy(el, from, sa->element_bytes);
+      return S_OK_;
+  }
 }
 // SafeArrayCreate (oleaut32 ordinal 15): the descriptor form of the call.
 // SAFEARRAYBOUND is { ULONG cElements; LONG lLbound; }. This bridge models one
@@ -451,11 +853,97 @@ u16* TRT_GUEST_ABI ole_SafeArrayCreate(u32 vt, u32 dims, const void* bounds) {
   return ole_SafeArrayCreateVector(vt, (u32)lower, elements);
 }
 
-void TRT_GUEST_ABI ole_SafeArrayDestroy(u16* h) {
+i32 TRT_GUEST_ABI ole_SafeArrayDestroy(u16* h) {
   safearray* sa = (safearray*)h;
-  if (!sa) return;
-  free(sa->data);
+  if (!sa) return S_OK_;
+  if (sa->data) {
+    // The old Destroy leaked every element's BSTR/VARIANT/interface.
+    for (u32 i = 0; i < sa->elements; ++i)
+      ole_safearray_clear_element(sa, i);
+    free(sa->data);
+  }
   free(sa);
+  return S_OK_;
+}
+
+// Wine SafeArrayDestroyData (oleaut32 ordinal 39): destroy the elements
+// and free the data, but keep the descriptor alive (data NULL, 0 elems).
+i32 TRT_GUEST_ABI ole_SafeArrayDestroyData(u16* h) {
+  safearray* sa = (safearray*)h;
+  if (!sa) return E_INVALIDARG_;
+  if (sa->data) {
+    for (u32 i = 0; i < sa->elements; ++i)
+      ole_safearray_clear_element(sa, i);
+    free(sa->data);
+    sa->data = nullptr;
+  }
+  sa->elements = 0;
+  return S_OK_;
+}
+
+// Wine SafeArrayRedim (oleaut32 ordinal 40): change the 1-D bounds.
+// SAFEARRAYBOUND is { ULONG cElements; LONG lLbound; }. Truncated
+// elements are destroyed; new elements are zero-filled.
+i32 TRT_GUEST_ABI ole_SafeArrayRedim(u16* h, const void* bound) {
+  safearray* sa = (safearray*)h;
+  if (!sa || !bound) return E_INVALIDARG_;
+  const u32 new_elems = *(const u32*)bound;
+  const i32 new_lower = *(const i32*)((const u8*)bound + 4);
+  if (new_elems < sa->elements) {
+    for (u32 i = new_elems; i < sa->elements; ++i)
+      ole_safearray_clear_element(sa, i);
+  }
+  void* nd = nullptr;
+  if (new_elems) {
+    nd = realloc(sa->data, (size_t)new_elems * sa->element_bytes);
+    if (!nd) return kEOutOfMemory;
+    if (new_elems > sa->elements)
+      memset((u8*)nd + (size_t)sa->elements * sa->element_bytes, 0,
+             (size_t)(new_elems - sa->elements) * sa->element_bytes);
+  } else {
+    free(sa->data);
+  }
+  sa->data = nd;
+  sa->elements = new_elems;
+  sa->lower = (u32)new_lower;
+  return S_OK_;
+}
+
+// Wine SafeArrayCopy (oleaut32 ordinal 27): deep copy of the whole array.
+i32 TRT_GUEST_ABI ole_SafeArrayCopy(u16* src, u16** out) {
+  if (!out) return E_INVALIDARG_;
+  *out = nullptr;
+  if (!src) return S_OK_;  // Wine: copying NULL yields NULL, S_OK
+  safearray* s = (safearray*)src;
+  u16* n = ole_SafeArrayCreateVector(s->vt, s->lower, s->elements);
+  if (!n) return kEOutOfMemory;
+  safearray* d = (safearray*)n;
+  for (u32 i = 0; i < s->elements; ++i) {
+    i32 hr = ole_safearray_copy_element(
+        d, i, (const u8*)s->data + (size_t)i * s->element_bytes);
+    if (hr != S_OK_) {
+      ole_SafeArrayDestroy(n);
+      return hr;
+    }
+  }
+  *out = n;
+  return S_OK_;
+}
+
+// Wine SafeArrayCopyData (oleaut32 ordinal 412): copy data into an
+// existing array of the same type and element count.
+i32 TRT_GUEST_ABI ole_SafeArrayCopyData(u16* src, u16* dst) {
+  if (!src || !dst) return E_INVALIDARG_;
+  safearray* s = (safearray*)src;
+  safearray* d = (safearray*)dst;
+  if (s->vt != d->vt || s->elements != d->elements) return E_INVALIDARG_;
+  for (u32 i = 0; i < s->elements; ++i) {
+    ole_safearray_clear_element(d, i);
+    i32 hr = ole_safearray_copy_element(
+        d, i, (const u8*)s->data + (size_t)i * s->element_bytes);
+    if (hr != S_OK_) return hr;
+  }
+  return S_OK_;
 }
 int TRT_GUEST_ABI ole_SafeArrayLock(u16* h) {
   safearray* sa = (safearray*)h;
@@ -483,9 +971,9 @@ u32 TRT_GUEST_ABI ole_SafeArrayGetDim(u16* h) {
   return h ? 1 : 0;
 }
 int TRT_GUEST_ABI ole_SafeArrayGetVartype(u16* h, u16* out) {
-  static const u16 VT_VARIANT_ = 12;
-  if (!h || !out) return E_INVALIDARG_;
-  *out = VT_VARIANT_;
+  safearray* sa = (safearray*)h;
+  if (!sa || !out) return E_INVALIDARG_;
+  *out = sa->vt;
   return S_OK_;
 }
 int TRT_GUEST_ABI ole_SafeArrayGetUBound(u16* h, u32 dim, i32* out) {
@@ -506,8 +994,32 @@ int TRT_GUEST_ABI ole_SafeArrayGetElement(u16* h, const i32* idx,
   if (!sa || !idx || !out) return E_INVALIDARG_;
   const u32 i = (u32)(*idx - (i32)sa->lower);
   if (i >= sa->elements) return E_INVALIDARG_;
-  memcpy(out, (u8*)sa->data + i * sa->element_bytes, sa->element_bytes);
-  return S_OK_;
+  // A raw memcpy hands the caller a second owner of a BSTR/interface/
+  // VARIANT — the old code did that, so freeing either side corrupted
+  // the other. Deep-copy on the way out instead.
+  const void* from = (const u8*)sa->data + (size_t)i * sa->element_bytes;
+  switch (sa->vt) {
+    case kVtBstr: {
+      const u16* b = *(const u16* const*)from;
+      u16* nb = ole_SysAllocStringByteLen((const char*)b,
+                                          ole_SysStringByteLen(b));
+      if (!nb) return kEOutOfMemory;
+      *(u16**)out = nb;
+      return S_OK_;
+    }
+    case kVtVariant:
+      return ole_VariantCopy(out, from);
+    case kVtDispatch:
+    case kVtUnknown: {
+      void* punk = *(void* const*)from;
+      if (punk) ole_iunknown_addref(punk);
+      *(void**)out = punk;
+      return S_OK_;
+    }
+    default:
+      memcpy(out, from, sa->element_bytes);
+      return S_OK_;
+  }
 }
 int TRT_GUEST_ABI ole_SafeArrayPutElement(u16* h, const i32* idx,
                                           const void* v) {
@@ -515,8 +1027,9 @@ int TRT_GUEST_ABI ole_SafeArrayPutElement(u16* h, const i32* idx,
   if (!sa || !idx || !v) return E_INVALIDARG_;
   const u32 i = (u32)(*idx - (i32)sa->lower);
   if (i >= sa->elements) return E_INVALIDARG_;
-  memcpy((u8*)sa->data + i * sa->element_bytes, v, sa->element_bytes);
-  return S_OK_;
+  // The old code memcpy'd over the slot and leaked whatever it held.
+  ole_safearray_clear_element(sa, i);
+  return ole_safearray_copy_element(sa, i, v);
 }
 int TRT_GUEST_ABI ole_SafeArrayPtrOfIndex(u16* h, const i32* idx,
                                          void** ppvData) {
@@ -528,35 +1041,552 @@ int TRT_GUEST_ABI ole_SafeArrayPtrOfIndex(u16* h, const i32* idx,
   return S_OK_;
 }
 
-// ---- PropVariant head (PropVariantInit) ----
+// ---- PropVariant (PROPVARIANT is 24 bytes on x64, like VARIANT:
+// vt u16 @0, reserved @2/4/6, value union @8; vector/blob members are
+// { ULONG cElems @8; ptr @16 } = 16 bytes, so the union is 16 bytes.
+// The old PropVariantInit memset 8 was wrong (24 is the size) and the
+// old PropVariantCopy memcpy 24 was shallow — BSTR/LPSTR/LPWSTR/BLOB/
+// interface/vector pointers were shared, so clearing one side freed
+// the other's data. This mirrors Wine's propsys behaviour: deep copy,
+// per-type clear.)
 void TRT_GUEST_ABI ole_PropVariantInit(void* p) {
-  if (p) memset(p, 0, 8);
+  if (p) memset(p, 0, 24);
 }
+
+// Byte size of one element of a PROPVARIANT vector of base type `base`.
+// Pointer-element vectors are 8; value-element vectors use the scalar
+// size (CLSID 16, BSTRBLOB 16, FILETIME 8, DECIMAL 16, VARIANT 24).
+u32 ole_propvariant_vector_elem_size(u16 base) {
+  switch (base) {
+    case kVtI1: case kVtUi1: return 1;
+    case kVtI2: case kVtUi2: case kVtBool: return 2;
+    case kVtI4: case kVtUi4: case kVtR4: case 10: case kVtInt: case kVtUint:
+      return 4;
+    case kVtI8: case kVtUi8: case kVtR8: case 6: case 7: return 8;
+    case 64 /* VT_FILETIME */: return 8;
+    case 72 /* VT_CLSID */: return 16;
+    case 14 /* VT_DECIMAL */: return 16;
+    case 4095 /* VT_BSTR_BLOB */: return 16;
+    case kVtVariant: return 24;
+    default: return 8;  // BSTR/LPSTR/LPWSTR/UNKNOWN/DISPATCH/STREAM/... ptrs
+  }
+}
+
 int TRT_GUEST_ABI ole_PropVariantCopy(void* dst, const void* src) {
   if (!dst || !src) return E_INVALIDARG_;
+  const u16 svt = *(const u16*)src;
+  i32 hr = ole_PropVariantClear(dst);
+  if (hr != S_OK_) return hr;
   memcpy(dst, src, 24);
-  return S_OK_;
+  const u16 base = svt & 0x0FFF;
+  if (svt & kVtVector) {
+    const u32 n = *(const u32*)((const u8*)src + 8);
+    const void* arr = *(const void* const*)((const u8*)src + 16);
+    if (!arr || !n) return S_OK_;
+    const u32 esz = ole_propvariant_vector_elem_size(base);
+    void* narr = ole_CoTaskMemAlloc(n * esz);
+    if (!narr) {
+      memset(dst, 0, 24);
+      return kEOutOfMemory;
+    }
+    // Pointer-element vectors are zeroed first, then deep-copied per
+    // element: memcpy'ing them would leave the recursive copy clearing
+    // shallow copies of the source's own pointers.
+    const bool ptr_elems =
+        (base == kVtBstr || base == 30 || base == 31 ||
+         base == kVtVariant || base == kVtUnknown || base == kVtDispatch ||
+         base == 4095);
+    if (ptr_elems) memset(narr, 0, (size_t)n * esz);
+    else memcpy(narr, arr, (size_t)n * esz);
+    *(void**)((u8*)dst + 16) = narr;
+    if (base == kVtBstr) {
+      for (u32 i = 0; i < n; ++i) {
+        const u16* b = ((const u16* const*)arr)[i];
+        u16* nb = ole_SysAllocStringByteLen((const char*)b,
+                                            ole_SysStringByteLen(b));
+        if (!nb) {
+          ole_PropVariantClear(dst);
+          return kEOutOfMemory;
+        }
+        ((u16**)narr)[i] = nb;
+      }
+    } else if (base == 30 /* VT_LPSTR */) {
+      for (u32 i = 0; i < n; ++i) {
+        const char* str = ((const char* const*)arr)[i];
+        char* ns = nullptr;
+        if (str) {
+          size_t len = 0;
+          while (str[len]) ++len;
+          ns = (char*)ole_CoTaskMemAlloc((u32)(len + 1));
+          if (!ns) {
+            ole_PropVariantClear(dst);
+            return kEOutOfMemory;
+          }
+          memcpy(ns, str, len + 1);
+        }
+        ((char**)narr)[i] = ns;
+      }
+    } else if (base == 31 /* VT_LPWSTR */) {
+      for (u32 i = 0; i < n; ++i) {
+        const u16* str = ((const u16* const*)arr)[i];
+        u16* ns = nullptr;
+        if (str) {
+          u32 chars = 0;
+          while (str[chars]) ++chars;
+          ns = (u16*)ole_CoTaskMemAlloc((chars + 1) * 2);
+          if (!ns) {
+            ole_PropVariantClear(dst);
+            return kEOutOfMemory;
+          }
+          memcpy(ns, str, (chars + 1) * 2);
+        }
+        ((u16**)narr)[i] = ns;
+      }
+    } else if (base == kVtVariant) {
+      for (u32 i = 0; i < n; ++i) {
+        hr = ole_PropVariantCopy((u8*)narr + (size_t)i * 24,
+                                 (const u8*)arr + (size_t)i * 24);
+        if (hr != S_OK_) {
+          ole_PropVariantClear(dst);
+          return hr;
+        }
+      }
+    } else if (base == kVtUnknown || base == kVtDispatch) {
+      for (u32 i = 0; i < n; ++i) {
+        void* punk = ((void* const*)arr)[i];
+        if (punk) ole_iunknown_addref(punk);
+        ((void**)narr)[i] = punk;
+      }
+    } else if (base == 4095 /* VT_BSTR_BLOB */) {
+      for (u32 i = 0; i < n; ++i) {
+        const u8* src_el = (const u8*)arr + (size_t)i * 16;
+        u8* dst_el = (u8*)narr + (size_t)i * 16;
+        const u32 cb = *(const u32*)src_el;
+        const void* blob = *(const void* const*)(src_el + 8);
+        void* nblob = nullptr;
+        if (blob && cb) {
+          nblob = ole_CoTaskMemAlloc(cb);
+          if (!nblob) {
+            ole_PropVariantClear(dst);
+            return kEOutOfMemory;
+          }
+          memcpy(nblob, blob, cb);
+        }
+        *(void**)(dst_el + 8) = nblob;
+      }
+    }
+    return S_OK_;
+  }
+  if (svt & kVtArray) {
+    u16* sa = *(u16**)((const u8*)src + 8);
+    u16* nsa = nullptr;
+    hr = ole_SafeArrayCopy(sa, &nsa);
+    *(void**)((u8*)dst + 8) = nsa;
+    return hr;
+  }
+  switch (base) {
+    case kVtBstr: {
+      const u16* b = *(const u16* const*)((const u8*)src + 8);
+      u16* nb = ole_SysAllocStringByteLen((const char*)b,
+                                          ole_SysStringByteLen(b));
+      *(void**)((u8*)dst + 8) = nb;
+      if (!nb) return kEOutOfMemory;
+      return S_OK_;
+    }
+    case 30: {  // VT_LPSTR: CoTaskMemAlloc'd copy
+      const char* str = *(const char* const*)((const u8*)src + 8);
+      char* ns = nullptr;
+      if (str) {
+        size_t len = 0;
+        while (str[len]) ++len;
+        ns = (char*)ole_CoTaskMemAlloc((u32)(len + 1));
+        if (!ns) return kEOutOfMemory;
+        memcpy(ns, str, len + 1);
+      }
+      *(void**)((u8*)dst + 8) = ns;
+      return S_OK_;
+    }
+    case 31: {  // VT_LPWSTR
+      const u16* str = *(const u16* const*)((const u8*)src + 8);
+      u16* ns = nullptr;
+      if (str) {
+        u32 chars = 0;
+        while (str[chars]) ++chars;
+        ns = (u16*)ole_CoTaskMemAlloc((chars + 1) * 2);
+        if (!ns) return kEOutOfMemory;
+        memcpy(ns, str, (chars + 1) * 2);
+      }
+      *(void**)((u8*)dst + 8) = ns;
+      return S_OK_;
+    }
+    case 65: case 4095: {  // VT_BLOB / VT_BSTR_BLOB: pBlobData @16
+      const u32 cb = *(const u32*)((const u8*)src + 8);
+      const void* blob = *(const void* const*)((const u8*)src + 16);
+      void* nblob = nullptr;
+      if (blob && cb) {
+        nblob = ole_CoTaskMemAlloc(cb);
+        if (!nblob) return kEOutOfMemory;
+        memcpy(nblob, blob, cb);
+      }
+      *(void**)((u8*)dst + 16) = nblob;
+      return S_OK_;
+    }
+    case 71: {  // VT_CF: copy the CLIPDATA struct + its data
+      const void* clip = *(const void* const*)((const u8*)src + 8);
+      void* nclip = nullptr;
+      if (clip) {
+        const u32 cb = *(const u32*)clip;
+        nclip = ole_CoTaskMemAlloc(16);
+        if (!nclip) return kEOutOfMemory;
+        memcpy(nclip, clip, 16);
+        const void* data = *(const void* const*)((const u8*)clip + 8);
+        void* ndata = nullptr;
+        if (data && cb) {
+          ndata = ole_CoTaskMemAlloc(cb);
+          if (!ndata) {
+            ole_CoTaskMemFree(nclip);
+            return kEOutOfMemory;
+          }
+          memcpy(ndata, data, cb);
+        }
+        *(void**)((u8*)nclip + 8) = ndata;
+      }
+      *(void**)((u8*)dst + 8) = nclip;
+      return S_OK_;
+    }
+    case 72: {  // VT_CLSID: copy the 16-byte GUID
+      const void* guid = *(const void* const*)((const u8*)src + 8);
+      void* nguid = nullptr;
+      if (guid) {
+        nguid = ole_CoTaskMemAlloc(16);
+        if (!nguid) return kEOutOfMemory;
+        memcpy(nguid, guid, 16);
+      }
+      *(void**)((u8*)dst + 8) = nguid;
+      return S_OK_;
+    }
+    case kVtDispatch: case kVtUnknown:
+    case 66: case 67: case 68: case 69: {  // STREAM/STORAGE/STREAMED/STORED
+      void* punk = *(void**)((const u8*)src + 8);
+      if (punk) ole_iunknown_addref(punk);
+      return S_OK_;
+    }
+    case kVtRecord: {
+      // Same shape as VariantCopy's record branch.
+      void* info = *(void**)((const u8*)src + 16);
+      void* rec = *(void**)((const u8*)src + 8);
+      if (!info) {
+        if (rec) return E_INVALIDARG_;
+        return S_OK_;
+      }
+      void** vtbl = *(void***)info;
+      if (!vtbl || !vtbl[8] || !vtbl[5]) return E_INVALIDARG_;
+      u32 size = 0;
+      hr = (i32)trt_call_guest(vtbl[8], (u64)(uintptr_t)info,
+                               (u64)(uintptr_t)&size, 0, 0);
+      if (hr != S_OK_) return hr;
+      void* nrec = ole_CoTaskMemAlloc(size);
+      if (!nrec) return kEOutOfMemory;
+      if (size) memset(nrec, 0, size);
+      *(void**)((u8*)dst + 8) = nrec;
+      *(void**)((u8*)dst + 16) = info;
+      ole_iunknown_addref(info);
+      return (i32)trt_call_guest(vtbl[5], (u64)(uintptr_t)info,
+                                 (u64)(uintptr_t)rec, (u64)(uintptr_t)nrec,
+                                 0);
+    }
+    default:
+      return S_OK_;  // scalars already memcpy'd
+  }
+}
+
+// ---- msvbvm60: __vbaLenBstr / __vbaLenBstrB ----
+// VB6 runtime helpers the telemetry saw MSVBVM60 call: length of a BSTR
+// in characters (__vbaLenBstr) and in bytes (__vbaLenBstrB). NULL -> 0.
+u32 TRT_GUEST_ABI ole_vbaLenBstr(const u16* b) {
+  return ole_SysStringLen(b);
+}
+u32 TRT_GUEST_ABI ole_vbaLenBstrB(const u16* b) {
+  return ole_SysStringByteLen(b);
 }
 
 }  // namespace
 
+// The old PropVariantClear delegated to VariantClear, which only zeroed
+// the vt — every BSTR/LPSTR/BLOB/interface/vector a PROPVARIANT held
+// leaked. This frees per type, mirroring Wine's PropVariantClear.
 int TRT_GUEST_ABI ole_PropVariantClear(void* p) {
-  ole_VariantClear(p);
+  if (!p) return S_OK_;
+  const u16 vt = *(u16*)p;
+  const u16 base = vt & 0x0FFF;
+  if (vt & kVtVector) {
+    const u32 n = *(u32*)((u8*)p + 8);
+    void* arr = *(void**)((u8*)p + 16);
+    if (arr) {
+      if (base == kVtBstr) {
+        for (u32 i = 0; i < n; ++i) ole_SysFreeString(((u16**)arr)[i]);
+      } else if (base == 30 /* VT_LPSTR */) {
+        for (u32 i = 0; i < n; ++i) ole_CoTaskMemFree(((char**)arr)[i]);
+      } else if (base == 31 /* VT_LPWSTR */) {
+        for (u32 i = 0; i < n; ++i) ole_CoTaskMemFree(((u16**)arr)[i]);
+      } else if (base == kVtVariant) {
+        for (u32 i = 0; i < n; ++i)
+          ole_PropVariantClear((u8*)arr + (size_t)i * 24);
+      } else if (base == kVtUnknown || base == kVtDispatch) {
+        for (u32 i = 0; i < n; ++i)
+          ole_iunknown_release(((void**)arr)[i]);
+      } else if (base == 4095 /* VT_BSTR_BLOB */) {
+        for (u32 i = 0; i < n; ++i)
+          ole_CoTaskMemFree(*(void**)((u8*)arr + (size_t)i * 16 + 8));
+      }
+      ole_CoTaskMemFree(arr);
+    }
+  } else if (vt & kVtArray) {
+    ole_SafeArrayDestroy((u16*)*(void**)((u8*)p + 8));
+  } else {
+    switch (base) {
+      case kVtBstr:
+        ole_SysFreeString(*(u16**)((u8*)p + 8));
+        break;
+      case 30: case 31: case 72:  // LPSTR / LPWSTR / CLSID*
+        ole_CoTaskMemFree(*(void**)((u8*)p + 8));
+        break;
+      case 65: case 4095:  // BLOB / BSTRBLOB: pBlobData @16
+        ole_CoTaskMemFree(*(void**)((u8*)p + 16));
+        break;
+      case 71: {  // VT_CF: CLIPDATA* @8 {cbSize, ulClipFmt, pClipData}
+        void* clip = *(void**)((u8*)p + 8);
+        if (clip) {
+          ole_CoTaskMemFree(*(void**)((u8*)clip + 8));
+          ole_CoTaskMemFree(clip);
+        }
+        break;
+      }
+      case kVtDispatch: case kVtUnknown:
+      case 66: case 67: case 68: case 69:  // STREAM/STORAGE/STREAMED/STORED
+        if (*(void**)((u8*)p + 8))
+          ole_iunknown_release(*(void**)((u8*)p + 8));
+        break;
+      case kVtRecord: {
+        void* info = *(void**)((u8*)p + 16);
+        void* rec = *(void**)((u8*)p + 8);
+        if (info) {
+          void** vtbl = *(void***)info;
+          if (vtbl && vtbl[4])
+            trt_call_guest(vtbl[4], (u64)(uintptr_t)info,
+                           (u64)(uintptr_t)rec, 0, 0);
+          ole_iunknown_release(info);
+        }
+        break;
+      }
+      default:
+        break;  // scalars, FILETIME, etc. own nothing
+    }
+  }
+  memset(p, 0, 24);
   return S_OK_;
 }
 
+// ---- PropVariantTo* (Wine propsys/propvar.c semantics) ----
+// Read-only converters. These live outside the anonymous namespace (like
+// PropVariantClear) so bridge_sys_extras.cpp can register them for
+// propsys.dll; they are declared in bridge_ole.h.
+bool ole_pv_number(const void* pv, double* out);
+bool ole_pv_text(const void* pv, char* buf, u32 cap) {
+  if (!pv || !buf || !cap) return false;
+  const u16 vt = *(const u16*)pv;
+  const u16 base = vt & 0x0FFF;
+  if (vt & (kVtVector | kVtArray | kVtByref)) return false;
+  const u8* d = (const u8*)pv + 8;
+  buf[0] = 0;
+  if (base == 31 /* VT_LPWSTR */ || base == kVtBstr) {
+    const u16* str = *(const u16* const*)d;
+    if (!str) return true;
+    u32 i = 0;
+    for (; str[i] && i + 1 < cap; ++i) buf[i] = (char)(str[i] & 0x7f);
+    buf[i] = 0;
+    return true;
+  }
+  if (base == 30 /* VT_LPSTR */) {
+    const char* str = *(const char* const*)d;
+    if (!str) return true;
+    snprintf(buf, cap, "%s", str);
+    return true;
+  }
+  if (base == kVtBool) {
+    snprintf(buf, cap, "%s", *(const i16*)d ? "true" : "false");
+    return true;
+  }
+  if (base == kVtEmpty) return true;
+  double num = 0;
+  if (!ole_pv_number(pv, &num)) return false;
+  snprintf(buf, cap, "%g", num);
+  return true;
+}
+bool ole_pv_number(const void* pv, double* out) {
+  const u16 vt = *(const u16*)pv;
+  const u16 base = vt & 0x0FFF;
+  if (vt & (kVtVector | kVtArray | kVtByref)) return false;
+  const u8* d = (const u8*)pv + 8;
+  switch (base) {
+    case kVtI1: *out = (double)*(const signed char*)d; return true;
+    case kVtUi1: *out = (double)*(const u8*)d; return true;
+    case kVtI2: *out = (double)*(const i16*)d; return true;
+    case kVtUi2: *out = (double)*(const u16*)d; return true;
+    case kVtI4: case kVtInt: *out = (double)*(const i32*)d; return true;
+    case kVtUi4: case kVtUint: *out = (double)*(const u32*)d; return true;
+    case kVtI8: *out = (double)*(const i64*)d; return true;
+    case kVtUi8: *out = (double)*(const u64*)d; return true;
+    case kVtR4: *out = (double)*(const float*)d; return true;
+    case kVtR8: *out = *(const double*)d; return true;
+    case kVtBool: *out = *(const i16*)d ? -1.0 : 0.0; return true;
+    case 10 /* VT_ERROR */: *out = (double)*(const i32*)d; return true;
+    case 6 /* VT_CY */: *out = (double)*(const i64*)d / 10000.0; return true;
+    case 7 /* VT_DATE */: *out = *(const double*)d; return true;
+    case kVtBstr: case 30: case 31: {
+      char text[64];
+      if (!ole_pv_text(pv, text, sizeof(text))) return false;
+      char* end = nullptr;
+      double v = strtod(text, &end);
+      if (end == text) return false;
+      *out = v;
+      return true;
+    }
+    default: return false;
+  }
+}
+i32 TRT_GUEST_ABI ole_PropVariantToUInt32(const void* pv, u32* out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  double v = 0;
+  if (!ole_pv_number(pv, &v)) return kOleDispETypeMismatch;
+  if (v < 0.0 || v > 4294967295.0) return kOleDispETypeMismatch;
+  *out = (u32)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToInt32(const void* pv, i32* out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  double v = 0;
+  if (!ole_pv_number(pv, &v)) return kOleDispETypeMismatch;
+  if (v < -2147483648.0 || v > 2147483647.0) return kOleDispETypeMismatch;
+  *out = (i32)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToUInt64(const void* pv, u64* out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  // exact 64-bit: a double round-trip would lose the low bits
+  if (*(const u16*)pv == kVtUi8) { memcpy(out, (const u8*)pv + 8, 8); return S_OK_; }
+  if (*(const u16*)pv == kVtI8) { i64 v; memcpy(&v, (const u8*)pv + 8, 8);
+    if (v < 0) return kOleDispETypeMismatch; *out = (u64)v; return S_OK_; }
+  double v = 0;
+  if (!ole_pv_number(pv, &v)) return kOleDispETypeMismatch;
+  if (v < 0.0 || v > 18446744073709551615.0) return kOleDispETypeMismatch;
+  *out = (u64)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToInt64(const void* pv, i64* out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  // exact 64-bit: a double round-trip would lose the low bits
+  if (*(const u16*)pv == kVtI8) { memcpy(out, (const u8*)pv + 8, 8); return S_OK_; }
+  if (*(const u16*)pv == kVtUi8) { u64 v; memcpy(&v, (const u8*)pv + 8, 8);
+    if (v > 0x7fffffffffffffffULL) return kOleDispETypeMismatch; *out = (i64)v; return S_OK_; }
+  double v = 0;
+  if (!ole_pv_number(pv, &v)) return kOleDispETypeMismatch;
+  if (v < -9223372036854775808.0 || v > 9223372036854775807.0)
+    return kOleDispETypeMismatch;
+  *out = (i64)v;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToDouble(const void* pv, double* out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  if (!ole_pv_number(pv, out)) return kOleDispETypeMismatch;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToBoolean(const void* pv, i32* out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  const u16 base = *(const u16*)pv & 0x0FFF;
+  if (base == kVtBstr || base == 30 || base == 31) {
+    char text[16];
+    if (!ole_pv_text(pv, text, sizeof(text))) return kOleDispETypeMismatch;
+    if (!strcmp(text, "true") || !strcmp(text, "TRUE") ||
+        !strcmp(text, "1")) {
+      *out = 1;
+      return S_OK_;
+    }
+    if (!strcmp(text, "false") || !strcmp(text, "FALSE") ||
+        !strcmp(text, "0")) {
+      *out = 0;
+      return S_OK_;
+    }
+    return kOleDispETypeMismatch;
+  }
+  double v = 0;
+  if (!ole_pv_number(pv, &v)) return kOleDispETypeMismatch;
+  *out = v != 0.0 ? 1 : 0;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToString(const void* pv, u16* out, u32 cap) {
+  if (!pv || !out || !cap) return E_INVALIDARG_;
+  const u16 vt = *(const u16*)pv;
+  const u16 base = vt & 0x0FFF;
+  if (vt & (kVtVector | kVtArray | kVtByref)) return kOleDispETypeMismatch;
+  const u8* d = (const u8*)pv + 8;
+  if (base == 31 /* VT_LPWSTR */ || base == kVtBstr) {
+    const u16* str = *(const u16* const*)d;
+    u32 i = 0;
+    if (str)
+      for (; str[i] && i + 1 < cap; ++i) out[i] = str[i];
+    out[i] = 0;
+    return S_OK_;
+  }
+  char text[128];
+  if (!ole_pv_text(pv, text, sizeof(text))) return kOleDispETypeMismatch;
+  u32 i = 0;
+  for (; text[i] && i + 1 < cap; ++i) out[i] = (u16)(u8)text[i];
+  out[i] = 0;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToStringAlloc(const void* pv, u16** out) {
+  if (!pv || !out) return E_INVALIDARG_;
+  *out = nullptr;
+  u16 scratch[256];
+  i32 hr = ole_PropVariantToString(pv, scratch, 256);
+  if (hr != S_OK_) return hr;
+  u32 chars = 0;
+  while (scratch[chars]) ++chars;
+  u16* str = ole_SysAllocStringLen(scratch, chars);
+  if (!str) return kEOutOfMemory;
+  *out = str;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI ole_PropVariantToBSTR(const void* pv, u16** out) {
+  return ole_PropVariantToStringAlloc(pv, out);
+}
+
 // ---- GUID helpers ----
+// Real v4 UUID (xorshift seeded from the wall clock), not the old
+// TIRA-shaped stub — a GUID has to be unique per call. Same generator
+// shape as sysx_UuidCreate in bridge_sys_extras.cpp.
 int TRT_GUEST_ABI ole_CoCreateGuid(void* out) {
   if (!out) return E_INVALIDARG_;
-  static u8 counter = 0;
+  static u32 guid_seed = 0;
+  if (!guid_seed) {
+    guid_seed = (u32)(time(nullptr) ^ (uintptr_t)&guid_seed);
+    if (!guid_seed) guid_seed = 0x9E3779B9u;
+  }
   u8* g = (u8*)out;
-  for (int i = 0; i < 16; ++i) g[i] = 0;
-  g[0] = 0x54; g[1] = 0x49; g[2] = 0x52; g[3] = 0x41;  // "TIRA"
-  g[15] = ++counter;
-  char line[96];
-  snprintf(line, sizeof(line), "ole: CoCreateGuid -> TIRA-shaped stub %p",
-           out);
-  log_line(line);
+  for (int i = 0; i < 16; i += 4) {
+    u32 x = guid_seed;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    guid_seed = x;
+    g[i] = (u8)(x & 0xFF);
+    g[i + 1] = (u8)((x >> 8) & 0xFF);
+    g[i + 2] = (u8)((x >> 16) & 0xFF);
+    g[i + 3] = (u8)((x >> 24) & 0xFF);
+  }
+  g[7] = (u8)((g[7] & 0x0F) | 0x40);  // version 4 (high nibble of Data3)
+  g[8] = (u8)((g[8] & 0x3F) | 0x80);  // variant 10xx (Data4[0])
   return S_OK_;
 }
 i32 TRT_GUEST_ABI ole_StringFromGUID2(const void* guid, u16* out, i32 cap) {
@@ -900,6 +1930,7 @@ int trt_bridge_register_ole(void) {
       {"#8", (void*)&ole_VariantInit},
       {"#9", (void*)&ole_VariantClear},
       {"#10", (void*)&ole_VariantCopy},
+      {"#11", (void*)&ole_VariantCopyInd},
       // Ordinal 12 is VariantChangeType and ordinal 15 is SafeArrayCreate (the
       // descriptor form). Both were mapped onto the wrong function: 12 cleared
       // the caller's destination instead of converting, and 15 read three
@@ -916,16 +1947,27 @@ int trt_bridge_register_ole(void) {
       {"#24", (void*)&ole_SafeArrayUnaccessData},
       {"#25", (void*)&ole_SafeArrayGetElement},
       {"#26", (void*)&ole_SafeArrayPutElement},
+      {"#27", (void*)&ole_SafeArrayCopy},
+      {"#39", (void*)&ole_SafeArrayDestroyData},
+      {"#40", (void*)&ole_SafeArrayRedim},
       {"#77", (void*)&ole_SafeArrayGetVartype},
       {"#148", (void*)&ole_SafeArrayPtrOfIndex},
       {"#149", (void*)&ole_SysStringByteLen},
       {"#150", (void*)&ole_SysAllocStringByteLen},
       {"#411", (void*)&ole_SafeArrayCreateVector},
+      {"#412", (void*)&ole_SafeArrayCopyData},
       {"#200", (void*)&ole_GetErrorInfo},
       {"#201", (void*)&ole_SetErrorInfo},
       {"VariantInit", (void*)&ole_VariantInit},
       {"VariantClear", (void*)&ole_VariantClear},
       {"VariantCopy", (void*)&ole_VariantCopy},
+      {"VariantCopyInd", (void*)&ole_VariantCopyInd},
+      {"VariantChangeType", (void*)&ole_VariantChangeType},
+      {"SafeArrayCreate", (void*)&ole_SafeArrayCreate},
+      {"SafeArrayCopy", (void*)&ole_SafeArrayCopy},
+      {"SafeArrayDestroyData", (void*)&ole_SafeArrayDestroyData},
+      {"SafeArrayRedim", (void*)&ole_SafeArrayRedim},
+      {"SafeArrayCopyData", (void*)&ole_SafeArrayCopyData},
       {"SafeArrayCreateVector", (void*)&ole_SafeArrayCreateVector},
       {"SafeArrayDestroy", (void*)&ole_SafeArrayDestroy},
       {"SafeArrayLock", (void*)&ole_SafeArrayLock},
@@ -946,6 +1988,12 @@ int trt_bridge_register_ole(void) {
                       (int)(sizeof(k_ole32) / sizeof(k_ole32[0])));
   trt_module_register("oleaut32.dll", TRT_ROUTE_BUILTIN, k_oleaut,
                       (int)(sizeof(k_oleaut) / sizeof(k_oleaut[0])));
+  static const trt_named_fn k_msvbvm60[] = {
+      {"__vbaLenBstr", (void*)&ole_vbaLenBstr},
+      {"__vbaLenBstrB", (void*)&ole_vbaLenBstrB},
+  };
+  trt_module_register("msvbvm60.dll", TRT_ROUTE_BUILTIN, k_msvbvm60,
+                      (int)(sizeof(k_msvbvm60) / sizeof(k_msvbvm60[0])));
   unsigned cls_count = 0;
   {
     std::lock_guard<std::mutex> lk(g_classes_mu);
