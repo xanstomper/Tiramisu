@@ -73,7 +73,9 @@ int main() {
   CHECK(contains(longan::launch_failure_explanation(loader), "Tiramisu") &&
             contains(longan::launch_failure_explanation(loader), "executable"),
         "a caught mapper exception is attributed to the host, not the game");
-  CHECK(contains(longan::launch_failure_advice(loader), "View log") &&
+  CHECK(contains(longan::launch_failure_advice(loader), "this attempt") &&
+            contains(longan::launch_failure_advice(loader), "Tiramisu log") &&
+            !contains(longan::launch_failure_advice(loader), "View log") &&
             !contains(longan::launch_failure_advice(loader), "Retry"),
         "a mapper exception asks for the existing log before a retry");
   CHECK(longan::launch_failure_code_line(loader) == loader.detail,

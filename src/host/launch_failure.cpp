@@ -78,7 +78,7 @@ std::string launch_failure_advice(const launch_failure& f) {
   if (f.host_fault)
     return "Retry. If the app closes again, check that the game is supported.";
   if (is_mapping_fault(f.detail))
-    return "Use View log to save this attempt before trying again.";
+    return "Save this attempt’s Tiramisu log before trying again.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
     return "Retry. If it stops again, check that the game is supported and read the log.";
   if (f.code == 0xC0000005u || f.code == 0xC0000094u ||
