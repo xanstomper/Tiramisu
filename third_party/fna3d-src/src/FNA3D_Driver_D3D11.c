@@ -32,7 +32,8 @@
  * FNA3D_D3D11_SetHostDevice / FNA3D_D3D11_ClearHostDevice pre-registration,
  * D3D11_CreateDeviceWithDevice, host-swapchain registration as
  * swapchainDatas[0], host-format RTV creation, Present on the host
- * swapchain, and destroy-time release of FNA3D's references only (the
+ * swapchain (counted via trt_telemetry_note_present), and destroy-time
+ * release of FNA3D's references only (the
  * host device/swapchain are never destroyed by us). The stock path
  * (create-own-device) is unchanged in behavior; its tail was moved
  * verbatim into D3D11_INTERNAL_FinishCreateDevice, shared by both paths.
@@ -1921,11 +1922,26 @@ static void D3D11_SwapBuffers(
 	/* TIRAMISU EXTENSION: frame-time measurement. */
 	D3D11_INTERNAL_FrameTimeSample();
 #endif
-	IDXGISwapChain_Present(
+	/* TIRAMISU EXTENSION: count the frame. FNA guests present the host
+	 * swapchain directly, bypassing the bridge proxy that normally
+	 * records presents, so without this the telemetry present counter
+	 * stays at zero for FNA games (Celeste) and a clean run can never
+	 * be recognised. Host-adopted only: a stock FNA swapchain is not
+	 * the host's screen.
+	 */
+	HRESULT presentHr = IDXGISwapChain_Present(
 		swapchainData->swapchain,
 		renderer->syncInterval,
 		presentFlags
 	);
+#if defined(_WIN32)
+	if (renderer->hostAdopted && SUCCEEDED(presentHr))
+	{
+		trt_telemetry_note_present((int) presentHr);
+	}
+#else
+	(void) presentHr;
+#endif
 
 	/* Bind the faux-backbuffer now, in case DXGI unsets target state */
 	D3D11_SetRenderTargets(

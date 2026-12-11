@@ -144,6 +144,52 @@ int main() {
             reloaded.game == "Line1 Line2",
         "the record reads the same after a restart");
 
+  // --- a clean end supersedes the failure / running record ---------------
+  // A launch that reached the screen must not be mistaken for a host
+  // fault on the next boot: the clean record replaces the running one.
+  launch_failure cuphead_failed;
+  cuphead_failed.game = "Cuphead";
+  cuphead_failed.code = 127;
+  cuphead_failed.detail = "guest ExitProcess(127)";
+  CHECK(longan::launch_failure_store(local_state, launch_failure_state::failed,
+                                     cuphead_failed) &&
+            longan::launch_failure_load(local_state, &state, &loaded) &&
+            state == launch_failure_state::failed && loaded.game == "Cuphead",
+        "store a failed Cuphead record");
+  launch_failure cuphead_clean;
+  cuphead_clean.game = "Cuphead";
+  CHECK(longan::launch_failure_store(local_state, launch_failure_state::clean,
+                                     cuphead_clean) &&
+            longan::launch_failure_load(local_state, &state, &loaded) &&
+            state == launch_failure_state::clean && loaded.game == "Cuphead",
+        "a clean end supersedes the failed record for the same game");
+  CHECK(longan::launch_failure_load(local_state, &again, &reloaded) &&
+            again == launch_failure_state::clean && reloaded.game == "Cuphead",
+        "the clean record reads the same after a restart");
+  {
+    // The file itself must say state=clean: the round-trip goes through
+    // state_name()/state_from_name(), so a missing name breaks the load.
+    FILE* f = fopen((local_state + "/launch_failure.txt").c_str(), "rb");
+    std::string text;
+    if (f) {
+      char buf[512];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+      fclose(f);
+    }
+    CHECK(contains(text, "state=clean"),
+          "the record file literally says state=clean");
+  }
+  launch_failure cuphead_started;
+  cuphead_started.game = "Cuphead";
+  CHECK(longan::launch_failure_store(local_state, launch_failure_state::running,
+                                     cuphead_started) &&
+            longan::launch_failure_store(local_state, launch_failure_state::clean,
+                                         cuphead_clean) &&
+            longan::launch_failure_load(local_state, &state, &loaded) &&
+            state == launch_failure_state::clean,
+        "clean after running overwrites it, never failed");
+
   printf("\n%d checks, %d failure(s)\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

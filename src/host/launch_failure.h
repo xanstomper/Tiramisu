@@ -69,11 +69,12 @@ std::string launch_failure_code_line(const launch_failure& f);
 
 // What the on-disk record says about the last launch. `running` without a
 // concluded launch means the host died mid-session (a host fault).
-enum class launch_failure_state { none, running, failed, dismissed };
+enum class launch_failure_state { none, running, failed, dismissed, clean };
 
 // LocalState\launch_failure.txt keeps one record: the launch that just
 // started (running), the failure that ended it (failed), or the user having
-// dismissed that failure (dismissed). Written on the launcher thread only.
+// dismissed that failure (dismissed), or the clean end of a launch that
+// reached the screen (clean). Written on the launcher thread only.
 bool launch_failure_store(const std::string& local_state,
                           launch_failure_state state,
                           const launch_failure& failure);

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -43,6 +44,21 @@ static std::string game_dir_with_profile(const char* body) {
   fputs(body, f);
   fclose(f);
   return dir;
+}
+
+// The ran_clean_before predicate from support_evidence_for (main.cpp):
+// the on-disk record is a clean end for this same game (case-insensitive,
+// like the same-fault check). Exercised here through the portable
+// store/load code; support_evidence_for itself lives in main.cpp and is
+// not linkable into this test.
+static bool record_is_clean_run_for(const std::string& local_state,
+                                    const std::string& game) {
+  longan::launch_failure_state state = longan::launch_failure_state::none;
+  longan::launch_failure f;
+  if (!longan::launch_failure_load(local_state, &state, &f)) return false;
+  if (state != longan::launch_failure_state::clean) return false;
+  if (f.game.empty()) return false;
+  return strcasecmp(f.game.c_str(), game.c_str()) == 0;
 }
 
 int main() {
@@ -349,6 +365,39 @@ int main() {
               back.support == launch_support_status::not_supported &&
               back.support_why == f.support_why && back.code == 127,
           "support status and reason survive the on-disk record");
+  }
+
+  // --- a clean record is a prior clean run for that game only ------------
+  {
+    char root[] = "/tmp/tslv_clean_XXXXXX";
+    CHECK(mkdtemp(root) != nullptr, "temp LocalState for clean evidence");
+    const std::string local_state = root;
+    longan::launch_failure clean;
+    clean.game = "Cuphead";
+    CHECK(longan::launch_failure_store(local_state,
+                                       longan::launch_failure_state::clean, clean),
+          "store a clean Cuphead record");
+    CHECK(record_is_clean_run_for(local_state, "Cuphead"),
+          "a clean Cuphead record counts as a prior clean run for Cuphead");
+    CHECK(!record_is_clean_run_for(local_state, "Celeste"),
+          "a clean Cuphead record does NOT count for Celeste");
+    longan::launch_failure failed;
+    failed.game = "Cuphead";
+    failed.code = 127;
+    CHECK(longan::launch_failure_store(local_state,
+                                       longan::launch_failure_state::failed, failed),
+          "store a failed Cuphead record");
+    CHECK(!record_is_clean_run_for(local_state, "Cuphead"),
+          "a failed Cuphead record does NOT count as clean");
+    longan::launch_failure running;
+    running.game = "Cuphead";
+    CHECK(longan::launch_failure_store(local_state,
+                                       longan::launch_failure_state::clean, clean) &&
+              longan::launch_failure_store(local_state,
+                                           longan::launch_failure_state::running,
+                                           running) &&
+              !record_is_clean_run_for(local_state, "Cuphead"),
+          "the next launch (running) supersedes the clean record");
   }
 
   printf("\n%d checks, %d failure(s)\n", checks, failures);
