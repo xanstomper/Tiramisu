@@ -62,6 +62,7 @@ extern "C" int trt_cs_size_for_guest(void);
 #include "bridge_actctx.h"
 #include "bridge_version.h"
 #include "bridge_mmedia.h"
+#include "bridge_avifil32.h"
 #include "bridge_d3dx.h"
 #include "bridge_dinput.h"
 #include "bridge_audio.h"
@@ -2038,6 +2039,7 @@ void trt_bridge_boot(const trt_backend* be) {
   trt_bridge_register_ntdll();
   trt_bridge_register_console_pack();
   trt_bridge_register_sys_extras();
+  trt_bridge_register_avifil32();
   trt_bridge_register_vulkan();
   trt_bridge_register_mf();
   trt_bridge_register_gameinput();

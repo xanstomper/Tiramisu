@@ -102,7 +102,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/trt/bridge_ntdll.cpp src/trt/bridge_opengl32.cpp src/trt/glsl_hlsl.cpp \
   src/trt/bridge_vulkan.cpp src/trt/spirv_hlsl.cpp src/trt/pc2xb_translator.cpp src/trt/spirv_cache.cpp src/trt/steam_auth.cpp src/trt/steam_library.cpp src/trt/universal_guest.cpp src/trt/bridge_hid.cpp \
   src/trt/bridge_xinput.cpp src/trt/bridge_wasapi.cpp src/trt/bridge_winrt.cpp src/trt/bridge_ws2.cpp src/trt/bridge_msvcrt.cpp src/trt/bridge_console_pack.cpp \
-  src/trt/bridge_sys_extras.cpp src/trt/bridge_mf.cpp src/trt/bridge_gameinput.cpp \
+  src/trt/bridge_sys_extras.cpp src/trt/bridge_avifil32.cpp src/trt/bridge_mf.cpp src/trt/bridge_gameinput.cpp \
   src/trt/bridge_dstorage.cpp src/trt/bridge_eos.cpp src/trt/bridge_bink.cpp src/trt/bridge_oodle.cpp src/trt/bridge_wwise.cpp \
   src/trt/audio_codecs.cpp \
   src/trt/bridge_criware.cpp src/trt/bridge_miles.cpp \
