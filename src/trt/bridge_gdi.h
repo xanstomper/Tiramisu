@@ -36,6 +36,10 @@ u32 trt_gdi_brush_color(void* hbrush);
 // client area instead of the display). Later draws reuse it.
 void trt_gdi_surface_hint(void* hdc, i32 w, i32 h);
 
+// Bounds of an HRGN (GetRgnBox): 0 invalid, 1 NULLREGION, 2 simple,
+// 3 complex. Fills lprc with the bounding rect when it returns > 0.
+int TRT_GUEST_ABI trt_GetRgnBox(void* hrgn, void* lprc);
+
 // DrawTextW/A workhorse: layout + draw into the DC surface honouring the
 // DT_* flags desktop UIs use (LEFT/CENTER/RIGHT, TOP/VCENTER/BOTTOM,
 // SINGLELINE, WORDBREAK, CALCRECT, NOPREFIX). Returns the text height.

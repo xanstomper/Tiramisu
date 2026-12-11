@@ -146,6 +146,12 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_input"
 "$out/test_input"
 
+# --- 4b. user32/GDI wineport regression test (Batch 1: audit Slice B HIGHs) ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_user32_wineport.cpp "$out/libtrt.a" \
+  -o "$out/test_user32_wineport"
+"$out/test_user32_wineport"
+
 # --- 5. THE launch-path proof: game-shaped PE through the full pipeline ---
 rm -f "$out/kernel32.lib"
 "$LLD_LINK" /lib /def:src/guest/kernel32.def /out:"$out/kernel32.lib" /machine:x64 /noentry

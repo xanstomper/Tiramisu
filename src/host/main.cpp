@@ -4704,12 +4704,8 @@ struct tiramisu_host
             return;
           }
           trt_input_key_event2(vk, true, scan, ext ? 1 : 0, status.WasKeyDown ? 1 : 0);
-          const bool shortcut = trt_key_down(0x11) || trt_key_down(0x12);
-          if (!shortcut) {
-            const u32 ch = trt_vk_to_char_ex(vk, nullptr);
-            if (ch == '\b' || ch == '\t' || ch == '\r' || ch >= 32)
-              trt_input_char_event(ch);
-          }
+          // WM_CHAR comes from the guest's TranslateMessage now;
+          // synthesising one here as well would double every character.
           a.Handled(true);
           static bool logged = false;
           if (!logged) {

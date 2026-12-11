@@ -205,9 +205,10 @@ int main(int argc, char** argv) {
   snprintf(det, sizeof(det), "guest returned 0x%08llx",
            (unsigned long long)ret);
   CHECK((ret & 0x40000000u) == 0x40000000u, det);
-  // exact: every term is a distinct bit (pumped=2 => +0x20)
-  // WM_CREATE runs synchronously, leaving only WM_SHOWWINDOW for the pump.
-  CHECK(ret == 0x43F19110u, "checksum includes one queued startup notification");
+  // exact: every term is a distinct bit. The guest creates its window
+  // without WS_VISIBLE, so Windows queues no WM_SHOWWINDOW startup
+  // notification; WM_NCCREATE/WM_CREATE run synchronously.
+  CHECK(ret == 0x43F19100u, "checksum has no queued notification for a hidden window");
   CHECK(ret & 0x00000100, "window created");
   CHECK(ret & 0x00001000, "WndProc invoked via DispatchMessage");
   CHECK(ret & 0x02000000, "WndProc Win64 ABI 4-arg + 64-bit return");
@@ -229,7 +230,7 @@ int main(int argc, char** argv) {
     char d2[96];
     snprintf(d2, sizeof(d2), "stored checksum == returned (0x%08x)", stored);
     CHECK(stored == (u32)ret, d2);
-    CHECK(calls >= 2, "WndProc ran >= 2x (WM_CREATE + WM_SHOWWINDOW)");
+    CHECK(calls >= 2, "WndProc ran >= 2x (WM_NCCREATE + WM_CREATE)");
   }
 
   trt_unmap(&be, img);
