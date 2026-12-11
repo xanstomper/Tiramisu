@@ -1369,3 +1369,31 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wine_audio.cpp "$out/libtrt.a" \
   -o "$out/test_wine_audio" -lpthread
 "$out/test_wine_audio" "$out/guest_wine_audio.exe"
+# --- 64. Wine input port (dinput wave 2, hid, imm32, usp10, xinput):
+#         buffered DirectInput data, properties, force feedback,
+#         GetObjectInfo, FindDevice, EnumDevicesBySemantics, multi-pad;
+#         HID keyboard/mouse/gamepad classes, HidP_* parsing, SetupDi
+#         enumeration, CreateFileW HID path hook; real IMM context/IMCC
+#         store with honest no-IME answers; real Uniscribe itemization
+#         (Wine script ranges), compact bidi, UAX#14 breaks, 0x52 script
+#         properties, missing exports; XInput state/caps/vibration.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_dinput2.cpp "$out/libtrt.a" \
+  -o "$out/test_dinput2"
+"$out/test_dinput2"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_hid.cpp "$out/libtrt.a" \
+  -o "$out/test_hid"
+"$out/test_hid"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_imm32.cpp "$out/libtrt.a" \
+  -o "$out/test_imm32"
+"$out/test_imm32"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_usp10.cpp "$out/libtrt.a" \
+  -o "$out/test_usp10"
+"$out/test_usp10"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_xinput.cpp "$out/libtrt.a" \
+  -o "$out/test_xinput"
+"$out/test_xinput"

@@ -52,6 +52,37 @@ static void* vmethod(void* obj, u32 slot) {
   return vtbl[slot];
 }
 
+// Wine's c_dfDIMouse object table (dlls/dinput/data_formats.c): X/Y/Z axes
+// plus four buttons, DIDFT_ANYINSTANCE throughout, Z and buttons 2-3
+// optional. The 64-bit DIDATAFORMAT is 32 bytes, with rgodf at offset 24.
+typedef struct {
+  const u8* pguid;
+  u32 ofs, type, flags;
+} di_object_format;
+typedef struct {
+  u32 size, obj_size, flags, data_size, num_objs;
+  const di_object_format* rgodf;
+} di_data_format;
+static const u8 guid_xaxis[16] = {0xE0, 0x02, 0x6D, 0xA3, 0xF3, 0xC9, 0xCF, 0x11,
+                                   0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00};
+static const u8 guid_yaxis[16] = {0xE1, 0x02, 0x6D, 0xA3, 0xF3, 0xC9, 0xCF, 0x11,
+                                   0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00};
+static const u8 guid_zaxis[16] = {0xE2, 0x02, 0x6D, 0xA3, 0xF3, 0xC9, 0xCF, 0x11,
+                                   0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00};
+static const u8 guid_button[16] = {0xE7, 0x02, 0x6D, 0xA3, 0xF3, 0xC9, 0xCF, 0x11,
+                                    0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00};
+static const di_object_format mouse_objects[7] = {
+    {guid_xaxis, 0, 0x00FFFF03u, 0},
+    {guid_yaxis, 4, 0x00FFFF03u, 0},
+    {guid_zaxis, 8, 0x80FFFF03u, 0},
+    {guid_button, 12, 0x00FFFF0Cu, 0},
+    {guid_button, 13, 0x00FFFF0Cu, 0},
+    {guid_button, 14, 0x80FFFF0Cu, 0},
+    {guid_button, 15, 0x80FFFF0Cu, 0},
+};
+static const di_data_format mouse_data_format = {
+    32, 24, 2, 16, 7, mouse_objects};
+
 u32 GSTD dinput_boot(u64 a, u64 b, u64 c) {
   (void)a; (void)b; (void)c;
   u32 bits = 0;
@@ -73,7 +104,8 @@ u32 GSTD dinput_boot(u64 a, u64 b, u64 c) {
 
   // 3. data format + cooperative level + acquire
   if (g_mouse &&
-      ((i32 GSTD (*)(void*, const void*))vmethod(g_mouse, 11))(g_mouse, 0) == 0)
+      ((i32 GSTD (*)(void*, const void*))vmethod(g_mouse, 11))(
+          g_mouse, &mouse_data_format) == 0)
     bits |= 0x4u;
   if (g_mouse &&
       ((i32 GSTD (*)(void*, void*, u32))vmethod(g_mouse, 13))(g_mouse,

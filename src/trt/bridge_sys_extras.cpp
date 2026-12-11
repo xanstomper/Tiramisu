@@ -1788,52 +1788,528 @@ struct usp_string_state {
   std::vector<i32> adv;
 };
 
-const usp_script_props k_usp_props_data[4] = {
-    {0x00000009u, 0x00000000u},  // 0: Undefined/Default
-    {0x00000409u, 0x00000000u},  // 1: Latin
-    {0x00000009u | (1u << 16), 0x00000000u},  // 2: Numeric
-    {0x00000009u, 0x00000001u},  // 3: Control
+// Wine 12.0-rc1 script ids 0x00..0x51 (usp10_internal.h enum
+// usp10_script); one SCRIPT_PROPERTIES per id, in id order.
+const usp_script_props k_usp_props_data[0x52] = {
+    {0x00000009u, 0x00000000u},  // 0x00
+    {0x00000409u, 0x00000000u},  // 0x01
+    {0x10000000u, 0x00000000u},  // 0x02
+    {0x00010000u, 0x00000000u},  // 0x03
+    {0x10000000u, 0x00000000u},  // 0x04
+    {0x00000000u, 0x00000000u},  // 0x05
+    {0x400a0401u, 0x00000008u},  // 0x06
+    {0x00030401u, 0x00000008u},  // 0x07
+    {0x400a040du, 0x00000008u},  // 0x08
+    {0x000a045au, 0x00000008u},  // 0x09
+    {0x000a0429u, 0x00000008u},  // 0x0a
+    {0x000a0465u, 0x00000008u},  // 0x0b
+    {0x00000408u, 0x00000000u},  // 0x0c
+    {0x00000419u, 0x00000000u},  // 0x0d
+    {0x0000042bu, 0x00000000u},  // 0x0e
+    {0x00000437u, 0x00000000u},  // 0x0f
+    {0x000a045bu, 0x00000008u},  // 0x10
+    {0x000a0451u, 0x00000008u},  // 0x11
+    {0x00030451u, 0x00000008u},  // 0x12
+    {0x00020000u, 0x00000008u},  // 0x13
+    {0x000e041eu, 0x00000008u},  // 0x14
+    {0x0003041eu, 0x00000008u},  // 0x15
+    {0x000e0454u, 0x00000008u},  // 0x16
+    {0x00030454u, 0x00000008u},  // 0x17
+    {0x000a0439u, 0x00000008u},  // 0x18
+    {0x00030439u, 0x00000008u},  // 0x19
+    {0x000a0445u, 0x00000008u},  // 0x1a
+    {0x00030445u, 0x00000008u},  // 0x1b
+    {0x00020445u, 0x00000008u},  // 0x1c
+    {0x000a0446u, 0x00000008u},  // 0x1d
+    {0x00030446u, 0x00000008u},  // 0x1e
+    {0x000a0447u, 0x00000008u},  // 0x1f
+    {0x00030447u, 0x00000008u},  // 0x20
+    {0x00020447u, 0x00000008u},  // 0x21
+    {0x000a0448u, 0x00000008u},  // 0x22
+    {0x00030448u, 0x00000008u},  // 0x23
+    {0x000a0449u, 0x00000008u},  // 0x24
+    {0x00030449u, 0x00000008u},  // 0x25
+    {0x000a044au, 0x00000008u},  // 0x26
+    {0x0003044au, 0x00000008u},  // 0x27
+    {0x000a044bu, 0x00000008u},  // 0x28
+    {0x0003044bu, 0x00000008u},  // 0x29
+    {0x000a044cu, 0x00000008u},  // 0x2a
+    {0x0003044cu, 0x00000008u},  // 0x2b
+    {0x00020000u, 0x00000008u},  // 0x2c
+    {0x00000000u, 0x00000000u},  // 0x2d
+    {0x00010000u, 0x00000000u},  // 0x2e
+    {0x000e0455u, 0x00000008u},  // 0x2f
+    {0x00030455u, 0x00000008u},  // 0x30
+    {0x00020000u, 0x00000008u},  // 0x31
+    {0x00020000u, 0x00000008u},  // 0x32
+    {0x00030000u, 0x00000008u},  // 0x33
+    {0x000e0453u, 0x00000008u},  // 0x34
+    {0x00030453u, 0x00000008u},  // 0x35
+    {0x00040804u, 0x00000000u},  // 0x36
+    {0x00040000u, 0x00000000u},  // 0x37
+    {0x00040404u, 0x00000000u},  // 0x38
+    {0x00040411u, 0x00000000u},  // 0x39
+    {0x00040412u, 0x00000000u},  // 0x3a
+    {0x00040000u, 0x00000000u},  // 0x3b
+    {0x0000045eu, 0x00000000u},  // 0x3c
+    {0x0001045eu, 0x00000000u},  // 0x3d
+    {0x000a0450u, 0x00000008u},  // 0x3e
+    {0x00030450u, 0x00000008u},  // 0x3f
+    {0x00000000u, 0x00000000u},  // 0x40
+    {0x000a0000u, 0x00000008u},  // 0x41
+    {0x00020000u, 0x00000008u},  // 0x42
+    {0x00030000u, 0x00000008u},  // 0x43
+    {0x0000045cu, 0x00000000u},  // 0x44
+    {0x0000045du, 0x00000000u},  // 0x45
+    {0x00000000u, 0x00000000u},  // 0x46
+    {0x00000000u, 0x00000000u},  // 0x47
+    {0x00000000u, 0x00000000u},  // 0x48
+    {0x00000000u, 0x00000000u},  // 0x49
+    {0x20000000u, 0x00000000u},  // 0x4a
+    {0x00000000u, 0x00000000u},  // 0x4b
+    {0x00000000u, 0x00000000u},  // 0x4c
+    {0x00010000u, 0x00000000u},  // 0x4d
+    {0x00000000u, 0x00000000u},  // 0x4e
+    {0x0002040du, 0x00000008u},  // 0x4f
+    {0x00000000u, 0x00000000u},  // 0x50
+    {0x0002041eu, 0x00000008u},  // 0x51
 };
-const usp_script_props* const k_usp_props_ptrs[4] = {
-    &k_usp_props_data[0], &k_usp_props_data[1],
-    &k_usp_props_data[2], &k_usp_props_data[3],
+const usp_script_props* const k_usp_props_ptrs[0x52] = {
+    &k_usp_props_data[0x00],
+    &k_usp_props_data[0x01],
+    &k_usp_props_data[0x02],
+    &k_usp_props_data[0x03],
+    &k_usp_props_data[0x04],
+    &k_usp_props_data[0x05],
+    &k_usp_props_data[0x06],
+    &k_usp_props_data[0x07],
+    &k_usp_props_data[0x08],
+    &k_usp_props_data[0x09],
+    &k_usp_props_data[0x0a],
+    &k_usp_props_data[0x0b],
+    &k_usp_props_data[0x0c],
+    &k_usp_props_data[0x0d],
+    &k_usp_props_data[0x0e],
+    &k_usp_props_data[0x0f],
+    &k_usp_props_data[0x10],
+    &k_usp_props_data[0x11],
+    &k_usp_props_data[0x12],
+    &k_usp_props_data[0x13],
+    &k_usp_props_data[0x14],
+    &k_usp_props_data[0x15],
+    &k_usp_props_data[0x16],
+    &k_usp_props_data[0x17],
+    &k_usp_props_data[0x18],
+    &k_usp_props_data[0x19],
+    &k_usp_props_data[0x1a],
+    &k_usp_props_data[0x1b],
+    &k_usp_props_data[0x1c],
+    &k_usp_props_data[0x1d],
+    &k_usp_props_data[0x1e],
+    &k_usp_props_data[0x1f],
+    &k_usp_props_data[0x20],
+    &k_usp_props_data[0x21],
+    &k_usp_props_data[0x22],
+    &k_usp_props_data[0x23],
+    &k_usp_props_data[0x24],
+    &k_usp_props_data[0x25],
+    &k_usp_props_data[0x26],
+    &k_usp_props_data[0x27],
+    &k_usp_props_data[0x28],
+    &k_usp_props_data[0x29],
+    &k_usp_props_data[0x2a],
+    &k_usp_props_data[0x2b],
+    &k_usp_props_data[0x2c],
+    &k_usp_props_data[0x2d],
+    &k_usp_props_data[0x2e],
+    &k_usp_props_data[0x2f],
+    &k_usp_props_data[0x30],
+    &k_usp_props_data[0x31],
+    &k_usp_props_data[0x32],
+    &k_usp_props_data[0x33],
+    &k_usp_props_data[0x34],
+    &k_usp_props_data[0x35],
+    &k_usp_props_data[0x36],
+    &k_usp_props_data[0x37],
+    &k_usp_props_data[0x38],
+    &k_usp_props_data[0x39],
+    &k_usp_props_data[0x3a],
+    &k_usp_props_data[0x3b],
+    &k_usp_props_data[0x3c],
+    &k_usp_props_data[0x3d],
+    &k_usp_props_data[0x3e],
+    &k_usp_props_data[0x3f],
+    &k_usp_props_data[0x40],
+    &k_usp_props_data[0x41],
+    &k_usp_props_data[0x42],
+    &k_usp_props_data[0x43],
+    &k_usp_props_data[0x44],
+    &k_usp_props_data[0x45],
+    &k_usp_props_data[0x46],
+    &k_usp_props_data[0x47],
+    &k_usp_props_data[0x48],
+    &k_usp_props_data[0x49],
+    &k_usp_props_data[0x4a],
+    &k_usp_props_data[0x4b],
+    &k_usp_props_data[0x4c],
+    &k_usp_props_data[0x4d],
+    &k_usp_props_data[0x4e],
+    &k_usp_props_data[0x4f],
+    &k_usp_props_data[0x50],
+    &k_usp_props_data[0x51],
 };
 
 i32 TRT_GUEST_ABI usp_ScriptFreeCache(void** psc) {
-  if (psc) *psc = nullptr;
+  if (psc) {
+    if (*psc) free(*psc);  // blocks come from usp_UspAllocCache
+    *psc = nullptr;
+  }
+  return S_OK_;
+}
+
+// ---- Wine script identification (usp10.c script_ranges, Wine 12.0-rc1) ----
+// Script ids are Wine's internal enum (usp10_internal.h). Each range row is
+// {script, first, last, numericScript, punctScript}: a char in the range
+// takes the range's script, or numericScript when it is a digit, or
+// punctScript when it is punctuation. Sorted by `first` for lookup.
+struct usp_range { u16 script; u32 first, last; u16 numeric, punct; };
+static const usp_range k_usp_ranges[] = {
+    {0x01, 0x0000, 0x007a, 0x03, 0x05},  // Latin
+    {0x01, 0x0080, 0x02ff, 0x2e, 0x05},  // Latin
+    {0x2c, 0x0300, 0x036f, 0x00, 0x00},  // Diacritical
+    {0x0c, 0x0370, 0x03ff, 0x00, 0x00},  // Greek
+    {0x0d, 0x0400, 0x052f, 0x00, 0x00},  // Cyrillic
+    {0x0e, 0x0530, 0x058f, 0x00, 0x00},  // Armenian
+    {0x08, 0x0590, 0x05ff, 0x00, 0x00},  // Hebrew
+    {0x06, 0x0600, 0x06ef, 0x07, 0x00},  // Arabic
+    {0x0a, 0x06f0, 0x06f9, 0x00, 0x00},  // Persian
+    {0x06, 0x06fa, 0x06ff, 0x00, 0x00},  // Arabic
+    {0x09, 0x0700, 0x074f, 0x00, 0x00},  // Syriac
+    {0x06, 0x0750, 0x077f, 0x00, 0x00},  // Arabic
+    {0x0b, 0x0780, 0x07bf, 0x00, 0x00},  // Thaana
+    {0x41, 0x07c0, 0x07ff, 0x00, 0x00},  // NKo
+    {0x18, 0x0900, 0x097f, 0x19, 0x00},  // Devanagari
+    {0x1a, 0x0980, 0x09ff, 0x1b, 0x00},  // Bengali
+    {0x1d, 0x0a00, 0x0a7f, 0x1e, 0x00},  // Gurmukhi
+    {0x1f, 0x0a80, 0x0aff, 0x20, 0x00},  // Gujarati
+    {0x22, 0x0b00, 0x0b7f, 0x23, 0x00},  // Oriya
+    {0x24, 0x0b80, 0x0bff, 0x25, 0x00},  // Tamil
+    {0x26, 0x0c00, 0x0c7f, 0x27, 0x00},  // Telugu
+    {0x28, 0x0c80, 0x0cff, 0x29, 0x00},  // Kannada
+    {0x2a, 0x0d00, 0x0d7f, 0x2b, 0x00},  // Malayalam
+    {0x10, 0x0d80, 0x0dff, 0x00, 0x00},  // Sinhala
+    {0x14, 0x0e00, 0x0e7f, 0x15, 0x00},  // Thai
+    {0x16, 0x0e80, 0x0eff, 0x17, 0x00},  // Lao
+    {0x11, 0x0f00, 0x0fff, 0x00, 0x00},  // Tibetan
+    {0x2f, 0x1000, 0x109f, 0x30, 0x00},  // Myanmar
+    {0x0f, 0x10a0, 0x10ff, 0x00, 0x00},  // Georgian
+    {0x3a, 0x1100, 0x11ff, 0x00, 0x00},  // Hangul
+    {0x3c, 0x1200, 0x139f, 0x00, 0x00},  // Ethiopic
+    {0x44, 0x13a0, 0x13ff, 0x00, 0x00},  // Cherokee
+    {0x45, 0x1400, 0x167f, 0x00, 0x00},  // Canadian
+    {0x46, 0x1680, 0x169f, 0x00, 0x00},  // Ogham
+    {0x47, 0x16a0, 0x16f0, 0x00, 0x00},  // Runic
+    {0x34, 0x1780, 0x17ff, 0x35, 0x00},  // Khmer
+    {0x3e, 0x1800, 0x18af, 0x3f, 0x00},  // Mongolian
+    {0x45, 0x18b0, 0x18ff, 0x00, 0x00},  // Canadian
+    {0x31, 0x1950, 0x197f, 0x00, 0x00},  // Tai_Le
+    {0x32, 0x1980, 0x19df, 0x33, 0x00},  // New_Tai_Lue
+    {0x34, 0x19e0, 0x19ff, 0x35, 0x00},  // Khmer
+    {0x18, 0x1cd0, 0x1cff, 0x19, 0x00},  // Devanagari
+    {0x01, 0x1d00, 0x1dbf, 0x00, 0x00},  // Latin
+    {0x2c, 0x1dc0, 0x1dff, 0x00, 0x00},  // Diacritical
+    {0x01, 0x1e00, 0x1eff, 0x00, 0x00},  // Latin
+    {0x0c, 0x1f00, 0x1fff, 0x00, 0x00},  // Greek
+    {0x01, 0x2000, 0x206f, 0x00, 0x00},  // Latin
+    {0x2e, 0x2070, 0x2070, 0x00, 0x00},  // Numeric2
+    {0x01, 0x2071, 0x2073, 0x00, 0x00},  // Latin
+    {0x2e, 0x2074, 0x2079, 0x00, 0x00},  // Numeric2
+    {0x01, 0x207a, 0x207f, 0x00, 0x00},  // Latin
+    {0x2e, 0x2080, 0x2089, 0x00, 0x00},  // Numeric2
+    {0x01, 0x208a, 0x20cf, 0x00, 0x00},  // Latin
+    {0x01, 0x2100, 0x27ff, 0x00, 0x00},  // Latin
+    {0x48, 0x2800, 0x28ff, 0x00, 0x00},  // Braille
+    {0x01, 0x2900, 0x2bff, 0x00, 0x00},  // Latin
+    {0x01, 0x2c60, 0x2c7f, 0x00, 0x00},  // Latin
+    {0x0f, 0x2d00, 0x2d2f, 0x00, 0x00},  // Georgian
+    {0x40, 0x2d30, 0x2d7f, 0x00, 0x00},  // Tifinagh
+    {0x3c, 0x2d80, 0x2ddf, 0x00, 0x00},  // Ethiopic
+    {0x0d, 0x2de0, 0x2dff, 0x00, 0x00},  // Cyrillic
+    {0x36, 0x2e80, 0x2fdf, 0x00, 0x00},  // CJK_Han
+    {0x37, 0x2ff0, 0x2fff, 0x00, 0x00},  // Ideograph
+    {0x37, 0x3000, 0x3004, 0x00, 0x00},  // Ideograph
+    {0x36, 0x3005, 0x3005, 0x00, 0x00},  // CJK_Han
+    {0x37, 0x3006, 0x3006, 0x00, 0x00},  // Ideograph
+    {0x36, 0x3007, 0x3007, 0x00, 0x00},  // CJK_Han
+    {0x37, 0x3008, 0x3020, 0x00, 0x00},  // Ideograph
+    {0x36, 0x3021, 0x3029, 0x00, 0x00},  // CJK_Han
+    {0x37, 0x302a, 0x3030, 0x00, 0x00},  // Ideograph
+    {0x39, 0x3031, 0x3035, 0x00, 0x00},  // Kana
+    {0x37, 0x3036, 0x3037, 0x00, 0x00},  // Ideograph
+    {0x36, 0x3038, 0x303b, 0x00, 0x00},  // CJK_Han
+    {0x37, 0x303c, 0x303f, 0x00, 0x00},  // Ideograph
+    {0x39, 0x3040, 0x30ff, 0x00, 0x00},  // Kana
+    {0x38, 0x3100, 0x312f, 0x00, 0x00},  // Bopomofo
+    {0x3a, 0x3130, 0x318f, 0x00, 0x00},  // Hangul
+    {0x37, 0x3190, 0x319f, 0x00, 0x00},  // Ideograph
+    {0x38, 0x31a0, 0x31bf, 0x00, 0x00},  // Bopomofo
+    {0x37, 0x31c0, 0x31ef, 0x00, 0x00},  // Ideograph
+    {0x39, 0x31f0, 0x31ff, 0x00, 0x00},  // Kana
+    {0x3a, 0x3200, 0x321f, 0x00, 0x00},  // Hangul
+    {0x37, 0x3220, 0x325f, 0x00, 0x00},  // Ideograph
+    {0x3a, 0x3260, 0x327f, 0x00, 0x00},  // Hangul
+    {0x37, 0x3280, 0x32ef, 0x00, 0x00},  // Ideograph
+    {0x39, 0x32d0, 0x32ff, 0x00, 0x00},  // Kana (Wine has a 0x32d0/0x31ff typo here)
+    {0x39, 0x3300, 0x3357, 0x00, 0x00},  // Kana
+    {0x37, 0x3358, 0x33ff, 0x00, 0x00},  // Ideograph
+    {0x36, 0x3400, 0x4dbf, 0x00, 0x00},  // CJK_Han
+    {0x36, 0x4e00, 0x9fff, 0x00, 0x00},  // CJK_Han
+    {0x3b, 0xa000, 0xa4cf, 0x00, 0x00},  // Yi
+    {0x42, 0xa500, 0xa63f, 0x43, 0x00},  // Vai
+    {0x0d, 0xa640, 0xa69f, 0x00, 0x00},  // Cyrillic
+    {0x01, 0xa700, 0xa7ff, 0x00, 0x00},  // Latin
+    {0x13, 0xa840, 0xa87f, 0x00, 0x00},  // Phags_pa
+    {0x18, 0xa8e0, 0xa8ff, 0x19, 0x00},  // Devanagari
+    {0x3a, 0xa960, 0xa97f, 0x00, 0x00},  // Hangul
+    {0x2f, 0xaa60, 0xaa7f, 0x30, 0x00},  // Myanmar
+    {0x3a, 0xac00, 0xd7a3, 0x00, 0x00},  // Hangul
+    {0x3a, 0xd7b0, 0xd7ff, 0x00, 0x00},  // Hangul
+    {0x49, 0xd800, 0xdbfe, 0x00, 0x00},  // Surrogates
+    {0x4a, 0xdbff, 0xdc00, 0x00, 0x00},  // Private
+    {0x49, 0xdc01, 0xdfff, 0x00, 0x00},  // Surrogates
+    {0x4a, 0xe000, 0xf8ff, 0x00, 0x00},  // Private
+    {0x36, 0xf900, 0xfaff, 0x00, 0x00},  // CJK_Han
+    {0x01, 0xfb00, 0xfb06, 0x00, 0x00},  // Latin
+    {0x0e, 0xfb13, 0xfb17, 0x00, 0x00},  // Armenian
+    {0x08, 0xfb1d, 0xfb4f, 0x00, 0x00},  // Hebrew
+    {0x06, 0xfb50, 0xfdff, 0x00, 0x00},  // Arabic
+};
+
+static bool usp_is_digit(u16 c) {
+  if (c >= 0x30 && c <= 0x39) return true;
+  if (c >= 0xff10 && c <= 0xff19) return true;
+  static const u16 lo[] = {0x0660, 0x06f0, 0x0966, 0x09e6, 0x0a66, 0x0ae6,
+                           0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0e50,
+                           0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810,
+                           0x1946, 0x19d0, 0x1b50};
+  static const u16 hi[] = {0x0669, 0x06f9, 0x096f, 0x09ef, 0x0a6f, 0x0aef,
+                           0x0b6f, 0x0bef, 0x0c6f, 0x0cef, 0x0d6f, 0x0e59,
+                           0x0ed9, 0x0f29, 0x1049, 0x1099, 0x17e9, 0x1819,
+                           0x194f, 0x19d9, 0x1b59};
+  for (size_t i = 0; i < sizeof(lo) / sizeof(lo[0]); ++i)
+    if (c >= lo[i] && c <= hi[i]) return true;
+  return false;
+}
+
+static bool usp_is_punct(u16 c) {
+  return (c >= 0x21 && c <= 0x2f) || (c >= 0x3a && c <= 0x40) ||
+         (c >= 0x5b && c <= 0x60) || (c >= 0x7b && c <= 0x7e);
+}
+
+static bool usp_is_rtl_script(u16 id) {
+  return id == 0x06 || id == 0x08 || id == 0x09 || id == 0x0a ||
+         id == 0x0b || id == 0x41;
+}
+
+static bool usp_is_complex_script(u16 id) {
+  switch (id) {
+    case 0x06: case 0x07: case 0x08: case 0x09: case 0x0a: case 0x0b:
+    case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
+    case 0x16: case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b:
+    case 0x1c: case 0x1d: case 0x1e: case 0x1f: case 0x20: case 0x21:
+    case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+    case 0x28: case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2f:
+    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
+    case 0x3e: case 0x3f: case 0x41: case 0x42: case 0x43: case 0x4f:
+    case 0x51:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool usp_is_indic_script(u16 id) {
+  return (id >= 0x18 && id <= 0x2b) || id == 0x10 || id == 0x2f ||
+         id == 0x34 || id == 0x31 || id == 0x32 || id == 0x13;
+}
+
+// Wine get_char_script (usp10.c): currency special cases, control chars,
+// then the range table with digit/punct overrides.
+static u16 usp_script_for_char(u16 c) {
+  switch (c) {
+    case 0x09f2: case 0x09f3: return 0x1c;  // Bengali_Currency
+    case 0x0af1: return 0x21;               // Gujarati_Currency
+    case 0x0e3f: return 0x51;               // Thai_Currency
+    case 0x20aa: case 0xfb29: return 0x4f;  // Hebrew_Currency
+    case 0x20ab: return 0x50;               // Vietnamese_Currency
+  }
+  if (c < 0x20 || c == 0x7f) return 0x04;  // Control
+  for (size_t i = 0; i < sizeof(k_usp_ranges) / sizeof(k_usp_ranges[0]); ++i) {
+    const usp_range& r = k_usp_ranges[i];
+    if (c < r.first) break;
+    if (c <= r.last) {
+      if (r.numeric && usp_is_digit(c)) return r.numeric;
+      if (r.punct && usp_is_punct(c)) return r.punct;
+      return r.script;
+    }
+  }
+  return 0x00;  // Undefined
+}
+
+// Core itemizer (Wine _ItemizeInternal, reduced: per-char scripts with
+// diacritical/joiner/danda inheritance, items split on script change,
+// terminator item at cInChars). `state` may be NULL; when present, its low
+// 5 bits are the base bidi level and an odd level sets fLayoutRTL.
+static i32 usp_itemize_internal(const u16* chars, i32 cInChars, i32 cMaxItems,
+                                const u16* state, usp_script_item* items,
+                                i32* pcItems) {
+  if (!chars || cInChars < 0 || cMaxItems < 2 || !items || !pcItems)
+    return E_INVALIDARG_;
+  if (cInChars == 0) {
+    items[0].iCharPos = 0;
+    items[0].analysis_word = 1u | (1u << 14);
+    items[0].state_word = 0u;
+    items[1].iCharPos = 0;
+    items[1].analysis_word = 0u;
+    items[1].state_word = 0u;
+    *pcItems = 1;
+    return S_OK_;
+  }
+  const u16 base_level = state ? (u16)(state[0] & 0x1f) : 0;
+  const bool layout_rtl = (base_level & 1) != 0;
+  std::vector<u16> scripts((size_t)cInChars);
+  u16 last_indic = 0;
+  for (i32 i = 0; i < cInChars; ++i) {
+    u16 sc = usp_script_for_char(chars[i]);
+    if (sc == 0x2c && i > 0) {  // Diacritical merges with the preceding script
+      sc = scripts[i - 1];
+    } else if (chars[i] == 0x200d || chars[i] == 0x200c || chars[i] == 0x200b) {
+      // Joiners merge preferentially right, else left (Wine _ItemizeInternal).
+      sc = 0;
+      for (i32 j = i + 1; j < cInChars; ++j) {
+        if (chars[j] != 0x200d && chars[j] != 0x200c && chars[j] != 0x200b &&
+            chars[j] != 0x0020) {
+          sc = usp_script_for_char(chars[j]);
+          break;
+        }
+      }
+      if (sc == 0 && i > 0) sc = scripts[i - 1];
+      if (sc == 0) sc = 0x01;
+    } else if (chars[i] == 0x0964 || chars[i] == 0x0965) {
+      if (last_indic) sc = last_indic;  // danda inherits the last Indic script
+    }
+    if (usp_is_indic_script(sc)) last_indic = sc;
+    scripts[i] = sc;
+  }
+  // First item takes the script of the first non-space char (Wine).
+  i32 first = 0;
+  while (first < cInChars && chars[first] == 0x0020) ++first;
+  if (first == cInChars) first = 0;
+  i32 n = 0;
+  i32 pos = 0;
+  u16 cur = scripts[first];
+  for (i32 i = first + 1; i < cInChars; ++i) {
+    if (scripts[i] != cur) {
+      if (n + 2 > cMaxItems) return (i32)0x8007000Eu;  // E_OUTOFMEMORY
+      items[n].iCharPos = pos;
+      items[n].analysis_word = (u32)cur | (usp_is_rtl_script(cur) ? (1u << 10) : 0u) |
+                               (layout_rtl ? (1u << 11) : 0u) | (1u << 14);
+      items[n].state_word = usp_is_rtl_script(cur) ? 1u : 0u;
+      ++n;
+      pos = i;
+      cur = scripts[i];
+    }
+  }
+  if (n + 2 > cMaxItems) return (i32)0x8007000Eu;
+  items[n].iCharPos = pos;
+  items[n].analysis_word = (u32)cur | (usp_is_rtl_script(cur) ? (1u << 10) : 0u) |
+                           (layout_rtl ? (1u << 11) : 0u) | (1u << 14);
+  items[n].state_word = usp_is_rtl_script(cur) ? 1u : 0u;
+  ++n;
+  items[n].iCharPos = cInChars;
+  items[n].analysis_word = 0u;
+  items[n].state_word = 0u;
+  *pcItems = n;
   return S_OK_;
 }
 
 i32 TRT_GUEST_ABI usp_ScriptItemize(const u16* chars, i32 cInChars, i32 cMaxItems,
-                                    const void*, const void*, void* items_v,
+                                    const void*, const void* state_v, void* items_v,
                                     i32* pcItems) {
-  if (!chars || cInChars < 0 || cMaxItems < 2 || !items_v || !pcItems)
-    return E_INVALIDARG_;
-  usp_script_item* items = (usp_script_item*)items_v;
-  items[0].iCharPos = 0;
-  items[0].analysis_word = 1u;  // eScript = 1 (Latin)
-  items[0].state_word = 0u;
-  items[1].iCharPos = cInChars;
-  items[1].analysis_word = 0u;
-  items[1].state_word = 0u;
-  *pcItems = 1;
-  return S_OK_;
+  if (!chars || !items_v || !pcItems) return E_INVALIDARG_;
+  return usp_itemize_internal(chars, cInChars, cMaxItems,
+                              (const u16*)state_v, (usp_script_item*)items_v,
+                              pcItems);
 }
 
+// OpenType script tags in Wine script-id order (scriptInformation).
+static const u32 k_usp_script_tags[0x52] = {
+    0x00000000u, 0x6e74616cu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x62617261u, 0x62617261u, 0x72626568u, 0x63727973u, 0x62617261u, 0x61616874u,
+    0x6b657267u, 0x6c727963u, 0x6e6d7261u, 0x726f6567u, 0x686e6973u, 0x74626974u,
+    0x74626974u, 0x67616870u, 0x69616874u, 0x69616874u, 0x206f616cu, 0x206f616cu,
+    0x61766564u, 0x61766564u, 0x676e6562u, 0x676e6562u, 0x676e6562u, 0x75727567u,
+    0x75727567u, 0x726a7567u, 0x726a7567u, 0x726a7567u, 0x6179726fu, 0x6179726fu,
+    0x6c6d6174u, 0x6c6d6174u, 0x756c6574u, 0x756c6574u, 0x61646e6bu, 0x61646e6bu,
+    0x6d796c6du, 0x6d796c6du, 0x00000000u, 0x6e74616cu, 0x00000000u, 0x726d796du,
+    0x726d796du, 0x656c6174u, 0x756c6174u, 0x756c6174u, 0x726d686bu, 0x726d686bu,
+    0x696e6168u, 0x696e6168u, 0x6f706f62u, 0x616e616bu, 0x676e6168u, 0x20206979u,
+    0x69687465u, 0x69687465u, 0x676e6f6du, 0x676e6f6du, 0x676e6674u, 0x206f6b6eu,
+    0x20696176u, 0x20696176u, 0x72656863u, 0x736e6163u, 0x6d61676fu, 0x726e7572u,
+    0x69617262u, 0x00000000u, 0x00000000u, 0x74727364u, 0x616d736fu, 0x616d736fu,
+    0x6874616du, 0x72626568u, 0x6e74616cu, 0x69616874u,
+};
 i32 TRT_GUEST_ABI usp_ScriptItemizeOpenType(const u16* chars, i32 cInChars,
                                             i32 cMaxItems, const void* pCtrl,
                                             const void* pState, void* items_v,
-                                            void*, i32* pcItems) {
-  return usp_ScriptItemize(chars, cInChars, cMaxItems, pCtrl, pState, items_v,
-                           pcItems);
+                                            void* tags_v, i32* pcItems) {
+  i32 hr = usp_ScriptItemize(chars, cInChars, cMaxItems, pCtrl, pState, items_v,
+                             pcItems);
+  if (hr == S_OK_ && tags_v && pcItems) {
+    auto* items = (const usp_script_item*)items_v;
+    auto* tags = (u32*)tags_v;
+    for (i32 i = 0; i < *pcItems; ++i) {
+      u32 script = items[i].analysis_word & 0x3ffu;
+      tags[i] = script < 0x52u ? k_usp_script_tags[script] : 0u;
+    }
+    if (*pcItems < cMaxItems) tags[*pcItems] = 0u;
+  }
+  return hr;
 }
 
-i32 TRT_GUEST_ABI usp_ScriptLayout(i32 cRuns, const u8*, i32* v2l, i32* l2v) {
+i32 TRT_GUEST_ABI usp_ScriptLayout(i32 cRuns, const u8* pbLevel, i32* v2l, i32* l2v) {
   if (cRuns < 0) return E_INVALIDARG_;
+  if (cRuns == 0) return S_OK_;
+  if (!v2l || !l2v) return E_INVALIDARG_;
   for (i32 i = 0; i < cRuns; ++i) {
-    if (v2l) v2l[i] = i;
-    if (l2v) l2v[i] = i;
+    v2l[i] = i;
+    l2v[i] = i;
   }
+  if (!pbLevel) return S_OK_;
+  u8 max_level = 0;
+  for (i32 i = 0; i < cRuns; ++i)
+    if (pbLevel[i] > max_level) max_level = pbLevel[i];
+  // UBA reordering: for each level from the highest down to 1, reverse every
+  // maximal run whose level is >= that level.
+  for (i32 lvl = max_level; lvl >= 1; --lvl) {
+    i32 i = 0;
+    while (i < cRuns) {
+      if (pbLevel[v2l[i]] >= lvl) {
+        i32 j = i;
+        while (j < cRuns && pbLevel[v2l[j]] >= lvl) ++j;
+        for (i32 a = i, b = j - 1; a < b; ++a, --b) {
+          i32 t = v2l[a];
+          v2l[a] = v2l[b];
+          v2l[b] = t;
+        }
+        i = j;
+      } else {
+        ++i;
+      }
+    }
+  }
+  for (i32 i = 0; i < cRuns; ++i)
+    l2v[v2l[i]] = i;
   return S_OK_;
 }
 
@@ -1903,15 +2379,43 @@ i32 TRT_GUEST_ABI usp_ScriptPlaceOpenType(void* hdc, void** psc, void* psa, u32,
                          pGoffset, pABC);
 }
 
+static bool usp_is_cjk_break(u16 c) {
+  // Han / Ideograph / Kana / Bopomofo (not Hangul: syllables form words).
+  return (c >= 0x2e80 && c <= 0x2fdf) || (c >= 0x2ff0 && c <= 0x2fff) ||
+         (c >= 0x3000 && c <= 0x303f) || (c >= 0x3040 && c <= 0x30ff) ||
+         (c >= 0x3100 && c <= 0x312f) || (c >= 0x31a0 && c <= 0x31bf) ||
+         (c >= 0x31c0 && c <= 0x31ef) || (c >= 0x31f0 && c <= 0x31ff) ||
+         (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+         (c >= 0xf900 && c <= 0xfaff);
+}
+
+static u8 usp_break_attr(const u16* chars, i32, i32 i) {
+  const u16 c = chars[i];
+  u8 attr = 0x04;  // fCharStop
+  if (c == 0x0020 || c == 0x0009 || c == 0x000a || c == 0x000d)
+    attr |= 0x03;  // fSoftBreak | fWhiteSpace
+  if (i == 0) {
+    attr |= 0x08;  // fWordStop at the start
+    return attr;
+  }
+  const u16 prev = chars[i - 1];
+  if (prev == 0x0020 || prev == 0x0009 || prev == 0x000a || prev == 0x000d)
+    attr |= 0x08;  // fWordStop after whitespace
+  // Break after a hyphen / slash / sentence punctuation.
+  if (prev == 0x002d || prev == 0x002f || prev == 0x002e || prev == 0x002c ||
+      prev == 0x003b || prev == 0x003a || prev == 0x0021 || prev == 0x003f ||
+      prev == 0x0029 || prev == 0x005d || prev == 0x007d)
+    attr |= 0x01;  // fSoftBreak
+  // Break before and after CJK ideographs / kana (UAX#14: no break inside a
+  // Hangul syllable sequence, handled by excluding Hangul above).
+  if (usp_is_cjk_break(c) || usp_is_cjk_break(prev)) attr |= 0x01;
+  return attr;
+}
+
 i32 TRT_GUEST_ABI usp_ScriptBreak(const u16* chars, i32 cChars, const void*,
                                   u8* psla) {
   if (!chars || cChars < 0 || !psla) return E_INVALIDARG_;
-  for (i32 i = 0; i < cChars; ++i) {
-    u8 attr = 0x04u;  // fCharStop
-    if (chars[i] == ' ' || chars[i] == '\t') attr |= 0x03u;  // fSoftBreak|fWhiteSpace
-    if (i == 0 || chars[i - 1] == ' ' || chars[i - 1] == '\t') attr |= 0x08u;
-    psla[i] = attr;
-  }
+  for (i32 i = 0; i < cChars; ++i) psla[i] = usp_break_attr(chars, cChars, i);
   return S_OK_;
 }
 
@@ -1992,7 +2496,7 @@ i32 TRT_GUEST_ABI usp_ScriptGetGlyphABCWidth(void*, void**, u16, void* pABC) {
 i32 TRT_GUEST_ABI usp_ScriptGetProperties(const void*** ppSp, i32* piNum) {
   if (!ppSp || !piNum) return E_INVALIDARG_;
   *ppSp = (const void**)k_usp_props_ptrs;
-  *piNum = 4;
+  *piNum = 0x52;
   return S_OK_;
 }
 
@@ -2013,7 +2517,12 @@ i32 TRT_GUEST_ABI usp_ScriptCacheGetHeight(void*, void**, i32* tmHeight) {
   return S_OK_;
 }
 
-i32 TRT_GUEST_ABI usp_ScriptIsComplex(const u16*, i32, u32) { return 1; }
+i32 TRT_GUEST_ABI usp_ScriptIsComplex(const u16* chars, i32 cChars, u32) {
+  if (!chars || cChars < 0) return 0;
+  for (i32 i = 0; i < cChars; ++i)
+    if (usp_is_complex_script(usp_script_for_char(chars[i]))) return 1;
+  return 0;
+}
 i32 TRT_GUEST_ABI usp_ScriptOk() { return S_OK_; }
 
 i32 TRT_GUEST_ABI usp_ScriptStringAnalyse(void*, const void* pString, i32 cString,
@@ -2021,6 +2530,7 @@ i32 TRT_GUEST_ABI usp_ScriptStringAnalyse(void*, const void* pString, i32 cStrin
                                           const i32* piDx, void*, const u8*,
                                           void** pssa) {
   if (!pssa || !pString || cString < 0) return E_INVALIDARG_;
+  const u16* u = (const u16*)pString;
   auto* st = new usp_string_state();
   st->cchars = cString;
   st->height = 16;
@@ -2028,14 +2538,38 @@ i32 TRT_GUEST_ABI usp_ScriptStringAnalyse(void*, const void* pString, i32 cStrin
   st->order.resize((size_t)cString);
   st->adv.resize((size_t)cString);
   i32 w = 0;
-  const u16* u = (const u16*)pString;
   for (i32 i = 0; i < cString; ++i) {
-    st->order[(size_t)i] = (u32)i;
+    st->logattr[(size_t)i] = usp_break_attr(u, cString, i);
     st->adv[(size_t)i] = piDx ? piDx[i] : 8;
-    if (u[i] == ' ' || u[i] == '\t') st->logattr[(size_t)i] |= 0x03u;
     w += st->adv[(size_t)i];
   }
   st->width = w;
+  // Visual order: itemize, reorder the items with compact bidi, then expand
+  // to per-character visual->logical order (RTL items reversed within).
+  if (cString > 0) {
+    std::vector<usp_script_item> items((size_t)cString + 1);
+    i32 n_items = 0;
+    i32 hr = usp_itemize_internal(u, cString, cString + 1, nullptr,
+                                  items.data(), &n_items);
+    if (hr == S_OK_) {
+      std::vector<u8> levels((size_t)n_items);
+      for (i32 i = 0; i < n_items; ++i)
+        levels[i] = (u8)(items[i].state_word & 0x1f);
+      std::vector<i32> v2l((size_t)n_items), l2v((size_t)n_items);
+      usp_ScriptLayout(n_items, levels.data(), v2l.data(), l2v.data());
+      i32 pos = 0;
+      for (i32 vi = 0; vi < n_items; ++vi) {
+        i32 li = v2l[vi];
+        i32 start = items[li].iCharPos;
+        i32 end = items[li + 1].iCharPos;
+        bool rtl = (levels[li] & 1) != 0;
+        for (i32 k = start; k < end; ++k)
+          st->order[(size_t)pos++] = (u32)(rtl ? (end - 1 - (k - start)) : k);
+      }
+    } else {
+      for (i32 i = 0; i < cString; ++i) st->order[(size_t)i] = (u32)i;
+    }
+  }
   *pssa = st;
   return S_OK_;
 }
@@ -2895,6 +3429,47 @@ static int TRT_STDCALL sysx_UuidToStringW(const void* guid, u16** out) {
   return 0;  // RPC_S_OK
 }
 
+// ---- Missing usp10 exports (Wine 12.0-rc1 usp10.spec) --------------------
+i32 TRT_GUEST_ABI usp_LpkPresent() { return 1; }  // a language pack is present
+
+// Font-dependent OpenType queries: no font data on the console host, so
+// these honestly report E_NOTIMPL instead of inventing tags/glyphs.
+i32 TRT_GUEST_ABI usp_ScriptGetFontAlternateGlyphs(void*, void*, void*, u32, u32,
+                                                   i32, i32, i32, u16*, i32*) {
+  return (i32)0x80004001u;  // E_NOTIMPL
+}
+i32 TRT_GUEST_ABI usp_ScriptGetFontFeatureTags(void*, void*, void*, u32, u32,
+                                               i32, u32*, i32*) {
+  return (i32)0x80004001u;
+}
+i32 TRT_GUEST_ABI usp_ScriptGetFontLanguageTags(void*, void*, void*, u32, i32,
+                                                u32*, i32*) {
+  return (i32)0x80004001u;
+}
+i32 TRT_GUEST_ABI usp_ScriptGetFontScriptTags(void*, void*, void*, i32, u32*,
+                                              i32*) {
+  return (i32)0x80004001u;
+}
+i32 TRT_GUEST_ABI usp_ScriptPositionSingleGlyph(void*, void*, void*, u32, u32,
+                                                u32, i32, u16*, i32, i32*,
+                                                void*, void*) {
+  return (i32)0x80004001u;
+}
+i32 TRT_GUEST_ABI usp_ScriptSubstituteSingleGlyph(void*, void*, void*, u32, u32,
+                                                  u32, i32, u16*, i32, i32*) {
+  return (i32)0x80004001u;
+}
+
+// Real allocators (usp10.h): a cache is an opaque 64-byte block; temp memory
+// is plain malloc. ScriptFreeCache frees cache blocks.
+void* TRT_GUEST_ABI usp_UspAllocCache() {
+  void* p = malloc(64);
+  if (p) memset(p, 0, 64);
+  return p;
+}
+void* TRT_GUEST_ABI usp_UspAllocTemp(u32 size) { return malloc(size ? size : 1u); }
+void TRT_GUEST_ABI usp_UspFreeMem(void* p) { free(p); }
+
 extern "C" int trt_bridge_register_sys_extras(void) {
   static const trt_named_fn k_pwr[] = {
       {"PowerCreateRequest", (void*)&pwr_PowerCreateRequest},
@@ -3337,6 +3912,7 @@ extern "C" int trt_bridge_register_sys_extras(void) {
   trt_module_register("ncrypt.dll", TRT_ROUTE_BUILTIN, k_ncrypt,
                       (int)(sizeof(k_ncrypt) / sizeof(k_ncrypt[0])));
 
+
   static const trt_named_fn k_usp10[] = {
       {"ScriptFreeCache", (void*)&usp_ScriptFreeCache},
       {"ScriptItemize", (void*)&usp_ScriptItemize},
@@ -3372,6 +3948,16 @@ extern "C" int trt_bridge_register_sys_extras(void) {
       {"ScriptStringXtoCP", (void*)&usp_ScriptStringXtoCP},
       {"ScriptStringValidate", (void*)&usp_ScriptStringValidate},
       {"ScriptStringOut", (void*)&usp_ScriptOk},
+      {"LpkPresent", (void*)&usp_LpkPresent},
+      {"ScriptGetFontAlternateGlyphs", (void*)&usp_ScriptGetFontAlternateGlyphs},
+      {"ScriptGetFontFeatureTags", (void*)&usp_ScriptGetFontFeatureTags},
+      {"ScriptGetFontLanguageTags", (void*)&usp_ScriptGetFontLanguageTags},
+      {"ScriptGetFontScriptTags", (void*)&usp_ScriptGetFontScriptTags},
+      {"ScriptPositionSingleGlyph", (void*)&usp_ScriptPositionSingleGlyph},
+      {"ScriptSubstituteSingleGlyph", (void*)&usp_ScriptSubstituteSingleGlyph},
+      {"UspAllocCache", (void*)&usp_UspAllocCache},
+      {"UspAllocTemp", (void*)&usp_UspAllocTemp},
+      {"UspFreeMem", (void*)&usp_UspFreeMem},
   };
   trt_module_register("usp10.dll", TRT_ROUTE_BUILTIN, k_usp10,
                       (int)(sizeof(k_usp10) / sizeof(k_usp10[0])));

@@ -25,6 +25,7 @@
 #include "bridge_d3d.h"
 #include "bridge_d3d12.h"
 #include "bridge_reg.h"
+#include "bridge_hid.h"
 #include "bridge_mem.h"
 #include "bridge_thread.h"
 #include "bridge_sys.h"
@@ -2377,6 +2378,12 @@ void* TRT_STDCALL trt_CreateFileW(const u16* name, u32 access, u32 share,
                                   void* tmpl) {
   (void)share; (void)sa; (void)tmpl;
   if (!name) return (void*)(uintptr_t)-1;
+  // HID device paths (\\?\HID#VID_... / \\.\HID#...) open the
+  // synthesized HID devices in bridge_hid.cpp, not a VFS file.
+  {
+    void* hid_handle = nullptr;
+    if (trt_hid_try_open(name, &hid_handle)) return hid_handle;
+  }
   // All write access masks need a writable VFS target, including
   // FILE_APPEND_DATA, FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES and GENERIC_ALL.
   const u32 write_access = 0x40000000u | 0x10000000u | 0x00000002u |
