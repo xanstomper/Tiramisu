@@ -10568,6 +10568,146 @@ static void test_run86_os_fallback_apis() {
   }
 }
 
+
+static void test_run87_unleashed_os_fallback() {
+  // UnleashedRecomp (0.2.51.0): CoGetMalloc / CryptDecodeObjectEx /
+  // PFXImportCertStore resolved to the real console DLLs ("os fallback").
+  auto co_get_malloc = resolve_fn<i32(TRT_GUEST_ABI*)(u32, void**)>(
+      "ole32.dll", "CoGetMalloc");
+  auto decode_ex = resolve_fn<i32(TRT_GUEST_ABI*)(u32, const char*, const u8*,
+                                                  u32, u32, void*, void*,
+                                                  u32*)>(
+      "crypt32.dll", "CryptDecodeObjectEx");
+  auto pfx_import = resolve_fn<void*(TRT_GUEST_ABI*)(const void*, const u16*,
+                                                     u32)>(
+      "crypt32.dll", "PFXImportCertStore");
+  auto pfx_is = resolve_fn<i32(TRT_GUEST_ABI*)(const void*)>(
+      "crypt32.dll", "PFXIsPFXBlob");
+  auto pfx_verify = resolve_fn<i32(TRT_GUEST_ABI*)(const void*, const u16*,
+                                                   u32)>(
+      "crypt32.dll", "PFXVerifyPassword");
+  check(co_get_malloc && decode_ex && pfx_import && pfx_is && pfx_verify,
+        "run87 Unleashed os-fallback APIs resolve from the bridge");
+  if (co_get_malloc) {
+    void* malloc_obj = nullptr;
+    check(co_get_malloc(1, &malloc_obj) == 0 && malloc_obj,
+          "run87 CoGetMalloc(MEMCTX_TASK) returns an IMalloc");
+    check(co_get_malloc(2, &malloc_obj) != 0 && !malloc_obj,
+          "run87 CoGetMalloc rejects a non-task context");
+    check(co_get_malloc(1, nullptr) != 0,
+          "run87 CoGetMalloc null out is E_INVALIDARG");
+    if (malloc_obj) {
+      void** vt = *(void***)malloc_obj;
+      auto qi = reinterpret_cast<i32(TRT_GUEST_ABI*)(void*, const void*,
+                                                     void**)>(vt[0]);
+      auto alloc = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*, u32)>(vt[3]);
+      auto realloc_ = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*, void*,
+                                                             u32)>(vt[4]);
+      auto free_ = reinterpret_cast<void(TRT_GUEST_ABI*)(void*, void*)>(vt[5]);
+      auto get_size = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*, void*)>(vt[6]);
+      static const u8 iid_imalloc[16] = {2,0,0,0,0,0,0,0,
+                                         0xC0,0,0,0,0,0,0,0x46};
+      static const u8 iid_bogus[16] = {0x99,0,0,0,0,0,0,0,
+                                       0xC0,0,0,0,0,0,0,0x46};
+      void* again = nullptr;
+      check(qi(malloc_obj, iid_imalloc, &again) == 0 && again == malloc_obj,
+            "run87 IMalloc QueryInterface(IID_IMalloc) succeeds");
+      check(qi(malloc_obj, iid_bogus, &again) != 0 && !again,
+            "run87 IMalloc QueryInterface(bogus) is E_NOINTERFACE");
+      u8* block = (u8*)alloc(malloc_obj, 64);
+      check(block && get_size(malloc_obj, block) == 64,
+            "run87 IMalloc Alloc/GetSize round-trip is exact");
+      if (block) {
+        block[0] = 0xAB;
+        block = (u8*)realloc_(malloc_obj, block, 128);
+        check(block && block[0] == 0xAB &&
+                  get_size(malloc_obj, block) == 128,
+              "run87 IMalloc Realloc preserves contents and size");
+        free_(malloc_obj, block);
+      }
+    }
+  }
+  if (decode_ex) {
+    // DER Name: SEQUENCE { SET { SEQUENCE { OID 2.5.4.3, UTF8 "Test" } } }
+    static const u8 der[] = {0x30, 0x0F, 0x31, 0x0D, 0x30, 0x0B,
+                             0x06, 0x03, 0x55, 0x04, 0x03,
+                             0x0C, 0x04, 'T', 'e', 's', 't'};
+    u32 needed = 0;
+    check(decode_ex(1, (const char*)(uintptr_t)7, der, sizeof(der), 0,
+                    nullptr, nullptr, &needed) == 1 && needed > 0,
+          "run87 CryptDecodeObjectEx X509_NAME sizing call");
+    std::vector<u8> buf(needed ? needed : 1);
+    u32 len = needed;
+    check(decode_ex(1, (const char*)(uintptr_t)7, der, sizeof(der), 0,
+                    nullptr, buf.data(), &len) == 1 && len == needed,
+          "run87 CryptDecodeObjectEx X509_NAME decodes");
+    // CERT_NAME_INFO {u32 cRDN; CERT_RDN* rgRDN} (64-bit layout)
+    u32 c_rdn = 0;
+    void* rg_rdn = nullptr;
+    memcpy(&c_rdn, buf.data(), 4);
+    memcpy(&rg_rdn, buf.data() + 8, 8);
+    bool shape = c_rdn == 1 && rg_rdn;
+    check(shape, "run87 decoded name has one RDN");
+    if (shape) {
+      u32 c_attr = 0;
+      void* rg_attr = nullptr;
+      memcpy(&c_attr, rg_rdn, 4);
+      memcpy(&rg_attr, (u8*)rg_rdn + 8, 8);
+      const char* oid = nullptr;
+      u32 value_type = 0, cb = 0;
+      const u8* pb = nullptr;
+      if (c_attr == 1 && rg_attr) {
+        memcpy(&oid, rg_attr, 8);
+        memcpy(&value_type, (u8*)rg_attr + 8, 4);
+        memcpy(&cb, (u8*)rg_attr + 16, 4);
+        memcpy(&pb, (u8*)rg_attr + 24, 8);
+      }
+      check(oid && strcmp(oid, "2.5.4.3") == 0 && value_type == 14 &&
+                cb == 4 && pb && memcmp(pb, "Test", 4) == 0,
+            "run87 decoded CN attribute is 2.5.4.3 UTF8 \"Test\"");
+    }
+    u32 small = 4;
+    check(decode_ex(1, (const char*)(uintptr_t)7, der, sizeof(der), 0,
+                    nullptr, buf.data(), &small) == 0 &&
+              small == needed && trt_GetLastError() == 234,
+          "run87 CryptDecodeObjectEx small buffer is ERROR_MORE_DATA");
+    void* allocated = nullptr;
+    u32 alloc_len = 0;
+    check(decode_ex(1, (const char*)(uintptr_t)7, der, sizeof(der), 0x8000,
+                    nullptr, &allocated, &alloc_len) == 1 && allocated &&
+              alloc_len == needed,
+          "run87 CryptDecodeObjectEx ALLOC_FLAG allocates");
+    free(allocated);
+    static const u8 bad[] = {0x30, 0x03, 0x31, 0x01, 0xFF};
+    u32 bad_len = 0;
+    check(decode_ex(1, (const char*)(uintptr_t)7, bad, sizeof(bad), 0,
+                    nullptr, nullptr, &bad_len) == 0,
+          "run87 CryptDecodeObjectEx malformed DER fails");
+    check(decode_ex(1, (const char*)(uintptr_t)999, der, sizeof(der), 0,
+                    nullptr, nullptr, &bad_len) == 0,
+          "run87 CryptDecodeObjectEx unknown struct type fails");
+  }
+  if (pfx_is && pfx_import && pfx_verify) {
+    // PFX ::= SEQUENCE { INTEGER 3, ... }
+    static u8 pfx_der[] = {0x30, 0x06, 0x02, 0x01, 0x03, 0x30, 0x00, 0x00};
+    struct blob { u32 cb; u8* pb; } pfx{(u32)sizeof(pfx_der), pfx_der};
+    static u8 not_pfx[] = {0x30, 0x03, 0x02, 0x01, 0x02};
+    blob other{(u32)sizeof(not_pfx), not_pfx};
+    check(pfx_is(&pfx) == 1, "run87 PFXIsPFXBlob accepts version-3 PFX");
+    check(pfx_is(&other) == 0, "run87 PFXIsPFXBlob rejects non-PFX");
+    check(pfx_is(nullptr) == 0, "run87 PFXIsPFXBlob null is FALSE");
+    check(pfx_import(&pfx, nullptr, 0) == nullptr &&
+              trt_GetLastError() == 0x80090020u,
+          "run87 PFXImportCertStore fails honestly (NTE_FAIL, no parser)");
+    check(pfx_import(nullptr, nullptr, 0) == nullptr &&
+              trt_GetLastError() == 87,
+          "run87 PFXImportCertStore null blob is ERROR_INVALID_PARAMETER");
+    check(pfx_verify(&pfx, nullptr, 0) == 0,
+          "run87 PFXVerifyPassword cannot verify offline");
+  }
+}
+
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -10858,6 +10998,7 @@ int main(int argc, char** argv) {
   test_net_bridges();
   test_run82_icu_imm32();
   test_run86_os_fallback_apis();
+  test_run87_unleashed_os_fallback();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

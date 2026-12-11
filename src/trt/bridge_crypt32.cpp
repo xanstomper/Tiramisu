@@ -3607,6 +3607,228 @@ int TRT_GUEST_ABI crypt_CryptEncodeObject(u32 encoding, const char* struct_type,
   return 1;
 }
 
+
+// ---- CryptDecodeObjectEx / CryptDecodeObject (run 87, UnleashedRecomp) --
+// Was an "os fallback" to the real console crypt32. X509_NAME (struct id
+// 7, the mirror of crypt_CryptEncodeObject above) gets a real DER decode
+// into CERT_NAME_INFO; other struct types fail honestly. Value types use
+// this file's CERT_RDN_* numbering (see der_rdn_value).
+namespace {
+u32 der_tag_value_type(u8 tag) {
+  switch (tag) {
+    case 0x04: return 2;   // OCTET_STRING
+    case 0x12: return 3;   // NUMERIC_STRING
+    case 0x13: return 4;   // PRINTABLE_STRING
+    case 0x14: return 5;   // TELETEX_STRING
+    case 0x15: return 6;   // VIDEOTEX_STRING
+    case 0x16: return 7;   // IA5_STRING
+    case 0x19: return 8;   // GRAPHIC_STRING
+    case 0x1A: return 9;   // VISIBLE_STRING
+    case 0x1B: return 10;  // GENERAL_STRING
+    case 0x1C: return 11;  // UNIVERSAL_STRING
+    case 0x1E: return 13;  // UNICODE_STRING (BMPString)
+    case 0x0C: return 14;  // UTF8_STRING
+    default: return 1;     // ENCODED_BLOB: value is the full TLV
+  }
+}
+struct decoded_attr {
+  std::string oid;
+  u32 value_type = 1;
+  std::vector<u8> value;
+};
+bool der_decode_name(const u8* p, u32 len,
+                     std::vector<std::vector<decoded_attr>>* out) {
+  der_tlv name;
+  if (!der_read(p, p + len, &name) || name.tag != 0x30) return false;
+  const u8* q = name.value;
+  const u8* end = name.value + name.len;
+  while (q < end) {
+    der_tlv set;
+    if (!der_read(q, end, &set) || set.tag != 0x31) return false;
+    std::vector<decoded_attr> rdn;
+    const u8* r = set.value;
+    const u8* rend = set.value + set.len;
+    while (r < rend) {
+      der_tlv atv;
+      if (!der_read(r, rend, &atv) || atv.tag != 0x30) return false;
+      der_tlv oid, val;
+      if (!der_read(atv.value, atv.value + atv.len, &oid) ||
+          oid.tag != 0x06)
+        return false;
+      if (!der_read(oid.next, atv.value + atv.len, &val)) return false;
+      decoded_attr a;
+      a.oid = der_oid_string(oid.value, oid.len);
+      if (a.oid.empty()) return false;
+      a.value_type = der_tag_value_type(val.tag);
+      if (a.value_type == 1) {
+        // ENCODED_BLOB carries the whole TLV, header included.
+        const u8* tlv = oid.next;
+        a.value.assign(tlv, val.next);
+      } else if (val.tag == 0x1E) {
+        // BMPString is UTF-16BE; CERT_RDN_UNIVERSAL/UNICODE blobs in this
+        // bridge are UTF-16LE (see der_rdn_value), so byte-swap.
+        if (val.len % 2) return false;
+        a.value.resize(val.len);
+        for (u32 i = 0; i + 1 < val.len; i += 2) {
+          a.value[i] = val.value[i + 1];
+          a.value[i + 1] = val.value[i];
+        }
+      } else {
+        a.value.assign(val.value, val.value + val.len);
+      }
+      rdn.push_back(std::move(a));
+      r = atv.next;
+    }
+    if (rdn.empty()) return false;
+    out->push_back(std::move(rdn));
+    q = set.next;
+  }
+  return true;
+}
+u32 align8(u32 n) { return (n + 7) & ~7u; }
+}  // namespace
+
+int TRT_GUEST_ABI crypt_CryptDecodeObjectEx(u32 encoding,
+                                            const char* struct_type,
+                                            const u8* encoded, u32 encoded_len,
+                                            u32 flags, void* decode_para,
+                                            void* struct_info,
+                                            u32* struct_info_len) {
+  (void)encoding;
+  if (!encoded || !encoded_len || !struct_info_len) {
+    trt_SetLastError(87);
+    return 0;
+  }
+  if ((uintptr_t)struct_type != 7) {  // only X509_NAME is decoded here
+    trt_SetLastError(87);
+    return 0;
+  }
+  std::vector<std::vector<decoded_attr>> rdns;
+  if (!der_decode_name(encoded, encoded_len, &rdns)) {
+    trt_SetLastError(0x8009310Bu);  // CRYPT_E_ASN1_BADTAG
+    return 0;
+  }
+  u32 total_attrs = 0, strings = 0;
+  for (const auto& rdn : rdns)
+    for (const auto& a : rdn) {
+      ++total_attrs;
+      strings += align8((u32)a.oid.size() + 1) + align8((u32)a.value.size());
+    }
+  const u32 needed = align8((u32)sizeof(crypt32_name_info)) +
+                     align8((u32)rdns.size() * (u32)sizeof(crypt32_rdn)) +
+                     total_attrs * (u32)sizeof(crypt32_rdn_attr) + strings;
+  const bool alloc_flag = (flags & 0x8000u) != 0;  // CRYPT_DECODE_ALLOC_FLAG
+  if (!struct_info) {
+    *struct_info_len = needed;
+    return 1;
+  }
+  u8* base = nullptr;
+  if (alloc_flag) {
+    using alloc_fn = void*(TRT_GUEST_ABI*)(u32);
+    alloc_fn alloc = nullptr;
+    if (decode_para) {
+      // CRYPT_DECODE_PARA { u32 cbSize; pfnAlloc; pfnFree; }
+      alloc = *(alloc_fn*)((u8*)decode_para + sizeof(void*));
+    }
+    base = (u8*)(alloc ? alloc(needed) : malloc(needed));
+    if (!base) {
+      trt_SetLastError(8);  // ERROR_NOT_ENOUGH_MEMORY
+      return 0;
+    }
+    *(void**)struct_info = base;
+  } else {
+    if (*struct_info_len < needed) {
+      *struct_info_len = needed;
+      trt_SetLastError(234);  // ERROR_MORE_DATA
+      return 0;
+    }
+    base = (u8*)struct_info;
+  }
+  memset(base, 0, needed);
+  u8* cur = base;
+  auto take = [&cur](u32 n) {
+    u8* p = cur;
+    cur += align8(n);
+    return p;
+  };
+  crypt32_name_info* info =
+      (crypt32_name_info*)take((u32)sizeof(crypt32_name_info));
+  crypt32_rdn* rdn_arr =
+      (crypt32_rdn*)take((u32)rdns.size() * (u32)sizeof(crypt32_rdn));
+  info->count = (u32)rdns.size();
+  info->rdns = rdn_arr;
+  for (size_t i = 0; i < rdns.size(); ++i) {
+    crypt32_rdn_attr* attrs = (crypt32_rdn_attr*)take(
+        (u32)rdns[i].size() * (u32)sizeof(crypt32_rdn_attr));
+    rdn_arr[i].count = (u32)rdns[i].size();
+    rdn_arr[i].attrs = attrs;
+    for (size_t j = 0; j < rdns[i].size(); ++j) {
+      const decoded_attr& a = rdns[i][j];
+      char* oid = (char*)take((u32)a.oid.size() + 1);
+      memcpy(oid, a.oid.c_str(), a.oid.size() + 1);
+      u8* value = take((u32)a.value.size());
+      if (!a.value.empty()) memcpy(value, a.value.data(), a.value.size());
+      attrs[j].oid = oid;
+      attrs[j].value_type = a.value_type;
+      attrs[j].value.cb = (u32)a.value.size();
+      attrs[j].value.pb = value;
+    }
+  }
+  *struct_info_len = needed;
+  return 1;
+}
+int TRT_GUEST_ABI crypt_CryptDecodeObject(u32 encoding,
+                                          const char* struct_type,
+                                          const u8* encoded, u32 encoded_len,
+                                          u32 flags, void* struct_info,
+                                          u32* struct_info_len) {
+  return crypt_CryptDecodeObjectEx(encoding, struct_type, encoded,
+                                   encoded_len, flags, nullptr, struct_info,
+                                   struct_info_len);
+}
+
+// ---- PFX (run 87, UnleashedRecomp): no PFX parser / cert store offline --
+// PFXIsPFXBlob is a real DER check (SEQUENCE { INTEGER 3, ... }). Import
+// and password verification cannot be done honestly without a parser, so
+// they fail with NTE_FAIL and the caller takes its no-cert path, instead
+// of the OS fallback parsing guest blobs in the real console crypt32.
+int TRT_GUEST_ABI crypt_PFXIsPFXBlob(const void* pfx) {
+  if (!pfx) return 0;
+  const crypt32_blob* blob = (const crypt32_blob*)pfx;
+  if (!blob->pb || !blob->cb) return 0;
+  der_tlv seq, version;
+  if (!der_read(blob->pb, blob->pb + blob->cb, &seq) || seq.tag != 0x30)
+    return 0;
+  if (!der_read(seq.value, seq.value + seq.len, &version) ||
+      version.tag != 0x02 || version.len != 1 || version.value[0] != 3)
+    return 0;
+  return 1;
+}
+void* TRT_GUEST_ABI crypt_PFXImportCertStore(const void* pfx,
+                                             const u16* password, u32 flags) {
+  (void)password;
+  (void)flags;
+  if (!pfx || !((const crypt32_blob*)pfx)->pb ||
+      !((const crypt32_blob*)pfx)->cb) {
+    trt_SetLastError(87);
+    return nullptr;
+  }
+  log_line("crypt32: PFXImportCertStore -> NULL (no PFX parser on console)");
+  trt_SetLastError(0x80090020u);  // NTE_FAIL
+  return nullptr;
+}
+int TRT_GUEST_ABI crypt_PFXVerifyPassword(const void* pfx,
+                                          const u16* password, u32 flags) {
+  (void)password;
+  (void)flags;
+  if (!pfx) {
+    trt_SetLastError(87);
+    return 0;
+  }
+  trt_SetLastError(0x80090020u);  // NTE_FAIL: cannot verify offline
+  return 0;
+}
+
 int trt_bridge_register_crypt32(void) {
   static const trt_named_fn k_fns[] = {
       {"CertOpenSystemStoreW", (void*)&crypt_CertOpenSystemStoreW},
@@ -3652,6 +3874,11 @@ int trt_bridge_register_crypt32(void) {
       {"CryptStringToBinaryA", (void*)&crypt_CryptStringToBinaryA},
       {"CryptStringToBinaryW", (void*)&crypt_CryptStringToBinaryW},
       {"CryptQueryObject", (void*)&crypt_CryptQueryObject},
+      {"CryptDecodeObjectEx", (void*)&crypt_CryptDecodeObjectEx},
+      {"CryptDecodeObject", (void*)&crypt_CryptDecodeObject},
+      {"PFXImportCertStore", (void*)&crypt_PFXImportCertStore},
+      {"PFXIsPFXBlob", (void*)&crypt_PFXIsPFXBlob},
+      {"PFXVerifyPassword", (void*)&crypt_PFXVerifyPassword},
   };
   trt_module_register("crypt32.dll", TRT_ROUTE_BUILTIN, k_fns,
                       (int)(sizeof(k_fns) / sizeof(k_fns[0])));

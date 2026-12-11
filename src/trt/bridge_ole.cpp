@@ -364,6 +364,66 @@ u32 TRT_GUEST_ABI ole_CoTaskMemSize(void* p) {
   return (u32)*((u64*)p - 1);
 }
 
+// ---- CoGetMalloc: the task IMalloc (UnleashedRecomp telemetry, run 87) ----
+// Was an "os fallback": the real console ole32 handed the guest an IMalloc
+// whose Alloc/Free are the OS heap, while every other COM allocation in
+// the guest is CoTaskMem* with our size header. This IMalloc IS the
+// CoTaskMem heap, so Alloc/Realloc/Free/GetSize are exact and blocks are
+// interchangeable with CoTaskMemAlloc/Free.
+namespace {
+const u8 k_iid_imalloc[16] = {2, 0, 0, 0, 0, 0, 0, 0,
+                              0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+u32 g_imalloc_ref = 1;
+int TRT_GUEST_ABI imalloc_QueryInterface(void* self, const void* iid,
+                                         void** out);
+u32 TRT_GUEST_ABI imalloc_AddRef(void*) { return ++g_imalloc_ref; }
+u32 TRT_GUEST_ABI imalloc_Release(void*) {
+  if (g_imalloc_ref > 1) --g_imalloc_ref;
+  return g_imalloc_ref;
+}
+void* TRT_GUEST_ABI imalloc_Alloc(void*, u32 bytes) {
+  return ole_CoTaskMemAlloc(bytes ? bytes : 1);
+}
+void* TRT_GUEST_ABI imalloc_Realloc(void*, void* p, u32 bytes) {
+  return ole_CoTaskMemRealloc(p, bytes);
+}
+void TRT_GUEST_ABI imalloc_Free(void*, void* p) { ole_CoTaskMemFree(p); }
+u32 TRT_GUEST_ABI imalloc_GetSize(void*, void* p) {
+  return p ? ole_CoTaskMemSize(p) : (u32)-1;
+}
+i32 TRT_GUEST_ABI imalloc_DidAlloc(void*, void*) {
+  return -1;  // documented "cannot determine"
+}
+void TRT_GUEST_ABI imalloc_HeapMinimize(void*) {}
+struct imalloc_vt { void* fns[9]; };
+imalloc_vt g_imalloc_vt = {
+    (void*)&imalloc_QueryInterface, (void*)&imalloc_AddRef,
+    (void*)&imalloc_Release,        (void*)&imalloc_Alloc,
+    (void*)&imalloc_Realloc,        (void*)&imalloc_Free,
+    (void*)&imalloc_GetSize,        (void*)&imalloc_DidAlloc,
+    (void*)&imalloc_HeapMinimize};
+void* g_imalloc_obj = &g_imalloc_vt;
+int TRT_GUEST_ABI imalloc_QueryInterface(void* self, const void* iid,
+                                         void** out) {
+  if (!iid || !out) return E_INVALIDARG_;
+  *out = nullptr;
+  if (ole_iid_is(iid, k_iid_iunknown) || ole_iid_is(iid, k_iid_imalloc)) {
+    imalloc_AddRef(self);
+    *out = self;
+    return S_OK_;
+  }
+  return E_NOINTERFACE_;
+}
+}  // namespace
+int TRT_GUEST_ABI ole_CoGetMalloc(u32 mem_context, void** out) {
+  if (!out) return E_INVALIDARG_;
+  *out = nullptr;
+  if (mem_context != 1) return E_INVALIDARG_;  // MEMCTX_TASK only
+  imalloc_AddRef(&g_imalloc_obj);
+  *out = &g_imalloc_obj;
+  return S_OK_;
+}
+
 namespace {
 
 // ---- OLEAUT: BSTR ----
@@ -1872,6 +1932,7 @@ int trt_bridge_register_ole(void) {
       {"CoTaskMemRealloc", (void*)&ole_CoTaskMemRealloc},
       {"CoTaskMemFree", (void*)&ole_CoTaskMemFree},
       {"CoTaskMemSize", (void*)&ole_CoTaskMemSize},
+      {"CoGetMalloc", (void*)&ole_CoGetMalloc},
       {"CoFreeUnusedLibraries", (void*)&ole_CoFreeUnusedLibraries},
       {"CoFreeUnusedLibrariesEx", (void*)&ole_CoFreeUnusedLibrariesEx},
       {"OleInitialize", (void*)&ole_OleInitialize},
