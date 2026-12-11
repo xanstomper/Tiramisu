@@ -351,7 +351,10 @@ void LoadInpaintedGameFieldMv(FfxFloat32x2 fUv, out VectorFieldEntry vfElement)
         FfxFloat32x4 fInPaintedVector = FfxFloat32x4(0.0, 0.0, 0.0, 0.0);
         for (FfxInt32 iMipLevel = 0; iMipLevel < 11 && (fInPaintedVector.w == 0.0f); iMipLevel++)
         {
-            iTexSize /= 2;
+            // Halve in uint: RenderSize is always >= 0, and Xbox D3DCompile
+            // rejects signed int / (X3556).
+            iTexSize = FfxInt32x2((FfxInt32)((FfxUInt32)iTexSize.x / 2u),
+                                  (FfxInt32)((FfxUInt32)iTexSize.y / 2u));
 
             fInPaintedVector = ComputeMvInpaintingLevel(fUv, iMipLevel, iTexSize);
         }

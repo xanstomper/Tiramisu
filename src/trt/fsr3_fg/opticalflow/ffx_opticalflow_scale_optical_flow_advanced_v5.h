@@ -39,12 +39,15 @@ void ScaleOpticalFlowAdvanced(FfxInt32x3 iGlobalId, FfxInt32x3 iLocalId)
         return;
     }
 
-    int xOffset = (iLocalId.z % 2) - 1 + iGlobalId.x % 2;
-    int yOffset = (iLocalId.z / 2) - 1 + iGlobalId.y % 2;
+    // Xbox D3DCompile rejects signed int % and / (X3556, same as the
+    // compute_optical_flow_v5.h:149 fix). iLocalId/iGlobalId are thread IDs
+    // and pixel coords, always >= 0, so do the arithmetic in uint.
+    int xOffset = (FfxInt32)((FfxUInt32)iLocalId.z % 2u) - 1 + (FfxInt32)((FfxUInt32)iGlobalId.x % 2u);
+    int yOffset = (FfxInt32)((FfxUInt32)iLocalId.z / 2u) - 1 + (FfxInt32)((FfxUInt32)iGlobalId.y % 2u);
 
     FfxInt32x2 srcOFPos = FfxInt32x2(
-        (iGlobalId.x / 2) + xOffset,
-        (iGlobalId.y / 2) + yOffset
+        (FfxInt32)((FfxUInt32)iGlobalId.x / 2u) + xOffset,
+        (FfxInt32)((FfxUInt32)iGlobalId.y / 2u) + yOffset
     );
 
     FfxInt32x2 nearestVector = LoadOpticalFlow(srcOFPos);

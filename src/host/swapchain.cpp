@@ -1581,6 +1581,12 @@ struct d3d11_tfx_fg_pipe {
   u32 frame_idx = 0;
   bool has_prev = false;
   bool init_attempted = false;
+  // Bounded retry for a failed pipe build: the first present at launch can
+  // fail transiently (device not fully ready) and must not kill FG for the
+  // whole session. At most 3 attempts, >= 10 s apart; then it latches.
+  u32 pipe_attempts = 0;
+  std::chrono::steady_clock::time_point last_pipe_attempt{};
+  bool logged_pipe_fallback = false;
   bool ready = false;
   bool logged_active = false;
   bool logged_camera_active = false;
@@ -1769,9 +1775,24 @@ bool create_dyn_cbuf(u32 bytes, winrt::com_ptr<ID3D11Buffer>& out_buf) {
 
 bool ensure_d3d11_tfx_fg_pipe() {
   if (g_tfx_fg.ready) return true;
-  if (g_tfx_fg.init_attempted || !g_device) return false;
+  if (!g_device) return false;
+  // Bounded retry instead of latching the first failure forever: a build
+  // attempted on the very first present at launch can fail transiently.
+  // A deterministic shader failure latches after 3 attempts instead of
+  // paying 11 D3DCompile calls on every present.
+  constexpr u32 kTfxFgPipeMaxAttempts = 3u;
+  const auto now = std::chrono::steady_clock::now();
+  if (g_tfx_fg.pipe_attempts >= kTfxFgPipeMaxAttempts) return false;
+  if (g_tfx_fg.init_attempted &&
+      now - g_tfx_fg.last_pipe_attempt < std::chrono::seconds(10))
+    return false;
   g_tfx_fg.init_attempted = true;
-  if (g_device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return false;
+  g_tfx_fg.last_pipe_attempt = now;
+  ++g_tfx_fg.pipe_attempts;
+  if (g_device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+    longan::log_line("tfx: FG pipe unavailable (feature level < 11.0)");
+    return false;
+  }
 
   if (!compile_tfx_cs("TFX_FG_PASS_PREPARE_LUMA", g_tfx_fg.cs_prepare_luma) ||
       !compile_tfx_cs("TFX_FG_PASS_LUMA_PYRAMID", g_tfx_fg.cs_luma_pyramid) ||
@@ -1790,14 +1811,19 @@ bool ensure_d3d11_tfx_fg_pipe() {
       !create_dyn_cbuf(sizeof(trt_tfx_fg_cb_of_spd), g_tfx_fg.cb_of_spd) ||
       !create_dyn_cbuf(sizeof(trt_tfx_fg_cb_fi), g_tfx_fg.cb_fi) ||
       !create_dyn_cbuf(sizeof(trt_tfx_fg_cb_fi_spd), g_tfx_fg.cb_fi_spd) ||
-      !create_dyn_cbuf(sizeof(trt_tfx_fg_cb_fi_hud), g_tfx_fg.cb_fi_hud))
+      !create_dyn_cbuf(sizeof(trt_tfx_fg_cb_fi_hud), g_tfx_fg.cb_fi_hud)) {
+    longan::log_line("tfx: FG pipe unavailable (constant-buffer creation failed)");
     return false;
+  }
 
   D3D11_SAMPLER_DESC sd{};
   sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
   sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
   sd.MaxLOD = D3D11_FLOAT32_MAX;
-  if (FAILED(g_device->CreateSamplerState(&sd, g_tfx_fg.linear_clamp.put()))) return false;
+  if (FAILED(g_device->CreateSamplerState(&sd, g_tfx_fg.linear_clamp.put()))) {
+    longan::log_line("tfx: FG pipe unavailable (sampler creation failed)");
+    return false;
+  }
 
   g_tfx_fg.ready = true;
   longan::log_line("tfx: FSR 3.1 optical-flow + frame-interpolation compute pipeline ready");
@@ -2618,10 +2644,25 @@ int TRT_GUEST_ABI upscale_d3d11_present(const trt_tfx_present_desc* desc) {
   }
 
   const bool fg_requested = (desc->frame_gen_stage != TRT_TFX_FG_STAGE_OFF);
-  if (fg_requested && !ensure_d3d11_tfx_fg_pipe()) {
-    draw_guest_pointer();
-    begin_guest_draw_sample();
-    return (int)E_FAIL;
+  bool fg_pipe_ok = true;
+  if (fg_requested) {
+    fg_pipe_ok = ensure_d3d11_tfx_fg_pipe();
+    if (!fg_pipe_ok) {
+      // FG unavailable (shader compile failed — compile_tfx_cs already
+      // logged the full diagnostic). An FG failure must never fail the
+      // present: INTERPOLATE has no generated frame to emit (S_FALSE =
+      // skip it cleanly); COMMIT_REAL degrades to upscale-only below.
+      if (trt_tfx_fg_pipe_failure_action(desc->frame_gen_stage) ==
+          TRT_TFX_FG_PIPE_FAIL_SKIP_GENERATED) {
+        draw_guest_pointer();
+        begin_guest_draw_sample();
+        return (int)S_FALSE;
+      }
+      if (!g_tfx_fg.logged_pipe_fallback) {
+        g_tfx_fg.logged_pipe_fallback = true;
+        longan::log_line("tfx: FG pipe unavailable, degrading to upscale-only");
+      }
+    }
   }
 
   const auto tfx_wall_start = std::chrono::steady_clock::now();
@@ -2641,7 +2682,7 @@ int TRT_GUEST_ABI upscale_d3d11_present(const trt_tfx_present_desc* desc) {
   if (sample_tex != present_source) g_ctx->CopyResource(sample_tex, present_source);
 
   ID3D11ShaderResourceView* upscale_srv = src_srv.get();
-  if (fg_requested) {
+  if (fg_requested && fg_pipe_ok) {
     if (!ensure_tfx_fg_targets(sd.Width, sd.Height, sd.Format, is_fp16, is_srgb)) {
       g_ctx->ClearState();
       g_ctx->SwapDeviceContextState(guest_state.get(), nullptr);
