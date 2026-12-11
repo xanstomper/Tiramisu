@@ -364,6 +364,71 @@ int main() {
           "upscale with FG budgets history + optical flow on top");
   }
 
+  // ---- 9. FG pipe failure never fails a present. ----
+  {
+    CHECK(trt_tfx_fg_pipe_failure_action(TRT_TFX_FG_STAGE_INTERPOLATE) ==
+              TRT_TFX_FG_PIPE_FAIL_SKIP_GENERATED,
+          "FG pipe failure on INTERPOLATE skips the generated frame");
+    CHECK(trt_tfx_fg_pipe_failure_action(TRT_TFX_FG_STAGE_COMMIT_REAL) ==
+              TRT_TFX_FG_PIPE_FAIL_DEGRADE_UPSCALE,
+          "FG pipe failure on COMMIT_REAL degrades to upscale-only");
+    CHECK(trt_tfx_fg_pipe_failure_action(TRT_TFX_FG_STAGE_OFF) ==
+              TRT_TFX_FG_PIPE_FAIL_DEGRADE_UPSCALE,
+          "FG pipe failure on OFF degrades (defensive default)");
+  }
+
+  // ---- 10. FG shaders: no signed int % or / (Xbox X3556). ----
+  // Every integer modulus/division in the FSR 3.1 optical-flow /
+  // frame-interpolation shaders must be uint: Xbox D3DCompile rejects
+  // signed int % and / (X3556) and one surviving site fails the whole FG
+  // pipe build. Assert each fixed site is in its uint form and the old
+  // signed form is gone. (The gate runs from the repo root, so the
+  // relative paths below resolve; a missing file is a failure, not a skip.)
+  {
+    auto file_has_line = [](const char* path, const char* needle) {
+      FILE* f = fopen(path, "rb");
+      if (!f) return false;
+      char line[1024];
+      bool found = false;
+      while (fgets(line, sizeof(line), f)) {
+        if (strstr(line, needle)) {
+          found = true;
+          break;
+        }
+      }
+      fclose(f);
+      return found;
+    };
+    const char* scale =
+        "src/trt/fsr3_fg/opticalflow/ffx_opticalflow_scale_optical_flow_advanced_v5.h";
+    CHECK(file_has_line(scale, "(FfxUInt32)iLocalId.z % 2u"),
+          "SCALE_OF: local-id modulus is uint");
+    CHECK(file_has_line(scale, "(FfxUInt32)iGlobalId.x / 2u"),
+          "SCALE_OF: global-id division is uint");
+    CHECK(!file_has_line(scale, "(iLocalId.z % 2)"),
+          "SCALE_OF: no signed local-id modulus remains");
+    CHECK(!file_has_line(scale, "(iGlobalId.x / 2) + xOffset"),
+          "SCALE_OF: no signed global-id division remains");
+    const char* scd =
+        "src/trt/fsr3_fg/opticalflow/ffx_opticalflow_generate_scd_histogram.h";
+    CHECK(file_has_line(scd, "(FfxUInt32)iLocalIndex % (FfxUInt32)LBASE"),
+          "SCD_HISTOGRAM: scrambling offset is uint");
+    CHECK(!file_has_line(scd, "iLocalIndex % LBASE"),
+          "SCD_HISTOGRAM: no signed scrambling modulus remains");
+    const char* common =
+        "src/trt/fsr3_fg/frameinterpolation/ffx_frameinterpolation_common.h";
+    CHECK(file_has_line(common, "(FfxUInt32)iTexSize.x / 2u"),
+          "VECTOR_FIELD: mip halving is uint");
+    CHECK(!file_has_line(common, "iTexSize /= 2"),
+          "VECTOR_FIELD: no signed mip halving remains");
+    const char* inpaint =
+        "src/trt/fsr3_fg/frameinterpolation/ffx_frameinterpolation_inpainting.h";
+    CHECK(file_has_line(inpaint, "(FfxUInt32)iTexSize.x / 2u"),
+          "INPAINTING: mip halving is uint");
+    CHECK(!file_has_line(inpaint, "iTexSize /= 2"),
+          "INPAINTING: no signed mip halving remains");
+  }
+
   printf("\n%d checks, %d failure(s)\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

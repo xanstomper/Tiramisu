@@ -34,8 +34,10 @@ void GenerateSceneChangeDetectionHistogram(FfxInt32x3 iGlobalId, FfxInt32x2 iLoc
     FfxUInt32 divX = DisplaySize().x / HistogramsPerDim;
     FfxUInt32 divY = DisplaySize().y / HistogramsPerDim;
 
-    FfxUInt32 nx = iGlobalId.z % HistogramsPerDim;
-    FfxUInt32 ny = iGlobalId.z / HistogramsPerDim;
+    // Explicit uint arithmetic: iGlobalId.z is signed, and Xbox D3DCompile
+    // rejects signed int % and / (X3556). The id is always >= 0.
+    FfxUInt32 nx = (FfxUInt32)iGlobalId.z % HistogramsPerDim;
+    FfxUInt32 ny = (FfxUInt32)iGlobalId.z / HistogramsPerDim;
     FfxUInt32 startX = divX * nx;
     FfxUInt32 startY = divY * ny;
     FfxUInt32 stopX  = startX + divX;
@@ -62,7 +64,8 @@ void GenerateSceneChangeDetectionHistogram(FfxInt32x3 iGlobalId, FfxInt32x2 iLoc
             );
             color *= LBASE;
 
-            FfxUInt32 scramblingOffset = iLocalIndex % LBASE;
+            // uint arithmetic (X3556): iLocalIndex is SV_GroupIndex, always >= 0.
+            FfxUInt32 scramblingOffset = (FfxUInt32)iLocalIndex % (FfxUInt32)LBASE;
 
 #if defined(FFX_HLSL)
             InterlockedAdd(scdBuffer[color.x + scramblingOffset], 1);

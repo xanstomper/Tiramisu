@@ -59,6 +59,22 @@ enum trt_tfx_fg_stage {
   TRT_TFX_FG_STAGE_COMMIT_REAL = 2, // Phase 1 commit real frame to history + prepare luma + upscale
 };
 
+// What the host present does when the FG compute pipeline cannot be built
+// (shader compile failure, device not ready). The generated frame is
+// optional; the real frame is not, so an FG failure must never fail the
+// present: INTERPOLATE has no generated frame to emit (the bridge skips it
+// cleanly on S_FALSE), COMMIT_REAL degrades to upscale-only (S_OK).
+enum trt_tfx_fg_pipe_failure_action {
+  TRT_TFX_FG_PIPE_FAIL_SKIP_GENERATED = 0,  // INTERPOLATE: emit no generated frame
+  TRT_TFX_FG_PIPE_FAIL_DEGRADE_UPSCALE = 1, // COMMIT_REAL: upscale the real frame only
+};
+
+static inline int trt_tfx_fg_pipe_failure_action(u32 frame_gen_stage) {
+  return frame_gen_stage == TRT_TFX_FG_STAGE_INTERPOLATE
+             ? TRT_TFX_FG_PIPE_FAIL_SKIP_GENERATED
+             : TRT_TFX_FG_PIPE_FAIL_DEGRADE_UPSCALE;
+}
+
 enum trt_tfx_fg_override_mode {
   TRT_TFX_FG_OVERRIDE_INHERIT = 0,  // C++ zero-init compat: uses enabled && !disable_frame_gen
   TRT_TFX_FG_OVERRIDE_OFF = 1,      // Default from settings: adaptive-off (forces FG off)

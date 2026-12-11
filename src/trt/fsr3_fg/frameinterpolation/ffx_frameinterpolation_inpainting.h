@@ -57,7 +57,10 @@ FfxFloat32x3 ComputeInpainting(FfxInt32x2 iPxPos)
 
     for (FfxInt32 iMipLevel = 0; iMipLevel < 10; iMipLevel++) {
 
-        iTexSize /= 2;
+        // Halve in uint: DisplaySize is always >= 0, and Xbox D3DCompile
+        // rejects signed int / (X3556).
+        iTexSize = FfxInt32x2((FfxInt32)((FfxUInt32)iTexSize.x / 2u),
+                              (FfxInt32)((FfxUInt32)iTexSize.y / 2u));
 
         FfxFloat32x4 fMipColor = ComputeInpaintingLevel(fUv, iMipLevel, iTexSize);
 
