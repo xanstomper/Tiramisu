@@ -59,7 +59,7 @@ namespace {
 constexpr int E_NOTIMPL_DX = (int)0x80004001u;
 constexpr int D3DERR_INVALIDCALL = (int)0x8876086cu;
 constexpr int D3DXERR_INVALIDDATA = (int)0x88760b59u;
-constexpr u32 RT_RCDATA = 10;
+constexpr u32 kRtRcData = 10;
 
 // D3DFORMAT (d3d9types.h, the values games pass)
 constexpr u32 D3DFMT_UNKNOWN = 0;
@@ -91,10 +91,10 @@ int res_to_mem(void* module, const void* name, int is_wide, u8** out_data,
   void* hsrc = nullptr;
   if (is_wide) {
     hsrc = trt_FindResourceW(module, (const u16*)name,
-                             (const u16*)(uintptr_t)RT_RCDATA);
+                             (const u16*)(uintptr_t)kRtRcData);
   } else {
     hsrc = trt_FindResourceA(module, (const char*)name,
-                             (const char*)(uintptr_t)RT_RCDATA);
+                             (const char*)(uintptr_t)kRtRcData);
   }
   if (!hsrc) return D3DXERR_INVALIDDATA;
   const u32 len = trt_SizeofResource(module, hsrc);

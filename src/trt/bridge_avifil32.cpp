@@ -130,12 +130,12 @@ constexpr i32 FIND_OFFSET = 0x2000;
 constexpr i32 FIND_SIZE = 0x3000;
 constexpr i32 FIND_INDEX = 0x4000;
 constexpr u32 AVICOMPRESSF_VALID = 0x8;
-constexpr u32 BI_RGB = 0;
+constexpr u32 kBiRgb = 0;
 constexpr u32 AVIGETFRAMEF_BESTDISPLAYFMT = 1;
 
-constexpr u32 OF_WRITE = 0x1;
-constexpr u32 OF_READWRITE = 0x2;
-constexpr u32 OF_CREATE = 0x1000;
+constexpr u32 kOfWrite = 0x1;
+constexpr u32 kOfReadWrite = 0x2;
+constexpr u32 kOfCreate = 0x1000;
 
 constexpr u32 MAX_AVI_STREAMS = 8;
 constexpr u32 AVI_HEADERSIZE = 2048;
@@ -534,7 +534,7 @@ struct avi_getframe_impl {
   u8* in_buffer;
   u32 in_buffer_size;
   i32 current_frame;
-  u8* out_format;   // may alias in_format for the BI_RGB passthrough
+  u8* out_format;   // may alias in_format for the kBiRgb passthrough
   u8* out_buffer;
   bool resize;
   u32 x, y, dx, dy;
@@ -695,7 +695,7 @@ static i32 TRT_GUEST_ABI avi_file_create_stream(void* self, void** avis, const a
   avi_file_impl* f = AVI_FILE_FROM_FILE(self);
   if (!avis || !asi) return AVIERR_BADPARAM_;
   *avis = nullptr;
-  if ((f->mode & OF_READWRITE) == 0 && (f->mode & OF_WRITE) == 0) return AVIERR_READONLY_;
+  if ((f->mode & kOfReadWrite) == 0 && (f->mode & kOfWrite) == 0) return AVIERR_READONLY_;
   u32 n = f->finfo.streams;
   if (n >= MAX_AVI_STREAMS) return AVIERR_UNSUPPORTED_;
   if (asi->fcc_type == 0 || asi->scale == 0 || asi->rate == 0) return AVIERR_BADFORMAT_;
@@ -715,7 +715,7 @@ static i32 TRT_GUEST_ABI avi_file_write_data(void* self, u32 fcc, const void* lp
   avi_file_impl* f = AVI_FILE_FROM_FILE(self);
   if (!lp) return AVIERR_BADPARAM_;
   if (size < 0) return AVIERR_BADSIZE_;
-  if ((f->mode & OF_READWRITE) == 0 && (f->mode & OF_WRITE) == 0) return AVIERR_READONLY_;
+  if ((f->mode & kOfReadWrite) == 0 && (f->mode & kOfWrite) == 0) return AVIERR_READONLY_;
   f->dirty = true;
   return avi_extra_write(&f->fileextra, fcc, lp, size);
 }
@@ -727,7 +727,7 @@ static i32 TRT_GUEST_ABI avi_file_end_record(void* self);
 static i32 TRT_GUEST_ABI avi_file_delete_stream(void* self, u32 fcc_type, i32 lparam) {
   avi_file_impl* f = AVI_FILE_FROM_FILE(self);
   if (lparam < 0) return AVIERR_BADPARAM_;
-  if ((f->mode & OF_READWRITE) == 0 && (f->mode & OF_WRITE) == 0) return AVIERR_READONLY_;
+  if ((f->mode & kOfReadWrite) == 0 && (f->mode & kOfWrite) == 0) return AVIERR_READONLY_;
   u32 n = avi_search_stream(f, fcc_type, lparam);
   if (n < f->finfo.streams && f->streams[n]) {
     avi_stream_impl* s = f->streams[n];
@@ -965,7 +965,7 @@ static i32 TRT_GUEST_ABI avi_stream_delete(void* self, i32 start, i32 samples) {
   if (start < 0 || samples < 0) return AVIERR_BADPARAM_;
   if (start + samples < (i32)s->info.start) return AVIERR_OK_;
   if (start > (i32)s->info.length) return AVIERR_OK_;
-  if (s->file && ((s->file->mode & OF_READWRITE) == 0 && (s->file->mode & OF_WRITE) == 0))
+  if (s->file && ((s->file->mode & kOfReadWrite) == 0 && (s->file->mode & kOfWrite) == 0))
     return AVIERR_READONLY_;
   return AVIERR_UNSUPPORTED_;
 }
@@ -1017,7 +1017,7 @@ static const void* k_avi_stream_vtbl[] = {
 
 // ---- IGetFrame methods (Wine getframe.c) ----
 // No decompressor exists on the console, so SetFormat succeeds only for the
-// BI_RGB passthrough (the common case: AVIStreamGetFrameOpen(stream, NULL)
+// kBiRgb passthrough (the common case: AVIStreamGetFrameOpen(stream, NULL)
 // on an uncompressed video stream). Compressed video fails SetFormat with
 // AVIERR_NOCOMPRESSOR and AVIStreamGetFrameOpen returns NULL — exactly
 // Wine's behaviour when ICLocate finds no decompressor.
@@ -1180,13 +1180,13 @@ static i32 avi_getframe_set_format(avi_getframe_impl* g, const avi_bitmap_info* 
   }
   avi_bitmap_info* in = (avi_bitmap_info*)g->in_format;
   if (in->clr_used == 0 && in->bit_count <= 8) in->clr_used = 1u << in->bit_count;
-  if (in->size_image == 0 && in->compression == BI_RGB) {
+  if (in->size_image == 0 && in->compression == kBiRgb) {
     u32 row = ((u32)in->width * in->bit_count + 31) / 32 * 4;
     in->size_image = row * (u32)(in->height < 0 ? -in->height : in->height);
   }
   // Passthrough: uncompressed input, no output buffer wanted, formats match.
-  if (in->compression == BI_RGB && !bits) {
-    if (!lpbi || (lpbi->compression == BI_RGB && lpbi->width == in->width &&
+  if (in->compression == kBiRgb && !bits) {
+    if (!lpbi || (lpbi->compression == kBiRgb && lpbi->width == in->width &&
                   lpbi->height == in->height && lpbi->bit_count == in->bit_count)) {
       g->out_format = g->in_format;
       g->out_buffer = g->in_format + g->in_format_size +
@@ -1416,7 +1416,7 @@ static i32 avi_stream_set_format_impl(avi_stream_impl* s, i32 pos, const void* f
   if (!format || formatsize <= 0) return AVIERR_BADPARAM_;
   if (!s->file) return AVIERR_BADPARAM_;
   avi_file_impl* f = s->file;
-  if ((f->mode & OF_READWRITE) == 0 && (f->mode & OF_WRITE) == 0) return AVIERR_READONLY_;
+  if ((f->mode & kOfReadWrite) == 0 && (f->mode & kOfWrite) == 0) return AVIERR_READONLY_;
   if (pos != 0) {
     // Palette change: a video format with a different palette is recorded
     // as a formatchange index entry (Wine avifile.c behaviour).
@@ -1474,7 +1474,7 @@ static i32 avi_stream_set_format_impl(avi_stream_impl* s, i32 pos, const void* f
 static i32 TRT_GUEST_ABI avi_stream_write_data(void* self, u32 fcc, const void* lp, i32 size) {
   avi_stream_impl* s = AVI_STREAM_FROM_IFACE(self);
   if (!s->file) return AVIERR_BADPARAM_;
-  if ((s->file->mode & OF_READWRITE) == 0 && (s->file->mode & OF_WRITE) == 0) return AVIERR_READONLY_;
+  if ((s->file->mode & kOfReadWrite) == 0 && (s->file->mode & kOfWrite) == 0) return AVIERR_READONLY_;
   if (fcc == avi_fcc('s', 't', 'r', 'd')) {  // ckidSTREAMHANDLERDATA
     free(s->handler_data);
     s->handler_data = malloc((size_t)size);
@@ -1583,7 +1583,7 @@ static i32 avi_stream_write_samples(avi_stream_impl* s, i32 start, i32 samples, 
   if (byteswritten) *byteswritten = 0;
   if (!s->file) return AVIERR_BADPARAM_;
   avi_file_impl* f = s->file;
-  if ((f->mode & OF_READWRITE) == 0 && (f->mode & OF_WRITE) == 0) return AVIERR_READONLY_;
+  if ((f->mode & kOfReadWrite) == 0 && (f->mode & kOfWrite) == 0) return AVIERR_READONLY_;
   if (samples < 0 || buffersize < 0) return AVIERR_BADPARAM_;
   if (f->f == nullptr) return AVIERR_BADHANDLE_;
   if (f->movi_pos == 0) return AVIERR_BADFORMAT_;  // not yet opened for write
@@ -1611,7 +1611,7 @@ static i32 avi_stream_write_samples(avi_stream_impl* s, i32 start, i32 samples, 
         // Uncompressed video frames are 'db', compressed are 'dc'.
         code = TCC_DC;
         if (s->format && s->format_size >= sizeof(avi_bitmap_info) &&
-            ((const avi_bitmap_info*)s->format)->compression == BI_RGB)
+            ((const avi_bitmap_info*)s->format)->compression == kBiRgb)
           code = TCC_DB;
       }
       u32 ckid = avi_make_ckid(s->nstream, code);
@@ -2302,13 +2302,13 @@ static i32 TRT_GUEST_ABI avi_persist_load(void* self, const u16* name, u32 mode)
   f->mode = mode;
   const char* fmode = "rb";
   bool for_write = false;
-  if (mode & OF_CREATE) {
+  if (mode & kOfCreate) {
     fmode = "w+b";
     for_write = true;
-  } else if (mode & OF_READWRITE) {
+  } else if (mode & kOfReadWrite) {
     fmode = "r+b";
     for_write = true;
-  } else if (mode & OF_WRITE) {
+  } else if (mode & kOfWrite) {
     fmode = "r+b";
     for_write = true;
   }
@@ -2324,7 +2324,7 @@ static i32 TRT_GUEST_ABI avi_persist_load(void* self, const u16* name, u32 mode)
     return AVIERR_MEMORY_;
   }
   memcpy(f->filename, name, (len + 1) * sizeof(u16));
-  if (mode & OF_CREATE) {
+  if (mode & kOfCreate) {
     // New file: write a minimal header now so movi_pos / next_frame_pos
     // exist for the first Write; the full header is rewritten on save.
     if (fseek(fp, 0, SEEK_SET) != 0) return AVIERR_FILEWRITE_;
@@ -2389,7 +2389,7 @@ i32 TRT_GUEST_ABI avi_AVIFileOpenA(void** ppfile, const char* szFile, u32 uMode,
   if (!ppfile || !szFile) return AVIERR_BADPARAM_;
   (void)lpHandler;  // handler CLSIDs are not supported (no registry)
   *ppfile = nullptr;
-  if ((uMode & OF_CREATE) && (uMode & OF_READWRITE) == 0 && (uMode & OF_WRITE) == 0) uMode |= OF_READWRITE;
+  if ((uMode & kOfCreate) && (uMode & kOfReadWrite) == 0 && (uMode & kOfWrite) == 0) uMode |= kOfReadWrite;
   avi_file_impl* f = avi_create_file_impl();
   if (!f) return AVIERR_MEMORY_;
   f->unk.vtbl = k_avi_unk_vtbl;
@@ -2409,7 +2409,7 @@ i32 TRT_GUEST_ABI avi_AVIFileOpenW(void** ppfile, const u16* szFile, u32 uMode, 
   if (!ppfile || !szFile) return AVIERR_BADPARAM_;
   (void)lpHandler;
   *ppfile = nullptr;
-  if ((uMode & OF_CREATE) && (uMode & OF_READWRITE) == 0 && (uMode & OF_WRITE) == 0) uMode |= OF_READWRITE;
+  if ((uMode & kOfCreate) && (uMode & kOfReadWrite) == 0 && (uMode & kOfWrite) == 0) uMode |= kOfReadWrite;
   avi_file_impl* f = avi_create_file_impl();
   if (!f) return AVIERR_MEMORY_;
   f->unk.vtbl = k_avi_unk_vtbl;
