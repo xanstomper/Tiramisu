@@ -730,6 +730,10 @@ static bool is_forced_builtin_module(const char* name) {
       "shlwapi", "ws2_32", "crypt32", "bcrypt", "sechost",
       "rpcrt4", "combase", "dxgi", "d3d11", "d3d12",
       "d3d10", "version", "winmm",
+      // KnownDLLs on Windows: a shipped proxy copy is never mapped for a
+      // bare-name load, the System32 implementation always wins. Unity
+      // titles exit 127 when WINHTTP fails to load (physps telemetry).
+      "winhttp", "wininet", "iphlpapi", "dnsapi", "secur32",
   };
   for (const char* mod : k_forced) {
     char with_ext[32];

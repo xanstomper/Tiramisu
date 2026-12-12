@@ -3378,10 +3378,33 @@ bool is_bare_module_name(const char* name) {
 
 bool can_use_system_module_for_path(const char* path) {
   if (!path[0]) return false;
-  const char* name = module_path_without_device_prefix(path);
+  const char* raw = module_path_without_device_prefix(path);
+  // The Windows loader normalizes redundant separators and "." components
+  // before resolving: "C:\\Windows\\System32\\\\winhttp.dll" and
+  // ".\\winhttp.dll" reach the same module as the clean forms. Engines
+  // that join GetSystemDirectoryW + "\\" + name produce the
+  // double-separator form whenever their helper already appended a
+  // trailing slash (UnityPlayer WINHTTP loadfail, exit 127 telemetry).
+  char norm[1024];
+  size_t n = 0;
+  for (size_t i = 0; raw[i] && n + 1 < sizeof(norm); ++i) {
+    const char c = raw[i] == '/' ? '\\' : raw[i];
+    if (c == '\\') {
+      if (n && norm[n - 1] == '\\') continue;
+      if (n >= 2 && norm[n - 1] == '.' && norm[n - 2] == '\\') {
+        n -= 2;  // drop the "." component, keep one separator (appended below)
+      } else if (n == 1 && norm[0] == '.') {
+        n = 0;
+        continue;  // leading ".\\" is the current directory: bare name
+      }
+    }
+    norm[n++] = c;
+  }
+  norm[n] = 0;
+  const char* name = norm;
   const char* base = path_basename(name);
   if (!base[0] || strchr(base, ':')) return false;
-  if (base == name) return name == path;
+  if (base == name) return true;
   constexpr char system_dir[] = "C:\\Windows\\System32\\";
   constexpr char syswow_dir[] = "C:\\Windows\\SysWOW64\\";
   const size_t dir_len = (size_t)(base - name);
@@ -3441,6 +3464,29 @@ void* system_module_handle(const char* utf8_name, bool bypass_loaded_image = fal
 }
 } // namespace
 
+// KnownDLL-style fallback: a qualified path that does not resolve to a
+// loadable guest file still reaches the built-in provider when the basename
+// is a module Tiramisu implements (BUILTIN bridge or SYSTEM console DLL).
+// Windows does this for KnownDLLs -- winhttp/wininet load from System32
+// regardless of the path the guest constructed -- and UnityPlayer builds
+// such paths, then exits 127 when the load returns NULL even though the
+// bridge exists (physps-win-build / Wrestling Empire telemetry:
+// loadfail WINHTTP.dll, no missing import named). This only runs after the
+// guest load failed, so a shipped proxy DLL that exists and maps still
+// wins. Unknown modules and STUB-only modules still fail honestly.
+static void* builtin_module_fallback(const char* utf8_name) {
+  const char* base = path_basename(utf8_name);
+  char with_ext[96];
+  if (!strchr(base, '.')) {
+    snprintf(with_ext, sizeof(with_ext), "%s.dll", base);
+    base = with_ext;
+  }
+  const trt_route route = trt_module_route(base);
+  if (route != TRT_ROUTE_BUILTIN && route != TRT_ROUTE_SYSTEM) return nullptr;
+  if (trt_image* loaded = trt_images_find(base)) return trt_images_handle(loaded);
+  return system_module_handle(utf8_name, false, true);
+}
+
 static void* load_library_impl(const u16* path, u32 flags) {
   if (!path || !path[0]) {
     err_ref_for_current_thread() = 87;  // ERROR_INVALID_PARAMETER
@@ -3450,7 +3496,6 @@ static void* load_library_impl(const u16* path, u32 flags) {
   // Steamworks calls through Tiramisu's BUILTIN bridge (auth-only, zero DRM bypass).
   char utf8_in[1024];
   const bool have_path = trt_utf16_to_utf8(path, utf8_in, sizeof(utf8_in)) == 0;
-  const bool can_use_system = have_path && can_use_system_module_for_path(utf8_in);
   const bool explicit_sysdir = have_path && is_explicit_system_dir_path(utf8_in);
   if (have_path) {
     // Explicit System32/SysWOW64 loads bypass guest/mod proxy DLLs to avoid recursion.
@@ -3474,8 +3519,8 @@ static void* load_library_impl(const u16* path, u32 flags) {
   }
   char host[1024];
   if (!guest_path_to_host(path, host, sizeof(host))) {
-    if (can_use_system) {
-      if (void* h = system_module_handle(utf8_in, false, true)) return h;
+    if (have_path) {
+      if (void* h = builtin_module_fallback(utf8_in)) return h;
     }
     err_ref_for_current_thread() = 126;  // ERROR_MOD_NOT_FOUND
     return nullptr;
@@ -3488,8 +3533,8 @@ static void* load_library_impl(const u16* path, u32 flags) {
   const int run_entry = (flags & 0x23u) ? 0 : 1;
   trt_image* img = trt_load_pe(host, base, run_entry);
   if (!img) {
-    if (can_use_system) {
-      if (void* h = system_module_handle(utf8_in, false, true)) return h;
+    if (have_path) {
+      if (void* h = builtin_module_fallback(utf8_in)) return h;
     }
     err_ref_for_current_thread() = 126;  // MOD_NOT_FOUND
     return nullptr;

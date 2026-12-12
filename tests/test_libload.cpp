@@ -21,6 +21,7 @@
 extern "C" {
 int trt_bridge_register_kernel32(void);
 int trt_bridge_register_user32(void);
+int trt_bridge_register_winhttp(void);
 }
 
 // ---------------- mmap backend ----------------
@@ -200,6 +201,7 @@ int main(int argc, char** argv) {
   trt_bridge_boot(&be);
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
+  trt_bridge_register_winhttp();
   trt_set_system_loader(&fake_system_load);
 
   // the kernel32 builtins the guest calls need Win64->SysV trampolines in
@@ -265,12 +267,35 @@ int main(int argc, char** argv) {
   CHECK(kernel32, "bare system DLL name reaches the built-in provider");
   CHECK(trt_LoadLibraryW((const u16*)u"c:/WINDOWS/system32/kernel32") == kernel32,
         "explicit system directory still reaches the built-in provider");
-  CHECK(!trt_LoadLibraryW((const u16*)u"C:\\missing\\kernel32.dll") &&
+  // KnownDLL semantics (run98, physps-win-build exit127): a qualified path
+  // that resolves to no loadable guest file still reaches the built-in
+  // provider for modules Tiramisu implements -- Windows loads KnownDLLs
+  // (kernel32, winhttp, ...) from System32 regardless of the constructed
+  // path, and UnityPlayer exits 127 when WINHTTP returns NULL. A guest
+  // file that exists and maps still wins (checked below with guestdll).
+  CHECK(trt_LoadLibraryW((const u16*)u"C:\\missing\\kernel32.dll") == kernel32,
+        "missing explicit path reaches the KnownDLL built-in provider");
+  CHECK(trt_LoadLibraryW((const u16*)u"missing\\kernel32.dll") == kernel32,
+        "missing relative DLL path reaches the KnownDLL built-in provider");
+  CHECK(trt_LoadLibraryW((const u16*)u"C:\\Windows\\System32\\\\kernel32.dll") ==
+            kernel32,
+        "double-separator System32 path normalizes to the system provider");
+  {
+    void* winhttp = trt_LoadLibraryW((const u16*)u"WINHTTP.dll");
+    CHECK(winhttp && trt_GetProcAddress(winhttp, "WinHttpOpen"),
+          "bare WINHTTP.dll reaches the winhttp bridge");
+    CHECK(trt_LoadLibraryW((const u16*)u".\\WINHTTP.dll") == winhttp,
+          "dot-relative WINHTTP.dll reaches the winhttp bridge");
+    CHECK(trt_LoadLibraryW((const u16*)u"C:\\games\\physps\\WINHTTP.dll") ==
+              winhttp,
+          "qualified WINHTTP.dll path reaches the winhttp bridge");
+    CHECK(trt_LoadLibraryW(
+              (const u16*)u"C:\\Windows\\System32\\\\WINHTTP.dll") == winhttp,
+          "double-separator System32 WINHTTP.dll reaches the bridge");
+  }
+  CHECK(!trt_LoadLibraryW((const u16*)u"C:\\missing\\notamodule.dll") &&
             trt_GetLastError() == 126,
-        "missing explicit path does not silently select a system provider");
-  CHECK(!trt_LoadLibraryW((const u16*)u"missing\\kernel32.dll") &&
-            trt_GetLastError() == 126,
-        "missing relative DLL path does not silently select a system provider");
+        "unknown module still fails honestly with ERROR_MOD_NOT_FOUND");
 
   if (argc > 4) {
     trt_vfs_mount("z:", argv[3]);
