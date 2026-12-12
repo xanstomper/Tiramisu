@@ -4165,6 +4165,13 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamNetworkingSockets", (void*)steam_netsock_obj_ptr},
     {"SteamNetworkingUtils", (void*)steam_netutils_obj_ptr},
     {"SteamGameServerStats", (void*)steam_gsstats_obj_ptr},
+    // Run 96 Outlast: legacy flat game-server accessors (pre-SteamAPI_
+    // versioned names) were missing while the client flats existed.
+    {"SteamGameServerNetworking", (void*)steam_networking_obj_ptr},
+    {"SteamGameServerUtils", (void*)steam_utils_obj_ptr},
+    {"SteamGameServerHTTP", (void*)steam_http_obj_ptr},
+    {"SteamGameServerUGC", (void*)steam_ugc_obj_ptr},
+    {"SteamGameServerInventory", (void*)steam_inv_obj_ptr},
     {"SteamGameCoordinator", (void*)steam_gamecoord_obj_ptr},
     {"SteamAPI_ISteamUser_GetHSteamUser", (void*)st_user_GetHSteamUser},
     {"SteamAPI_ISteamUser_InitiateGameConnection_DEPRECATED", (void*)st_user_InitiateGameConnection_DEPRECATED},

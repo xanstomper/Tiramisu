@@ -2044,6 +2044,9 @@ int trt_bridge_register_wininet(void) {
       {"InternetQueryOptionA", (void*)&wininet_InternetQueryOptionA},
       {"InternetQueryOptionW", (void*)&wininet_InternetQueryOptionW},
       {"InternetSetStatusCallback", (void*)&wininet_InternetSetStatusCallback},
+      // Run 96 Outlast: the A/W macro forms are the real exports.
+      {"InternetSetStatusCallbackA", (void*)&wininet_InternetSetStatusCallback},
+      {"InternetSetStatusCallbackW", (void*)&wininet_InternetSetStatusCallback},
       {"InternetAttemptConnect", (void*)&wininet_InternetAttemptConnect},
       {"InternetCheckConnectionA", (void*)&wininet_InternetCheckConnectionA},
       {"InternetCheckConnectionW", (void*)&wininet_InternetCheckConnectionW},

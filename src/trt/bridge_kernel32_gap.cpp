@@ -38,6 +38,7 @@
 #  include <windows.h>
 #else
 #  include <sys/statvfs.h>
+#  include <sys/uio.h>  // process_vm_readv (IsBad*Ptr probe)
 #  include <unistd.h>   // ftruncate
 #endif
 
@@ -912,6 +913,92 @@ u32 TRT_STDCALL trt_GetThreadLocale(void) { return 0x0409u; }
 int TRT_STDCALL trt_SetThreadLocale(u32 lcid) {
   return trt_IsValidLocale(lcid, 0) ? 1 : (trt_SetLastError(87), 0);
 }
+
+// Run 96 Outlast: IsBad*Ptr / IsDBCSLeadByte / __chkstk were OS-fallback.
+// IsBad probes must never fault the host: Linux uses process_vm_readv
+// (EFAULT on unmapped, no signal), Windows uses VirtualQuery -- the same
+// conservative contract as bridge_kernel32's page_readable.
+static bool gap_page_readable(const void* p) {
+  if (!p) return false;
+#if defined(_WIN32)
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!VirtualQuery(p, &mbi, sizeof(mbi))) return false;
+  if (mbi.State != MEM_COMMIT) return false;
+  return (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0;
+#elif defined(__linux__)
+  char scratch;
+  struct iovec local { &scratch, 1 };
+  struct iovec remote { const_cast<void*>(p), 1 };
+  const int saved = errno;
+  const ssize_t r = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+  errno = saved;
+  return r >= 0;
+#else
+  return true;
+#endif
+}
+static bool gap_range_readable(const void* p, u64 len) {
+  if (!p) return len == 0;
+  const u8* b = (const u8*)p;
+  if (!gap_page_readable(b)) return false;
+  if (len <= 1) return true;
+  const u8* last = b + len - 1;
+  if (last < b) return false;  // wrapped range
+  // Probe each 4 KiB page the range touches (bounded: IsBad callers pass
+  // object/string sizes; cap the walk and trust the tail beyond it).
+  for (u64 off = 4096; off < len && off < (64ull << 20); off += 4096) {
+    if (!gap_page_readable(b + off)) return false;
+  }
+  return gap_page_readable(last);
+}
+int TRT_STDCALL trt_IsBadReadPtr(const void* p, u64 len) {
+  return gap_range_readable(p, len) ? 0 : 1;
+}
+int TRT_STDCALL trt_IsBadWritePtr(void* p, u64 len) {
+  // Writability cannot be probed without writing; committed+readable is
+  // the conservative answer (a read-only page reports bad only via the
+  // Windows Protect check below).
+#if defined(_WIN32)
+  if (!p) return len == 0 ? 0 : 1;
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!VirtualQuery(p, &mbi, sizeof(mbi))) return 1;
+  if (mbi.State != MEM_COMMIT) return 1;
+  const DWORD ro = PAGE_READONLY | PAGE_EXECUTE_READ | PAGE_NOACCESS |
+                   PAGE_GUARD;
+  return (mbi.Protect & ro) ? 1 : 0;
+#else
+  return gap_range_readable(p, len) ? 0 : 1;
+#endif
+}
+int TRT_STDCALL trt_IsBadCodePtr(const void* p) {
+  return gap_page_readable(p) ? 0 : 1;
+}
+int TRT_STDCALL trt_IsBadStringPtrA(const char* s, u64 maxlen) {
+  if (!s) return 1;
+  for (u64 i = 0; i < maxlen; ++i) {
+    if ((i & 0xFFF) == 0 && !gap_page_readable(s + i)) return 1;
+    if (s[i] == 0) return 0;
+  }
+  return 1;  // no NUL within maxlen
+}
+int TRT_STDCALL trt_IsBadStringPtrW(const u16* s, u64 maxlen) {
+  if (!s) return 1;
+  for (u64 i = 0; i < maxlen; ++i) {
+    if ((i & 0x7FF) == 0 && !gap_page_readable(s + i)) return 1;
+    if (s[i] == 0) return 0;
+  }
+  return 1;
+}
+int TRT_STDCALL trt_IsDBCSLeadByte(u8 ch) {
+  (void)ch;
+  return 0;  // bridge codepage is single-byte (cp1252/UTF-8)
+}
+// __chkstk: the guest passes the frame size in RAX and expects every
+// register except R10/R11 preserved. The bridge thread stack is already
+// committed by the host, so there are no guard pages to probe; a plain
+// return preserves all registers and the frame simply uses the stack.
+void TRT_STDCALL trt___chkstk(void) {}
+
 int TRT_STDCALL trt_IsDBCSLeadByteEx(u32 cp, u8 ch) {
   (void)cp; (void)ch;
   return 0;
@@ -4469,6 +4556,13 @@ static const trt_named_fn k_gap_fns[] = {
   {"GetThreadLocale", (void*)&trt_GetThreadLocale},
   {"SetThreadLocale", (void*)&trt_SetThreadLocale},
   {"IsDBCSLeadByteEx", (void*)&trt_IsDBCSLeadByteEx},
+  {"IsDBCSLeadByte", (void*)&trt_IsDBCSLeadByte},
+  {"IsBadReadPtr", (void*)&trt_IsBadReadPtr},
+  {"IsBadWritePtr", (void*)&trt_IsBadWritePtr},
+  {"IsBadCodePtr", (void*)&trt_IsBadCodePtr},
+  {"IsBadStringPtrA", (void*)&trt_IsBadStringPtrA},
+  {"IsBadStringPtrW", (void*)&trt_IsBadStringPtrW},
+  {"__chkstk", (void*)&trt___chkstk},
   {"LCIDToLocaleName", (void*)&trt_LCIDToLocaleName},
   {"LocaleNameToLCID", (void*)&trt_LocaleNameToLCID},
   {"GetLocalTime", (void*)&trt_GetLocalTime},

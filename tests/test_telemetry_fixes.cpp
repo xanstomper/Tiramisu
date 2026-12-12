@@ -10827,6 +10827,171 @@ static void test_run95_hl_tetrio_os_fallback() {
   }
 }
 
+static void test_run96_outlast() {
+  // Outlast (0.2.52.0): OLGame PE64 host-faulted in native_mapping on
+  // steam_api SteamGameServerNetworking/Utils + d3dx11_43 D3DX11CheckVersion
+  // (WININET InternetSetStatusCallbackW os-fallback), and aborted code 3 in
+  // guest MSVCR100 with ~48 msvcrt names os-fallback. OutlastLauncher PE32
+  // named 14 MSVCR100 imports. All must resolve from the bridge now.
+  const char* msvcrt_names[] = {
+      "??2@YAPEAX_K@Z", "??3@YAXPEAX@Z", "??_U@YAPEAX_K@Z", "??_V@YAXPEAX@Z",
+      "?terminate@@YAXXZ", "??0exception@@QEAA@AEBQEBDH@Z",
+      "??0exception@@QEAA@AEBV0@@Z", "??1exception@@UEAA@XZ",
+      "?what@exception@@UEBAPEBDXZ", "??1type_info@@UEAA@XZ", "_iob",
+      "__pioinfo", "__badioinfo", "__mb_cur_max", "_clearfp", "_controlfp",
+      "_controlfp_s", "_configthreadlocale", "_invoke_watson", "_XcptFilter",
+      "__CxxFrameHandler", "_CxxThrowException", "_purecall", "_onexit",
+      "_callnewh", "__unDName", "_isatty", "_itoa", "_ltoa", "atol",
+      "isleadbyte", "_ismbblead", "iswpunct", "iswprint", "iswxdigit",
+      "wctomb", "mbtowc", "_mbscmp", "modff", "acosf", "asinf", "ceilf",
+      "ctime", "_wctime", "_strtime", "_strdate", "_tempnam", "_wfullpath",
+      "_wsopen", "__wgetmainargs", "__winitenv",
+  };
+  bool all = true;
+  for (const char* n : msvcrt_names)
+    if (!trt_resolve_module(nullptr, "msvcrt.dll", n, 0)) all = false;
+  check(all, "run96 Outlast msvcrt surface resolves from the bridge");
+  const char* vc10_names[] = {
+      "_configthreadlocale", "_commode", "_fmode", "__set_app_type",
+      "_invoke_watson", "_controlfp_s", "__winitenv", "exit", "_XcptFilter",
+      "_exit", "_cexit", "__wgetmainargs", "_wcsicmp", "__setusermatherr",
+  };
+  all = true;
+  for (const char* n : vc10_names)
+    if (!trt_resolve_module(nullptr, "msvcr100.dll", n, 0)) all = false;
+  check(all, "run96 OutlastLauncher MSVCR100 imports resolve");
+  check(trt_resolve_module(nullptr, "steam_api.dll",
+                           "SteamGameServerNetworking", 0) &&
+            trt_resolve_module(nullptr, "steam_api64.dll",
+                               "SteamGameServerUtils", 0) &&
+            trt_resolve_module(nullptr, "steam_api.dll",
+                               "SteamGameServerHTTP", 0),
+        "run96 legacy flat SteamGameServer accessors resolve");
+  check(trt_resolve_module(nullptr, "msvcp100.dll",
+                           "?_Xout_of_range@std@@YAXPEBD@Z", 0) &&
+            trt_resolve_module(nullptr, "msvcp100.dll",
+                               "?_Xlength_error@std@@YAXPEBD@Z", 0) &&
+            trt_resolve_module(
+                nullptr, "msvcp100.dll",
+                "?_Orphan_all@_Container_base0@std@@QEAAXXZ", 0),
+        "run96 msvcp100 named imports resolve");
+  check(trt_abi_arg_count("steam_api", "SteamGameServerNetworking") == 0 &&
+            trt_abi_arg_count("steam_api", "SteamGameServerUtils") == 0 &&
+            trt_abi_arg_count("d3dx11_43", "D3DX11CheckVersion") == 2 &&
+            trt_abi_arg_count("wininet", "InternetSetStatusCallbackW") == 2 &&
+            trt_abi_arg_count("kernel32", "IsBadReadPtr") == 2 &&
+            trt_abi_arg_count("kernel32", "IsBadCodePtr") == 1 &&
+            trt_abi_arg_count("kernel32", "IsDBCSLeadByte") == 1,
+        "run96 x86 arity exact for Outlast APIs");
+
+  auto check_ver = resolve_fn<int(TRT_GUEST_ABI*)(u32, u32)>(
+      "d3dx11_43.dll", "D3DX11CheckVersion");
+  check(check_ver && check_ver(43, 43) == 1 && check_ver(47, 47) == 1 &&
+            check_ver(99, 99) == 0,
+        "run96 D3DX11CheckVersion accepts 43/47, rejects newer");
+  auto set_cb_w = resolve_fn<u32(TRT_GUEST_ABI*)(void*, void*)>(
+      "wininet.dll", "InternetSetStatusCallbackW");
+  check(set_cb_w && set_cb_w(nullptr, nullptr) == 0,
+        "run96 InternetSetStatusCallbackW bad handle fails named");
+  auto is_bad_read = resolve_fn<int(TRT_GUEST_ABI*)(const void*, u64)>(
+      "kernel32.dll", "IsBadReadPtr");
+  auto is_bad_code = resolve_fn<int(TRT_GUEST_ABI*)(const void*)>(
+      "kernel32.dll", "IsBadCodePtr");
+  char stack_buf[64] = {};
+  check(is_bad_read && is_bad_read(stack_buf, sizeof(stack_buf)) == 0 &&
+            is_bad_read(nullptr, 8) == 1 &&
+            is_bad_read((const void*)(uintptr_t)0x1000, 8) == 1,
+        "run96 IsBadReadPtr probes without faulting");
+  check(is_bad_code && is_bad_code((const void*)&test_run96_outlast) == 0 &&
+            is_bad_code(nullptr) == 1,
+        "run96 IsBadCodePtr probes without faulting");
+  auto is_dbcs = resolve_fn<int(TRT_GUEST_ABI*)(u8)>("kernel32.dll",
+                                                     "IsDBCSLeadByte");
+  check(is_dbcs && is_dbcs(0x82) == 0, "run96 IsDBCSLeadByte single-byte CP");
+  check(trt_resolve_module(nullptr, "kernel32.dll", "__chkstk", 0) != nullptr,
+        "run96 kernel32 __chkstk resolves");
+  auto trace_msg = resolve_fn<u32(TRT_GUEST_ABI*)(u64, u32, const void*, u16)>(
+      "advapi32.dll", "TraceMessage");
+  check(trace_msg && trace_msg(0, 0, nullptr, 0) == 0,
+        "run96 TraceMessage drops with no session, succeeds");
+
+  // CRT semantics, not just resolution.
+  auto itoa_fn = resolve_fn<char*(TRT_GUEST_ABI*)(i32, char*, i32)>(
+      "msvcrt.dll", "_itoa");
+  char num[40] = {};
+  check(itoa_fn && strcmp(itoa_fn(-12345, num, 10), "-12345") == 0 &&
+            strcmp(itoa_fn(255, num, 16), "ff") == 0,
+        "run96 _itoa decimal and hex");
+  auto atol_fn = resolve_fn<i32(TRT_GUEST_ABI*)(const char*)>("msvcrt.dll",
+                                                              "atol");
+  check(atol_fn && atol_fn("  -42x") == -42, "run96 atol parses");
+  auto modff_fn = resolve_fn<float(TRT_GUEST_ABI*)(float, float*)>(
+      "msvcrt.dll", "modff");
+  float ip = 0;
+  check(modff_fn && modff_fn(3.25f, &ip) == 0.25f && ip == 3.0f,
+        "run96 modff splits");
+  auto controlfp_s = resolve_fn<i32(TRT_GUEST_ABI*)(u32*, u32, u32)>(
+      "msvcrt.dll", "_controlfp_s");
+  u32 cur = 0;
+  check(controlfp_s && controlfp_s(&cur, 0x00000300u, 0x00000300u) == 0 &&
+            (cur & 0x300u) == 0x300u &&
+            controlfp_s(&cur, 0, 0xdead0000u) != 0,
+        "run96 _controlfp_s stores masked bits, rejects bad mask");
+  auto config_locale = resolve_fn<i32(TRT_GUEST_ABI*)(i32)>(
+      "msvcrt.dll", "_configthreadlocale");
+  check(config_locale && config_locale(1) == 2 && config_locale(2) == 1 &&
+            config_locale(9) == -1,
+        "run96 _configthreadlocale returns previous mode");
+  auto xcpt_filter = resolve_fn<i32(TRT_GUEST_ABI*)(u32, void*)>(
+      "msvcrt.dll", "_XcptFilter");
+  check(xcpt_filter && xcpt_filter(0xC0000005u, nullptr) == 1 &&
+            xcpt_filter(0xE06D7363u, nullptr) == 0,
+        "run96 _XcptFilter executes handler for AV, searches for C++ EH");
+  auto isatty_fn = resolve_fn<i32(TRT_GUEST_ABI*)(i32)>("msvcrt.dll",
+                                                         "_isatty");
+  check(isatty_fn && isatty_fn(1) == 1 && isatty_fn(9999) == 0,
+        "run96 _isatty console fd vs bad fd");
+  auto ctime_fn = resolve_fn<char*(TRT_GUEST_ABI*)(const i64*)>("msvcrt.dll",
+                                                                "ctime");
+  i64 epoch = 0;
+  char* ct = ctime_fn ? ctime_fn(&epoch) : nullptr;
+  check(ct && strstr(ct, "1970") && ct[strlen(ct) - 1] == '\n',
+        "run96 ctime formats epoch");
+  auto wfullpath = resolve_fn<u16*(TRT_GUEST_ABI*)(u16*, const u16*, u64)>(
+      "msvcrt.dll", "_wfullpath");
+  const u16 rel[] = {'s', 'u', 'b', '\\', '.', '.', '\\', 'x', '.', 't', 'x',
+                     't', 0};
+  u16 full[512] = {};
+  check(wfullpath && wfullpath(full, rel, 512) == full && full[1] == ':' &&
+            full[2] == '\\',
+        "run96 _wfullpath absolutizes and collapses ..");
+  // Data exports point at live bridge state.
+  void* iob = trt_resolve_module(nullptr, "msvcrt.dll", "_iob", 0);
+  void* iob_func = trt_resolve_module(nullptr, "msvcrt.dll", "__iob_func", 0);
+  check(iob && iob_func &&
+            iob == ((void* (TRT_GUEST_ABI*)(void))iob_func)(),
+        "run96 _iob data export is the __iob_func array");
+  void** pioinfo = (void**)trt_resolve_module(nullptr, "msvcrt.dll",
+                                              "__pioinfo", 0);
+  check(pioinfo && pioinfo[0] && *(i64*)pioinfo[0] == -2,
+        "run96 __pioinfo records exist with no OS handle");
+  i32* mb_cur_max = (i32*)trt_resolve_module(nullptr, "msvcrt.dll",
+                                             "__mb_cur_max", 0);
+  check(mb_cur_max && *mb_cur_max == 1, "run96 __mb_cur_max is 1 (C locale)");
+  // x64 std::exception object round-trip.
+  struct exc64 { void* vtbl; const char* what; i32 do_free; i32 pad; };
+  const char* msg = "outlast boom";
+  exc64 e{};
+  auto exc_ctor = resolve_fn<void*(TRT_GUEST_ABI*)(void*, const char* const*,
+                                                   i32)>(
+      "msvcrt.dll", "??0exception@@QEAA@AEBQEBDH@Z");
+  auto exc_what = resolve_fn<const char*(TRT_GUEST_ABI*)(void*)>(
+      "msvcrt.dll", "?what@exception@@UEBAPEBDXZ");
+  check(exc_ctor && exc_what && exc_ctor(&e, &msg, 0) == &e &&
+            strcmp(exc_what(&e), "outlast boom") == 0,
+        "run96 x64 std::exception ctor/what round-trip");
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -11119,6 +11284,7 @@ int main(int argc, char** argv) {
   test_run86_os_fallback_apis();
   test_run87_unleashed_os_fallback();
   test_run95_hl_tetrio_os_fallback();
+  test_run96_outlast();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

@@ -807,7 +807,22 @@ static int TRT_GUEST_ABI dx10_CreateFontW(void*, i32, u32, u32, u32, int, u32,
   return (int)0x80004001;  // E_NOTIMPL
 }
 
+// D3DX11CheckVersion/D3DX10CheckVersion: TRUE when the header version the
+// game was built against is no newer than this bridge's D3DX surface
+// (43-era redist through the final 47). A newer request fails named so
+// the game sees the same verdict a too-old real DLL would give.
+static int TRT_GUEST_ABI dx11_CheckVersion(u32 d3dx_version, u32 sdk_version) {
+  (void)sdk_version;
+  return d3dx_version <= 47 ? 1 : 0;
+}
+static int TRT_GUEST_ABI dx10_CheckVersion(u32 d3dx_version, u32 sdk_version) {
+  (void)sdk_version;
+  return d3dx_version <= 43 ? 1 : 0;
+}
+
 const trt_named_fn k_d3dx_fns[] = {
+    {"D3DX11CheckVersion", (void*)&dx11_CheckVersion},
+    {"D3DX10CheckVersion", (void*)&dx10_CheckVersion},
     {"D3DX11SaveTextureToFileW", (void*)&dx11_SaveTextureToFileW},
     {"D3DX11SaveTextureToFileA", (void*)&dx11_SaveTextureToFileA},
     {"D3DX11GetImageInfoFromMemory", (void*)&dx11_GetImageInfoFromMemory},

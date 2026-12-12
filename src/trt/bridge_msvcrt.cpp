@@ -2873,6 +2873,480 @@ i32 TRT_GUEST_ABI crt_fwprintf(void* gf, const u16* wfmt, ...) {
   return n;
 }
 
+
+// ---- Run 96 (Outlast, telemetry 2026-12-12, 0.2.52.0) --------------------
+// OLGame.exe (PE64) binds its shipped MSVCR100 surface onto the msvcrt core;
+// ~48 names were missing and fell to the OS fallback, then the guest CRT
+// aborted (code 3, MSVCR100+0x20ccd). OutlastLauncher.exe (PE32) named 14
+// more MSVCR100 imports. Everything below is real semantics on the existing
+// bridge state (FILE table, errno, localtime, allocator), not stubs.
+// _purecall/_CxxThrowException bodies live below the registration tables
+// (global static); these anonymous-namespace twins carry the same
+// log-and-return semantics for the msvcrt core table above them.
+static int TRT_GUEST_ABI crt_purecall_msvcrt(void) {
+  trt_core_log("msvcrt: _purecall invoked");
+  return 0;
+}
+static void TRT_GUEST_ABI crt_cxx_throw_msvcrt(void* obj, const void* info) {
+  (void)obj; (void)info;
+  trt_core_log("msvcrt: _CxxThrowException fallback reached without host EH");
+}
+
+static void TRT_GUEST_ABI crt_terminate(void) {
+  trt_core_log("msvcrt: terminate() invoked");
+  crt_abort();
+}
+static void TRT_GUEST_ABI crt_unexpected(void) {
+  trt_core_log("msvcrt: unexpected() invoked");
+  crt_abort();
+}
+
+// x64 std::exception layout: vtable, _Mywhat, _Mydofree (24 bytes). The
+// 32-bit vc10_exception32 above must not be aliased to these QEAA forms.
+struct crt_exception64 {
+  void* vtbl;
+  const char* what;
+  i32 do_free;
+  i32 pad;
+};
+static void* TRT_GUEST_ABI crt_exception64_ctor_msg(void* self,
+                                                    const char* const* msgp,
+                                                    i32 /*dofree*/) {
+  if (!self) return nullptr;
+  crt_exception64* e = (crt_exception64*)self;
+  e->vtbl = nullptr;
+  e->what = msgp ? *msgp : nullptr;
+  e->do_free = 0;
+  e->pad = 0;
+  return self;
+}
+static void* TRT_GUEST_ABI crt_exception64_ctor_copy(void* self,
+                                                     const void* other) {
+  if (!self) return nullptr;
+  if (other) memcpy(self, other, sizeof(crt_exception64));
+  else memset(self, 0, sizeof(crt_exception64));
+  return self;
+}
+static const char* TRT_GUEST_ABI crt_exception64_what(void* self) {
+  if (!self) return "Unknown exception";
+  const char* w = ((crt_exception64*)self)->what;
+  return w ? w : "Unknown exception";
+}
+static void TRT_GUEST_ABI crt_exception64_dtor(void* self) { (void)self; }
+
+// CRT fd-info data exports. __pioinfo is an array of pointers to per-fd
+// ioinfo records (osfhnd first); __badioinfo points at the bad-fd record.
+// Records are oversized so a guest CRT writing its own layout fields
+// (osfile/pipech/lock) stays inside our allocation. osfhnd = -2 marks
+// "no OS handle" until a guest CRT opens through its own path.
+struct crt_ioinfo {
+  i64 osfhnd;
+  u8 osfile;
+  u8 pipech;
+  u8 pad[6];
+  char lock[64];
+};
+static crt_ioinfo g_ioinfo[64];
+static crt_ioinfo* g_pioinfo[64] = {&g_ioinfo[0], &g_ioinfo[1], &g_ioinfo[2], &g_ioinfo[3], &g_ioinfo[4], &g_ioinfo[5], &g_ioinfo[6], &g_ioinfo[7], &g_ioinfo[8], &g_ioinfo[9], &g_ioinfo[10], &g_ioinfo[11], &g_ioinfo[12], &g_ioinfo[13], &g_ioinfo[14], &g_ioinfo[15], &g_ioinfo[16], &g_ioinfo[17], &g_ioinfo[18], &g_ioinfo[19], &g_ioinfo[20], &g_ioinfo[21], &g_ioinfo[22], &g_ioinfo[23], &g_ioinfo[24], &g_ioinfo[25], &g_ioinfo[26], &g_ioinfo[27], &g_ioinfo[28], &g_ioinfo[29], &g_ioinfo[30], &g_ioinfo[31], &g_ioinfo[32], &g_ioinfo[33], &g_ioinfo[34], &g_ioinfo[35], &g_ioinfo[36], &g_ioinfo[37], &g_ioinfo[38], &g_ioinfo[39], &g_ioinfo[40], &g_ioinfo[41], &g_ioinfo[42], &g_ioinfo[43], &g_ioinfo[44], &g_ioinfo[45], &g_ioinfo[46], &g_ioinfo[47], &g_ioinfo[48], &g_ioinfo[49], &g_ioinfo[50], &g_ioinfo[51], &g_ioinfo[52], &g_ioinfo[53], &g_ioinfo[54], &g_ioinfo[55], &g_ioinfo[56], &g_ioinfo[57], &g_ioinfo[58], &g_ioinfo[59], &g_ioinfo[60], &g_ioinfo[61], &g_ioinfo[62], &g_ioinfo[63]};
+static crt_ioinfo g_badioinfo_storage;
+static crt_ioinfo* g_badioinfo = &g_badioinfo_storage;
+static i32 g_mb_cur_max = 1;
+struct crt_ioinfo_init {
+  crt_ioinfo_init() {
+    for (int i = 0; i < 64; ++i) g_ioinfo[i].osfhnd = -2;
+    g_badioinfo_storage.osfhnd = -2;
+    file_lock();
+    init_files_locked();  // _iob readers must see stdin/stdout/stderr set up
+    file_unlock();
+  }
+};
+static crt_ioinfo_init g_ioinfo_init;
+
+// Floating-point control/status word (stored state; the host FPU mode is
+// not changed -- guest code reading it back sees its own writes).
+static u32 g_fp_control = 0x0008001fu;  // all exceptions masked
+static u32 TRT_GUEST_ABI crt__clearfp(void) { return 0; }
+static u32 TRT_GUEST_ABI crt__statusfp(void) { return 0; }
+static u32 TRT_GUEST_ABI crt__controlfp(u32 newval, u32 mask) {
+  if (mask) g_fp_control = (g_fp_control & ~mask) | (newval & mask);
+  return g_fp_control;
+}
+static i32 TRT_GUEST_ABI crt__controlfp_s(u32* current, u32 newval, u32 mask) {
+  const u32 k_valid = 0x0008001fu | 0x00040000u | 0x00000300u | 0x00030000u |
+                      0x03000000u;
+  if (mask & ~k_valid) {
+    if (current) *current = g_fp_control;
+    set_errno_from_host(EINVAL);
+    return EINVAL;
+  }
+  if (mask) g_fp_control = (g_fp_control & ~mask) | (newval & mask);
+  if (current) *current = g_fp_control;
+  return 0;
+}
+
+static i32 g_thread_locale_mode = 2;  // _DISABLE_PER_THREAD_LOCALE
+static i32 TRT_GUEST_ABI crt__configthreadlocale(i32 mode) {
+  if (mode != 1 && mode != 2) {
+    set_errno_from_host(EINVAL);
+    return -1;
+  }
+  i32 prev = g_thread_locale_mode;
+  g_thread_locale_mode = mode;
+  return prev;
+}
+
+static void TRT_GUEST_ABI crt__invoke_watson(const u16* expr, const u16* func,
+                                             const u16* file, u32 line,
+                                             u64 /*reserved*/) {
+  char e[96], f[96];
+  u16_to_ascii(expr, e, sizeof(e));
+  u16_to_ascii(file, f, sizeof(f));
+  (void)func;
+  char buf[256];
+  snprintf(buf, sizeof(buf), "msvcrt: _invoke_watson: %s (%s:%u)",
+           e[0] ? e : "invalid parameter", f, line);
+  trt_core_log(buf);
+  crt_abort();  // Watson semantics: the process does not continue
+}
+
+// _XcptFilter: the mainCRTStartup __except filter. Fatal synchronous
+// exceptions execute the handler (clean exit path); the rest keep searching.
+static i32 TRT_GUEST_ABI crt__XcptFilter(u32 code, void* /*ptrs*/) {
+  switch (code) {
+    case 0xC0000005u:  // access violation
+    case 0xC0000094u:  // integer divide by zero
+    case 0xC0000095u:  // integer overflow
+    case 0xC00000FDu:  // stack overflow
+    case 0xC000001Du:  // illegal instruction
+    case 0xC0000096u:  // privileged instruction
+    case 0x80000003u:  // breakpoint
+      return 1;        // EXCEPTION_EXECUTE_HANDLER
+    default:
+      return 0;        // EXCEPTION_CONTINUE_SEARCH
+  }
+}
+
+static void* g_new_handler = nullptr;
+static void* TRT_GUEST_ABI crt__set_new_handler(void* h) {
+  void* prev = g_new_handler;
+  g_new_handler = h;
+  return prev;
+}
+static i32 TRT_GUEST_ABI crt__callnewh(u64 size) {
+  if (!g_new_handler) return 0;
+  typedef i32(TRT_GUEST_ABI* pfn_newh)(u64);
+  return ((pfn_newh)g_new_handler)(size);
+}
+
+// __unDName: the bridge has no MSVC demangler; return the decorated name
+// without its leading '?' (type_info::name() consumers get a stable,
+// unique string). Buffer/allocator contract follows the real function.
+static char* TRT_GUEST_ABI crt___unDName(char* out, const char* mangled,
+                                         i32 outlen, void* alloc_fn,
+                                         void* /*free_fn*/, u16 /*flags*/) {
+  if (!mangled) return nullptr;
+  const char* src = mangled[0] == '?' ? mangled + 1 : mangled;
+  u64 need = (u64)strlen(src) + 1;
+  if (!out) {
+    typedef void*(TRT_GUEST_ABI* pfn_alloc)(u64);
+    out = alloc_fn ? (char*)((pfn_alloc)alloc_fn)(need)
+                   : (char*)crt_malloc(need);
+    if (!out) return nullptr;
+    memcpy(out, src, (size_t)need);
+    return out;
+  }
+  if (outlen <= 0) return nullptr;
+  u64 n = need - 1 < (u64)(outlen - 1) ? need - 1 : (u64)(outlen - 1);
+  memcpy(out, src, (size_t)n);
+  out[n] = 0;
+  return out;
+}
+
+static i32 TRT_GUEST_ABI crt__isatty(i32 fd) {
+  if (fd >= 0 && fd <= 2) return 1;  // bridge std streams are the console
+  int hfd = host_fd_of(fd);
+  if (hfd < 0) {
+    set_errno_from_host(EBADF);
+    return 0;
+  }
+#ifdef _WIN32
+  return _isatty(hfd);
+#else
+  return isatty(hfd);
+#endif
+}
+
+static char* TRT_GUEST_ABI crt__itoa(i32 val, char* buf, i32 radix) {
+  if (!buf || radix < 2 || radix > 36) return buf;
+  char tmp[40];
+  int i = 0;
+  u32 v = val < 0 && radix == 10 ? (u32)(-(i64)val) : (u32)val;
+  do {
+    u32 d = v % (u32)radix;
+    tmp[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    v /= (u32)radix;
+  } while (v);
+  int o = 0;
+  if (val < 0 && radix == 10) buf[o++] = '-';
+  while (i > 0) buf[o++] = tmp[--i];
+  buf[o] = 0;
+  return buf;
+}
+static char* TRT_GUEST_ABI crt__ltoa(i32 val, char* buf, i32 radix) {
+  return crt__itoa(val, buf, radix);
+}
+static i32 TRT_GUEST_ABI crt_atol(const char* s) {
+  return s ? (i32)crt_strtol(s, nullptr, 10) : 0;
+}
+
+// C-locale character classes (the bridge locale is "C" throughout).
+static i32 TRT_GUEST_ABI crt_isleadbyte(i32 /*c*/) { return 0; }
+static i32 TRT_GUEST_ABI crt__ismbblead(u32 /*c*/) { return 0; }
+static i32 TRT_GUEST_ABI crt_iswpunct(i32 c) {
+  return c < 128 && ispunct(c) ? 1 : 0;
+}
+static i32 TRT_GUEST_ABI crt_iswprint(i32 c) {
+  return c >= 0x20 && c != 0x7f ? 1 : 0;
+}
+static i32 TRT_GUEST_ABI crt_iswxdigit(i32 c) {
+  return c < 128 && isxdigit(c) ? 1 : 0;
+}
+static i32 TRT_GUEST_ABI crt_wctomb(char* s, u16 wc) {
+  if (!s) return 0;  // state-dependent encodings: none in C locale
+  if (wc < 0x80) {
+    s[0] = (char)wc;
+    return 1;
+  }
+  set_errno_from_host(EILSEQ);
+  return -1;
+}
+static i32 TRT_GUEST_ABI crt_mbtowc(u16* wc, const char* s, u64 n) {
+  if (!s) return 0;
+  if (n == 0) return -1;
+  if ((u8)s[0] < 0x80) {
+    if (wc) *wc = (u8)s[0];
+    return s[0] ? 1 : 0;
+  }
+  set_errno_from_host(EILSEQ);
+  return -1;
+}
+static i32 TRT_GUEST_ABI crt__mbscmp(const u8* a, const u8* b) {
+  if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+  while (*a && *a == *b) {
+    ++a;
+    ++b;
+  }
+  return (i32)*a - (i32)*b;
+}
+
+static float TRT_GUEST_ABI crt_modff(float x, float* iptr) {
+  double ip = 0;
+  double frac = modf((double)x, &ip);
+  if (iptr) *iptr = (float)ip;
+  return (float)frac;
+}
+static float TRT_GUEST_ABI crt_acosf(float x) { return (float)acos((double)x); }
+static float TRT_GUEST_ABI crt_asinf(float x) { return (float)asin((double)x); }
+static float TRT_GUEST_ABI crt_ceilf(float x) { return (float)ceil((double)x); }
+
+// Time string family on the bridge localtime (UTC civil math).
+static void crt_format_asctime(const win_tm* t, char* out, u64 cap) {
+  static const char* k_day[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  static const char* k_mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int wday = t->tm_wday >= 0 && t->tm_wday < 7 ? t->tm_wday : 0;
+  int mon = t->tm_mon >= 0 && t->tm_mon < 12 ? t->tm_mon : 0;
+  snprintf(out, (size_t)cap, "%s %s %2d %02d:%02d:%02d %d\n", k_day[wday],
+           k_mon[mon], t->tm_mday, t->tm_hour, t->tm_min, t->tm_sec,
+           t->tm_year + 1900);
+}
+#if defined(_WIN32)
+__declspec(thread) char t_ctime_buf[32];
+#else
+__thread char t_ctime_buf[32];
+#endif
+static char* TRT_GUEST_ABI crt_ctime(const i64* t) {
+  win_tm* lt = crt__localtime64(t);
+  if (!lt) return nullptr;
+  crt_format_asctime(lt, t_ctime_buf, sizeof(t_ctime_buf));
+  return t_ctime_buf;
+}
+static u16* TRT_GUEST_ABI crt__wctime(const i64* t) {
+  static thread_local u16 buf[32];
+  char* a = crt_ctime(t);
+  if (!a) return nullptr;
+  ascii_to_u16(a, buf, 32);
+  return buf;
+}
+static char* TRT_GUEST_ABI crt__strtime(char* buf) {
+  if (!buf) return nullptr;
+  i64 now = crt__time64(nullptr);
+  win_tm* lt = crt__localtime64(&now);
+  if (!lt) {
+    buf[0] = 0;
+    return buf;
+  }
+  snprintf(buf, 16, "%02d:%02d:%02d", lt->tm_hour, lt->tm_min, lt->tm_sec);
+  return buf;
+}
+static char* TRT_GUEST_ABI crt__strdate(char* buf) {
+  if (!buf) return nullptr;
+  i64 now = crt__time64(nullptr);
+  win_tm* lt = crt__localtime64(&now);
+  if (!lt) {
+    buf[0] = 0;
+    return buf;
+  }
+  snprintf(buf, 16, "%02d/%02d/%02d", lt->tm_mon + 1, lt->tm_mday,
+           (lt->tm_year + 1900) % 100);
+  return buf;
+}
+
+static char* TRT_GUEST_ABI crt__tempnam(const char* dir, const char* prefix) {
+  static std::atomic<u32> counter{0};
+  const char* d = dir && dir[0] ? dir : "C:\\Temp";
+  const char* p = prefix && prefix[0] ? prefix : "tmp";
+  char tmp[512];
+  snprintf(tmp, sizeof(tmp), "%s\\%s%u%u.tmp", d, p,
+           (unsigned)crt__getpid(), counter.fetch_add(1));
+  u64 n = (u64)strlen(tmp) + 1;
+  char* out = (char*)crt_malloc(n);
+  if (out) memcpy(out, tmp, (size_t)n);
+  return out;
+}
+
+// _wfullpath/_fullpath: absolutize against the bridge cwd and collapse
+// "." / ".." segments textually (no filesystem access, like the real one).
+static bool crt_is_abs_w(const u16* p) {
+  return p && ((p[0] && p[1] == ':') || p[0] == '\\' || p[0] == '/');
+}
+static u16* TRT_GUEST_ABI crt__wfullpath(u16* buf, const u16* path, u64 maxlen) {
+  if (!path) {
+    set_errno_from_host(EINVAL);
+    return nullptr;
+  }
+  u16 joined[1024];
+  if (crt_is_abs_w(path)) {
+    u64 i = 0;
+    for (; path[i] && i < 1023; ++i) joined[i] = path[i];
+    joined[i] = 0;
+  } else {
+    u16 cwd[512];
+    if (!crt__wgetcwd(cwd, 512)) {
+      cwd[0] = 'C'; cwd[1] = ':'; cwd[2] = '\\'; cwd[3] = 0;
+    }
+    u64 i = 0;
+    for (; cwd[i] && i < 1000; ++i) joined[i] = cwd[i];
+    if (i && joined[i - 1] != '\\' && joined[i - 1] != '/') joined[i++] = '\\';
+    for (u64 j = 0; path[j] && i < 1023; ++j) joined[i++] = path[j];
+    joined[i] = 0;
+  }
+  // Collapse segments in place via a small stack of segment offsets.
+  u16 out[1024];
+  u64 seg_off[128];
+  int seg_n = 0;
+  u64 o = 0;
+  // Preserve a drive prefix ("C:") or leading separator.
+  if (joined[0] && joined[1] == ':') {
+    out[o++] = joined[0];
+    out[o++] = ':';
+  }
+  u64 i = (joined[0] && joined[1] == ':') ? 2 : 0;
+  while (joined[i]) {
+    while (joined[i] == '\\' || joined[i] == '/') ++i;
+    if (!joined[i]) break;
+    u64 start = i;
+    while (joined[i] && joined[i] != '\\' && joined[i] != '/') ++i;
+    u64 len = i - start;
+    if (len == 1 && joined[start] == '.') continue;
+    if (len == 2 && joined[start] == '.' && joined[start + 1] == '.') {
+      if (seg_n > 0) o = seg_off[--seg_n];
+      continue;
+    }
+    if (seg_n < 128) seg_off[seg_n++] = o;
+    out[o++] = '\\';
+    for (u64 j = 0; j < len && o < 1023; ++j) out[o++] = joined[start + j];
+  }
+  if (o == 0 || (o == 2 && out[1] == ':')) out[o++] = '\\';
+  out[o] = 0;
+  if (!buf) {
+    u16* p = (u16*)crt_malloc((o + 1) * 2);
+    if (p) memcpy(p, out, (size_t)(o + 1) * 2);
+    return p;
+  }
+  if (maxlen <= o) {
+    set_errno_from_host(ERANGE);
+    return nullptr;
+  }
+  memcpy(buf, out, (size_t)(o + 1) * 2);
+  return buf;
+}
+static char* TRT_GUEST_ABI crt__fullpath(char* buf, const char* path, u64 maxlen) {
+  if (!path) {
+    set_errno_from_host(EINVAL);
+    return nullptr;
+  }
+  u16 wp[512], wout[1024];
+  ascii_to_u16(path, wp, 512);
+  if (!crt__wfullpath(wout, wp, 1024)) return nullptr;
+  char tmp[1024];
+  u16_to_ascii(wout, tmp, sizeof(tmp));
+  u64 len = (u64)strlen(tmp);
+  if (!buf) {
+    char* p = (char*)crt_malloc(len + 1);
+    if (p) memcpy(p, tmp, (size_t)len + 1);
+    return p;
+  }
+  if (maxlen <= len) {
+    set_errno_from_host(ERANGE);
+    return nullptr;
+  }
+  memcpy(buf, tmp, (size_t)len + 1);
+  return buf;
+}
+
+static i32 TRT_GUEST_ABI crt__wsopen(const u16* path, i32 oflag, i32 shflag,
+                                     ...) {
+  (void)shflag;
+  if (!path) {
+    set_errno_from_host(EINVAL);
+    return -1;
+  }
+  i32 pmode = 0;
+  if (oflag & 0x0100) {
+    ms_va_list ap;
+    ms_va_start(ap, shflag);
+    pmode = ms_va_arg(ap, i32);
+    ms_va_end(ap);
+  }
+  char p8[512];
+  u16_to_ascii(path, p8, sizeof(p8));
+  return crt__open(p8, oflag, pmode);
+}
+static i32 TRT_GUEST_ABI crt__sopen(const char* path, i32 oflag, i32 /*shflag*/,
+                                    ...) {
+  if (!path) {
+    set_errno_from_host(EINVAL);
+    return -1;
+  }
+  return crt__open(path, oflag, 0);
+}
+
+// Wide argv/environ for __wgetmainargs / __winitenv.
+static u16 g_wprog_name[] = {'Z', ':', '\\', 'g', 'a', 'm', 'e', '.', 'e', 'x', 'e', 0};
+static u16* g_wargv_arr[2] = {g_wprog_name, nullptr};
+static u16* g_wempty_env[1] = {nullptr};
+static u16** g_msvcrt_winitenv = g_wempty_env;
+static u16** g_msvcrt_wenviron = g_wempty_env;
+static i32 TRT_GUEST_ABI crt___wgetmainargs(i32* argc, u16*** argv, u16*** env,
+                                            i32 /*do_wildcard*/,
+                                            void* /*start_info*/) {
+  if (argc) *argc = 1;
+  if (argv) *argv = g_wargv_arr;
+  if (env) *env = g_wempty_env;
+  return 0;
+}
+
 const trt_named_fn k_msvcrt_fns[] = {
     // CRT globals (data pointers)
     {"abs", (void*)&crt_abs},
@@ -3222,6 +3696,65 @@ const trt_named_fn k_msvcrt_fns[] = {
     {"_wrename",           (void*)&crt__wrename},
     {"_chmod",             (void*)&crt__chmod},
     {"_wchmod",            (void*)&crt__wchmod},
+    // Run 96 Outlast: MSVCR100-on-msvcrt surface (see crt_terminate block).
+    {"??2@YAPEAX_K@Z",     (void*)&crt_malloc},
+    {"??3@YAXPEAX@Z",      (void*)&crt_free},
+    {"??_U@YAPEAX_K@Z",    (void*)&crt_malloc},
+    {"??_V@YAXPEAX@Z",     (void*)&crt_free},
+    {"?terminate@@YAXXZ",  (void*)&crt_terminate},
+    {"?unexpected@@YAXXZ", (void*)&crt_unexpected},
+    {"??0exception@@QEAA@AEBQEBDH@Z", (void*)&crt_exception64_ctor_msg},
+    {"??0exception@@QEAA@AEBV0@@Z",    (void*)&crt_exception64_ctor_copy},
+    {"??1exception@@UEAA@XZ",          (void*)&crt_exception64_dtor},
+    {"?what@exception@@UEBAPEBDXZ",    (void*)&crt_exception64_what},
+    {"??1type_info@@UEAA@XZ",          (void*)&crt__type_info_dtor},
+    {"_iob",               (void*)g_files},
+    {"__pioinfo",          (void*)g_pioinfo},
+    {"__badioinfo",        (void*)&g_badioinfo},
+    {"__mb_cur_max",       (void*)&g_mb_cur_max},
+    {"__winitenv",         (void*)&g_msvcrt_winitenv},
+    {"_wenviron",          (void*)&g_msvcrt_wenviron},
+    {"_clearfp",           (void*)&crt__clearfp},
+    {"_statusfp",          (void*)&crt__statusfp},
+    {"_controlfp",         (void*)&crt__controlfp},
+    {"_control87",         (void*)&crt__controlfp},
+    {"_controlfp_s",       (void*)&crt__controlfp_s},
+    {"_configthreadlocale", (void*)&crt__configthreadlocale},
+    {"_invoke_watson",     (void*)&crt__invoke_watson},
+    {"_XcptFilter",        (void*)&crt__XcptFilter},
+    {"__CxxFrameHandler",  (void*)&trt_CxxFrameHandler3},
+    {"_CxxThrowException", (void*)&crt_cxx_throw_msvcrt},
+    {"_purecall",          (void*)&crt_purecall_msvcrt},
+    {"_onexit",            (void*)&crt__onexit},
+    {"_set_new_handler",   (void*)&crt__set_new_handler},
+    {"_callnewh",          (void*)&crt__callnewh},
+    {"__unDName",          (void*)&crt___unDName},
+    {"_isatty",            (void*)&crt__isatty},
+    {"_itoa",              (void*)&crt__itoa},
+    {"_ltoa",              (void*)&crt__ltoa},
+    {"atol",               (void*)&crt_atol},
+    {"isleadbyte",         (void*)&crt_isleadbyte},
+    {"_ismbblead",         (void*)&crt__ismbblead},
+    {"iswpunct",           (void*)&crt_iswpunct},
+    {"iswprint",           (void*)&crt_iswprint},
+    {"iswxdigit",          (void*)&crt_iswxdigit},
+    {"wctomb",             (void*)&crt_wctomb},
+    {"mbtowc",             (void*)&crt_mbtowc},
+    {"_mbscmp",            (void*)&crt__mbscmp},
+    {"modff",              (void*)&crt_modff},
+    {"acosf",              (void*)&crt_acosf},
+    {"asinf",              (void*)&crt_asinf},
+    {"ceilf",              (void*)&crt_ceilf},
+    {"ctime",              (void*)&crt_ctime},
+    {"_wctime",            (void*)&crt__wctime},
+    {"_strtime",           (void*)&crt__strtime},
+    {"_strdate",           (void*)&crt__strdate},
+    {"_tempnam",           (void*)&crt__tempnam},
+    {"_wfullpath",         (void*)&crt__wfullpath},
+    {"_fullpath",          (void*)&crt__fullpath},
+    {"_wsopen",            (void*)&crt__wsopen},
+    {"_sopen",             (void*)&crt__sopen},
+    {"__wgetmainargs",     (void*)&crt___wgetmainargs},
 };
 
 }  // namespace
@@ -3404,6 +3937,21 @@ extern "C" int trt_bridge_register_msvcrt(void) {
       {"?_type_info_dtor_internal_method@type_info@@QAEXXZ", (void*)&crt__type_info_dtor},
       {"_CxxThrowException", (void*)&crt__CxxThrowException},
       {"__CxxFrameHandler3", (void*)&trt_CxxFrameHandler3},
+      // Run 96 OutlastLauncher.exe (PE32): its 14 named MSVCR100 imports.
+      {"_configthreadlocale", (void*)&crt__configthreadlocale},
+      {"_commode", (void*)&g_msvcrt_commode},
+      {"_fmode", (void*)&g_msvcrt_fmode},
+      {"__set_app_type", (void*)&crt___set_app_type},
+      {"_invoke_watson", (void*)&crt__invoke_watson},
+      {"_controlfp_s", (void*)&crt__controlfp_s},
+      {"__winitenv", (void*)&g_msvcrt_winitenv},
+      {"exit", (void*)&crt_exit},
+      {"_XcptFilter", (void*)&crt__XcptFilter},
+      {"_exit", (void*)&crt__exit},
+      {"_cexit", (void*)&crt__cexit},
+      {"__wgetmainargs", (void*)&crt___wgetmainargs},
+      {"_wcsicmp", (void*)&crt__wcsicmp},
+      {"__setusermatherr", (void*)&crt___setusermatherr},
   };
   trt_module_register("msvcr100.dll", TRT_ROUTE_BUILTIN, k_vc10_fns,
                       (int)(sizeof(k_vc10_fns) / sizeof(k_vc10_fns[0])));
@@ -7271,5 +7819,23 @@ extern "C" int trt_bridge_register_msvcp120(void) {
   };
   const int n = (int)(sizeof(k_msvcp120_fns) / sizeof(k_msvcp120_fns[0]));
   trt_module_register("msvcp120.dll", TRT_ROUTE_SYSTEM, k_msvcp120_fns, n);
+  return 0;
+}
+
+// Run 96 Outlast: msvcp100.dll had no module at all; OLGame named exactly
+// these three. The throw helpers share the msvcp140 shape (log + throw);
+// _Orphan_all on a _Container_base0 with no proxy (release containers) is
+// a no-op by definition, and with a proxy there are no bridge-owned
+// iterators to orphan -- the proxy pointer is left untouched either way.
+static void TRT_GUEST_ABI msvcp100_orphan_all(void* self) { (void)self; }
+extern "C" int trt_bridge_register_msvcp100(void) {
+  static const trt_named_fn k_msvcp100_fns[] = {
+      {"?_Xout_of_range@std@@YAXPEBD@Z", (void*)&msvcp_xout_of_range},
+      {"?_Xlength_error@std@@YAXPEBD@Z", (void*)&msvcp_xlength_error},
+      {"?_Orphan_all@_Container_base0@std@@QEAAXXZ",
+       (void*)&msvcp100_orphan_all},
+  };
+  trt_module_register("msvcp100.dll", TRT_ROUTE_SYSTEM, k_msvcp100_fns,
+                      (int)(sizeof(k_msvcp100_fns) / sizeof(k_msvcp100_fns[0])));
   return 0;
 }

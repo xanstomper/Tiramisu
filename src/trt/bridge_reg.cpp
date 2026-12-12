@@ -1430,6 +1430,13 @@ u32 TRT_GUEST_ABI reg_EventWriteTransfer(u64, const void*, const void*,
                                          const void*, u32, void*) { return 0; }
 u32 TRT_GUEST_ABI reg_EventWriteString(u64, u8, u64, const u16*) { return 0; }
 u32 TRT_GUEST_ABI reg_EventSetInformation(u64, u32, const void*, u32) { return 0; }
+// Run 96 Outlast: legacy ETW TraceMessage (variadic). No trace session is
+// ever enabled on the bridge, so the message is dropped and the call
+// succeeds -- the same contract as the EventWrite family above.
+u32 TRT_GUEST_ABI reg_TraceMessage(u64 /*handle*/, u32 /*flags*/,
+                                   const void* /*guid*/, u16 /*num*/, ...) {
+  return 0;  // ERROR_SUCCESS
+}
 u32 TRT_GUEST_ABI reg_EventActivityIdControl(u32 ctrl, void* guid) {
   if (!guid) return 87;
   if (ctrl == 1 || ctrl == 3 || ctrl == 4) memset(guid, 0, 16);
@@ -3822,6 +3829,7 @@ int trt_bridge_register_registry(void) {
       {"EventWriteTransfer", (void*)&reg_EventWriteTransfer},
       {"EventWriteString", (void*)&reg_EventWriteString},
       {"EventSetInformation", (void*)&reg_EventSetInformation},
+      {"TraceMessage", (void*)&reg_TraceMessage},
       {"EventActivityIdControl", (void*)&reg_EventActivityIdControl},
       {"EnumDynamicTimeZoneInformation",
        (void*)&reg_EnumDynamicTimeZoneInformation},
