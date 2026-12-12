@@ -10827,6 +10827,69 @@ static void test_run95_hl_tetrio_os_fallback() {
   }
 }
 
+
+static void test_run101_shlwapi_strcmp() {
+  // Super Fancy Pants Adventure (0.2.51.0): 9x returned code19, x86
+  // lane, 0 presents; only logged API SHLWAPI!StrCmpW "(os fallback)".
+  // Records are pre-fix (bridged in the 0.2.52.0 wine-shell pile); this
+  // locks the whole StrCmp family resolving from the bridge.
+  auto cmp_w = resolve_fn<int(TRT_GUEST_ABI*)(const u16*, const u16*)>(
+      "shlwapi.dll", "StrCmpW");
+  auto cmp_a = resolve_fn<int(TRT_GUEST_ABI*)(const char*, const char*)>(
+      "shlwapi.dll", "StrCmpA");
+  auto cmp_iw = resolve_fn<int(TRT_GUEST_ABI*)(const u16*, const u16*)>(
+      "shlwapi.dll", "StrCmpIW");
+  auto cmp_ia = resolve_fn<int(TRT_GUEST_ABI*)(const char*, const char*)>(
+      "shlwapi.dll", "StrCmpIA");
+  auto cmp_nw = resolve_fn<int(TRT_GUEST_ABI*)(const u16*, const u16*, int)>(
+      "shlwapi.dll", "StrCmpNW");
+  auto cmp_na = resolve_fn<int(TRT_GUEST_ABI*)(const char*, const char*, int)>(
+      "shlwapi.dll", "StrCmpNA");
+  auto cmp_niw = resolve_fn<int(TRT_GUEST_ABI*)(const u16*, const u16*, int)>(
+      "shlwapi.dll", "StrCmpNIW");
+  auto cmp_nia = resolve_fn<int(TRT_GUEST_ABI*)(const char*, const char*, int)>(
+      "shlwapi.dll", "StrCmpNIA");
+  check(cmp_w && cmp_a && cmp_iw && cmp_ia && cmp_nw && cmp_na && cmp_niw &&
+            cmp_nia,
+        "run101 SHLWAPI StrCmp family resolves from the bridge");
+  check(trt_abi_arg_count("shlwapi", "StrCmpW") == 2 &&
+            trt_abi_arg_count("shlwapi", "StrCmpA") == 2 &&
+            trt_abi_arg_count("shlwapi", "StrCmpIW") == 2 &&
+            trt_abi_arg_count("shlwapi", "StrCmpIA") == 2 &&
+            trt_abi_arg_count("shlwapi", "StrCmpNW") == 3 &&
+            trt_abi_arg_count("shlwapi", "StrCmpNA") == 3 &&
+            trt_abi_arg_count("shlwapi", "StrCmpNIW") == 3 &&
+            trt_abi_arg_count("shlwapi", "StrCmpNIA") == 3,
+        "run101 x86 arity exact for StrCmp family");
+  if (cmp_w && cmp_iw && cmp_nw && cmp_niw) {
+    const u16 fancy[] = {'F', 'a', 'n', 'c', 'y', 0};
+    const u16 fancy2[] = {'F', 'a', 'n', 'c', 'y', 0};
+    const u16 pants[] = {'P', 'a', 'n', 't', 's', 0};
+    const u16 lower[] = {'f', 'a', 'n', 'c', 'y', 0};
+    check(cmp_w(fancy, fancy2) == 0 && cmp_w(fancy, pants) < 0 &&
+              cmp_w(pants, fancy) > 0,
+          "run101 StrCmpW equal/less/greater");
+    check(cmp_w(fancy, lower) != 0 && cmp_iw(fancy, lower) == 0,
+          "run101 StrCmpIW folds case, StrCmpW does not");
+    check(cmp_nw(fancy, pants, 0) == 0 && cmp_nw(fancy, fancy2, 3) == 0 &&
+              cmp_nw(fancy, pants, 5) < 0 && cmp_niw(fancy, lower, 5) == 0,
+          "run101 StrCmpNW/NIW honor the count");
+    check(cmp_w(nullptr, nullptr) == 0 && cmp_w(nullptr, fancy) < 0 &&
+              cmp_w(fancy, nullptr) > 0,
+          "run101 StrCmpW NULL compares as empty, never faults");
+  }
+  if (cmp_a && cmp_ia && cmp_na && cmp_nia) {
+    check(cmp_a("Fancy", "Fancy") == 0 && cmp_a("Fancy", "Pants") < 0 &&
+              cmp_ia("Fancy", "fancy") == 0 && cmp_a("Fancy", "fancy") != 0,
+          "run101 StrCmpA/IA equal/less/case-fold");
+    check(cmp_na("Fancy", "Pants", 0) == 0 &&
+              cmp_na("Fancy", "FanXX", 3) == 0 &&
+              cmp_nia("Fancy", "fanXX", 3) == 0 &&
+              cmp_na("Fancy", "FanXX", 5) != 0,
+          "run101 StrCmpNA/NIA honor the count");
+  }
+}
+
 static void test_run96_outlast() {
   // Outlast (0.2.52.0): OLGame PE64 host-faulted in native_mapping on
   // steam_api SteamGameServerNetworking/Utils + d3dx11_43 D3DX11CheckVersion
@@ -11284,6 +11347,7 @@ int main(int argc, char** argv) {
   test_run86_os_fallback_apis();
   test_run87_unleashed_os_fallback();
   test_run95_hl_tetrio_os_fallback();
+  test_run101_shlwapi_strcmp();
   test_run96_outlast();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
