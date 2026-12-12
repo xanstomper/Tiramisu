@@ -281,6 +281,15 @@ int TRT_GUEST_ABI trt_ImageList_Add(void* himl, void* hbm_image, void* hbm_mask)
   return l->count++;
 }
 
+// run 95: TETR.IO os-fallback. AddMasked is Add with a colour-key mask;
+// the list stores icon handles (see Add), so it shares Add's real path and
+// its -1-on-invalid-list contract.
+int TRT_GUEST_ABI trt_ImageList_AddMasked(void* himl, void* hbm_image,
+                                          u32 cr_mask) {
+  (void)cr_mask;
+  return trt_ImageList_Add(himl, hbm_image, nullptr);
+}
+
 int TRT_GUEST_ABI trt_ImageList_GetImageCount(void* himl) {
   auto* l = (trt_imagelist*)himl;
   if (!il_valid(l)) return 0;
@@ -463,6 +472,7 @@ int trt_bridge_register_comctl(void) {
       {"ImageList_Create", (void*)&trt_ImageList_Create},
       {"ImageList_Destroy", (void*)&trt_ImageList_Destroy},
       {"ImageList_Add", (void*)&trt_ImageList_Add},
+      {"ImageList_AddMasked", (void*)&trt_ImageList_AddMasked},
       {"ImageList_Draw", (void*)&trt_ImageList_Draw},
       {"ImageList_DrawEx", (void*)&trt_ImageList_DrawEx},
       {"ImageList_GetImageCount", (void*)&trt_ImageList_GetImageCount},

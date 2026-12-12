@@ -41,6 +41,7 @@
 #  include <unistd.h>   // ftruncate
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -77,7 +78,8 @@ extern "C" void* TRT_STDCALL trt_FindFirstFileExW(const u16* pattern, u32 level,
                                                   void* filter, u32 flags);
 extern "C" int TRT_STDCALL trt_GetFileAttributesExW(const u16* name, u32 level,
                                                     void* info);
-extern "C" u32 trt_k32_handle_count(void);    // live handle-table size
+extern "C" u32 trt_k32_handle_count(void);
+extern "C" int TRT_STDCALL trt_CloseHandle(void*);    // live handle-table size
 extern "C" u32 trt_sync_thread_count(void);   // live guest thread objects
 
 namespace {
@@ -1560,6 +1562,330 @@ u32 TRT_STDCALL trt_GetLongPathNameW(const u16* src, u16* dst, u32 cch) {
 
 u32 TRT_STDCALL trt_GetShortPathNameW(const u16* src, u16* dst, u32 cch) {
   return trt_GetLongPathNameW(src, dst, cch);
+}
+
+
+// ---- run 95: Half-Life / TETR.IO os-fallback family -----------------------
+// hl.exe (0.2.51.0) and TETR.IO Setup.exe (0.2.52.0) resolved these to the
+// real console DLLs ("os fallback") and host-faulted in x86_execution.
+// Every one is now bridged with real semantics; A/W twins included so the
+// next title importing the other spelling does not re-open the pattern.
+u32 TRT_STDCALL trt_GetLongPathNameA(const char* src, char* dst, u32 cch) {
+  if (!src) { trt_SetLastError(87); return 0; }
+  const u32 n = (u32)strlen(src);
+  if (!dst || cch <= n) return n + 1;
+  memcpy(dst, src, (size_t)n + 1);
+  return n;
+}
+u32 TRT_STDCALL trt_GetShortPathNameA(const char* src, char* dst, u32 cch) {
+  return trt_GetLongPathNameA(src, dst, cch);
+}
+char* TRT_STDCALL trt_lstrcpyW(u16* dst, const u16* src) {
+  if (!dst || !src) return nullptr;
+  u32 i = 0;
+  while (src[i]) { dst[i] = src[i]; ++i; }
+  dst[i] = 0;
+  return (char*)dst;
+}
+char* TRT_STDCALL trt_lstrcatW(u16* dst, const u16* src) {
+  if (!dst || !src) return nullptr;
+  u32 n = (u32)trt_lstrlenW(dst);
+  u32 i = 0;
+  while (src[i]) { dst[n + i] = src[i]; ++i; }
+  dst[n + i] = 0;
+  return (char*)dst;
+}
+char* TRT_STDCALL trt_lstrcatA(char* dst, const char* src) {
+  if (!dst || !src) return nullptr;
+  strcat(dst, src);
+  return dst;
+}
+char* TRT_STDCALL trt_lstrcpynW(u16* dst, const u16* src, int cch) {
+  if (!dst || !src) return nullptr;
+  if (cch <= 0) return (char*)dst;
+  int i = 0;
+  while (src[i] && i < cch - 1) { dst[i] = src[i]; ++i; }
+  dst[i] = 0;
+  return (char*)dst;
+}
+char* TRT_STDCALL trt_lstrcpynA(char* dst, const char* src, int cch) {
+  if (!dst || !src) return nullptr;
+  if (cch <= 0) return dst;
+  int i = 0;
+  while (src[i] && i < cch - 1) { dst[i] = src[i]; ++i; }
+  dst[i] = 0;
+  return dst;
+}
+
+// Private-profile (INI) store. Real semantics: case-insensitive section/key
+// lookup, default on miss, section/key enumeration, delete via NULL value /
+// NULL key. Backed by an in-process store seeded by parsing the named file
+// through the VFS on first touch and persisted back on every write, so a
+// write-then-read round-trip (the NSIS installer shape) sees its own data
+// even where the console VFS refuses the persist.
+extern "C++" {
+namespace {
+struct ini_entry { std::string file, section, key, value; };
+std::mutex g_ini_mu;
+std::vector<ini_entry> g_ini;
+std::unordered_set<std::string> g_ini_loaded;
+
+std::string ini_lower(const std::string& s) {
+  std::string r = s;
+  for (char& c : r) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+  return r;
+}
+std::string ini_trim(const std::string& s) {
+  size_t b = s.find_first_not_of(" \t\r\n");
+  if (b == std::string::npos) return "";
+  size_t e = s.find_last_not_of(" \t\r\n");
+  return s.substr(b, e - b + 1);
+}
+std::string ini_w2s(const u16* w) {
+  std::string r;
+  if (!w) return r;
+  for (u32 i = 0; w[i]; ++i) {
+    u32 c = w[i];
+    if (c < 0x80) r += (char)c;
+    else if (c < 0x800) {
+      r += (char)(0xC0 | (c >> 6)); r += (char)(0x80 | (c & 0x3F));
+    } else {
+      r += (char)(0xE0 | (c >> 12)); r += (char)(0x80 | ((c >> 6) & 0x3F));
+      r += (char)(0x80 | (c & 0x3F));
+    }
+  }
+  return r;
+}
+std::vector<u16> ini_s2w(const std::string& s) {
+  std::vector<u16> r;
+  for (size_t i = 0; i < s.size();) {
+    u8 c = (u8)s[i];
+    u32 cp = c; size_t n = 1;
+    if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+      cp = ((c & 0x1F) << 6) | ((u8)s[i + 1] & 0x3F); n = 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+      cp = ((c & 0x0F) << 12) | (((u8)s[i + 1] & 0x3F) << 6) |
+           ((u8)s[i + 2] & 0x3F); n = 3;
+    }
+    r.push_back((u16)(cp > 0xFFFF ? '?' : cp));
+    i += n;
+  }
+  return r;
+}
+std::string ini_file_key(const std::string& file) {
+  return ini_lower(file.empty() ? std::string("C:\\Windows\\win.ini") : file);
+}
+// Caller holds g_ini_mu. Parse the file once (best effort: a missing file is
+// an empty profile, exactly as Win32 treats it).
+void ini_load_locked(const std::string& fkey, const std::string& file) {
+  if (!g_ini_loaded.insert(fkey).second) return;
+  std::vector<u16> wpath = ini_s2w(file.empty() ? "C:\\Windows\\win.ini" : file);
+  wpath.push_back(0);
+  void* h = trt_CreateFileW(wpath.data(), 0x80000000u /*GENERIC_READ*/, 7u,
+                            nullptr, 3u /*OPEN_EXISTING*/, 0x80u, nullptr);
+  if (!h || h == (void*)(intptr_t)-1) return;
+  FILE* os = trt_file_os(h);
+  std::string text;
+  if (os) {
+    char buf[4096]; size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), os)) > 0) text.append(buf, n);
+  }
+  trt_CloseHandle(h);
+  std::string section;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t eol = text.find('\n', pos);
+    if (eol == std::string::npos) eol = text.size();
+    std::string line = ini_trim(text.substr(pos, eol - pos));
+    pos = eol + 1;
+    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+    if (line[0] == '[') {
+      size_t close = line.find(']');
+      if (close != std::string::npos) section = ini_trim(line.substr(1, close - 1));
+      continue;
+    }
+    size_t eq = line.find('=');
+    if (eq == std::string::npos || section.empty()) continue;
+    std::string key = ini_trim(line.substr(0, eq));
+    std::string val = ini_trim(line.substr(eq + 1));
+    if (val.size() >= 2 && val.front() == '"' && val.back() == '"')
+      val = val.substr(1, val.size() - 2);
+    if (!key.empty()) g_ini.push_back({fkey, section, key, val});
+  }
+}
+void ini_persist_locked(const std::string& fkey, const std::string& file) {
+  std::string text, cur;
+  for (const ini_entry& e : g_ini) {
+    if (e.file != fkey) continue;
+    if (ini_lower(e.section) != ini_lower(cur)) {
+      cur = e.section;
+      text += "[" + cur + "]\r\n";
+    }
+    text += e.key + "=" + e.value + "\r\n";
+  }
+  std::vector<u16> wpath = ini_s2w(file.empty() ? "C:\\Windows\\win.ini" : file);
+  wpath.push_back(0);
+  void* h = trt_CreateFileW(wpath.data(), 0x40000000u /*GENERIC_WRITE*/, 7u,
+                            nullptr, 2u /*CREATE_ALWAYS*/, 0x80u, nullptr);
+  if (!h || h == (void*)(intptr_t)-1) {
+    LOG("kernel32: WritePrivateProfileString persist failed (store kept)");
+    return;
+  }
+  if (FILE* os = trt_file_os(h)) fwrite(text.data(), 1, text.size(), os);
+  trt_CloseHandle(h);
+}
+// Copy a NUL-separated name list + final empty string (enumeration form).
+u32 ini_copy_names(const std::vector<std::string>& names, u16* out, u32 size) {
+  u32 written = 0;
+  for (const std::string& name : names) {
+    std::vector<u16> w = ini_s2w(name);
+    for (u16 c : w) {
+      if (written + 2 >= size) { out[size - 2] = 0; out[size - 1] = 0; return size - 2; }
+      out[written++] = c;
+    }
+    if (written + 2 >= size) { out[size - 2] = 0; out[size - 1] = 0; return size - 2; }
+    out[written++] = 0;
+  }
+  out[written] = 0;
+  return written;
+}
+}  // namespace
+}  // extern "C++"
+
+u32 TRT_STDCALL trt_GetPrivateProfileStringW(const u16* app, const u16* key,
+                                             const u16* def, u16* out,
+                                             u32 size, const u16* file) {
+  if (!out || size == 0) return 0;
+  out[0] = 0;
+  const std::string sfile = ini_w2s(file);
+  const std::string fkey = ini_file_key(sfile);
+  std::lock_guard<std::mutex> lk(g_ini_mu);
+  ini_load_locked(fkey, sfile);
+  if (!app || !key) {  // enumerate sections, or keys within a section
+    std::vector<std::string> names;
+    const std::string want_sec = app ? ini_lower(ini_w2s(app)) : "";
+    for (const ini_entry& e : g_ini) {
+      if (e.file != fkey) continue;
+      const std::string cand = app ? e.key : e.section;
+      if (app && ini_lower(e.section) != want_sec) continue;
+      bool seen = false;
+      for (const std::string& n : names)
+        if (ini_lower(n) == ini_lower(cand)) { seen = true; break; }
+      if (!seen) names.push_back(cand);
+    }
+    if (size < 2) return 0;
+    return ini_copy_names(names, out, size);
+  }
+  const std::string want_sec = ini_lower(ini_w2s(app));
+  const std::string want_key = ini_lower(ini_w2s(key));
+  std::string value;
+  bool found = false;
+  for (const ini_entry& e : g_ini) {
+    if (e.file == fkey && ini_lower(e.section) == want_sec &&
+        ini_lower(e.key) == want_key) { value = e.value; found = true; break; }
+  }
+  if (!found) value = def ? ini_w2s(def) : "";
+  std::vector<u16> w = ini_s2w(value);
+  const u32 n = (u32)w.size();
+  if (n >= size) {  // truncated: Win32 returns size-1 here
+    memcpy(out, w.data(), (size_t)(size - 1) * sizeof(u16));
+    out[size - 1] = 0;
+    return size - 1;
+  }
+  memcpy(out, w.data(), (size_t)n * sizeof(u16));
+  out[n] = 0;
+  return n;
+}
+int TRT_STDCALL trt_WritePrivateProfileStringW(const u16* app, const u16* key,
+                                               const u16* value,
+                                               const u16* file) {
+  if (!app) { trt_SetLastError(87); return 0; }
+  const std::string sfile = ini_w2s(file);
+  const std::string fkey = ini_file_key(sfile);
+  const std::string section = ini_w2s(app);
+  std::lock_guard<std::mutex> lk(g_ini_mu);
+  ini_load_locked(fkey, sfile);
+  if (!key) {  // delete the whole section
+    g_ini.erase(std::remove_if(g_ini.begin(), g_ini.end(),
+        [&](const ini_entry& e) {
+          return e.file == fkey && ini_lower(e.section) == ini_lower(section);
+        }), g_ini.end());
+  } else if (!value) {  // delete the key
+    const std::string k = ini_w2s(key);
+    g_ini.erase(std::remove_if(g_ini.begin(), g_ini.end(),
+        [&](const ini_entry& e) {
+          return e.file == fkey && ini_lower(e.section) == ini_lower(section) &&
+                 ini_lower(e.key) == ini_lower(k);
+        }), g_ini.end());
+  } else {
+    const std::string k = ini_w2s(key);
+    bool replaced = false;
+    for (ini_entry& e : g_ini) {
+      if (e.file == fkey && ini_lower(e.section) == ini_lower(section) &&
+          ini_lower(e.key) == ini_lower(k)) {
+        e.value = ini_w2s(value); replaced = true; break;
+      }
+    }
+    if (!replaced) g_ini.push_back({fkey, section, k, ini_w2s(value)});
+  }
+  ini_persist_locked(fkey, sfile);
+  return 1;
+}
+u32 TRT_STDCALL trt_GetPrivateProfileStringA(const char* app, const char* key,
+                                             const char* def, char* out,
+                                             u32 size, const char* file) {
+  if (!out || size == 0) return 0;
+  auto widen = [](const char* s) {
+    std::vector<u16> w;
+    if (s) { while (*s) w.push_back((u8)*s++); w.push_back(0); }
+    return w;
+  };
+  std::vector<u16> wa = widen(app), wk = widen(key), wd = widen(def),
+                   wf = widen(file), wo(size);
+  const u32 n = trt_GetPrivateProfileStringW(
+      app ? wa.data() : nullptr, key ? wk.data() : nullptr,
+      def ? wd.data() : nullptr, wo.data(), size,
+      file ? wf.data() : nullptr);
+  // Enumeration form carries embedded NULs; copy the whole returned span.
+  const u32 span = (!app || !key) ? (n + 1 < size ? n + 1 : size) : n;
+  for (u32 i = 0; i < span && i < size; ++i) out[i] = (char)(wo[i] & 0x7F);
+  if (span < size) out[span] = 0;
+  return n;
+}
+int TRT_STDCALL trt_WritePrivateProfileStringA(const char* app, const char* key,
+                                               const char* value,
+                                               const char* file) {
+  auto widen = [](const char* s) {
+    std::vector<u16> w;
+    if (s) { while (*s) w.push_back((u8)*s++); w.push_back(0); }
+    return w;
+  };
+  std::vector<u16> wa = widen(app), wk = widen(key), wv = widen(value),
+                   wf = widen(file);
+  return trt_WritePrivateProfileStringW(
+      app ? wa.data() : nullptr, key ? wk.data() : nullptr,
+      value ? wv.data() : nullptr, file ? wf.data() : nullptr);
+}
+u32 TRT_STDCALL trt_GetPrivateProfileIntW(const u16* app, const u16* key,
+                                          int def, const u16* file) {
+  u16 buf[64];
+  const u32 n = trt_GetPrivateProfileStringW(app, key, nullptr, buf, 64, file);
+  if (n == 0) return (u32)def;
+  char text[64];
+  for (u32 i = 0; i < n && i < 63; ++i) text[i] = (char)(buf[i] & 0x7F);
+  text[n < 63 ? n : 63] = 0;
+  char* end = nullptr;
+  const long v = strtol(text, &end, 0);
+  return end == text ? (u32)def : (u32)v;
+}
+u32 TRT_STDCALL trt_GetPrivateProfileIntA(const char* app, const char* key,
+                                          int def, const char* file) {
+  char buf[64];
+  const u32 n = trt_GetPrivateProfileStringA(app, key, nullptr, buf, 64, file);
+  if (n == 0) return (u32)def;
+  char* end = nullptr;
+  const long v = strtol(buf, &end, 0);
+  return end == buf ? (u32)def : (u32)v;
 }
 
 u32 TRT_STDCALL trt_GetTempPathA(u32 len, char* buf) {
@@ -3969,8 +4295,7 @@ void* TRT_STDCALL trt_OpenFile(const char* name, void* of_struct, u32 style) {
   *errp = (h == (void*)(intptr_t)-1) ? (u16)2 : (u16)0;
   snprintf((char*)(ofs + 8), 128, "%s", name);
   if ((style & 0x4000u) && h != (void*)(intptr_t)-1) {
-    extern int TRT_STDCALL trt_CloseHandle(void*);
-    trt_CloseHandle(h);
+      trt_CloseHandle(h);
     return (void*)(uintptr_t)1;
   }
   return h;
@@ -4187,6 +4512,19 @@ static const trt_named_fn k_gap_fns[] = {
   {"ReplaceFileW", (void*)&trt_ReplaceFileW},
   {"GetLongPathNameW", (void*)&trt_GetLongPathNameW},
   {"GetShortPathNameW", (void*)&trt_GetShortPathNameW},
+  {"GetLongPathNameA", (void*)&trt_GetLongPathNameA},
+  {"GetShortPathNameA", (void*)&trt_GetShortPathNameA},
+  {"lstrcpyW", (void*)&trt_lstrcpyW},
+  {"lstrcatW", (void*)&trt_lstrcatW},
+  {"lstrcatA", (void*)&trt_lstrcatA},
+  {"lstrcpynW", (void*)&trt_lstrcpynW},
+  {"lstrcpynA", (void*)&trt_lstrcpynA},
+  {"GetPrivateProfileStringW", (void*)&trt_GetPrivateProfileStringW},
+  {"GetPrivateProfileStringA", (void*)&trt_GetPrivateProfileStringA},
+  {"WritePrivateProfileStringW", (void*)&trt_WritePrivateProfileStringW},
+  {"WritePrivateProfileStringA", (void*)&trt_WritePrivateProfileStringA},
+  {"GetPrivateProfileIntW", (void*)&trt_GetPrivateProfileIntW},
+  {"GetPrivateProfileIntA", (void*)&trt_GetPrivateProfileIntA},
   {"GetTempPathA", (void*)&trt_GetTempPathA},
   {"GetTempFileNameA", (void*)&trt_GetTempFileNameA},
   {"GetFileInformationByHandleEx", (void*)&trt_GetFileInformationByHandleEx},

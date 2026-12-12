@@ -7,6 +7,7 @@
 // window properties, touch/pointer stubs, menus, paint/rect helpers, DPI
 // awareness, and ANSI/Wide wrappers.
 #include "bridge_gdi.h"
+#include "bridge_res.h"
 #include "bridge_msvcrt.h"
 #include "bridge_user32.h"
 #include "gdi_raster.h"
@@ -1040,13 +1041,73 @@ void* TRT_STDCALL trt_LoadIconA(void* inst, const char* name) {
   (void)inst; (void)name;
   return (void*)(uintptr_t)0x00030001ULL;
 }
+void* TRT_STDCALL trt_LoadBitmapW(void* inst, const u16* name);
 void* TRT_STDCALL trt_LoadImageW(void* inst, const u16* name, u32 type,
                                  int cx, int cy, u32 flags) {
-  (void)inst; (void)name; (void)cx; (void)cy; (void)flags;
+  (void)cx; (void)cy;
+  if (type == 0 /*IMAGE_BITMAP*/ && !(flags & 0x10u /*LR_LOADFROMFILE*/))
+    return trt_LoadBitmapW(inst, name);
   if (type == 2 /*IMAGE_CURSOR*/) return (void*)(uintptr_t)0x00020001ULL;
   if (type == 1 /*IMAGE_ICON*/) return (void*)(uintptr_t)0x00030001ULL;
   return nullptr;
 }
+
+// ---- run 95: TETR.IO os-fallback pair -------------------------------------
+// LoadBitmapW resolved to the real console user32. Real path: RT_BITMAP
+// resource in the guest module -> DIB header -> GDI bitmap handle. An OEM
+// bitmap (NULL instance, MAKEINTRESOURCE id) gets a real blank bitmap
+// handle; a missing resource fails named, never a fabricated image.
+extern "C" void* TRT_GUEST_ABI trt_CreateBitmap(int, int, u32, u32,
+                                                const void*);
+void* TRT_STDCALL trt_LoadBitmapW(void* inst, const u16* name) {
+  if (!inst && ((uintptr_t)name >> 16) == 0)
+    return trt_CreateBitmap(32, 32, 1, 32, nullptr);  // OEM bitmap handle
+  void* hsrc = trt_FindResourceW(inst, name, (const u16*)(uintptr_t)2);
+  if (!hsrc) { trt_SetLastError(1814); return nullptr; }
+  const u32 bytes = trt_SizeofResource(inst, hsrc);
+  void* hglob = trt_LoadResource(inst, hsrc);
+  const u8* dib = (const u8*)trt_LockResource(hglob);
+  if (!dib || bytes < 40) { trt_SetLastError(1813); return nullptr; }
+  const u32 hdr = *(const u32*)(dib + 0);
+  const i32 w = *(const i32*)(dib + 4);
+  const i32 h = *(const i32*)(dib + 8);
+  const u16 bpp = *(const u16*)(dib + 14);
+  const u32 colors = *(const u32*)(dib + 32);
+  if (hdr < 40 || w <= 0 || h == 0 || bpp == 0) {
+    trt_SetLastError(1813); return nullptr;
+  }
+  u32 palette = 0;
+  if (bpp <= 8) palette = (colors ? colors : (1u << bpp)) * 4u;
+  const u32 bits_off = hdr + palette;
+  const i32 rows = h < 0 ? -h : h;
+  const size_t stride = (((size_t)w * bpp + 31) / 32) * 4;
+  const void* bits =
+      (bits_off + stride * (size_t)rows <= bytes) ? dib + bits_off : nullptr;
+  return trt_CreateBitmap(w, rows, 1, bpp, bits);
+}
+void* TRT_STDCALL trt_LoadBitmapA(void* inst, const char* name) {
+  if (((uintptr_t)name >> 16) == 0)
+    return trt_LoadBitmapW(inst, (const u16*)name);
+  u16 w[256];
+  u32 i = 0;
+  while (name[i] && i < 255) { w[i] = (u8)name[i]; ++i; }
+  w[i] = 0;
+  return trt_LoadBitmapW(inst, w);
+}
+// ExitWindowsEx: the console cannot be shut down / logged off by a guest
+// (and must never be). Fail named with the privilege error real Windows
+// returns without SE_SHUTDOWN_NAME, instead of resolving to the OS.
+int TRT_STDCALL trt_ExitWindowsEx(u32 flags, u32 reason) {
+  (void)reason;
+  char line[128];
+  snprintf(line, sizeof(line),
+           "user32: ExitWindowsEx(flags=0x%x) refused (no shutdown privilege)",
+           flags);
+  LOG(line);
+  trt_SetLastError(1314);  // ERROR_PRIVILEGE_NOT_HELD
+  return 0;
+}
+
 void* TRT_STDCALL trt_CreateIconIndirect(void* piconinfo) {
   (void)piconinfo;
   return (void*)(uintptr_t)0x00030002ULL;
@@ -3504,6 +3565,9 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"LoadCursorFromFileW", (void*)&trt_LoadCursorFromFileW},
   {"LoadIconA", (void*)&trt_LoadIconA},
   {"LoadImageW", (void*)&trt_LoadImageW},
+  {"LoadBitmapW", (void*)&trt_LoadBitmapW},
+  {"LoadBitmapA", (void*)&trt_LoadBitmapA},
+  {"ExitWindowsEx", (void*)&trt_ExitWindowsEx},
   {"CreateIconIndirect", (void*)&trt_CreateIconIndirect},
   {"CopyIcon", (void*)&trt_CopyIcon},
   {"DrawIconEx", (void*)&trt_DrawIconEx},

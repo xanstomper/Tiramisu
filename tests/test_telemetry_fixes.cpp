@@ -10708,6 +10708,125 @@ static void test_run87_unleashed_os_fallback() {
 }
 
 
+
+static void test_run95_hl_tetrio_os_fallback() {
+  // Half-Life hl.exe (0.2.51.0) + TETR.IO Setup.exe (0.2.52.0): these
+  // resolved to the real console DLLs ("os fallback") and host-faulted.
+  auto get_long_a = resolve_fn<u32(TRT_GUEST_ABI*)(const char*, char*, u32)>(
+      "kernel32.dll", "GetLongPathNameA");
+  auto lstrcat_w = resolve_fn<void*(TRT_GUEST_ABI*)(u16*, const u16*)>(
+      "kernel32.dll", "lstrcatW");
+  auto lstrcpyn_w = resolve_fn<void*(TRT_GUEST_ABI*)(u16*, const u16*, int)>(
+      "kernel32.dll", "lstrcpynW");
+  auto get_priv_w = resolve_fn<u32(TRT_GUEST_ABI*)(const u16*, const u16*,
+                                                   const u16*, u16*, u32,
+                                                   const u16*)>(
+      "kernel32.dll", "GetPrivateProfileStringW");
+  auto write_priv_w = resolve_fn<int(TRT_GUEST_ABI*)(const u16*, const u16*,
+                                                     const u16*, const u16*)>(
+      "kernel32.dll", "WritePrivateProfileStringW");
+  auto load_bitmap_w = resolve_fn<void*(TRT_GUEST_ABI*)(void*, const u16*)>(
+      "user32.dll", "LoadBitmapW");
+  auto exit_windows = resolve_fn<int(TRT_GUEST_ABI*)(u32, u32)>(
+      "user32.dll", "ExitWindowsEx");
+  auto reg_enum_w = resolve_fn<int(TRT_GUEST_ABI*)(u64, u32, u16*, u32)>(
+      "advapi32.dll", "RegEnumKeyW");
+  auto il_add_masked = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*, u32)>(
+      "comctl32.dll", "ImageList_AddMasked");
+  auto il_create = resolve_fn<void*(TRT_GUEST_ABI*)(int, int, u32, int, int)>(
+      "comctl32.dll", "ImageList_Create");
+  auto il_count = resolve_fn<int(TRT_GUEST_ABI*)(void*)>(
+      "comctl32.dll", "ImageList_GetImageCount");
+  check(get_long_a && lstrcat_w && lstrcpyn_w && get_priv_w && write_priv_w &&
+            load_bitmap_w && exit_windows && reg_enum_w && il_add_masked,
+        "run95 HL/TETR.IO os-fallback APIs resolve from the bridge");
+  // x86 arity must be exact or the guest stack drifts (4-arg default).
+  check(trt_abi_arg_count("kernel32", "GetLongPathNameA") == 3 &&
+            trt_abi_arg_count("kernel32", "lstrcatW") == 2 &&
+            trt_abi_arg_count("kernel32", "lstrcpynW") == 3 &&
+            trt_abi_arg_count("kernel32", "GetPrivateProfileStringW") == 6 &&
+            trt_abi_arg_count("kernel32", "WritePrivateProfileStringW") == 4 &&
+            trt_abi_arg_count("user32", "LoadBitmapW") == 2 &&
+            trt_abi_arg_count("user32", "ExitWindowsEx") == 2 &&
+            trt_abi_arg_count("comctl32", "ImageList_AddMasked") == 3 &&
+            trt_abi_arg_count("advapi32", "RegEnumKeyW") == 4,
+        "run95 x86 arity exact for HL/TETR.IO APIs");
+  if (get_long_a) {
+    char buf[64] = {};
+    check(get_long_a("C:\\Games\\hl.exe", buf, sizeof(buf)) == 15 &&
+              strcmp(buf, "C:\\Games\\hl.exe") == 0,
+          "run95 GetLongPathNameA copies the path");
+    check(get_long_a("C:\\Games\\hl.exe", buf, 4) == 16,
+          "run95 GetLongPathNameA small buffer returns needed size");
+    check(get_long_a(nullptr, buf, sizeof(buf)) == 0,
+          "run95 GetLongPathNameA null source fails");
+  }
+  if (lstrcat_w && lstrcpyn_w) {
+    u16 dst[32] = {'C', ':', '\\', 0};
+    const u16 src[] = {'h', 'l', '.', 'e', 'x', 'e', 0};
+    check(lstrcat_w(dst, src) == (void*)dst && dst[3] == 'h' && dst[9] == 0,
+          "run95 lstrcatW appends and returns dest");
+    u16 small[4] = {};
+    check(lstrcpyn_w(small, src, 4) == (void*)small && small[0] == 'h' &&
+              small[2] == '.' && small[3] == 0,
+          "run95 lstrcpynW truncates with NUL");
+    check(lstrcpyn_w(small, src, 0) == (void*)small,
+          "run95 lstrcpynW zero capacity is a no-op");
+  }
+  if (get_priv_w && write_priv_w) {
+    const u16 file[] = {'C', ':', '\\', 'T', 'e', 'm', 'p', '\\',
+                        'r', 'u', 'n', '9', '5', '.', 'i', 'n', 'i', 0};
+    const u16 sec[] = {'S', 'e', 't', 'u', 'p', 0};
+    const u16 key[] = {'P', 'a', 't', 'h', 0};
+    const u16 val[] = {'C', ':', '\\', 'T', 'e', 't', 'r', 0};
+    const u16 def[] = {'n', 'o', 'n', 'e', 0};
+    u16 out[64] = {};
+    check(write_priv_w(sec, key, val, file) == 1,
+          "run95 WritePrivateProfileStringW writes");
+    check(get_priv_w(sec, key, def, out, 64, file) == 7 && out[0] == 'C' &&
+              out[6] == 'r' && out[7] == 0,
+          "run95 GetPrivateProfileStringW reads back its own write");
+    const u16 missing[] = {'N', 'o', 'p', 'e', 0};
+    check(get_priv_w(sec, missing, def, out, 64, file) == 4 &&
+              out[0] == 'n',
+          "run95 GetPrivateProfileStringW default on miss");
+    memset(out, 0xFF, sizeof(out));
+    check(get_priv_w(sec, nullptr, nullptr, out, 64, file) == 5 &&
+              out[0] == 'P' && out[4] == 0 && out[5] == 0,
+          "run95 GetPrivateProfileStringW enumerates keys double-NUL");
+    check(write_priv_w(sec, key, nullptr, file) == 1 &&
+              get_priv_w(sec, key, def, out, 64, file) == 4,
+          "run95 WritePrivateProfileStringW NULL value deletes the key");
+  }
+  if (load_bitmap_w) {
+    check(load_bitmap_w(nullptr, (const u16*)(uintptr_t)32754) != nullptr,
+          "run95 LoadBitmapW OEM bitmap returns a handle");
+    const u16 name[] = {'n', 'o', 'p', 'e', 0};
+    check(load_bitmap_w((void*)(uintptr_t)0x12340000, name) == nullptr,
+          "run95 LoadBitmapW missing resource fails named");
+  }
+  if (exit_windows) {
+    check(exit_windows(0x2 /*EWX_REBOOT*/, 0) == 0,
+          "run95 ExitWindowsEx refuses (no shutdown privilege)");
+  }
+  if (reg_enum_w) {
+    u16 name[64] = {};
+    check(reg_enum_w(0x80000002ULL /*HKEY_LOCAL_MACHINE*/, 0, name, 64) == 0 ||
+              reg_enum_w(0x80000002ULL, 0, name, 64) == 259,
+          "run95 RegEnumKeyW enumerates or reports no-more-items");
+    check(reg_enum_w(0xDEADULL, 0, name, 64) != 0,
+          "run95 RegEnumKeyW invalid handle fails");
+  }
+  if (il_add_masked && il_create && il_count) {
+    void* himl = il_create(16, 16, 0x1, 4, 4);
+    check(himl && il_add_masked(himl, nullptr, 0x00FF00FFu) == 0 &&
+              il_count(himl) == 1,
+          "run95 ImageList_AddMasked appends like Add");
+    check(il_add_masked(nullptr, nullptr, 0) == -1,
+          "run95 ImageList_AddMasked invalid list is -1");
+  }
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -10999,6 +11118,7 @@ int main(int argc, char** argv) {
   test_run82_icu_imm32();
   test_run86_os_fallback_apis();
   test_run87_unleashed_os_fallback();
+  test_run95_hl_tetrio_os_fallback();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

@@ -1500,6 +1500,16 @@ int TRT_GUEST_ABI trt_RegEnumKeyA(u64 hkey, u32 index, char* name,
   return REG_SUCCESS;
 }
 
+// run 95: TETR.IO os-fallback — RegEnumKeyA existed, the W spelling did
+// not, so it resolved to the real console advapi32.
+int TRT_GUEST_ABI trt_RegEnumKeyW(u64 hkey, u32 index, u16* name,
+                                  u32 cchName) {
+  u32 len = 0;
+  const int rc =
+      trt_RegEnumKeyExW(hkey, index, name, cchName, nullptr, &len, nullptr);
+  return rc;
+}
+
 // Forward declaration: defined below the A-twins.
 int TRT_GUEST_ABI trt_RegCreateKeyTransactedW(u64 hkey, const u16* subkey,
                                               u32 reserved, void* cls,
@@ -3680,6 +3690,7 @@ int trt_bridge_register_registry(void) {
       {"RegCloseKey", (void*)&trt_RegCloseKey},
       {"RegEnumKeyExW", (void*)&trt_RegEnumKeyExW},
       {"RegEnumKeyA", (void*)&trt_RegEnumKeyA},
+      {"RegEnumKeyW", (void*)&trt_RegEnumKeyW},
       {"RegEnumValueW", (void*)&trt_RegEnumValueW},
       {"RegGetValueW", (void*)&trt_RegGetValueW},
       {"RegCreateKeyExA", (void*)&trt_RegCreateKeyExA},
