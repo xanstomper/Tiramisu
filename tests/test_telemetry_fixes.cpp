@@ -127,6 +127,24 @@ static void test_pe32_graphics_wide_arguments() {
     check(arity==count && !caller, "graphics trap reports exact DWORD stack cleanup");
     check(result==expected_result, "graphics trap completes the registered operation");
   };
+  {
+    const i32 bounds[4]={4,8,22,18};
+    memcpy(ctx.mem.base+0x11000,bounds,sizeof(bounds));
+    const u32 pt[]={0x11000,9,14};
+    dispatch("user32","PtInRect",trt_resolve_module(nullptr,"user32.dll","PtInRect",0),pt,3,1);
+    const u32 val[]={0x12000,3,5,8,7};
+    x86_mem_write32(&ctx,0x12000,8);
+    x86_mem_write32(&ctx,0x12004,7);
+    dispatch("kernelbase","InterlockedCompareExchange64",
+             trt_resolve_module(nullptr,"kernel32.dll","InterlockedCompareExchange64",0),val,5,8);
+    check(ctx.regs.edx==7 && x86_mem_read32(&ctx,0x12000)==3 && x86_mem_read32(&ctx,0x12004)==5,
+          "PE32 compare-exchange preserves both 64-bit operands and EDX:EAX");
+    const u32 ring[]={1,0,0,2,2,0x12000};
+    dispatch("kernel32","CreateIoRing",trt_resolve_module(nullptr,"kernel32.dll","CreateIoRing",0),
+             ring,6,0x80004001u);
+    check(!x86_mem_read32(&ctx,0x12000) && x86_mem_read32(&ctx,0x12004)==5,
+          "I/O ring unsupported result clears only the guest handle");
+  }
   const u32 words[]{0,0x11223344,0x55667788,0xaabbccdd,0x12345678,0x98765432,0xfedcba98};
   dispatch("vulkan-1", "vkBindBufferMemory", (void*)capture_bind_buffer, words,7,41);
   check(observed_vk_args[0]==0x5566778811223344ULL &&

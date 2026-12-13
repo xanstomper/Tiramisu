@@ -1368,7 +1368,7 @@ int main() {
     using NumaHi_t   = int(TRT_STDCALL*)(u32*);
     using NumaMask_t = int(TRT_STDCALL*)(u16, void*);
     using IoCap_t    = i32(TRT_STDCALL*)(void*);
-    using IoCreate_t = i32(TRT_STDCALL*)(u32, u32, u32, u32, void**);
+    using IoCreate_t = i32(TRT_STDCALL*)(u32, u64, u32, u32, void**);
     auto pLockEx   = (LockEx_t)kfn("kernel32.dll", "LockFileEx");
     auto pUnlockEx = (UnlockEx_t)kfn("kernel32.dll", "UnlockFileEx");
     auto pDiskFree = (DiskFree_t)kfn("kernel32.dll", "GetDiskFreeSpaceW");

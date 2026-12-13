@@ -205,6 +205,35 @@ static u32 reg_key32(x86_context* ctx, void* fn, const char* symbol, const u32* 
 // Call an already-resolved 64-bit bridge function with 32-bit arguments.
 static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
                             const char* symbol, uint32_t* args, int nargs) {
+    if (x86_kernel_module(module)) {
+        if (sym_eq(symbol,"CreateIoRing")) {
+            if (!x86_nt_span(ctx,args[5],4)) return 0x80070057;
+            using Create = i32(TRT_BRIDGE_ABI*)(u32,u64,u32,u32,void**);
+            void* handle=nullptr;
+            const u32 rc=((Create)fn)(args[0],args[1] | ((u64)args[2]<<32),args[3],args[4],&handle);
+            x86_mem_write32(ctx,args[5],(u32)(uintptr_t)handle);
+            return rc;
+        }
+        if (sym_eq(symbol,"InterlockedIncrement64") || sym_eq(symbol,"InterlockedDecrement64") ||
+            sym_eq(symbol,"InterlockedCompareExchange64") || sym_eq(symbol,"InterlockedExchangeAdd64")) {
+            if ((args[0]&7) || !x86_nt_span(ctx,args[0],8)) {
+                ctx->last_error=87; ctx->regs.edx=0; return 0;
+            }
+            auto* v=(volatile i64*)(ctx->mem.base+args[0]);
+            i64 result;
+            if (nargs==1) result=((i64(TRT_BRIDGE_ABI*)(volatile i64*))fn)(v);
+            else {
+                const i64 a=(i64)((u64)args[2]<<32 | args[1]);
+                if (nargs==3) result=((i64(TRT_BRIDGE_ABI*)(volatile i64*,i64))fn)(v,a);
+                else if (nargs==5) {
+                    const i64 b=(i64)((u64)args[4]<<32 | args[3]);
+                    result=((i64(TRT_BRIDGE_ABI*)(volatile i64*,i64,i64))fn)(v,a,b);
+                } else return 0;
+            }
+            ctx->regs.edx=(u32)((u64)result>>32);
+            return (u32)result;
+        }
+    }
     if (mod_eq(module,"kernel32") && sym_eq(symbol,"GetPrivateProfileSectionNamesW")) {
         if (!args[0] || !args[1] || args[1]>0x7fffffff ||
             !x86_nt_span(ctx,args[0],2*args[1]) || !x86_process_text(ctx,args[2],true,false)) {
@@ -3336,6 +3365,12 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
         if (sym_eq(symbol, "LoadIconA") || sym_eq(symbol, "LoadIconW") ||
             sym_eq(symbol, "LoadCursorA") || sym_eq(symbol, "LoadCursorW")) P(0x2);
         if (sym_eq(symbol, "DispatchMessageA") || sym_eq(symbol, "DispatchMessageW")) P(0x1);
+        if (sym_eq(symbol,"PtInRect") || sym_eq(symbol,"SetRect") || sym_eq(symbol,"SetRectEmpty") ||
+            sym_eq(symbol,"OffsetRect") || sym_eq(symbol,"InflateRect") || sym_eq(symbol,"IsRectEmpty")) P(1);
+        if (sym_eq(symbol,"IntersectRect") || sym_eq(symbol,"UnionRect") || sym_eq(symbol,"SubtractRect")) P(7);
+        if (sym_eq(symbol,"CopyRect") || sym_eq(symbol,"EqualRect")) P(3);
+        if (sym_eq(symbol,"WindowFromPoint") || sym_eq(symbol,"ChildWindowFromPoint") ||
+            sym_eq(symbol,"ChildWindowFromPointEx") || sym_eq(symbol,"MonitorFromPoint")) P(0);
         if (sym_eq(symbol, "GetDlgItemInt")) P(0x4);
         if (sym_eq(symbol, "CreateAcceleratorTableA") ||
             sym_eq(symbol, "CreateAcceleratorTableW")) P(0x1);

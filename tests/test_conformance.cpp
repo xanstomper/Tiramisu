@@ -13,6 +13,8 @@
 // tests/abi-gaps.baseline: the list may shrink, never grow. Regenerate with
 // `--write-baseline` after deliberately adding symbols that are not yet
 // covered.
+#include "../src/trt/bridge_nvapi.h"
+#include "../src/trt/bridge_res.h"
 #include "../src/trt/trt.h"
 
 #include <algorithm>
@@ -63,6 +65,12 @@ int main(int argc, char** argv) {
 
   trt_backend be{&be_alloc, &be_protect, &be_release, &be_log, nullptr};
   trt_bridge_boot(&be);
+  // Mirror host/main.cpp. Boot alone omits the late desktop, resource
+  // and vendor registrations, so an ABI gap there used to pass unnoticed.
+  trt_bridge_register_kernel32();
+  trt_bridge_register_nvapi();
+  trt_bridge_register_user32();
+  trt_bridge_register_res();
 
   std::vector<std::string> gaps;
   int exports = 0, builtin = 0, with_abi = 0, with_cdecl = 0, bad_class = 0,

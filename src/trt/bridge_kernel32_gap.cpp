@@ -4194,7 +4194,7 @@ int TRT_STDCALL trt_IsIoRingOpSupported(void* ioring, u32 op) {
   (void)ioring; (void)op;
   return 0;
 }
-i32 TRT_STDCALL trt_CreateIoRing(u32 ver, u32 flags, u32 sub_q, u32 comp_q,
+i32 TRT_STDCALL trt_CreateIoRing(u32 ver, u64 flags, u32 sub_q, u32 comp_q,
                                  void** handle) {
   (void)ver; (void)flags; (void)sub_q; (void)comp_q;
   if (handle) *handle = nullptr;
