@@ -246,6 +246,14 @@ static Fn resolve_fn(const char* mod, const char* sym) {
   return reinterpret_cast<Fn>(trt_resolve_module(nullptr, mod, sym, 0));
 }
 
+static void* create_test_menu(bool populate) {
+  auto create=resolve_fn<void*(TRT_GUEST_ABI*)()>("user32.dll","CreateMenu");
+  auto add=resolve_fn<int(TRT_GUEST_ABI*)(void*,u32,u64,const char*)>("user32.dll","AppendMenuA");
+  void* h=create ? create() : nullptr;
+  check(h && (!populate || (add && add(h,0,0,"File"))),"create independent guest menu");
+  return h;
+}
+
 static void test_unity_loader_and_crypto() {
   struct ansi_string { u16 length, maximum; u32 pad; const char* buffer; };
   auto ldr = resolve_fn<u32(TRT_GUEST_ABI*)(void*, const ansi_string*, u32, void**)>(
@@ -2178,7 +2186,7 @@ static void test_batch3_small_sets() {
                                                     "GetMenuItemCount");
   check(count != nullptr, "batch3: user32!GetMenuItemCount resolves");
   if (count) {
-    check(count((void*)(uintptr_t)0x00080002ULL) == 0,
+    check(count(create_test_menu(false)) == 0,
           "batch3: bridge menu has zero items");
     check(count(nullptr) == -1, "batch3: null menu -> -1");
   }
@@ -10589,24 +10597,25 @@ static void test_run86_os_fallback_apis() {
   }
   if (menu_rect && remove_menu && set_menu_info) {
     i32 rc[4] = {1, 2, 3, 4};
-    check(menu_rect(nullptr, (void*)(uintptr_t)0x80002, 0, rc) == 0 &&
+    auto issued_menu = create_test_menu(true);
+    check(menu_rect(nullptr, issued_menu, 0, rc) == 0 &&
               rc[0] == 0 && rc[3] == 0,
           "run86 GetMenuItemRect fails honestly, rect zeroed");
-    check(menu_rect(nullptr, (void*)(uintptr_t)0x80002, 0, nullptr) == 0,
+    check(menu_rect(nullptr, issued_menu, 0, nullptr) == 0,
           "run86 GetMenuItemRect null rect is FALSE");
-    check(remove_menu((void*)(uintptr_t)0x80002, 0, 0) == 1,
+    check(remove_menu(issued_menu, 0, 0) == 1,
           "run86 RemoveMenu accepts a menu handle we issued");
     check(remove_menu((void*)(uintptr_t)0x80004, 0, 0) == 0 &&
               trt_GetLastError() == 1401,
           "run86 RemoveMenu unknown handle is ERROR_INVALID_MENU_HANDLE");
     u32 mi[10] = {}; mi[0] = 40;
-    check(set_menu_info((void*)(uintptr_t)0x80002, mi) == 1,
+    check(set_menu_info(issued_menu, mi) == 1,
           "run86 SetMenuInfo accepts a valid MENUINFO");
     check(set_menu_info((void*)(uintptr_t)0x80004, mi) == 0 &&
               trt_GetLastError() == 1401,
           "run86 SetMenuInfo unknown handle is ERROR_INVALID_MENU_HANDLE");
     mi[0] = 4;
-    check(set_menu_info((void*)(uintptr_t)0x80002, mi) == 0 &&
+    check(set_menu_info(issued_menu, mi) == 0 &&
               trt_GetLastError() == 87,
           "run86 SetMenuInfo rejects a short MENUINFO");
   }
@@ -11596,8 +11605,58 @@ static void test_run105_gmod_tools_user32() {
                                                     const char*)>(
       "user32.dll", "ModifyMenuA");
   if (modify_menu) {
-    check(modify_menu((void*)(uintptr_t)0x80002, 0, 0, 9, "Open") == 1,
+    auto issued_menu = create_test_menu(true);
+    check(modify_menu(issued_menu, 0, 0, 9, "Open") == 1,
           "run105 ModifyMenuA accepts a menu handle we issued");
+    auto id=resolve_fn<u32(TRT_GUEST_ABI*)(void*,int)>("user32.dll","GetMenuItemID");
+    auto text=resolve_fn<int(TRT_GUEST_ABI*)(void*,u32,u16*,int,u32)>("user32.dll","GetMenuStringW");
+    auto state=resolve_fn<u32(TRT_GUEST_ABI*)(void*,u32,u32)>("user32.dll","GetMenuState");
+    auto load=resolve_fn<void*(TRT_GUEST_ABI*)(const u16*)>("user32.dll","LoadMenuIndirectW");
+    auto sub=resolve_fn<void*(TRT_GUEST_ABI*)(void*,int)>("user32.dll","GetSubMenu");
+    auto destroy=resolve_fn<int(TRT_GUEST_ABI*)(void*)>("user32.dll","DestroyMenu");
+    u16 label[3]={};
+    check(id && text && id(issued_menu,0)==9 && text(issued_menu,9,label,3,0)==2 &&
+          label[0]=='O' && label[1]=='p' && !label[2], "menu item ID and truncated UTF16 text");
+    const u16 templ[]={0,0,0x90,'A',0,0x88,17,'B',0};
+    void* root=load ? load(templ) : nullptr;
+    void* popup=root && sub ? sub(root,0) : nullptr;
+    check(popup && id && state && id(root,0)==~0u && id(popup,0)==17 &&
+          state(popup,17,0)==8 && state(root,0,0x400)==0x110,
+          "standard indirect menu parses nested checked command");
+    check(root && destroy && id && destroy(root) && id(popup,0)==~0u &&
+          trt_GetLastError()==1401,"destroy parent releases submenu");
+    x86_context ctx{};
+    x86_cpu_init(&ctx);
+    if (!x86_mem_commit(&ctx,0x10000,0x10000)) {
+      ctx.regs.esp=0x1f000;
+      auto call_menu=[&](const char* symbol,std::initializer_list<u32> args) -> u32 {
+        auto target=resolve_fn<void*>("user32.dll",symbol);
+        u32 va=trt_pe32_bind_dynamic("user32",symbol,0,target);
+        if (!target || !trt_pe32_is_trap(va)) return ~0u;
+        u32 esp=ctx.regs.esp+4;
+        for (auto value:args) { x86_mem_write32(&ctx,esp,value); esp+=4; }
+        int n=-1,caller=-1;
+        u32 rc=x86_dispatch_import(&ctx,(va-TRT_PE32_TRAP_BASE)/4,"user32",symbol,&n,&caller);
+        check(n==(int)args.size() && caller==0,"menu trap stdcall arity");
+        return rc;
+      };
+      u32 menu=(u32)(uintptr_t)issued_menu;
+      memcpy(ctx.mem.base+0x10000,"File",5);
+      check(call_menu("ModifyMenuA",{menu,9,0,10,0x10000})==1 &&
+            call_menu("GetMenuStringW",{menu,10,0x11000,5,0})==4 &&
+            !memcmp(ctx.mem.base+0x11000,u"File",10),"PE32 menu reads and writes translated strings");
+      check(call_menu("GetMenuStringW",{menu,10,0xfffffffeu,5,0})==0 &&
+            ctx.last_error==87,"menu buffer cannot cross end of arena");
+      memcpy(ctx.mem.base+0x11000,"abc",4);
+      check(call_menu("OemToCharA",{0x11000,0x12000})==1 &&
+            !memcmp(ctx.mem.base+0x12000,"abc",4),"PE32 translates both OEM pointers");
+      check(call_menu("DialogBoxIndirectParamA",{0,0x11000,0,0,0})==~0u &&
+            ctx.last_error==50,"no modal dialog host reports unsupported, never an OK click");
+      check(call_menu("SetLastErrorEx",{42,0})==0 && ctx.last_error==42,
+            "PE32 SetLastErrorEx updates interpreter thread state");
+    } else check(false,"PE32 menu test memory");
+    x86_cpu_reset(&ctx);
+    if (destroy) destroy(issued_menu);
     check(modify_menu((void*)(uintptr_t)0x80004, 0, 0, 9, "Open") == 0 &&
               trt_GetLastError() == 1401,
           "run105 ModifyMenuA unknown handle is ERROR_INVALID_MENU_HANDLE");
@@ -11606,8 +11665,22 @@ static void test_run105_gmod_tools_user32() {
   if (create_wnd) {
     static const u16 child_cls[] = {'S','T','A','T','I','C',0};
     void* hwnd = create_wnd(0,child_cls,child_cls,0,0,0,80,40,nullptr,nullptr,nullptr,nullptr);
-    auto control_id = resolve_fn<int(TRT_GUEST_ABI*)(void*)>("user32.dll","GetDlgCtrlID");
+    auto set=resolve_fn<int(TRT_GUEST_ABI*)(void*,int,const u32*,int)>("user32.dll","SetScrollInfo");
+    auto get=resolve_fn<int(TRT_GUEST_ABI*)(void*,int,u32*)>("user32.dll","GetScrollInfo");
+    auto pos=resolve_fn<int(TRT_GUEST_ABI*)(void*,int,int,int)>("user32.dll","SetScrollPos");
+    auto info=resolve_fn<int(TRT_GUEST_ABI*)(void*,u32*)>("user32.dll","GetWindowInfo");
+    u32 values[]={28,7,2,99,10,500,0}, query[]={28,23,0,0,0,0,0}, win[15]={60};
+    check(set && get && pos && set(hwnd,1,values,0)==90 && pos(hwnd,1,-1,0)==90 &&
+          get(hwnd,1,query) && query[2]==2 && query[3]==99 && query[4]==10 && query[5]==2 &&
+          query[6]==2 && !get(hwnd,8,query),"scroll range clamps thumb to page and minimum");
+    check(info && info(hwnd,win) && win[3]==80 && win[4]==40 && win[7]==80 &&
+          win[8]==40,"borderless window info uses real window size");
     void* child = create_wnd(0,child_cls,child_cls,0x40000000,0,0,20,10,hwnd,(void*)107,nullptr,nullptr);
+    auto join=resolve_fn<void*(TRT_GUEST_ABI*)(void*)>("user32.dll","SetClipboardViewer");
+    auto leave=resolve_fn<int(TRT_GUEST_ABI*)(void*,void*)>("user32.dll","ChangeClipboardChain");
+    check(join && leave && !join(hwnd) && join(child)==hwnd &&
+          leave(child,hwnd) && leave(hwnd,nullptr),"clipboard viewer chain links and unlinks two windows");
+    auto control_id = resolve_fn<int(TRT_GUEST_ABI*)(void*)>("user32.dll","GetDlgCtrlID");
     check(control_id && child && control_id(child)==107 && !control_id(nullptr) &&
           trt_GetLastError()==1400, "child creation carries control ID, invalid handle rejected");
   }
@@ -11932,6 +12005,104 @@ static void test_run111_horizon() {
 // run113: Portal/Source-tools (20 records, 70 os-fallback APIs) + Coffin of
 // Andy and Leyley (14 APIs, already bridged in run102 post-0.2.52).
 static void test_run113_portal_coffin() {
+  // Non-CRT Win32 names observed in PE32 execution-stop reports.
+  // Validate lookup and stack contracts separately from the behavior checks.
+  static const struct { const char* module; const char* name; } stop_imports[] = {
+      {"advapi32.dll", "GetKernelObjectSecurity"},
+      {"advapi32.dll", "ImpersonateNamedPipeClient"},
+      {"advapi32.dll", "SetKernelObjectSecurity"},
+      {"comctl32.dll", "ImageList_AddMasked"},
+      {"dbghelp.dll", "SymGetSearchPathW"},
+      {"dbghelp.dll", "SymSetSearchPathW"},
+      {"gdi32.dll", "CreateDIBitmap"},
+      {"gdi32.dll", "CreateHalftonePalette"},
+      {"gdi32.dll", "CreateHatchBrush"},
+      {"gdi32.dll", "DPtoLP"},
+      {"gdi32.dll", "GetCharacterPlacementA"},
+      {"gdi32.dll", "GetClipRgn"},
+      {"gdi32.dll", "GetFontLanguageInfo"},
+      {"gdi32.dll", "GetGlyphOutlineA"},
+      {"gdi32.dll", "GetNearestPaletteIndex"},
+      {"gdi32.dll", "GetSystemPaletteEntries"},
+      {"gdi32.dll", "LPtoDP"},
+      {"gdi32.dll", "SetROP2"},
+      {"kernel32.dll", "CopyFileA"},
+      {"kernel32.dll", "CreateRemoteThread"},
+      {"kernel32.dll", "GetComputerNameExW"},
+      {"kernel32.dll", "GetPrivateProfileIntW"},
+      {"kernel32.dll", "GetPrivateProfileSectionNamesW"},
+      {"kernel32.dll", "GetPrivateProfileStringA"},
+      {"kernel32.dll", "GetPrivateProfileStringW"},
+      {"kernel32.dll", "GetShortPathNameA"},
+      {"kernel32.dll", "GlobalAddAtomW"},
+      {"kernel32.dll", "GlobalDeleteAtom"},
+      {"kernel32.dll", "IsBadCodePtr"},
+      {"kernel32.dll", "IsBadReadPtr"},
+      {"kernel32.dll", "IsBadWritePtr"},
+      {"kernel32.dll", "IsDBCSLeadByte"},
+      {"kernel32.dll", "QueryDosDeviceW"},
+      {"kernel32.dll", "RemoveDirectoryA"},
+      {"kernel32.dll", "SetFileAttributesA"},
+      {"kernel32.dll", "WritePrivateProfileStringA"},
+      {"kernel32.dll", "lstrcatA"},
+      {"kernel32.dll", "lstrcatW"},
+      {"kernel32.dll", "lstrcpyW"},
+      {"kernel32.dll", "lstrcpynA"},
+      {"psapi.dll", "GetPerformanceInfo"},
+      {"psapi.dll", "QueryWorkingSetEx"},
+      {"shell32.dll", "SHBrowseForFolderA"},
+      {"user32.dll", "BeginDeferWindowPos"},
+      {"user32.dll", "ChangeClipboardChain"},
+      {"user32.dll", "CloseDesktop"},
+      {"user32.dll", "CloseWindowStation"},
+      {"user32.dll", "CreateDesktopW"},
+      {"user32.dll", "CreateDialogIndirectParamA"},
+      {"user32.dll", "CreateDialogIndirectParamW"},
+      {"user32.dll", "CreateWindowStationW"},
+      {"user32.dll", "DefFrameProcA"},
+      {"user32.dll", "DefFrameProcW"},
+      {"user32.dll", "DefMDIChildProcA"},
+      {"user32.dll", "DefMDIChildProcW"},
+      {"user32.dll", "DeferWindowPos"},
+      {"user32.dll", "DialogBoxIndirectParamA"},
+      {"user32.dll", "DrawEdge"},
+      {"user32.dll", "DrawFocusRect"},
+      {"user32.dll", "DrawTextExA"},
+      {"user32.dll", "DrawTextExW"},
+      {"user32.dll", "EndDeferWindowPos"},
+      {"user32.dll", "ExitWindowsEx"},
+      {"user32.dll", "GetDlgCtrlID"},
+      {"user32.dll", "GetMenuItemID"},
+      {"user32.dll", "GetMenuState"},
+      {"user32.dll", "GetMenuStringW"},
+      {"user32.dll", "GetScrollInfo"},
+      {"user32.dll", "GetScrollPos"},
+      {"user32.dll", "GetTabbedTextExtentW"},
+      {"user32.dll", "GetWindowInfo"},
+      {"user32.dll", "LoadBitmapA"},
+      {"user32.dll", "LoadMenuIndirectW"},
+      {"user32.dll", "LoadStringA"},
+      {"user32.dll", "LoadStringW"},
+      {"user32.dll", "MessageBeep"},
+      {"user32.dll", "ModifyMenuW"},
+      {"user32.dll", "OemToCharA"},
+      {"user32.dll", "ScrollWindow"},
+      {"user32.dll", "SetClipboardViewer"},
+      {"user32.dll", "SetDlgItemInt"},
+      {"user32.dll", "SetLastErrorEx"},
+      {"user32.dll", "SetMenuInfo"},
+      {"user32.dll", "SetScrollInfo"},
+      {"user32.dll", "SetScrollPos"},
+      {"user32.dll", "SetScrollRange"},
+      {"user32.dll", "TranslateMDISysAccel"},
+      {"user32.dll", "keybd_event"},
+  };
+  for (const auto& api : stop_imports) {
+    std::string label = std::string("PE32 stop import ") + api.module + "!" + api.name;
+    check(trt_module_query(api.module,api.name) &&
+          resolve_fn<void*>(api.module,api.name) && trt_abi_arg_count(api.module,api.name)>=0,
+          label.c_str());
+  }
   // Coffin surface resolves (run102 bridge, present on master).
   check(resolve_fn<void*>("advapi32.dll", "GetKernelObjectSecurity") &&
             resolve_fn<void*>("user32.dll", "CreateDesktopW") &&
@@ -11950,6 +12121,29 @@ static void test_run113_portal_coffin() {
     check(remove_a && !remove_a(nullptr) && trt_GetLastError()==87 &&
           !remove_a(std::string(1024,'x').c_str()) && trt_GetLastError()==206,
           "directory removal rejects missing and overlong paths without truncation");
+    auto oem=resolve_fn<int(TRT_GUEST_ABI*)(const char*,char*)>("user32.dll","OemToCharA");
+    char buf[3]={'a',(char)130,0};
+    check(oem && oem(buf,buf) && buf[0]=='a' && (u8)buf[1]==233 && !buf[2],"CP437 in-place conversion");
+    auto palette=resolve_fn<void*(TRT_GUEST_ABI*)(void*)>("gdi32.dll","CreateHalftonePalette");
+    auto entries=resolve_fn<u32(TRT_GUEST_ABI*)(void*,u32,u32,void*)>("gdi32.dll","GetPaletteEntries");
+    void* pal=palette ? palette(dc) : nullptr;
+    u8 rgb[4]={};
+    check(pal && entries && entries(pal,11,1,rgb)==1 && rgb[0]==51 && !rgb[1] && !rgb[2],
+          "first red step in halftone palette");
+    auto region=resolve_fn<void*(TRT_GUEST_ABI*)(int,int,int,int)>("gdi32.dll","CreateRectRgn");
+    auto select_clip=resolve_fn<int(TRT_GUEST_ABI*)(void*,void*)>("gdi32.dll","SelectClipRgn");
+    auto clip=resolve_fn<int(TRT_GUEST_ABI*)(void*,void*)>("gdi32.dll","GetClipRgn");
+    void* r=region ? region(1,1,5,5) : nullptr;
+    check(r && clip && select_clip && clip(dc,r)==0 && select_clip(dc,r)==2 &&
+          clip(dc,r)==1 && select_clip(dc,nullptr)==2 && clip(dc,r)==0,
+          "explicit region distinguished from DC defaults");
+    auto del=resolve_fn<int(TRT_GUEST_ABI*)(void*)>("gdi32.dll","DeleteObject");
+    if (del) { del(r); del(pal); }
+    auto tabs=resolve_fn<u32(TRT_GUEST_ABI*)(void*,const void*,int,int,const int*)>(
+        "user32.dll","GetTabbedTextExtentW");
+    int stop=60;
+    check(tabs && (tabs(dc,u"a\tb",3,1,&stop)&65535)==60+(tabs(dc,u"b",1,0,nullptr)&65535),
+          "custom tab stop uses current font width");
     auto focus = resolve_fn<int(TRT_GUEST_ABI*)(void*,i32*)>("user32.dll","DrawFocusRect");
     auto edge = resolve_fn<int(TRT_GUEST_ABI*)(void*,i32*,u32,u32)>("user32.dll","DrawEdge");
     auto pixel = resolve_fn<u32(TRT_GUEST_ABI*)(void*,int,int)>("gdi32.dll","GetPixel");

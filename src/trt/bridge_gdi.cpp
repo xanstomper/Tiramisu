@@ -2100,7 +2100,7 @@ int TRT_GUEST_ABI trt_SelectClipRgn(void* hdc, void* hrgn) {
   if (!trt_user32_dc_is_valid(hdc)) return 0;  // ERROR
   if (!hrgn) {  // NULL region = select the whole surface
     const i32 w = trt_raster::width(hdc), h = trt_raster::height(hdc);
-    trt_raster::set_clip(hdc, 0, 0, w, h);
+    trt_raster::set_clip(hdc, 0, 0, w, h, false);
     trt_raster::clear_mask(hdc);  // ...and drop any SelectClipPath mask
     return 2;
   }
@@ -2116,6 +2116,16 @@ int TRT_GUEST_ABI trt_SelectClipRgn(void* hdc, void* hrgn) {
            o->rg_t, o->rg_r, o->rg_b);
   log_line(line);
   return 2;
+}
+int TRT_GUEST_ABI trt_GetClipRgn(void* hdc, void* hrgn) {
+  auto* obj = obj_by_handle((u32)(uintptr_t)hrgn);
+  if (!trt_user32_dc_is_valid(hdc) || !obj || obj->type != TRT_GDI_OBJ_REGION) return -1;
+  trt_raster::clip_state state;
+  if (!trt_raster::clip_snapshot(hdc,&state)) return 0;
+  if (state.has_mask && trt_raster::clip_region_type(hdc)==3) return -1;
+  if (!state.explicit_clip && !state.has_mask) return 0;
+  obj->rg_l=state.l; obj->rg_t=state.t; obj->rg_r=state.r; obj->rg_b=state.b;
+  return 1;
 }
 int TRT_GUEST_ABI trt_ExtSelectClipRgn(void* hdc, void* hrgn, int mode) {
   // RGN_AND=1 RGN_OR=2 RGN_XOR=3 RGN_DIFF=4 RGN_COPY=5. All modes are
@@ -2136,8 +2146,7 @@ int TRT_GUEST_ABI trt_ExtSelectClipRgn(void* hdc, void* hrgn, int mode) {
     log_line("gdi32: ExtSelectClipRgn(NULL, non-COPY) -> ERROR");
     return 0;
   } else {
-    r = trt_raster::width(hdc);
-    b = trt_raster::height(hdc);
+    return trt_SelectClipRgn(hdc, nullptr);
   }
   using trt_raster::clip_op;
   const clip_op op = mode == 1 ? clip_op::intersect
@@ -3513,6 +3522,19 @@ void* TRT_GUEST_ABI trt_CreatePalette(const void* logpal) {
   return make_handle(slot);
 }
 
+void* TRT_GUEST_ABI trt_CreateHalftonePalette(void* dc) {
+  // Reserve the system colors at either end and fill a 6x6x6 cube plus gray ramp.
+  struct { u16 version, count; u8 rgb[256][4]; } p{0x300,256,{}};
+  if (trt_GetSystemPaletteEntries(dc,0,256,p.rgb)!=256) return nullptr;
+  for (int i=0; i<216; ++i) {
+    auto* entry = p.rgb[10+i];
+    entry[0] = (i%6)*51; entry[1] = (i/6%6)*51; entry[2] = (i/36)*51;
+  }
+  for (int i=0; i<20; ++i)
+    memset(p.rgb[226+i],(i+1)*255/21,3);
+  return trt_CreatePalette(&p);
+}
+
 void* TRT_GUEST_ABI trt_SelectPalette(void* hdc, void* hpal, int force_bkgnd) {
   (void)force_bkgnd;
   if (!trt_user32_dc_is_valid(hdc)) return nullptr;
@@ -3752,6 +3774,8 @@ int trt_bridge_register_gdi(void) {
       {"GetFontLanguageInfo", (void*)&trt_GetFontLanguageInfo},
       {"GetKerningPairsW", (void*)&trt_GetKerningPairsW},
       // Palette and font-metric surface: real palette objects & DIB color table storage.
+      {"CreateHalftonePalette", (void*)&trt_CreateHalftonePalette},
+      {"GetClipRgn", (void*)&trt_GetClipRgn},
       {"CreatePalette", (void*)&trt_CreatePalette},
       {"SelectPalette", (void*)&trt_SelectPalette},
       {"RealizePalette", (void*)&trt_RealizePalette},

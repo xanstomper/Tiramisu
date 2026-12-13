@@ -911,6 +911,18 @@ int TRT_STDCALL trt_GetWindowRect(void* hwnd, void* lpRect) {
   if (!trt_user32_window_rect(hwnd, static_cast<i32*>(lpRect))) return 0;
   return 1;
 }
+int TRT_STDCALL trt_GetWindowInfo(void* hwnd,void* out) {
+  if (!out || *(u32*)out!=60) { trt_SetLastError(87); return 0; }
+  auto* info=(u32*)out;
+  i32 rect[4];
+  if (!trt_user32_window_rect(hwnd,rect)) { trt_SetLastError(1400); return 0; }
+  // Our windows have no non-client border. Report both in screen coordinates.
+  memcpy(info+1,rect,16); memcpy(info+5,rect,16);
+  info[9]=trt_GetWindowLongW((uintptr_t)hwnd,-16);
+  info[10]=trt_GetWindowLongW((uintptr_t)hwnd,-20);
+  info[11]=info[12]=info[13]=info[14]=0;
+  return 1;
+}
 int TRT_STDCALL trt_GetWindowPlacement(void* hwnd, void* lpwndpl) {
   (void)hwnd;
   if (!lpwndpl) return 0;
@@ -1038,6 +1050,107 @@ int TRT_STDCALL trt_GetWindowRgn(void* hwnd, void* hRgn) {
   return 0;  // ERROR
 }
 
+// Scroll values are per window and bar. Track position follows the
+// clamped thumb when no native scrollbar drag is in progress.
+struct scroll_info { u32 size, mask; i32 lo,hi; u32 page; i32 pos,track; };
+static std::mutex controls_mu;
+static std::unordered_map<void*,std::array<scroll_info,3>> scroll_bars;
+static std::vector<void*> viewers;
+static void changed_clipboard() {
+  void* head = nullptr;
+  { std::lock_guard<std::mutex> lock(controls_mu);
+    if (!viewers.empty()) head=viewers.front(); }
+  if (head) trt_PostMessageW(head,0x308,0,0);
+}
+void* TRT_STDCALL trt_SetClipboardViewer(void* hwnd) {
+  i32 r[4];
+  if (!trt_user32_window_rect(hwnd,r)) { trt_SetLastError(1400); return nullptr; }
+  std::lock_guard<std::mutex> lock(controls_mu);
+  void* previous = viewers.empty() ? nullptr : viewers.front();
+  for (auto it=viewers.begin(); it!=viewers.end(); ++it)
+    if (*it==hwnd) { viewers.erase(it); break; }
+  viewers.insert(viewers.begin(),hwnd);
+  trt_SetLastError(0);
+  return previous;
+}
+int TRT_STDCALL trt_ChangeClipboardChain(void* hwnd, void* next) {
+  void* head=nullptr;
+  { std::lock_guard<std::mutex> lock(controls_mu);
+    size_t pos=0;
+    while (pos<viewers.size() && viewers[pos]!=hwnd) ++pos;
+    if (pos==viewers.size()) { trt_SetLastError(1400); return 0; }
+    if (pos) head=viewers.front();
+    viewers.erase(viewers.begin()+pos);
+  }
+  if (head) trt_PostMessageW(head,0x30d,(uintptr_t)hwnd,(intptr_t)next);
+  return 1;
+}
+void trt_forget_window_controls(void* hwnd) {
+  std::lock_guard<std::mutex> lock(controls_mu);
+  scroll_bars.erase(hwnd);
+  for (auto it=viewers.begin(); it!=viewers.end(); ++it)
+    if (*it==hwnd) { viewers.erase(it); break; }
+}
+static int scroll_change(void* hwnd, int bar, scroll_info* info, bool write, int* previous) {
+  if (!info || (info->size!=28 && info->size!=24) || bar<0 || bar>2 ||
+      (info->mask & ~31u) || (info->size==24 && (info->mask & 16))) {
+    trt_SetLastError(87); return 0;
+  }
+  i32 r[4];
+  if (!trt_user32_window_rect(hwnd,r)) { trt_SetLastError(1400); return 0; }
+  std::lock_guard<std::mutex> lock(controls_mu);
+  auto& s = scroll_bars[hwnd][bar];
+  if (!s.size) s={28,0,0,100,0,0,0};
+  const auto m=info->mask;
+  if (previous) *previous=s.pos;
+  if (write) {
+    if (m&1) {
+      if (info->lo>info->hi || (i64)info->hi-info->lo>0x7fffffff) {
+        trt_SetLastError(87); return 0;
+      }
+      s.lo=info->lo; s.hi=info->hi;
+    }
+    if (m&2) s.page=info->page;
+    if (m&4) s.pos=info->pos;
+    const u32 extent=(u32)((i64)s.hi-s.lo+1);
+    if (s.page>extent) s.page=extent;
+    const i32 end=(i32)((i64)s.hi-(s.page ? s.page-1 : 0));
+    s.pos=s.pos<s.lo ? s.lo : s.pos>end ? end : s.pos;
+    s.track=s.pos;
+    if (previous) info->pos=s.pos;
+  } else {
+    if (m&1) { info->lo=s.lo; info->hi=s.hi; }
+    if (m&2) info->page=s.page;
+    if (m&4) info->pos=s.pos;
+    if (m&16) info->track=s.track;
+  }
+  return 1;
+}
+int TRT_STDCALL trt_GetScrollInfo(void* w,int b,scroll_info* p) {
+  return scroll_change(w,b,p,false,nullptr);
+}
+int TRT_STDCALL trt_SetScrollInfo(void* w,int b,const scroll_info* p,int) {
+  if (!p || (p->size!=24 && p->size!=28)) { trt_SetLastError(87); return 0; }
+  scroll_info copy{};
+  memcpy(&copy,p,p->size);
+  int old=0;
+  return scroll_change(w,b,&copy,true,&old) ? copy.pos : 0;
+}
+int TRT_STDCALL trt_SetScrollRange(void* w,int b,int lo,int hi,int) {
+  scroll_info p{28,1,lo,hi,0,0,0};
+  return scroll_change(w,b,&p,true,nullptr);
+}
+int TRT_STDCALL trt_SetScrollPos(void* w,int b,int pos,int) {
+  scroll_info p{28,4,0,0,0,pos,0};
+  int old=0;
+  return scroll_change(w,b,&p,true,&old) ? old : 0;
+}
+int TRT_STDCALL trt_GetScrollPos(void* w,int b) {
+  scroll_info p{28,4,0,0,0,0,0};
+  return scroll_change(w,b,&p,false,nullptr) ? p.pos : 0;
+}
+void TRT_STDCALL trt_SetLastErrorEx(u32 code,u32) { trt_SetLastError(code); }
+
 // ---- Clipboard ----
 static void* g_clipboard_data = nullptr;
 int TRT_STDCALL trt_OpenClipboard(void* hwndNewOwner) {
@@ -1047,6 +1160,7 @@ int TRT_STDCALL trt_OpenClipboard(void* hwndNewOwner) {
 int TRT_STDCALL trt_CloseClipboard(void) { return 1; }
 int TRT_STDCALL trt_EmptyClipboard(void) {
   g_clipboard_data = nullptr;
+  changed_clipboard();
   return 1;
 }
 void* TRT_STDCALL trt_GetClipboardData(u32 uFormat) {
@@ -1056,6 +1170,7 @@ void* TRT_STDCALL trt_GetClipboardData(u32 uFormat) {
 void* TRT_STDCALL trt_SetClipboardData(u32 uFormat, void* hMem) {
   (void)uFormat;
   g_clipboard_data = hMem;
+  changed_clipboard();
   return hMem;
 }
 int TRT_STDCALL trt_IsClipboardFormatAvailable(u32 format) {
@@ -1526,40 +1641,144 @@ int TRT_STDCALL trt_GetCaretPos(void* lpPoint) {
 }
 
 // ---- Menus ----
-void* TRT_STDCALL trt_CreatePopupMenu(void) { return (void*)(uintptr_t)0x00080001ULL; }
-void* TRT_STDCALL trt_CreateMenu(void) { return (void*)(uintptr_t)0x00080002ULL; }
-int TRT_STDCALL trt_DestroyMenu(void* hMenu) { (void)hMenu; return 1; }
-int TRT_STDCALL trt_AppendMenuW(void* hMenu, u32 uFlags, u64 uIDNewItem, const u16* lpNewItem) {
-  (void)hMenu; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
+// Virtual menus. The reserved range keeps menu IDs separate from HWNDs.
+struct menu_entry { u32 flags; u64 id; std::basic_string<u16> text; };
+using menu_list = std::vector<menu_entry>;
+static std::recursive_mutex menu_mu;
+static std::unordered_map<uintptr_t,menu_list> menus{{0x80003,{}}};
+static uintptr_t next_menu=0x81000;
+static menu_list* lookup_menu(const void* h) {
+  auto it=menus.find((uintptr_t)h);
+  if (it==menus.end()) { trt_SetLastError(1401); return nullptr; }
+  return &it->second;
+}
+static size_t item_at(const menu_list& list,u32 key,u32 flags) {
+  if (flags&0x400) return key<list.size() ? key : list.size();
+  for (size_t i=0; i<list.size(); ++i) if (list[i].id==key) return i;
+  return list.size();
+}
+void* TRT_STDCALL trt_CreateMenu(void) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  if (menus.size()>=1024) { trt_SetLastError(8); return nullptr; }
+  auto id=next_menu++;
+  menus.emplace(id,menu_list{});
+  return (void*)id;
+}
+void* TRT_STDCALL trt_CreatePopupMenu(void) { return trt_CreateMenu(); }
+int TRT_STDCALL trt_DestroyMenu(void* h) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* list=lookup_menu(h);
+  if (!list || (uintptr_t)h==0x80003) return 0;
+  auto items=std::move(*list);
+  menus.erase((uintptr_t)h);
+  for (const auto& item : items) if (item.flags&16) trt_DestroyMenu((void*)(uintptr_t)item.id);
   return 1;
 }
-int TRT_STDCALL trt_AppendMenuA(void* hMenu, u32 uFlags, u64 uIDNewItem, const char* lpNewItem) {
-  (void)hMenu; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
-  return 1;
-}
-
-static int modify_menu_handle_known(const void* h) {
-  return h == (const void*)(uintptr_t)0x00080001ULL ||
-         h == (const void*)(uintptr_t)0x00080002ULL ||
-         h == (const void*)(uintptr_t)0x00080003ULL;
-}
-int TRT_STDCALL trt_ModifyMenuA(void* hMenu, u32 uPosition, u32 uFlags,
-                                u64 uIDNewItem, const char* lpNewItem) {
-  (void)uPosition; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
-  if (!modify_menu_handle_known(hMenu)) {
-    trt_SetLastError(1401);  // ERROR_INVALID_MENU_HANDLE
-    return 0;
+static int menu_write(void* h,u32 key,u32 flags,u64 id,const void* text,bool ansi,bool modify) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* list=lookup_menu(h);
+  if (!list) return 0;
+  if ((flags & (4|0x100)) || list->size()>=4096) { trt_SetLastError(50); return 0; }
+  if ((flags&16) && (id==(uintptr_t)h || !menus.count(id))) { trt_SetLastError(1401); return 0; }
+  size_t at=item_at(*list,key,flags);
+  if (modify && at==list->size()) { trt_SetLastError(1456); return 0; }
+  menu_entry entry{flags&~0x400u,id,{}};
+  if (text && !(flags&0x800)) {
+    for (size_t i=0;i<4096;++i) {
+      u16 ch=ansi ? ((const u8*)text)[i] : ((const u16*)text)[i];
+      if (!ch) break;
+      entry.text.push_back(ch);
+    }
+    if (entry.text.size()==4096) { trt_SetLastError(87); return 0; }
   }
+  if (modify) (*list)[at]=std::move(entry);
+  else list->insert(list->begin()+at,std::move(entry));
   return 1;
 }
-int TRT_STDCALL trt_ModifyMenuW(void* hMenu, u32 uPosition, u32 uFlags,
-                                u64 uIDNewItem, const u16* lpNewItem) {
-  (void)uPosition; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
-  if (!modify_menu_handle_known(hMenu)) {
-    trt_SetLastError(1401);  // ERROR_INVALID_MENU_HANDLE
-    return 0;
+int TRT_STDCALL trt_AppendMenuW(void* h,u32 flags,u64 id,const u16* text) {
+  return menu_write(h,~0u,flags|0x400,id,text,false,false);
+}
+int TRT_STDCALL trt_AppendMenuA(void* h,u32 flags,u64 id,const char* text) {
+  return menu_write(h,~0u,flags|0x400,id,text,true,false);
+}
+int TRT_STDCALL trt_ModifyMenuA(void* h,u32 key,u32 flags,u64 id,const char* text) {
+  return menu_write(h,key,flags,id,text,true,true);
+}
+int TRT_STDCALL trt_ModifyMenuW(void* h,u32 key,u32 flags,u64 id,const u16* text) {
+  return menu_write(h,key,flags,id,text,false,true);
+}
+static menu_entry* menu_find(void* h,u32 key,u32 flags) {
+  auto* list=lookup_menu(h);
+  if (!list) return nullptr;
+  size_t i=item_at(*list,key,flags);
+  if (i<list->size()) return &(*list)[i];
+  trt_SetLastError(1456);
+  return nullptr;
+}
+u32 TRT_STDCALL trt_GetMenuItemID(void* h,int pos) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* item=menu_find(h,pos,0x400);
+  return !item || (item->flags&16) ? ~0u : (u32)item->id;
+}
+u32 TRT_STDCALL trt_GetMenuState(void* h,u32 key,u32 flags) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* item=menu_find(h,key,flags);
+  if (!item) return ~0u;
+  if (!(item->flags&16)) return item->flags;
+  auto* sub=lookup_menu((void*)(uintptr_t)item->id);
+  return sub ? (item->flags&255) | ((sub->size()&255)<<8) : ~0u;
+}
+int TRT_STDCALL trt_GetMenuStringW(void* h,u32 key,u16* out,int cap,u32 flags) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* item=menu_find(h,key,flags);
+  if (out && cap>0) *out=0;
+  if (!item) return 0;
+  int len=(int)item->text.size();
+  if (!out || cap<=0) return len;
+  if (len>=cap) len=cap-1;
+  memcpy(out,item->text.data(),len*sizeof(u16)); out[len]=0;
+  return len;
+}
+extern "C" int TRT_STDCALL trt_IsBadReadPtr(const void*, u64);
+// MENUITEMTEMPLATE v0. Decode child lists recursively and release the
+// complete partial tree on malformed data. MENUEX uses a different layout.
+static void* unpack_menu(const u16*& p,unsigned depth,unsigned& words) {
+  if (depth>16) return nullptr;
+  void* h=trt_CreateMenu();
+  if (!h) return nullptr;
+  auto read=[&](u16& word) {
+    if (!words || trt_IsBadReadPtr(p,2)) return false;
+    --words; memcpy(&word,p++,2); return true;
+  };
+  for (;;) {
+    u16 flags=0,id=0,ch=0;
+    if (!read(flags) || (!(flags&16) && !read(id))) break;
+    std::basic_string<u16> title;
+    bool valid=false;
+    while (title.size()<4096 && read(ch)) {
+      if (!ch) { valid=true; break; }
+      title.push_back(ch);
+    }
+    if (!valid) break;
+    void* child=(flags&16) ? unpack_menu(p,depth+1,words) : nullptr;
+    if ((flags&16) && !child) break;
+    if (!trt_AppendMenuW(h,flags&~128u,child ? (uintptr_t)child : id,title.c_str())) {
+      if (child) trt_DestroyMenu(child);
+      break;
+    }
+    if (flags&128) return h;
   }
-  return 1;
+  trt_DestroyMenu(h);
+  return nullptr;
+}
+void* TRT_STDCALL trt_LoadMenuIndirectW(const u16* p) {
+  if (!p || trt_IsBadReadPtr(p,4) || (p[1]&1)) { trt_SetLastError(87); return nullptr; }
+  if (p[0]) { trt_SetLastError(50); return nullptr; }
+  p+=2+p[1]/2;
+  unsigned words=32768;
+  void* h=unpack_menu(p,0,words);
+  if (!h) trt_SetLastError(13);
+  return h;
 }
 int TRT_STDCALL trt_InsertMenuItemW(void* hmenu, u32 item, int fByPosition, const void* lpmi) {
   (void)hmenu; (void)item; (void)fByPosition; (void)lpmi;
@@ -1583,22 +1802,24 @@ int TRT_STDCALL trt_TrackPopupMenuEx(void* hMenu, u32 uFlags, int x, int y,
   (void)hMenu; (void)uFlags; (void)x; (void)y; (void)hwnd; (void)lptpm;
   return 0;
 }
-void* TRT_STDCALL trt_GetSubMenu(void* hMenu, int nPos) {
-  (void)hMenu; (void)nPos;
-  return nullptr;
+void* TRT_STDCALL trt_GetSubMenu(void* h,int pos) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* item=menu_find(h,pos,0x400);
+  return item && (item->flags&16) ? (void*)(uintptr_t)item->id : nullptr;
 }
-void* TRT_STDCALL trt_GetSystemMenu(void* hWnd, int bRevert) {
-  (void)hWnd; (void)bRevert;
-  return (void*)(uintptr_t)0x00080003ULL;
+void* TRT_STDCALL trt_GetSystemMenu(void*,int revert) {
+  return revert ? nullptr : (void*)(uintptr_t)0x80003;
 }
-int TRT_STDCALL trt_EnableMenuItem(void* hMenu, u32 uIDEnableItem, u32 uEnable) {
-  (void)hMenu; (void)uIDEnableItem; (void)uEnable;
-  return 0;
+static u32 menu_bits(void* h,u32 key,u32 flags,u32 mask) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* item=menu_find(h,key,flags);
+  if (!item) return ~0u;
+  u32 old=item->flags&mask;
+  item->flags=(item->flags&~mask)|(flags&mask);
+  return old;
 }
-u32 TRT_STDCALL trt_CheckMenuItem(void* hMenu, u32 uIDCheckItem, u32 uCheck) {
-  (void)hMenu; (void)uIDCheckItem; (void)uCheck;
-  return 0;
-}
+int TRT_STDCALL trt_EnableMenuItem(void* h,u32 key,u32 flags) { return (int)menu_bits(h,key,flags,3); }
+u32 TRT_STDCALL trt_CheckMenuItem(void* h,u32 key,u32 flags) { return menu_bits(h,key,flags,8); }
 int TRT_STDCALL trt_SetMenu(void* hWnd, void* hMenu) {
   (void)hWnd; (void)hMenu;
   return 1;
@@ -1931,6 +2152,19 @@ int TRT_STDCALL trt_ScrollWindowEx(void* hWnd, int dx, int dy, const void* prcSc
     }
   }
   return 1;
+}
+int TRT_STDCALL trt_ScrollWindow(void* w,int dx,int dy,const i32* rect,const i32* clip) {
+  i32 region[4]={0,0,0,0};
+  if (rect) memcpy(region,rect,16);
+  else trt_user32_client_size(w,&region[2],&region[3]);
+  if (clip) {
+    for (int i=0;i<2;++i) {
+      if (region[i]<clip[i]) region[i]=clip[i];
+      if (region[i+2]>clip[i+2]) region[i+2]=clip[i+2];
+    }
+  }
+  if (!w || dx < -1000000 || dy < -1000000 || dx > 1000000 || dy > 1000000) return 0;
+  return trt_ScrollWindowEx(w,dx,dy,region,clip,nullptr,nullptr,0)!=0;
 }
 // FillRect/FrameRect/InvertRect are the rectangle primitives dialogs and
 // controls use to paint themselves; they take the brush as an argument instead
@@ -2703,6 +2937,55 @@ int TRT_STDCALL trt_DrawTextExW(void* dc, u16* s, int n, i32* r, u32 f, text_par
 u32 TRT_STDCALL trt_GetDialogBaseUnits(void) {
   return (16u << 16) | 8u;
 }
+// The sandbox has no modal desktop dialog loop. Do not report an OK click.
+void* TRT_STDCALL trt_DialogBoxIndirectParamA(void*,const void* tmpl,void*,void*,i64) {
+  trt_SetLastError(tmpl ? 50 : 87);
+  return (void*)(intptr_t)-1;
+}
+int TRT_STDCALL trt_OemToCharA(const char* src,char* dest) {
+  if (!src || !dest) { trt_SetLastError(87); return 0; }
+  // Guest OEM 437 -> ANSI 1252. Unrepresentable glyphs use the ANSI fallback.
+  static constexpr u8 high[] = {199,252,233,226,228,224,229,231,234,235,232,239,238,236,196,197,201,230,198,244,246,242,251,249,255,214,220,162,163,165,63,131,225,237,243,250,241,209,170,186,191,63,172,189,188,161,171,187,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,223,63,63,63,63,181,63,63,63,63,63,63,63,63,63,63,177,63,63,63,63,247,63,176,63,183,63,63,178,63,160};
+  for (;;) {
+    u8 ch=(u8)*src++;
+    *dest++=(char)(ch<128 ? ch : high[ch-128]);
+    if (!ch) return 1;
+  }
+}
+extern "C" int TRT_GUEST_ABI trt_GetTextExtentPoint32W(void*,const u16*,int,void*);
+u32 TRT_STDCALL trt_GetTabbedTextExtentW(void* dc,const u16* s,int n,int tabs,const int* stops) {
+  if (!s || n<0 || n>32767 || tabs<0 || tabs>4096 || (tabs && !stops) ||
+      !trt_user32_dc_is_valid(dc)) return 0;
+  i32 size[2]={};
+  const u16 space=32;
+  if (!trt_GetTextExtentPoint32W(dc,&space,1,size)) return 0;
+  const i64 step=tabs==1 ? stops[0] : 8*size[0];
+  if (step<=0) return 0;
+  i64 x=0;
+  int tab=0,start=0;
+  for (int i=0; i<=n; ++i) {
+    if (i<n && s[i]!=9) continue;
+    if (i>start) {
+      if (!trt_GetTextExtentPoint32W(dc,s+start,i-start,size)) return 0;
+      x+=size[0];
+    }
+    if (i<n) {
+      if (tabs>1) while (tab<tabs && stops[tab]<=x) ++tab;
+      x=(tabs>1 && tab<tabs) ? stops[tab++] : (x/step+1)*step;
+    }
+    start=i+1;
+  }
+  return (u32(x)&0xffffu)|(u32(size[1])<<16);
+}
+extern "C" i16 TRT_STDCALL trt_GetKeyState(int);
+int TRT_STDCALL trt_TranslateMDISysAccel(void* client,const void* msg) {
+  if (!client || !msg) return 0;
+  const auto* words=(const u32*)msg;
+  if (words[2]!=0x100 || !(trt_GetKeyState(17)&0x8000) || (trt_GetKeyState(18)&0x8000))
+    return 0;
+  if (words[4]!=9 && words[4]!=0x75) return 0;
+  return trt_PostMessageW(client,0x224,0,(trt_GetKeyState(16)&0x8000)!=0); // WM_MDINEXT
+}
 void* TRT_STDCALL trt_DialogBoxIndirectParamW(void* inst, const void* tmpl,
                                               void* parent, void* proc,
                                               i64 init) {
@@ -3394,8 +3677,7 @@ i64 TRT_STDCALL trt_DefMDIChildProcA(void* hwnd, u32 msg, u64 wp, i64 lp) {
 
 int TRT_STDCALL trt_InsertMenuW(void* hMenu, u32 uPosition, u32 uFlags,
                                 u64 uIDNewItem, const u16* lpNewItem) {
-  (void)uPosition; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
-  return hMenu ? 1 : 0;
+  return menu_write(hMenu,uPosition,uFlags,uIDNewItem,lpNewItem,false,false);
 }
 
 int TRT_STDCALL trt_GetMenuItemInfoW(void* hMenu, u32 item, int fByPosition,
@@ -3418,25 +3700,14 @@ int TRT_STDCALL trt_SetMenuItemInfoA(void* hmenu, u32 item, int fByPos,
   return 1;
 }
 
-int TRT_STDCALL trt_GetMenuItemCount(void* hMenu) {
-  // Bridge menus are inert handles (CreateMenu / CreatePopupMenu) with no
-  // tracked items; anything else is not a menu we issued.
-  if (hMenu == (void*)(uintptr_t)0x00080001ULL ||
-      hMenu == (void*)(uintptr_t)0x00080002ULL)
-    return 0;
-  return -1;
+int TRT_STDCALL trt_GetMenuItemCount(void* h) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* list=lookup_menu(h);
+  return list ? (int)list->size() : -1;
 }
-
-// ---- Run 86: os-fallback census (Barro 22 / PokeBrawl telemetry) ----
-// These exports resolved to the real console DLL ("os fallback"), leaking
-// synthetic guest handles into the OS. Bridge them with honest semantics.
-
-// The inert handles CreateMenu / CreatePopupMenu / GetSystemMenu hand out
-// (see the menu block above); anything else is not a menu we issued.
 static int menu_handle_known(const void* h) {
-  return h == (const void*)(uintptr_t)0x00080001ULL ||
-         h == (const void*)(uintptr_t)0x00080002ULL ||
-         h == (const void*)(uintptr_t)0x00080003ULL;
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  return menus.count((uintptr_t)h)!=0;
 }
 
 int TRT_STDCALL trt_GetMenuItemRect(void* hWnd, void* hMenu, u32 uItem,
@@ -3446,9 +3717,7 @@ int TRT_STDCALL trt_GetMenuItemRect(void* hWnd, void* hMenu, u32 uItem,
     trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
     return 0;
   }
-  // Bridge menus hold no items and have no layout (GetMenuItemCount answers
-  // 0), so there is no honest rectangle: zero it and fail instead of
-  // inventing coordinates.
+  // No desktop menu geometry is available for a virtual entry.
   memset(lprcItem, 0, 16);
   trt_SetLastError(menu_handle_known(hMenu)
                        ? 1456   // ERROR_MENU_ITEM_NOT_FOUND
@@ -3456,18 +3725,20 @@ int TRT_STDCALL trt_GetMenuItemRect(void* hWnd, void* hMenu, u32 uItem,
   return 0;
 }
 
-int TRT_STDCALL trt_RemoveMenu(void* hMenu, u32 uPosition, u32 uFlags) {
-  (void)uPosition; (void)uFlags;
-  if (!menu_handle_known(hMenu)) {
-    trt_SetLastError(1401);  // ERROR_INVALID_MENU_HANDLE
-    return 0;
-  }
-  // A mutation on the inert menu state: AppendMenu / SetMenuItemInfo /
-  // DeleteMenu accept the same handles, so the removal is accepted too
-  // (there is no item list to consult). Handles we never issued fail.
+static int erase_menu_entry(void* h,u32 key,u32 flags,bool destroy) {
+  std::lock_guard<std::recursive_mutex> lock(menu_mu);
+  auto* list=lookup_menu(h);
+  if (!list) return 0;
+  size_t i=item_at(*list,key,flags);
+  if (i==list->size()) { trt_SetLastError(1456); return 0; }
+  auto item=std::move((*list)[i]);
+  list->erase(list->begin()+i);
+  if (destroy && (item.flags&16)) trt_DestroyMenu((void*)(uintptr_t)item.id);
   return 1;
 }
-
+int TRT_STDCALL trt_RemoveMenu(void* h,u32 key,u32 flags) {
+  return erase_menu_entry(h,key,flags,false);
+}
 int TRT_STDCALL trt_SetMenuInfo(void* hMenu, const void* lpcmi) {
   if (!menu_handle_known(hMenu)) {
     trt_SetLastError(1401);  // ERROR_INVALID_MENU_HANDLE
@@ -3557,11 +3828,9 @@ int TRT_STDCALL trt_SwapMouseButton(int swap) {
   return prev;
 }
 
-int TRT_STDCALL trt_DeleteMenu(void* hMenu, u32 uPosition, u32 uFlags) {
-  (void)uPosition; (void)uFlags;
-  return hMenu ? 1 : 0;
+int TRT_STDCALL trt_DeleteMenu(void* h,u32 key,u32 flags) {
+  return erase_menu_entry(h,key,flags,true);
 }
-
 int TRT_STDCALL trt_GetClipboardFormatNameA(u32 format, char* lpszFormatName,
                                             int cchMaxCount) {
   if (!lpszFormatName || cchMaxCount <= 0) {
@@ -4140,6 +4409,24 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"DrawTextExW", (void*)&trt_DrawTextExW},
   {"DrawTextExA", (void*)&trt_DrawTextExA},
   {"DrawFocusRect", (void*)&trt_DrawFocusRect},
+  {"GetWindowInfo", (void*)&trt_GetWindowInfo},
+  {"GetScrollInfo", (void*)&trt_GetScrollInfo},
+  {"SetScrollInfo", (void*)&trt_SetScrollInfo},
+  {"SetScrollPos", (void*)&trt_SetScrollPos},
+  {"GetScrollPos", (void*)&trt_GetScrollPos},
+  {"SetScrollRange", (void*)&trt_SetScrollRange},
+  {"SetLastErrorEx", (void*)&trt_SetLastErrorEx},
+  {"ScrollWindow", (void*)&trt_ScrollWindow},
+  {"ChangeClipboardChain", (void*)&trt_ChangeClipboardChain},
+  {"SetClipboardViewer", (void*)&trt_SetClipboardViewer},
+  {"GetMenuState", (void*)&trt_GetMenuState},
+  {"GetMenuItemID", (void*)&trt_GetMenuItemID},
+  {"GetMenuStringW", (void*)&trt_GetMenuStringW},
+  {"LoadMenuIndirectW", (void*)&trt_LoadMenuIndirectW},
+  {"DialogBoxIndirectParamA", (void*)&trt_DialogBoxIndirectParamA},
+  {"OemToCharA", (void*)&trt_OemToCharA},
+  {"GetTabbedTextExtentW", (void*)&trt_GetTabbedTextExtentW},
+  {"TranslateMDISysAccel", (void*)&trt_TranslateMDISysAccel},
   {"DrawTextW", (void*)&trt_DrawTextW},
   {"DrawTextA", (void*)&trt_DrawTextA},
   {"GetDialogBaseUnits", (void*)&trt_GetDialogBaseUnits},

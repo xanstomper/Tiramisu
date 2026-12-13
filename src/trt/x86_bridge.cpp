@@ -205,6 +205,78 @@ static u32 reg_key32(x86_context* ctx, void* fn, const char* symbol, const u32* 
 // Call an already-resolved 64-bit bridge function with 32-bit arguments.
 static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
                             const char* symbol, uint32_t* args, int nargs) {
+    if (mod_eq(module,"kernel32") && sym_eq(symbol,"GetPrivateProfileSectionNamesW")) {
+        if (!args[0] || !args[1] || args[1]>0x7fffffff ||
+            !x86_nt_span(ctx,args[0],2*args[1]) || !x86_process_text(ctx,args[2],true,false)) {
+            ctx->last_error=87; return 0;
+        }
+        using Names = u32 (TRT_BRIDGE_ABI*)(void*,u32,const void*);
+        return ((Names)fn)(ctx->mem.base+args[0],args[1],args[2] ? ctx->mem.base+args[2] : nullptr);
+    }
+    if (mod_eq(module,"user32")) {
+        auto ptr=[&](u32 va)->void* { return va ? ctx->mem.base+va : nullptr; };
+        void* wnd=(void*)(uintptr_t)args[0];
+        auto bad=[&]() -> u32 { ctx->last_error=87; return 0; };
+        if (sym_eq(symbol,"SetLastErrorEx")) { ctx->last_error=args[0]; return 0; }
+        if (sym_eq(symbol,"DialogBoxIndirectParamA")) {
+            ctx->last_error=args[1] ? 50 : 87;
+            return ~0u;
+        }
+        if (sym_eq(symbol,"TranslateMDISysAccel")) {
+            if (!x86_nt_span(ctx,args[1],28)) return bad();
+            u32 msg[6] = {args[0],0,x86_mem_read32(ctx,args[1]+4),0,x86_mem_read32(ctx,args[1]+8),0};
+            return ((int(TRT_BRIDGE_ABI*)(void*,void*))fn)(wnd,msg);
+        }
+        if (sym_eq(symbol,"GetWindowInfo")) {
+            if (!x86_nt_span(ctx,args[1],60)) return bad();
+            return ((int(TRT_BRIDGE_ABI*)(void*,void*))fn)(wnd,ptr(args[1]));
+        }
+        if (sym_eq(symbol,"GetScrollInfo") || sym_eq(symbol,"SetScrollInfo")) {
+            if (!x86_nt_span(ctx,args[2],4)) return bad();
+            u32 size=x86_mem_read32(ctx,args[2]);
+            if ((size!=24 && size!=28) || !x86_nt_span(ctx,args[2],size)) return bad();
+            if (nargs==3) return ((int(TRT_BRIDGE_ABI*)(void*,int,void*))fn)(wnd,args[1],ptr(args[2]));
+            return ((int(TRT_BRIDGE_ABI*)(void*,int,void*,int))fn)(wnd,args[1],ptr(args[2]),args[3]);
+        }
+        if (sym_eq(symbol,"OemToCharA")) {
+            if (!args[0] || !x86_process_text(ctx,args[0],false,false) ||
+                !x86_nt_span(ctx,args[1],(u32)strlen((char*)ptr(args[0]))+1)) return bad();
+            return ((int(TRT_BRIDGE_ABI*)(void*,void*))fn)(ptr(args[0]),ptr(args[1]));
+        }
+        const bool append=sym_eq(symbol,"AppendMenuW") || sym_eq(symbol,"AppendMenuA");
+        if (append || sym_eq(symbol,"InsertMenuW") ||
+            sym_eq(symbol,"ModifyMenuA") || sym_eq(symbol,"ModifyMenuW")) {
+            const int index=append ? 3 : 4;
+            const bool w=symbol[strlen(symbol)-1]=='W';
+            if (args[index-2] & (4|0x100)) { ctx->last_error=50; return 0; }
+            void* text=nullptr;
+            if (!(args[index-2]&0x800)) {
+                if (!x86_process_text(ctx,args[index],w,false)) return bad();
+                text=ptr(args[index]);
+            }
+            if (append) return ((int(TRT_BRIDGE_ABI*)(void*,u32,u64,void*))fn)(wnd,args[1],args[2],text);
+            return ((int(TRT_BRIDGE_ABI*)(void*,u32,u32,u64,void*))fn)(wnd,args[1],args[2],args[3],text);
+        }
+        if (sym_eq(symbol,"GetMenuStringW")) {
+            if (args[2] && args[3] && (args[3]>0x7fffffff || !x86_nt_span(ctx,args[2],args[3]*2))) return bad();
+            return ((int(TRT_BRIDGE_ABI*)(void*,u32,void*,int,u32))fn)(wnd,args[1],ptr(args[2]),args[3],args[4]);
+        }
+        if (sym_eq(symbol,"GetTabbedTextExtentW")) {
+            if (args[2]>32767 || args[3]>4096 || !x86_nt_span(ctx,args[1],2*(args[2] ? args[2] : 1)) ||
+                (args[3] && !x86_nt_span(ctx,args[4],args[3]*4))) return bad();
+            return ((u32(TRT_BRIDGE_ABI*)(void*,void*,int,int,void*))fn)(wnd,ptr(args[1]),args[2],args[3],ptr(args[4]));
+        }
+        if (sym_eq(symbol,"ScrollWindow")) {
+            if ((args[3] && !x86_nt_span(ctx,args[3],16)) || (args[4] && !x86_nt_span(ctx,args[4],16))) return bad();
+            return ((int(TRT_BRIDGE_ABI*)(void*,int,int,void*,void*))fn)(wnd,args[1],args[2],ptr(args[3]),ptr(args[4]));
+        }
+        if (sym_eq(symbol,"LoadMenuIndirectW")) {
+            if (!x86_nt_span(ctx,args[0],4)) return bad();
+            u32 skip=x86_mem_read16(ctx,args[0]+2);
+            if (!x86_nt_span(ctx,args[0],4+skip+65536)) return bad();
+            return (u32)(uintptr_t)((void*(TRT_BRIDGE_ABI*)(void*))fn)(ptr(args[0]));
+        }
+    }
     if (mod_eq(module,"kernel32") &&
         (sym_eq(symbol,"RemoveDirectoryA") || sym_eq(symbol,"RemoveDirectoryW"))) {
         if (!args[0] || !x86_process_text(ctx,args[0],sym_eq(symbol,"RemoveDirectoryW"),false)) {
@@ -1252,6 +1324,17 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"user32","EndPaint",2},{"user32","GetClientRect",2},
         {"user32","GetWindowRect",2},{"user32","SetWindowTextA",2},
         {"user32","SetWindowTextW",2},{"user32","GetWindowTextA",3},
+        {"kernel32","GetPrivateProfileSectionNamesW",3},
+        {"gdi32","CreateHalftonePalette",1},{"gdi32","GetClipRgn",2},
+        {"user32","GetScrollInfo",3},{"user32","SetScrollInfo",4},
+        {"user32","GetScrollPos",2},{"user32","SetScrollPos",4},
+        {"user32","SetScrollRange",5},{"user32","GetWindowInfo",2},
+        {"user32","SetLastErrorEx",2},{"user32","ScrollWindow",5},
+        {"user32","ChangeClipboardChain",2},{"user32","SetClipboardViewer",1},
+        {"user32","GetMenuState",3},{"user32","GetMenuItemID",2},
+        {"user32","GetMenuStringW",5},{"user32","LoadMenuIndirectW",1},
+        {"user32","DialogBoxIndirectParamA",5},{"user32","OemToCharA",2},
+        {"user32","GetTabbedTextExtentW",5},{"user32","TranslateMDISysAccel",2},
         {"user32","DrawTextExW",6},{"user32","DrawTextExA",6},
         {"user32","DrawEdge",4},{"user32","DrawFocusRect",2},{"user32","GetDlgCtrlID",1},
         {"user32","GetWindowTextW",3},{"user32","GetWindowLongA",2},

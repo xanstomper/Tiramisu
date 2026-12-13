@@ -139,6 +139,7 @@ surface* ensure_locked(void* hdc, i32 w, i32 h, bool* created) {
   s->hdc = hdc;
   s->w = w;
   s->h = h;
+  s->explicit_clip = false;
   s->clip_l = 0;
   s->clip_t = 0;
   s->clip_r = w;
@@ -360,6 +361,7 @@ bool intersect_clip(void* hdc, i32 l, i32 t, i32 r, i32 b2, bool* empty) {
   for (int i = 0; i < kMaxSurfaces; ++i) {
     if (g_surfaces[i].used && g_surfaces[i].hdc == hdc) {
       surface& s = g_surfaces[i];
+      s.explicit_clip = true;
       if (l > s.clip_l) s.clip_l = l;
       if (t > s.clip_t) s.clip_t = t;
       if (r < s.clip_r) s.clip_r = r;
@@ -374,10 +376,11 @@ bool intersect_clip(void* hdc, i32 l, i32 t, i32 r, i32 b2, bool* empty) {
   return false;
 }
 
-void set_clip(void* hdc, i32 l, i32 t, i32 r, i32 b) {
+void set_clip(void* hdc, i32 l, i32 t, i32 r, i32 b, bool selected) {
   std::lock_guard<std::mutex> lk(g_mu);
   surface* s = ensure_locked(hdc, 0, 0, nullptr);
   if (!s) return;
+  s->explicit_clip = selected;
   s->clip_l = l;
   s->clip_t = t;
   s->clip_r = r;
@@ -424,12 +427,14 @@ int clip_rect_op_locked(surface& s, i32 l, i32 t, i32 r, i32 b, clip_op op) {
     }
   }
   if (visible == 0) {
+    s.explicit_clip = true;
     s.clip_l = s.clip_r = 0;
     s.clip_t = s.clip_b = 0;
     free(s.mask);
     s.mask = nullptr;
     return 1;  // NULLREGION
   }
+  s.explicit_clip = true;
   s.clip_l = bl; s.clip_t = bt; s.clip_r = br; s.clip_b = bb;
   const size_t bounds_area = (size_t)(br - bl) * (size_t)(bb - bt);
   if (visible == bounds_area) {
@@ -516,6 +521,7 @@ bool clip_snapshot(void* hdc, clip_state* out) {
       const surface& s = g_surfaces[i];
       out->l = s.clip_l; out->t = s.clip_t;
       out->r = s.clip_r; out->b = s.clip_b;
+      out->explicit_clip = s.explicit_clip;
       out->has_mask = s.mask != nullptr;
       out->mask.clear();
       if (s.mask)
@@ -533,6 +539,7 @@ bool clip_restore(void* hdc, const clip_state& st) {
   std::lock_guard<std::mutex> lk(g_mu);
   surface* s = ensure_locked(hdc, 0, 0, nullptr);
   if (!s) return false;
+  s->explicit_clip = st.explicit_clip;
   s->clip_l = st.l; s->clip_t = st.t; s->clip_r = st.r; s->clip_b = st.b;
   free(s->mask);
   s->mask = nullptr;

@@ -28,6 +28,7 @@ struct surface {
   u32* px;          // 0x00RRGGBB, row-major
   u8* mask;         // optional 1-byte-per-pixel visibility mask (path clip)
   i32 clip_l, clip_t, clip_r, clip_b;
+  bool explicit_clip;
   u64 last_dump_ms;
   bool used;
 };
@@ -60,7 +61,7 @@ i32 height(void* hdc);
 bool clip_box(void* hdc, i32* l, i32* t, i32* r, i32* b);
 bool intersect_clip(void* hdc, i32 l, i32 t, i32 r, i32 b, bool* empty);
 bool exclude_clip(void* hdc, i32 l, i32 t, i32 r, i32 b);
-void set_clip(void* hdc, i32 l, i32 t, i32 r, i32 b);
+void set_clip(void* hdc, i32 l, i32 t, i32 r, i32 b, bool selected=true);
 
 // Boolean rectangular clip operations against the real per-pixel
 // visibility (clip rect AND path mask). Returns -1 when the DC has no
@@ -79,6 +80,7 @@ struct clip_state {
   i32 l = 0, t = 0, r = 0, b = 0;
   std::vector<u8> mask;
   bool has_mask = false;
+  bool explicit_clip = false;
   bool valid = false;
 };
 bool clip_snapshot(void* hdc, clip_state* out);

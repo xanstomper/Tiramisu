@@ -443,7 +443,9 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
 // Defined with the DC records below; a destroyed window frees its surface.
 void drop_window_dc(u64 hwnd);
 
+extern "C" void trt_forget_window_controls(void* hwnd);
 int TRT_STDCALL trt_DestroyWindow(void* hwnd) {
+  trt_forget_window_controls(hwnd);
   const u64 hv = (u64)(uintptr_t)hwnd;
   {
     std::lock_guard<std::mutex> lk(g_win_mu);

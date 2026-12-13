@@ -1953,6 +1953,10 @@ int TRT_STDCALL trt_WritePrivateProfileStringA(const char* app, const char* key,
       app ? wa.data() : nullptr, key ? wk.data() : nullptr,
       value ? wv.data() : nullptr, file ? wf.data() : nullptr);
 }
+u32 TRT_STDCALL trt_GetPrivateProfileSectionNamesW(u16* out, u32 size, const u16* file) {
+  return trt_GetPrivateProfileStringW(nullptr,nullptr,nullptr,out,size,file);
+}
+
 u32 TRT_STDCALL trt_GetPrivateProfileIntW(const u16* app, const u16* key,
                                           int def, const u16* file) {
   u16 buf[64];
@@ -5018,6 +5022,7 @@ static const trt_named_fn k_gap_fns[] = {
   {"lstrcatA", (void*)&trt_lstrcatA},
   {"lstrcpynW", (void*)&trt_lstrcpynW},
   {"lstrcpynA", (void*)&trt_lstrcpynA},
+  {"GetPrivateProfileSectionNamesW", (void*)&trt_GetPrivateProfileSectionNamesW},
   {"GetPrivateProfileStringW", (void*)&trt_GetPrivateProfileStringW},
   {"GetPrivateProfileStringA", (void*)&trt_GetPrivateProfileStringA},
   {"WritePrivateProfileStringW", (void*)&trt_WritePrivateProfileStringW},
