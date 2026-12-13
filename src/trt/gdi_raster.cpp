@@ -1466,4 +1466,88 @@ i64 non_background_pixels(void* hdc, u32 background_colorref) {
   return -1;
 }
 
+
+bool image_bgra_bilinear(void* hdc, i32 x, i32 y, i32 w, i32 h,
+                         const u32* bgra, i32 src_stride_px, i32 src_w,
+                         i32 src_h, u8 alpha) {
+  if (!bgra || w <= 0 || h <= 0 || src_w <= 0 || src_h <= 0) return false;
+  if (src_stride_px < src_w) src_stride_px = src_w;
+  std::lock_guard<std::mutex> lk(g_mu);
+  surface* s = ensure_locked(hdc, 0, 0, nullptr);
+  if (!s) return false;
+  for (i32 j = 0; j < h; ++j) {
+    const i32 py = y + j;
+    if (py < 0 || py >= s->h) continue;
+    float fy = ((float)j + 0.5f) * (float)src_h / (float)h - 0.5f;
+    if (fy < 0) fy = 0;
+    if (fy > (float)(src_h - 1)) fy = (float)(src_h - 1);
+    const i32 y0 = (i32)fy;
+    const i32 y1 = y0 + 1 < src_h ? y0 + 1 : y0;
+    const float wy = fy - (float)y0;
+    for (i32 i = 0; i < w; ++i) {
+      const i32 px = x + i;
+      if (px < 0 || px >= s->w) continue;
+      float fx = ((float)i + 0.5f) * (float)src_w / (float)w - 0.5f;
+      if (fx < 0) fx = 0;
+      if (fx > (float)(src_w - 1)) fx = (float)(src_w - 1);
+      const i32 x0 = (i32)fx;
+      const i32 x1 = x0 + 1 < src_w ? x0 + 1 : x0;
+      const float wx = fx - (float)x0;
+      const u32 c00 = bgra[(size_t)y0 * src_stride_px + x0];
+      const u32 c10 = bgra[(size_t)y0 * src_stride_px + x1];
+      const u32 c01 = bgra[(size_t)y1 * src_stride_px + x0];
+      const u32 c11 = bgra[(size_t)y1 * src_stride_px + x1];
+      u32 out = 0;
+      for (int sh = 0; sh < 32; sh += 8) {
+        const float v00 = (float)((c00 >> sh) & 0xFF);
+        const float v10 = (float)((c10 >> sh) & 0xFF);
+        const float v01 = (float)((c01 >> sh) & 0xFF);
+        const float v11 = (float)((c11 >> sh) & 0xFF);
+        const float top = v00 + (v10 - v00) * wx;
+        const float bot = v01 + (v11 - v01) * wx;
+        float v = top + (bot - top) * wy;
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        out |= (u32)(v + 0.5f) << sh;
+      }
+      put_rgb(s, px, py, out & 0xFFFFFFu, ((out >> 24) * alpha) / 255u);
+    }
+  }
+  maybe_dump(s);
+  return true;
+}
+
+void gradient_angle(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 argb0,
+                    u32 argb1, float angle_deg) {
+  if (r <= l || b <= t) return;
+  std::lock_guard<std::mutex> lk(g_mu);
+  surface* s = ensure_locked(hdc, 0, 0, nullptr);
+  if (!s) return;
+  const float rad = angle_deg * 3.14159265f / 180.0f;
+  const float dx = cosf(rad), dy = sinf(rad);
+  const float cx = ((float)l + (float)r) * 0.5f;
+  const float cy = ((float)t + (float)b) * 0.5f;
+  const float extent =
+      fabsf(dx) * (float)(r - l) + fabsf(dy) * (float)(b - t);
+  for (i32 y = t; y < b; ++y) {
+    if (y < 0 || y >= s->h) continue;
+    for (i32 x = l; x < r; ++x) {
+      if (x < 0 || x >= s->w) continue;
+      float u = extent > 0
+                    ? (((float)x + 0.5f - cx) * dx +
+                       ((float)y + 0.5f - cy) * dy) / extent + 0.5f
+                    : 0.0f;
+      if (u < 0) u = 0;
+      if (u > 1) u = 1;
+      u32 out = 0;
+      for (int sh = 0; sh < 32; sh += 8) {
+        const float a = (float)((argb0 >> sh) & 0xFF);
+        const float c = (float)((argb1 >> sh) & 0xFF);
+        out |= (u32)(a + (c - a) * u + 0.5f) << sh;
+      }
+      put_rgb(s, x, y, out & 0xFFFFFFu, out >> 24);
+    }
+  }
+}
+
 }  // namespace trt_raster

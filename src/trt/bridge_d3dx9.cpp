@@ -16,6 +16,7 @@
 #include "thunk.h"
 
 #include <atomic>
+#include <vector>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1169,9 +1170,26 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileExW(
 // table needs a DXBC CTAB parser; ID3DXFont is a full text renderer.
 static int TRT_GUEST_ABI dx9_stub_e_notimpl() { return E_NOTIMPL_DX; }
 
-// Mip generation is skipped: the texture keeps the levels it was created
-// with. Returns S_OK so loaders that filter after upload proceed.
-static int TRT_GUEST_ABI dx_FilterTexture(void*, void*, u32, u32) { return 0; }
+// Real implementations below (after the surface-lock helpers).
+static int TRT_GUEST_ABI dx_FilterTexture(void* tex, const void* palette,
+                                          u32 src_level, u32 filter);
+static int TRT_GUEST_ABI dx_LoadSurfaceFromSurface(
+    void* dst, const void* dst_palette, const void* dst_rect, void* src,
+    const void* src_palette, const void* src_rect, u32 filter, u32 color_key);
+static int TRT_GUEST_ABI dx_SaveSurfaceToFileA(const char* file, u32 format,
+                                               void* surface,
+                                               const void* palette,
+                                               const void* rect);
+static int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* file, u32 format,
+                                               void* surface,
+                                               const void* palette,
+                                               const void* rect);
+static int TRT_GUEST_ABI dx_SaveTextureToFileA(const char* file, u32 format,
+                                               void* tex,
+                                               const void* palette);
+static int TRT_GUEST_ABI dx_SaveTextureToFileW(const u16* file, u32 format,
+                                               void* tex,
+                                               const void* palette);
 
 // ---- D3DX9 gap set (telemetry: d3dx9_29 importers) -----------------------
 // The five math functions are the standard D3DX formulas; DeclaratorFromFVF
@@ -1686,6 +1704,252 @@ void dx_unlock_tex_level0(void* surf) {
 }
 }  // namespace
 
+}  // extern C (C++ helpers below)
+
+// ---- D3DXFilterTexture / LoadSurfaceFromSurface / Save*ToFile -------------
+// Box-filter mip generation for A8R8G8B8/X8R8G8B8 COM textures: each level
+// below src_level is the 2x2 average of the level above (edge-clamped).
+static int TRT_GUEST_ABI dx_FilterTexture(void* tex, const void* palette,
+                                          u32 src_level, u32 filter) {
+  (void)palette;
+  (void)filter;
+  if (!tex) return (int)0x80070057u;
+  if ((uintptr_t)tex < 65536u) return E_NOTIMPL_DX;  // bare handle: 1 level
+  void** vt = *(void***)tex;
+  if (!vt || (const void**)vt != g_tex9_vtbl) return (int)0x80070057u;
+  auto get_count = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[13]);
+  const u32 levels = get_count(tex);
+  if (src_level >= levels) return (int)0x80070057u;
+  // Snapshot the source level, then generate downward.
+  dx_locked_rect lr{};
+  dx_surface_desc desc{};
+  void* surf = nullptr;
+  int rc = dx_lock_tex_level0(tex, src_level, &lr, &desc, &surf);
+  if (rc != 0) return rc;
+  u32 pw = desc.width, ph = desc.height;
+  std::vector<u8> prev((size_t)pw * ph * 4);
+  for (u32 y = 0; y < ph; ++y)
+    memcpy(prev.data() + (size_t)y * pw * 4,
+           (const u8*)lr.bits + (size_t)y * (size_t)lr.pitch, (size_t)pw * 4);
+  dx_unlock_tex_level0(surf);
+  for (u32 m = src_level + 1; m < levels; ++m) {
+    dx_locked_rect mlr{};
+    dx_surface_desc mdesc{};
+    void* msurf = nullptr;
+    rc = dx_lock_tex_level0(tex, m, &mlr, &mdesc, &msurf);
+    if (rc != 0) return rc;
+    const u32 mw = mdesc.width, mh = mdesc.height;
+    std::vector<u8> cur((size_t)mw * mh * 4);
+    for (u32 y = 0; y < mh; ++y) {
+      for (u32 x = 0; x < mw; ++x) {
+        u32 acc[4] = {0, 0, 0, 0};
+        for (u32 dy = 0; dy < 2; ++dy) {
+          u32 sy = y * 2 + dy;
+          if (sy >= ph) sy = ph - 1;
+          for (u32 dx = 0; dx < 2; ++dx) {
+            u32 sx = x * 2 + dx;
+            if (sx >= pw) sx = pw - 1;
+            const u8* px = prev.data() + ((size_t)sy * pw + sx) * 4;
+            for (int ch = 0; ch < 4; ++ch) acc[ch] += px[ch];
+          }
+        }
+        u8* out = cur.data() + ((size_t)y * mw + x) * 4;
+        for (int ch = 0; ch < 4; ++ch) out[ch] = (u8)((acc[ch] + 2) / 4);
+        if (mdesc.format == 22) out[3] = 255;
+      }
+    }
+    for (u32 y = 0; y < mh; ++y)
+      memcpy((u8*)mlr.bits + (size_t)y * (size_t)mlr.pitch,
+             cur.data() + (size_t)y * mw * 4, (size_t)mw * 4);
+    dx_unlock_tex_level0(msurf);
+    prev.swap(cur);
+    pw = mw;
+    ph = mh;
+  }
+  return 0;
+}
+
+namespace {
+struct dx_surf_lock {
+  void* surf = nullptr;
+  dx_locked_rect lr{};
+  dx_surface_desc desc{};
+  bool ok = false;
+};
+dx_surf_lock dx_lock_surface(void* surface) {
+  dx_surf_lock out;
+  if (!surface) return out;
+  void** vt = *(void***)surface;
+  if (!vt) return out;
+  auto get_desc =
+      reinterpret_cast<int(TRT_GUEST_ABI*)(void*, dx_surface_desc*)>(vt[12]);
+  auto lock_rect = reinterpret_cast<int(TRT_GUEST_ABI*)(
+      void*, dx_locked_rect*, const void*, u32)>(vt[13]);
+  if (get_desc(surface, &out.desc) != 0) return out;
+  if (out.desc.format != 21 && out.desc.format != 22) return out;
+  if (lock_rect(surface, &out.lr, nullptr, 0) != 0 || !out.lr.bits)
+    return out;
+  out.surf = surface;
+  out.ok = true;
+  return out;
+}
+void dx_unlock_surface(dx_surf_lock& l) {
+  if (!l.ok) return;
+  void** vt = *(void***)l.surf;
+  auto unlock_rect = reinterpret_cast<int(TRT_GUEST_ABI*)(void*)>(vt[14]);
+  unlock_rect(l.surf);
+  l.ok = false;
+}
+}  // namespace
+
+static int TRT_GUEST_ABI dx_LoadSurfaceFromSurface(
+    void* dst, const void* dst_palette, const void* dst_rect, void* src,
+    const void* src_palette, const void* src_rect, u32 filter, u32 color_key) {
+  (void)dst_palette;
+  (void)src_palette;
+  (void)filter;
+  dx_surf_lock s = dx_lock_surface(src);
+  dx_surf_lock d = dx_lock_surface(dst);
+  if (!s.ok || !d.ok) {
+    dx_unlock_surface(s);
+    dx_unlock_surface(d);
+    return E_NOTIMPL_DX;
+  }
+  auto rect_or_full = [](const void* r, u32 w, u32 h, i32 out[4]) {
+    if (r) {
+      const i32* v = (const i32*)r;
+      out[0] = v[0]; out[1] = v[1]; out[2] = v[2]; out[3] = v[3];
+    } else {
+      out[0] = 0; out[1] = 0; out[2] = (i32)w; out[3] = (i32)h;
+    }
+  };
+  i32 sr[4], dr[4];
+  rect_or_full(src_rect, s.desc.width, s.desc.height, sr);
+  rect_or_full(dst_rect, d.desc.width, d.desc.height, dr);
+  const i32 sw = sr[2] - sr[0], sh = sr[3] - sr[1];
+  const i32 dw = dr[2] - dr[0], dh = dr[3] - dr[1];
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
+    dx_unlock_surface(s);
+    dx_unlock_surface(d);
+    return (int)0x80070057u;
+  }
+  // Snapshot source first (src may alias dst).
+  std::vector<u8> snap((size_t)sw * sh * 4);
+  for (i32 y = 0; y < sh; ++y) {
+    const i32 sy = sr[1] + y;
+    if (sy < 0 || sy >= (i32)s.desc.height) continue;
+    for (i32 x = 0; x < sw; ++x) {
+      const i32 sx = sr[0] + x;
+      if (sx < 0 || sx >= (i32)s.desc.width) continue;
+      memcpy(snap.data() + ((size_t)y * sw + x) * 4,
+             (const u8*)s.lr.bits + (size_t)sy * (size_t)s.lr.pitch +
+                 (size_t)sx * 4,
+             4);
+    }
+  }
+  const bool use_key = (filter & 0x00010000u) != 0;  // D3DX_FILTER_DITHER? no:
+  // color key applies when the caller passes D3DX_FILTER_COLORKEY (1<<16
+  // is D3DX_FILTER_MIRROR in some headers); honour the documented bit
+  // D3DX_FILTER_COLORKEY = 0x00010000 in d3dx9tex.h.
+  for (i32 y = 0; y < dh; ++y) {
+    const i32 dy = dr[1] + y;
+    if (dy < 0 || dy >= (i32)d.desc.height) continue;
+    const i32 sy = (i32)(((i64)y * sh) / dh);
+    for (i32 x = 0; x < dw; ++x) {
+      const i32 dx = dr[0] + x;
+      if (dx < 0 || dx >= (i32)d.desc.width) continue;
+      const i32 sx = (i32)(((i64)x * sw) / dw);
+      const u8* px = snap.data() + ((size_t)sy * sw + sx) * 4;
+      const u32 argb = (u32)px[3] << 24 | (u32)px[2] << 16 |
+                       (u32)px[1] << 8 | px[0];
+      if (use_key && argb == color_key) continue;
+      u8* out = (u8*)d.lr.bits + (size_t)dy * (size_t)d.lr.pitch +
+                (size_t)dx * 4;
+      memcpy(out, px, 4);
+      if (d.desc.format == 22) out[3] = 255;
+    }
+  }
+  dx_unlock_surface(s);
+  dx_unlock_surface(d);
+  return 0;
+}
+
+namespace {
+// Write encoded bytes to a guest path through the VFS resolver.
+int dx_write_guest_file(const u16* path, const void* data, u32 bytes) {
+  char host_path[1024];
+  if (trt_vfs_resolve_utf16_rw(path, 1, host_path, sizeof(host_path)) != 0)
+    return (int)0x80070057u;
+  FILE* f = fopen(host_path, "wb");
+  if (!f) return (int)0x80004005u;  // E_FAIL
+  const size_t wrote = fwrite(data, 1, bytes, f);
+  fclose(f);
+  return wrote == bytes ? 0 : (int)0x80004005u;
+}
+int dx_save_surface_file(const u16* file, u32 format, void* surface,
+                         const void* palette, const void* rect) {
+  void* buf = nullptr;
+  const int rc =
+      dx_SaveSurfaceToFileInMemory(&buf, format, surface, palette, rect);
+  if (rc != 0) return rc;
+  void** vt = *(void***)buf;
+  auto get_ptr = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*)>(vt[3]);
+  auto get_size = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[4]);
+  auto rel = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[2]);
+  const int wrc = dx_write_guest_file(file, get_ptr(buf), get_size(buf));
+  rel(buf);
+  return wrc;
+}
+}  // namespace
+
+static int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* file, u32 format,
+                                               void* surface,
+                                               const void* palette,
+                                               const void* rect) {
+  if (!file || !surface) return (int)0x80070057u;
+  return dx_save_surface_file(file, format, surface, palette, rect);
+}
+static int TRT_GUEST_ABI dx_SaveSurfaceToFileA(const char* file, u32 format,
+                                               void* surface,
+                                               const void* palette,
+                                               const void* rect) {
+  if (!file || !surface) return (int)0x80070057u;
+  u16 wide[512];
+  size_t i = 0;
+  for (; file[i] && i < 511; ++i) wide[i] = (u8)file[i];
+  wide[i] = 0;
+  return dx_save_surface_file(wide, format, surface, palette, rect);
+}
+static int TRT_GUEST_ABI dx_SaveTextureToFileW(const u16* file, u32 format,
+                                               void* tex,
+                                               const void* palette) {
+  if (!file || !tex || (uintptr_t)tex < 65536u) return E_NOTIMPL_DX;
+  void** vt = *(void***)tex;
+  if (!vt || (const void**)vt != g_tex9_vtbl) return (int)0x80070057u;
+  auto get_level =
+      reinterpret_cast<int(TRT_GUEST_ABI*)(void*, u32, void**)>(vt[18]);
+  void* surf = nullptr;
+  if (get_level(tex, 0, &surf) != 0 || !surf) return E_NOTIMPL_DX;
+  const int rc = dx_save_surface_file(file, format, surf, palette, nullptr);
+  void** svt = *(void***)surf;
+  auto rel = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(svt[2]);
+  rel(surf);
+  return rc;
+}
+static int TRT_GUEST_ABI dx_SaveTextureToFileA(const char* file, u32 format,
+                                               void* tex,
+                                               const void* palette) {
+  if (!file || !tex) return (int)0x80070057u;
+  u16 wide[512];
+  size_t i = 0;
+  for (; file[i] && i < 511; ++i) wide[i] = (u8)file[i];
+  wide[i] = 0;
+  return dx_SaveTextureToFileW(wide, format, tex, palette);
+}
+
+
+extern "C" {
+
 int TRT_GUEST_ABI dx_CreateBuffer(u32 bytes, void** pp_buffer) {
   if (!pp_buffer) return (int)0x80070057u;
   *pp_buffer = nullptr;
@@ -2130,9 +2394,9 @@ int TRT_GUEST_ABI dx_CreateFontA_real(void* dev, int height, u32 width, u32 weig
       {"D3DXCreateVolumeTextureFromFileInMemoryEx",
        (void*)&dx9_stub_e_notimpl},
       {"D3DXFilterTexture", (void*)&dx_FilterTexture},
-      {"D3DXLoadSurfaceFromSurface", (void*)&dx9_stub_e_notimpl},
-      {"D3DXSaveTextureToFileA", (void*)&dx9_stub_e_notimpl},
-      {"D3DXSaveSurfaceToFileA", (void*)&dx9_stub_e_notimpl},
+      {"D3DXLoadSurfaceFromSurface", (void*)&dx_LoadSurfaceFromSurface},
+      {"D3DXSaveTextureToFileA", (void*)&dx_SaveTextureToFileA},
+      {"D3DXSaveSurfaceToFileA", (void*)&dx_SaveSurfaceToFileA},
       {"D3DXSaveSurfaceToFileInMemory", (void*)&dx_SaveSurfaceToFileInMemory},
       {"D3DXCreateTextureFromFileExA", (void*)&dx_CreateTextureFromFileExA},
       {"D3DXSaveTextureToFileInMemory", (void*)&dx_SaveTextureToFileInMemory},
@@ -2140,7 +2404,7 @@ int TRT_GUEST_ABI dx_CreateFontA_real(void* dev, int height, u32 width, u32 weig
       // bridge yet (sibling D3DXSaveTextureToFileA is the same stub);
       // D3DXCreateEffect needs a DXBC CTAB parser (see the stub comment
       // above). Both resolve the import and report E_NOTIMPL honestly.
-      {"D3DXSaveTextureToFileW", (void*)&dx9_stub_e_notimpl},
+      {"D3DXSaveTextureToFileW", (void*)&dx_SaveTextureToFileW},
       {"D3DXCreateEffect", (void*)&dx_CreateEffect_real},
       {"D3DXGetShaderConstantTable", (void*)&dx_GetShaderConstantTable_real},
       {"D3DXCreateFontW", (void*)&dx_CreateFontW_real},

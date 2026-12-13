@@ -11,7 +11,8 @@
 // raw-header queries, WebSocket framing (RFC 6455 client frames, masked),
 // WinHttpGetProxyForUrl (direct when no proxy is configured),
 // WinHttpCheckPlatform (TRUE), WinHttpTimeFrom/ToSystemTime (RFC 1123).
-// What is honest: HTTPS returns ERROR_WINHTTP_SECURE_CHANNEL_ERROR (12157)
+// HTTPS uses the OS TLS stack (net_http); secure+proxy CONNECT is
+// ERROR_WINHTTP_SECURE_CHANNEL_ERROR (12157), named.
 // — no TLS wired yet; auto-proxy detection returns an honest error;
 // async status callbacks are stored and returned but never fired (the bridge
 // has no guest-callback invocation path).
@@ -222,11 +223,6 @@ int body_append(http_rec* req, const void* data, u32 len) {
 // ---- request send (shared by SendRequest, ReceiveResponse, ReadData) ----
 int do_send(http_rec* req) {
   if (!req || req->sent) return req && req->conn ? 1 : 0;
-  if (req->secure) {
-    http_seterr(k_err_tls);
-    log_line("winhttp: WinHttpSendRequest -> FALSE (12157: HTTPS/TLS not wired)");
-    return 0;
-  }
   http_rec* parent = http_rec_of(req->parent);
   http_rec* session = parent ? http_rec_of(parent->parent) : nullptr;
   const char* host = req->server;
@@ -291,8 +287,14 @@ int do_send(http_rec* req) {
   }
   u32 timeout = session ? session->recv_timeout_ms : 30000;
   int terr = 0;
-  struct trt_http_conn* c =
-      trt_http_open(host, port, reqbuf, w, timeout, &terr);
+  if (req->secure && use_proxy) {
+    http_seterr(k_err_tls);
+    log_line("winhttp: HTTPS via named proxy -> FALSE (12157: proxy CONNECT "
+             "not supported)");
+    return 0;
+  }
+  struct trt_http_conn* c = trt_http_open_tls(
+      host, port, req->secure, reqbuf, w, timeout, &terr);
   if (!c) {
     http_seterr((u32)terr);
     char line[256];

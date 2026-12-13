@@ -11,10 +11,11 @@
 // Pinned Wine commit: d5fc2b8f6306fa5f82a9c4a1f1c77255e3defd3a
 // (wine-mirror/wine, Wine 12.0-rc1 era).
 //
-// HTTPS is NOT supported yet: trt_http_open returns TRT_HTTP_E_TLS (12057)
-// for https URLs and the caller reports it honestly. Plain HTTP covers the
-// telemetry-named use (update checks, MOTD, phone-home); TLS via the OS
-// schannel is a follow-up, not a silent success.
+// HTTPS goes through the OS TLS stack: WinRT Windows.Web.Http on the
+// UWP console host (Schannel-backed, certificate validation by the OS),
+// WinHTTP on desktop Windows. The Linux test harness has no TLS stack
+// and returns TRT_HTTP_E_TLS honestly. TLS responses are buffered whole
+// (body in memory); plain HTTP streams over the socket as before.
 //
 // The transport uses the host socket API directly (#ifdef _WIN32 Winsock,
 // else POSIX) — the same calls bridge_ws2.cpp's Windows half makes — so it
@@ -76,6 +77,10 @@ struct trt_http_conn {
   u32 buf_len, buf_pos;
   int eof;             // 1 when the body is fully consumed
   int err;             // last transport error (TRT_HTTP_E_*)
+  // TLS path: whole response body buffered by the OS HTTP stack.
+  char* tls_body;
+  u64 tls_body_len;
+  u64 tls_body_pos;
 };
 
 // Open a connection and send the full request text (request line + headers +
@@ -85,6 +90,11 @@ struct trt_http_conn {
 struct trt_http_conn* trt_http_open(const char* host, u16 port,
                                     const char* request, u32 req_len,
                                     u32 timeout_ms, int* err_out);
+// use_tls=1: request target must be origin-form; host/port are the TLS
+// endpoint (SNI + certificate name). Proxy CONNECT is not supported.
+struct trt_http_conn* trt_http_open_tls(const char* host, u16 port, int use_tls,
+                                        const char* request, u32 req_len,
+                                        u32 timeout_ms, int* err_out);
 
 // Read up to len body bytes. Returns 1 on success (*got may be 0 at EOF),
 // 0 on transport error (use trt_http_last_error()).

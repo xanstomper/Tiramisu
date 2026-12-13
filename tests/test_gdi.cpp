@@ -1361,6 +1361,48 @@ int main(int argc, char** argv) {
         g_patblt(dc, 60, 900, 200, 120, 0x00FF0062u);
       }
 
+      // GDI+ dash pen + gradient line brush (real raster paths).
+      {
+        auto gp_pen2 = (i32(TRT_GUEST_ABI*)(u32, float, i32, void**))
+            resolve_gdiplus("GdipCreatePen1");
+        auto gp_dash = (i32(TRT_GUEST_ABI*)(void*, i32))resolve_gdiplus(
+            "GdipSetPenDashStyle");
+        auto gp_line2 =
+            (i32(TRT_GUEST_ABI*)(void*, void*, i32, i32, i32, i32))
+                resolve_gdiplus("GdipDrawLineI");
+        auto gp_grad = (i32(TRT_GUEST_ABI*)(const void*, u32, u32, float,
+                                            i32, i32, void**))
+            resolve_gdiplus("GdipCreateLineBrushFromRectWithAngleI");
+        auto gp_fillrect2 =
+            (i32(TRT_GUEST_ABI*)(void*, void*, i32, i32, i32, i32))
+                resolve_gdiplus("GdipFillRectangleI");
+        void* gfx2 = nullptr;
+        auto gp_fromhdc3 = (i32(TRT_GUEST_ABI*)(void*, void**))
+            resolve_gdiplus("GdipCreateFromHDC");
+        CHECK(gp_fromhdc3(dc, &gfx2) == 0 && gfx2, "GDI+ dash Graphics");
+        void* pen2 = nullptr;
+        CHECK(gp_pen2(0xFF000000u, 1.0f, 2, &pen2) == 0 && pen2,
+              "GDI+ dash pen");
+        CHECK(gp_dash(pen2, 1) == 0, "GdipSetPenDashStyle Dash");
+        gp_line2(gfx2, pen2, 0, 1040, 40, 1040);
+        CHECK(g_getpix(dc, 1, 1040) == 0x00000000u,
+              "dash pen paints dash segment");
+        CHECK(g_getpix(dc, 3, 1040) == 0x00FFFFFFu, "dash pen leaves gaps");
+        i32 grect[4] = {0, 1050, 100, 20};
+        void* gbrush = nullptr;
+        CHECK(gp_grad(grect, 0xFF000000u, 0xFFFFFFFFu, 0.0f, 0, 0,
+                      &gbrush) == 0 && gbrush,
+              "gradient line brush created");
+        gp_fillrect2(gfx2, gbrush, 0, 1050, 100, 20);
+        CHECK(g_getpix(dc, 2, 1060) < 0x00202020u,
+              "gradient brush dark at start");
+        CHECK(g_getpix(dc, 97, 1060) > 0x00E0E0E0u,
+              "gradient brush light at end");
+        const u32 mid = g_getpix(dc, 50, 1060);
+        CHECK(mid > 0x00606060u && mid < 0x00A0A0A0u,
+              "gradient brush mid blends");
+      }
+
       // BMP dump is the offline evidence path.
       CHECK(trt_raster::dump_bmp(dc, "/tmp/tir_gdi_raster_test.bmp"),
             "raster surface dumps a BMP");

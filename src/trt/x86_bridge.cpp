@@ -1224,6 +1224,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"gdiplus","GdipCreateImageAttributes",1},
         {"gdiplus","GdipDisposeImageAttributes",1},
         {"gdiplus","GdipSetImageAttributesWrapMode",4},
+        {"gdiplus","GdipSetImageAttributesColorMatrix",6},
         {"gdiplus","GdipCreateFontFamilyFromName",3},
         {"gdiplus","GdipDeleteFontFamily",1},{"gdiplus","GdipCreateFont",5},
         {"gdiplus","GdipDeleteFont",1},{"gdiplus","GdipGetFontSize",2},

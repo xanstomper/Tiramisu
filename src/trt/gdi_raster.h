@@ -160,6 +160,13 @@ bool key_blit(void* hdc_dst, i32 x, i32 y, i32 w, i32 h, void* hdc_src,
 // false when the buffer or rectangle is unusable.
 bool image_bgra(void* hdc, i32 x, i32 y, i32 w, i32 h, const u32* bgra,
                 i32 src_stride_px, i32 src_w, i32 src_h, u8 alpha);
+// Bilinear variant (GDI+ InterpolationMode Bilinear/Bicubic family).
+bool image_bgra_bilinear(void* hdc, i32 x, i32 y, i32 w, i32 h,
+                         const u32* bgra, i32 src_stride_px, i32 src_w,
+                         i32 src_h, u8 alpha);
+// Linear gradient at an angle (degrees, 0 = left-to-right) across a rect.
+void gradient_angle(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 argb0,
+                    u32 argb1, float angle_deg);
 
 // SetDIBitsToDevice / StretchDIBits. 1/8/16/24/32 bpp BI_RGB and 16/32 bpp
 // BI_BITFIELDS are decoded; anything else returns false (named by the caller).

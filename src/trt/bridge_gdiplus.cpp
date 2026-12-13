@@ -100,6 +100,16 @@ struct gp_obj {
   u32 argb2 = 0;                     // line brush: second colour
   float brush_angle = 0.0f;          // line brush: gradient angle
   i32 brush_rect[4] = {0, 0, 0, 0};  // line brush: bounding rect
+  bool brush_gradient = false;
+  i32 dash_style = 0;   // pen: DashStyle
+  i32 align = 0;        // string format: StringAlignment
+  i32 line_align = 0;   // string format: line alignment
+  i32 interp = 0;       // graphics: InterpolationMode
+  float color_matrix[25] = {1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0,
+                            0,0,0,1,0, 0,0,0,0,1};  // image attrs
+  bool has_color_matrix = false;
+  i32 wrap_mode = 4;    // image attrs: WrapMode (default Clamp)
+  u32 wrap_color = 0;
 };
 
 constexpr size_t kMaxObjects = 512;
@@ -344,7 +354,7 @@ i32 measure_text_em(const u16* text, i32 len, i32 em, i32 wrap_w, i32* lines) {
 }
 
 void blit_image(gp_obj* g, gp_obj* img, i32 dx, i32 dy, i32 dw, i32 dh,
-                i32 sx, i32 sy, i32 sw, i32 sh) {
+                i32 sx, i32 sy, i32 sw, i32 sh, gp_obj* attrs = nullptr) {
   if (!g || !g->hdc || !img || !img->bits || img->w <= 0 || img->h <= 0) return;
   if (dw <= 0 || dh <= 0) return;
   if (sw <= 0) sw = img->w;
@@ -352,19 +362,67 @@ void blit_image(gp_obj* g, gp_obj* img, i32 dx, i32 dy, i32 dw, i32 dh,
   // Crop the source rectangle into a temporary buffer, then scale-blit it.
   u32* crop = (u32*)malloc(sizeof(u32) * (size_t)sw * (size_t)sh);
   if (!crop) return;
+  const i32 wrap = attrs ? attrs->wrap_mode : 4;
+  auto wrap_coord = [](i32 v, i32 n, bool flip) {
+    if (n <= 0) return 0;
+    if (!flip) {
+      v %= n;
+      return v < 0 ? v + n : v;
+    }
+    const i32 period = 2 * n;
+    v %= period;
+    if (v < 0) v += period;
+    return v < n ? v : period - 1 - v;
+  };
   for (i32 y = 0; y < sh; ++y) {
     for (i32 x = 0; x < sw; ++x) {
-      const i32 ix = sx + x, iy = sy + y;
-      crop[(size_t)y * (size_t)sw + (size_t)x] =
-          (ix >= 0 && iy >= 0 && ix < img->w && iy < img->h)
-              ? img->bits[(size_t)iy * (size_t)img->stride / 4 + (size_t)ix]
-              : 0;
+      i32 ix = sx + x, iy = sy + y;
+      if (wrap == 4) {  // Clamp: outside is transparent
+        crop[(size_t)y * (size_t)sw + (size_t)x] =
+            (ix >= 0 && iy >= 0 && ix < img->w && iy < img->h)
+                ? img->bits[(size_t)iy * (size_t)img->stride / 4 + (size_t)ix]
+                : 0;
+      } else {  // Tile / TileFlipX / TileFlipY / TileFlipXY
+        ix = wrap_coord(ix, img->w, wrap == 1 || wrap == 3);
+        iy = wrap_coord(iy, img->h, wrap == 2 || wrap == 3);
+        crop[(size_t)y * (size_t)sw + (size_t)x] =
+            img->bits[(size_t)iy * (size_t)img->stride / 4 + (size_t)ix];
+      }
     }
   }
+  if (attrs && attrs->has_color_matrix) {
+    const float* m = attrs->color_matrix;
+    for (i32 i = 0; i < sw * sh; ++i) {
+      const u32 px = crop[i];
+      const float in[5] = {(float)((px >> 16) & 0xFF) / 255.0f,
+                           (float)((px >> 8) & 0xFF) / 255.0f,
+                           (float)(px & 0xFF) / 255.0f,
+                           (float)((px >> 24) & 0xFF) / 255.0f, 1.0f};
+      u32 out = 0;
+      const int shifts[4] = {16, 8, 0, 24};
+      for (int ch = 0; ch < 4; ++ch) {
+        float v = 0;
+        for (int k = 0; k < 5; ++k) v += in[k] * m[k * 5 + ch];
+        if (v < 0) v = 0;
+        if (v > 1) v = 1;
+        out |= (u32)(v * 255.0f + 0.5f) << shifts[ch];
+      }
+      crop[i] = out;
+    }
+  }
+  const bool bilinear = g->interp == 3 || g->interp == 4 || g->interp == 6 ||
+                        g->interp == 7;
+  if (g->interp == 4 || g->interp == 7)
+    log_once("InterpolationMode Bicubic renders bilinear");
   if (gp_axis(g)) {
     i32 l, t, r, bo;
     gp_box(g, dx, dy, dw, dh, &l, &t, &r, &bo);
-    trt_raster::image_bgra(g->hdc, l, t, r - l, bo - t, crop, sw, sw, sh, 255);
+    if (bilinear)
+      trt_raster::image_bgra_bilinear(g->hdc, l, t, r - l, bo - t, crop, sw,
+                                      sw, sh, 255);
+    else
+      trt_raster::image_bgra(g->hdc, l, t, r - l, bo - t, crop, sw, sw, sh,
+                             255);
   } else {
     // Rotated/skewed bitmaps would need per-pixel inverse sampling; draw at
     // the transformed bounding box and name the gap.
@@ -856,9 +914,10 @@ i32 TRT_GUEST_ABI gdiplus_GdipSetSmoothingMode(void* graphics, i32 mode) {
 }
 
 i32 TRT_GUEST_ABI gdiplus_GdipSetInterpolationMode(void* graphics, i32 mode) {
+  gp_obj* g = obj_get(graphics, GP_GRAPHICS);
+  if (g) g->interp = mode;
   (void)graphics;
   (void)mode;
-  log_once("GdipSetInterpolationMode: blits are nearest-neighbour");
   return 0;
 }
 
@@ -979,8 +1038,9 @@ i32 TRT_GUEST_ABI gdiplus_GdipSetPenLineJoin(void* pen, i32 join) {
   return 0;
 }
 i32 TRT_GUEST_ABI gdiplus_GdipSetPenDashStyle(void* pen, i32 style) {
-  (void)pen;
-  if (style != 0) log_once("GdipSetPenDashStyle: pens draw solid");
+  gp_obj* p = obj_get(pen, GP_PEN);
+  if (!p) return 2;
+  p->dash_style = style;
   return 0;
 }
 i32 TRT_GUEST_ABI gdiplus_GdipSetPenLineCap197819(void* pen, i32 cap, i32 join,
@@ -1001,11 +1061,17 @@ i32 TRT_GUEST_ABI gdiplus_GdipFillRectangleI(void* graphics, void* brush, i32 x,
   if (gp_axis(g)) {
     i32 l, t, r, bo;
     gp_box(g, x, y, w, h, &l, &t, &r, &bo);
-    trt_raster::fill_argb(g->hdc, l, t, r, bo, b->argb);
+    if (b->brush_gradient)
+      trt_raster::gradient_angle(g->hdc, l, t, r, bo, b->argb, b->argb2,
+                                 b->brush_angle);
+    else
+      trt_raster::fill_argb(g->hdc, l, t, r, bo, b->argb);
   } else {
     i32 q[8];
     gp_quad(g, x, y, w, h, q);
     trt_raster::polygon_argb(g->hdc, q, 4, b->argb, 1, true);
+    if (b->brush_gradient)
+      log_once("gradient brush under rotation/skew fills start colour");
   }
   return 0;
 }
@@ -1058,9 +1124,39 @@ i32 TRT_GUEST_ABI gdiplus_GdipDrawLineI(void* graphics, void* pen, i32 x1,
   float ax, ay, bx, by;
   gp_xf(g, (float)x1, (float)y1, &ax, &ay);
   gp_xf(g, (float)x2, (float)y2, &bx, &by);
-  trt_raster::line_argb(g->hdc, (i32)floorf(ax + 0.5f), (i32)floorf(ay + 0.5f),
-                        (i32)floorf(bx + 0.5f), (i32)floorf(by + 0.5f), p->argb,
-                        p->width > 0.0f ? (i32)p->width : 1);
+  const i32 pw = p->width > 0.0f ? (i32)p->width : 1;
+  if (p->dash_style == 0) {
+    trt_raster::line_argb(g->hdc, (i32)floorf(ax + 0.5f),
+                          (i32)floorf(ay + 0.5f), (i32)floorf(bx + 0.5f),
+                          (i32)floorf(by + 0.5f), p->argb, pw);
+    return 0;
+  }
+  // Dash patterns in pen-width units (GDI+ DashStyle).
+  static const float kDash[6] = {3, 1, 0, 0, 0, 0};
+  static const float kDot[6] = {1, 1, 0, 0, 0, 0};
+  static const float kDashDot[6] = {3, 1, 1, 1, 0, 0};
+  static const float kDashDotDot[6] = {3, 1, 1, 1, 1, 1};
+  const float* pat = p->dash_style == 1   ? kDash
+                     : p->dash_style == 2 ? kDot
+                     : p->dash_style == 3 ? kDashDot
+                                          : kDashDotDot;
+  const float len = sqrtf((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+  if (len < 0.5f) return 0;
+  float at = 0;
+  for (int seg = 0; at < len; ++seg) {
+    const float seg_len = pat[seg % 6] * (float)pw;
+    if (seg_len <= 0) { seg = -1; continue; }
+    const float end = at + seg_len > len ? len : at + seg_len;
+    if ((seg % 2) == 0) {
+      const float t0 = at / len, t1 = end / len;
+      trt_raster::line_argb(
+          g->hdc, (i32)floorf(ax + (bx - ax) * t0 + 0.5f),
+          (i32)floorf(ay + (by - ay) * t0 + 0.5f),
+          (i32)floorf(ax + (bx - ax) * t1 + 0.5f),
+          (i32)floorf(ay + (by - ay) * t1 + 0.5f), p->argb, pw);
+    }
+    at = end;
+  }
   return 0;
 }
 
@@ -1789,13 +1885,13 @@ i32 TRT_GUEST_ABI gdiplus_GdipDrawImageRectRectI(void* graphics, void* image,
                                                  void* attrs, void* callback,
                                                  void* cbdata) {
   (void)unit;
-  (void)attrs;
   (void)callback;
   (void)cbdata;
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   gp_obj* img = obj_get(image, GP_IMAGE);
   if (!g || !img) return 2;
-  blit_image(g, img, dx, dy, dw, dh, sx, sy, sw, sh);
+  blit_image(g, img, dx, dy, dw, dh, sx, sy, sw, sh,
+             obj_get(attrs, GP_ATTRS));
   return 0;
 }
 
@@ -1828,11 +1924,29 @@ i32 TRT_GUEST_ABI gdiplus_GdipDisposeImageAttributes(void* attrs) {
 i32 TRT_GUEST_ABI gdiplus_GdipSetImageAttributesWrapMode(void* attrs, i32 mode,
                                                          u32 color,
                                                          int clamp) {
-  (void)attrs;
-  (void)mode;
-  (void)color;
   (void)clamp;
-  log_once("GdipSetImageAttributesWrapMode stored, not applied");
+  gp_obj* a = obj_get(attrs, GP_ATTRS);
+  if (!a) return 2;
+  a->wrap_mode = mode;
+  a->wrap_color = color;
+  return 0;
+}
+
+i32 TRT_GUEST_ABI gdiplus_GdipSetImageAttributesColorMatrix(
+    void* attrs, i32 adjust_type, int enable, const void* matrix,
+    const void* gray_matrix, i32 flags) {
+  (void)adjust_type;
+  (void)gray_matrix;
+  (void)flags;
+  gp_obj* a = obj_get(attrs, GP_ATTRS);
+  if (!a) return 2;
+  if (!enable) {
+    a->has_color_matrix = false;
+    return 0;
+  }
+  if (!matrix) return 2;
+  memcpy(a->color_matrix, matrix, sizeof(a->color_matrix));
+  a->has_color_matrix = true;
   return 0;
 }
 
@@ -1924,7 +2038,7 @@ i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushFromRectWithAngleI(
   b->brush_rect[1] = r[1];
   b->brush_rect[2] = r[2];
   b->brush_rect[3] = r[3];
-  log_once("GdipCreateLineBrushFromRectWithAngleI: fills use the start colour (no gradient path)");
+  b->brush_gradient = true;
   *brush = b;
   return 0;
 }
@@ -1977,9 +2091,9 @@ i32 TRT_GUEST_ABI gdiplus_GdipStringFormatGetGenericTypographic(
 
 i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatLineAlign(void* format,
                                                        i32 align) {
-  (void)format;
-  (void)align;
-  log_once("GdipSetStringFormatLineAlign: text draws left-aligned");
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f) return 2;
+  f->line_align = align;
   return 0;
 }
 
@@ -2001,9 +2115,9 @@ i32 TRT_GUEST_ABI gdiplus_GdipCreateHBITMAPFromBitmap(void* image,
 }
 
 i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatAlign(void* format, i32 align) {
-  (void)format;
-  (void)align;
-  log_once("GdipSetStringFormatAlign: text draws left-aligned");
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f) return 2;
+  f->align = align;
   return 0;
 }
 
@@ -2011,10 +2125,10 @@ i32 TRT_GUEST_ABI gdiplus_GdipDrawString(void* graphics, const u16* text,
                                          i32 length, void* font,
                                          const void* layout,
                                          void* format, void* brush) {
-  (void)format;
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   gp_obj* b = obj_get(brush, GP_BRUSH);
   gp_obj* f = obj_get(font, GP_FONT);
+  gp_obj* fmt = obj_get(format, GP_FORMAT);
   if (!g || !b) return 2;
   if (!text) return 2;
   if (length < 0) {
@@ -2025,7 +2139,17 @@ i32 TRT_GUEST_ABI gdiplus_GdipDrawString(void* graphics, const u16* text,
   i32 x = rc ? f2i(rc[0]) : 0;
   i32 y = rc ? f2i(rc[1]) : 0;
   i32 w = rc ? f2i(rc[2]) : 0;
+  const i32 h = rc ? f2i(rc[3]) : 0;
   const i32 em = f ? (i32)f->width : 13;
+  if (fmt && (fmt->align != 0 || fmt->line_align != 0)) {
+    i32 lines = 1;
+    const i32 tw = measure_text_em(text, length, em, w, &lines);
+    const i32 th = lines * (em < 8 ? 8 : em);
+    if (fmt->align == 1 && w > tw) x += (w - tw) / 2;       // Center
+    else if (fmt->align == 2 && w > tw) x += w - tw;        // Far
+    if (fmt->line_align == 1 && h > th) y += (h - th) / 2;
+    else if (fmt->line_align == 2 && h > th) y += h - th;
+  }
   {
     float fx, fy;
     gp_xf(g, (float)x, (float)y, &fx, &fy);
@@ -2202,6 +2326,8 @@ int trt_bridge_register_gdiplus(void) {
        (void*)&gdiplus_GdipDisposeImageAttributes},
       {"GdipSetImageAttributesWrapMode",
        (void*)&gdiplus_GdipSetImageAttributesWrapMode},
+      {"GdipSetImageAttributesColorMatrix",
+       (void*)&gdiplus_GdipSetImageAttributesColorMatrix},
       {"GdipCreateFontFamilyFromName",
        (void*)&gdiplus_GdipCreateFontFamilyFromName},
       {"GdipDeleteFontFamily", (void*)&gdiplus_GdipDeleteFontFamily},

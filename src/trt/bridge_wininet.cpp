@@ -349,11 +349,6 @@ void cookie_store_from_response(inet_rec* req) {
 // ---- request send (shared by HttpSendRequest/Ex, HttpEndRequest, OpenUrl) ----
 int do_send(inet_rec* req) {
   if (!req || req->sent) return req && req->conn ? 1 : 0;
-  if (req->secure) {
-    inet_seterr(k_err_tls, "HTTPS is not supported: no TLS channel");
-    log_line("wininet: HttpSendRequest -> FALSE (12057: HTTPS/TLS not wired)");
-    return 0;
-  }
   // Resolve the effective host/port: proxy mode goes through the proxy.
   // The request's parent is the connect handle (kind 1, whose parent is the
   // internet handle) — except for InternetOpenUrl requests, whose parent IS
@@ -427,8 +422,13 @@ int do_send(inet_rec* req) {
   }
   u32 timeout = internet ? internet->recv_timeout_ms : 30000;
   int terr = 0;
-  struct trt_http_conn* c =
-      trt_http_open(host, port, reqbuf, w, timeout, &terr);
+  if (req->secure && use_proxy) {
+    inet_seterr(k_err_tls, "HTTPS via named proxy: CONNECT not supported");
+    log_line("wininet: HttpSendRequest HTTPS+proxy -> FALSE (12057)");
+    return 0;
+  }
+  struct trt_http_conn* c = trt_http_open_tls(
+      host, port, req->secure, reqbuf, w, timeout, &terr);
   if (!c) {
     inet_seterr((u32)terr, "could not connect to the HTTP server");
     char line[256];
