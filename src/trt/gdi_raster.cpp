@@ -1381,6 +1381,29 @@ u32 get_pixel(void* hdc, i32 x, i32 y, bool* ok) {
   return 0;  // CLR_INVALID reported by the caller (0xFFFFFFFF) when !ok
 }
 
+bool focus_frame(void* hdc, i32 l, i32 t, i32 r, i32 b) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  surface* s = ensure_locked(hdc, 0, 0, nullptr);
+  if (!s || r <= l || b <= t) return false;
+  // XOR under a single lock. Visit each corner only once, even on a
+  // one-pixel-wide control. Clip before iterating guest coordinates.
+  auto flip = [&](i32 x, i32 y) {
+    if (((x ^ y) & 1) || x < 0 || y < 0 || x >= s->w || y >= s->h ||
+        x < s->clip_l || y < s->clip_t || x >= s->clip_r || y >= s->clip_b) return;
+    const size_t i = (size_t)y * s->w + x;
+    if (!s->mask || s->mask[i]) s->px[i] ^= 0xffffff;
+  };
+  for (i32 x = l < 0 ? 0 : l; x < s->w && x < r; ++x) {
+    flip(x, t);
+    if (t != b-1) flip(x, b-1);
+  }
+  for (i32 y = t < 0 ? 0 : t+1; y < s->h && y < b-1; ++y) {
+    flip(l, y);
+    if (l != r-1) flip(r-1, y);
+  }
+  return true;
+}
+
 bool set_pixel(void* hdc, i32 x, i32 y, u32 colorref) {
   std::lock_guard<std::mutex> lk(g_mu);
   surface* s = ensure_locked(hdc, 0, 0, nullptr);

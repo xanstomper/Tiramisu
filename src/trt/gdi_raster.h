@@ -86,6 +86,7 @@ bool clip_restore(void* hdc, const clip_state& st);
 
 // Primitives (all clipped to the DC clip rectangle).
 void fill(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 colorref);
+bool focus_frame(void* hdc, i32 l, i32 t, i32 r, i32 b);
 void frame(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 colorref, i32 pen_width);
 void line(void* hdc, i32 x0, i32 y0, i32 x1, i32 y1, u32 colorref, i32 pen_width);
 void ellipse(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 colorref, i32 pen_width,

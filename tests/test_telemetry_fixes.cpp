@@ -11578,6 +11578,15 @@ static void test_run105_gmod_tools_user32() {
               trt_GetLastError() == 1401,
           "run105 ModifyMenuA unknown handle is ERROR_INVALID_MENU_HANDLE");
   }
+  // Keep creation messages separate from the accelerator queue above.
+  if (create_wnd) {
+    static const u16 child_cls[] = {'S','T','A','T','I','C',0};
+    void* hwnd = create_wnd(0,child_cls,child_cls,0,0,0,80,40,nullptr,nullptr,nullptr,nullptr);
+    auto control_id = resolve_fn<int(TRT_GUEST_ABI*)(void*)>("user32.dll","GetDlgCtrlID");
+    void* child = create_wnd(0,child_cls,child_cls,0x40000000,0,0,20,10,hwnd,(void*)107,nullptr,nullptr);
+    check(control_id && child && control_id(child)==107 && !control_id(nullptr) &&
+          trt_GetLastError()==1400, "child creation carries control ID, invalid handle rejected");
+  }
 }
 
 
@@ -11912,6 +11921,35 @@ static void test_run113_portal_coffin() {
       "gdi32.dll", "CreateCompatibleDC");
   void* dc = create_dc ? create_dc(nullptr) : nullptr;
   check(dc != nullptr, "run113 CreateCompatibleDC");
+  {
+    auto remove_a = resolve_fn<int(TRT_GUEST_ABI*)(const char*)>("kernel32.dll","RemoveDirectoryA");
+    check(remove_a && !remove_a(nullptr) && trt_GetLastError()==87 &&
+          !remove_a(std::string(1024,'x').c_str()) && trt_GetLastError()==206,
+          "directory removal rejects missing and overlong paths without truncation");
+    auto focus = resolve_fn<int(TRT_GUEST_ABI*)(void*,i32*)>("user32.dll","DrawFocusRect");
+    auto edge = resolve_fn<int(TRT_GUEST_ABI*)(void*,i32*,u32,u32)>("user32.dll","DrawEdge");
+    auto pixel = resolve_fn<u32(TRT_GUEST_ABI*)(void*,int,int)>("gdi32.dll","GetPixel");
+    auto fill = resolve_fn<u32(TRT_GUEST_ABI*)(void*,int,int,u32)>("gdi32.dll","SetPixel");
+    i32 rect[] = {0,0,8,8};
+    check(dc && focus && pixel && fill && fill(dc,0,0,0x123456)==0x123456 &&
+          focus(dc,rect) && pixel(dc,0,0)==0xedcba9 && focus(dc,rect) && pixel(dc,0,0)==0x123456,
+          "focus frame inverts and restores corner exactly once");
+    check(edge && dc && pixel && edge(dc,rect,5,0x280f) && rect[0]==2 && rect[3]==6 &&
+          pixel(dc,0,0)==0xffffff && pixel(dc,7,7)==0x404040 && pixel(dc,3,3)==0xc8d0d4 &&
+          !edge(dc,rect,5,0x1f) && trt_GetLastError()==50,
+          "raised edge draws both sides, fills middle, adjusts rectangle and rejects diagonal");
+    using Draw = int(TRT_GUEST_ABI*)(void*,const void*,int,i32*,u32,u32*);
+    auto ansi = resolve_fn<Draw>("user32.dll","DrawTextExA");
+    auto wide = resolve_fn<Draw>("user32.dll","DrawTextExW");
+    u32 params[] = {20,0,2,4,0};
+    i32 r1[] = {0,0,80,20}, r2[] = {0,0,80,20};
+    check(ansi && wide && wide(dc,u"abc",-1,r1,0x420,nullptr)>0 &&
+          ansi(dc,"abc",-1,r2,0x420,params)==r1[3] && r2[2]==r1[2]+6 && params[4]==3,
+          "DrawTextEx counts characters and includes both margins in measured width");
+    params[0]=16;
+    check(ansi && !ansi(dc,"abc",3,r2,0x420,params) && trt_GetLastError()==87,
+          "bad DRAWTEXTPARAMS size rejected");
+  }
   auto set_text = resolve_fn<u32(TRT_GUEST_ABI*)(void*, u32)>(
       "gdi32.dll", "SetTextColor");
   auto get_text = resolve_fn<u32(TRT_GUEST_ABI*)(void*)>(

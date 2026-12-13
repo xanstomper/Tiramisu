@@ -2632,6 +2632,74 @@ int TRT_STDCALL trt_DrawTextA(void* hdc, const char* text, int count,
   for (int i = 0; i < count; ++i) wide[(size_t)i] = (u16)(u8)text[i];
   return trt_gdi_draw_text(hdc, wide.data(), count, rect, format);
 }
+int TRT_STDCALL trt_DrawFocusRect(void* dc, const i32* r) {
+  return r && trt_user32_dc_is_valid(dc) && trt_raster::focus_frame(dc, r[0], r[1], r[2], r[3]);
+}
+int TRT_STDCALL trt_DrawEdge(void* dc, i32* rect, u32 edge, u32 flags) {
+  if (!rect || !trt_user32_dc_is_valid(dc)) return 0;
+  // Rectangular BDR_OUTER / BDR_INNER bevels. Diagonal and soft styles
+  // need distinct raster rules and must not be reported as drawn.
+  if (!edge || edge > 15 || (edge & 3) == 3 || (edge & 12) == 12 ||
+      !(flags & 15) || (flags & ~0xe80fu)) { trt_SetLastError(50); return 0; }
+  i32 l=rect[0], t=rect[1], r=rect[2], b=rect[3];
+  if (l >= r || t >= b) return 0;
+  for (int pass=0; pass<2; ++pass) {
+    const u32 kind = (edge >> (2*pass)) & 3;
+    if (!kind || l >= r || t >= b) continue;
+    u32 light = pass ? 0xc8d0d4 : 0xffffff;
+    u32 dark = pass ? 0x808080 : 0x404040;
+    if (flags & 0x8000) light = dark = 0;
+    else if (flags & 0x4000) light = dark = 0x808080;
+    const u32 top = kind==1 ? light : dark, bottom = kind==1 ? dark : light;
+    if (flags & 1) trt_raster::fill(dc,l,t,l+1,b,top);
+    if (flags & 2) trt_raster::fill(dc,l,t,r,t+1,top);
+    if (flags & 4) trt_raster::fill(dc,r-1,t,r,b,bottom);
+    if (flags & 8) trt_raster::fill(dc,l,b-1,r,b,bottom);
+    l += !!(flags&1); t += !!(flags&2); r -= !!(flags&4); b -= !!(flags&8);
+  }
+  if ((flags & 0x800) && l < r && t < b)
+    trt_raster::fill(dc,l,t,r,b,(flags & 0x8000) ? 0xffffff : 0xc8d0d4);
+  if (flags & 0x2000) { rect[0]=l; rect[1]=t; rect[2]=r; rect[3]=b; }
+  return 1;
+}
+struct text_params { u32 size; i32 tab, left, right; u32 drawn; };
+extern "C" int TRT_STDCALL trt_MultiByteToWideChar(u32,u32,const char*,int,u16*,int);
+static int draw_extended(void* dc, const void* text, i32 count, i32* rect,
+                         u32 flags, text_params* params, bool wide) {
+  if (!rect || !text || count < -1 || count > 32767 ||
+      (params && params->size != sizeof(text_params))) {
+    trt_SetLastError(87); return 0;
+  }
+  if (flags & ~0xc7fu) { trt_SetLastError(50); return 0; }
+  const int left = params ? params->left : 0, right = params ? params->right : 0;
+  if (left < 0 || right < 0 || left > 32767 || right > 32767) return 0;
+  for (int i=0; i<4; ++i) if (rect[i] < -1000000 || rect[i] > 1000000) return 0;
+  i32 rc[4] = {rect[0]+left,rect[1],rect[2]-right,rect[3]};
+  if (count == -1) {
+    count = 0;
+    while (count < 32767 && (wide ? ((const u16*)text)[count] : ((const char*)text)[count])) ++count;
+    if (count == 32767) return 0;
+  }
+  std::vector<u16> tmp;
+  if (!wide) {
+    tmp.resize(count + 1);
+    if (count && trt_MultiByteToWideChar(0,0,(const char*)text,count,tmp.data(),count) != count) return 0;
+    text = tmp.data();
+  }
+  const int height = trt_gdi_draw_text(dc,(const u16*)text,count,rc,flags);
+  if (height > 0) {
+    if (params) params->drawn = (u32)count;
+    if (flags & 0x400) { rect[2]=rc[2]+right; rect[3]=rc[3]; }
+  }
+  return height;
+}
+int TRT_STDCALL trt_DrawTextExA(void* dc, char* s, int n, i32* r, u32 f, text_params* p) {
+  return draw_extended(dc,s,n,r,f,p,false);
+}
+int TRT_STDCALL trt_DrawTextExW(void* dc, u16* s, int n, i32* r, u32 f, text_params* p) {
+  return draw_extended(dc,s,n,r,f,p,true);
+}
+
 u32 TRT_STDCALL trt_GetDialogBaseUnits(void) {
   return (16u << 16) | 8u;
 }
@@ -4068,6 +4136,10 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"MessageBoxIndirectW", (void*)&trt_MessageBoxIndirectW},
   {"MessageBoxIndirectA", (void*)&trt_MessageBoxIndirectA},
   {"DestroyIcon", (void*)&trt_DestroyIcon},
+  {"DrawEdge", (void*)&trt_DrawEdge},
+  {"DrawTextExW", (void*)&trt_DrawTextExW},
+  {"DrawTextExA", (void*)&trt_DrawTextExA},
+  {"DrawFocusRect", (void*)&trt_DrawFocusRect},
   {"DrawTextW", (void*)&trt_DrawTextW},
   {"DrawTextA", (void*)&trt_DrawTextA},
   {"GetDialogBaseUnits", (void*)&trt_GetDialogBaseUnits},

@@ -205,6 +205,41 @@ static u32 reg_key32(x86_context* ctx, void* fn, const char* symbol, const u32* 
 // Call an already-resolved 64-bit bridge function with 32-bit arguments.
 static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
                             const char* symbol, uint32_t* args, int nargs) {
+    if (mod_eq(module,"kernel32") &&
+        (sym_eq(symbol,"RemoveDirectoryA") || sym_eq(symbol,"RemoveDirectoryW"))) {
+        if (!args[0] || !x86_process_text(ctx,args[0],sym_eq(symbol,"RemoveDirectoryW"),false)) {
+            ctx->last_error = 87; return 0;
+        }
+        using Remove = int (TRT_BRIDGE_ABI*)(const void*);
+        int ok = reinterpret_cast<Remove>(fn)(ctx->mem.base + args[0]);
+        if (!ok) ctx->last_error = (int)trt_GetLastError();
+        return ok;
+    }
+    if (mod_eq(module,"user32") &&
+        (sym_eq(symbol,"DrawTextExA") || sym_eq(symbol,"DrawTextExW") ||
+         sym_eq(symbol,"DrawEdge") || sym_eq(symbol,"DrawFocusRect"))) {
+        void* dc = (void*)(uintptr_t)args[0];
+        if (nargs == 6) {
+            const bool w = sym_eq(symbol,"DrawTextExW");
+            const i32 n = (i32)args[2];
+            if (!args[1] || n < -1 || n > 32767 ||
+                (n < 0 && !x86_process_text(ctx,args[1],w,false)) ||
+                (n >= 0 && !x86_nt_span(ctx,args[1],(n ? n : 1)*(w ? 2 : 1))) ||
+                !x86_nt_span(ctx,args[3],16) || (args[5] && !x86_nt_span(ctx,args[5],20))) {
+                ctx->last_error = 87; return 0;
+            }
+            using Draw = int (TRT_BRIDGE_ABI*)(void*,void*,int,void*,u32,void*);
+            return reinterpret_cast<Draw>(fn)(dc,ctx->mem.base+args[1],n,ctx->mem.base+args[3],
+                                               args[4],args[5] ? ctx->mem.base+args[5] : nullptr);
+        }
+        if (!x86_nt_span(ctx,args[1],16)) { ctx->last_error=87; return 0; }
+        using Edge = int (TRT_BRIDGE_ABI*)(void*,void*,u32,u32);
+        using Focus = int (TRT_BRIDGE_ABI*)(void*,void*);
+        if (nargs == 4) return reinterpret_cast<Edge>(fn)(dc,ctx->mem.base+args[1],args[2],args[3]);
+        if (nargs == 2) return reinterpret_cast<Focus>(fn)(dc,ctx->mem.base+args[1]);
+        ctx->last_error = 87;
+        return 0;
+    }
     // A host function table is neither addressable nor callable by a PE32 guest.
     if ((mod_eq(module, "secur32") || mod_eq(module, "sspicli")) &&
         (sym_eq(symbol,"InitSecurityInterfaceA") || sym_eq(symbol,"InitSecurityInterfaceW"))) {
@@ -1068,7 +1103,6 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"kernel32","GetEnvironmentStrings",0},{"kernel32","FreeEnvironmentStringsA",1},
         {"kernel32","FindFirstFileA",2},{"kernel32","FindNextFileA",2},
         {"kernel32","FindClose",1},{"kernel32","CreateDirectoryA",2},
-        {"kernel32","RemoveDirectoryA",1},{"kernel32","DeleteFileA",1},
         {"kernel32","MoveFileA",2},{"kernel32","GetFileAttributesA",1},
         {"kernel32","SetFileAttributesA",2},{"kernel32","GetFileType",1},
         {"kernel32","FlushFileBuffers",1},{"kernel32","SetEndOfFile",1},
@@ -1187,6 +1221,8 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"user32","EndPaint",2},{"user32","GetClientRect",2},
         {"user32","GetWindowRect",2},{"user32","SetWindowTextA",2},
         {"user32","SetWindowTextW",2},{"user32","GetWindowTextA",3},
+        {"user32","DrawTextExW",6},{"user32","DrawTextExA",6},
+        {"user32","DrawEdge",4},{"user32","DrawFocusRect",2},{"user32","GetDlgCtrlID",1},
         {"user32","GetWindowTextW",3},{"user32","GetWindowLongA",2},
         {"user32","GetWindowLongW",2},{"user32","SetWindowLongA",3},
         {"user32","SetWindowLongW",3},{"user32","InvalidateRect",3},

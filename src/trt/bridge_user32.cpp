@@ -357,6 +357,8 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
     previous_focus = g_focus_window;
   }
 
+  if (style & 0x40000000u)  // WS_CHILD uses hMenu as the control ID.
+    trt_SetWindowLongPtrW(hwnd, -12, (i64)(intptr_t)menu);
   trt_SetWindowLongPtrW(hwnd, -16 /*GWL_STYLE*/, (i64)(i32)style);
   trt_SetWindowLongPtrW(hwnd, -20 /*GWL_EXSTYLE*/, (i64)(i32)exstyle);
 
@@ -1676,6 +1678,14 @@ void* TRT_STDCALL trt_AdjustWindowRect(void* rect, u32 style, int menu) {
   return (void*)(uintptr_t)1;
 }
 
+extern "C" void TRT_STDCALL trt_SetLastError(u32);
+int TRT_STDCALL trt_GetDlgCtrlID(void* hwnd) {
+  const u64 h = (u64)(uintptr_t)hwnd;
+  std::lock_guard<std::mutex> lk(g_win_mu);
+  if (!find_win_locked(h)) { trt_SetLastError(1400); return 0; }
+  return (i32)trt_GetWindowLongPtrW(h, -12);
+}
+
 void* TRT_STDCALL trt_GetDlgItem(void* dlg, int id) {
   char line[96];
   snprintf(line, sizeof(line),
@@ -1991,6 +2001,7 @@ static const trt_named_fn k_user32_fns[] = {
   {"WindowFromDC", (void*)&trt_WindowFromDC},
   // ---- STAGE 7: UnityCrashHandler64 surface ----
   {"AdjustWindowRect", (void*)&trt_AdjustWindowRect},
+  {"GetDlgCtrlID", (void*)&trt_GetDlgCtrlID},
   {"GetDlgItem", (void*)&trt_GetDlgItem},
   {"SendDlgItemMessageA", (void*)&trt_SendDlgItemMessageA},
   {"DialogBoxParamA", (void*)&trt_DialogBoxParamA},

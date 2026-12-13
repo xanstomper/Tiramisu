@@ -574,8 +574,21 @@ int TRT_STDCALL trt_RemoveDirectoryW(const u16* path) {
   }
   u32 werr = 0;
   if (trt_vfs_remove_dir_utf16(path, &werr) == 0) return 1;
-  (void)werr;
+  trt_SetLastError(werr ? werr : 3);
   return 0;
+}
+
+int TRT_STDCALL trt_RemoveDirectoryA(const char* path) {
+  if (!path || !*path) { trt_SetLastError(87); return 0; }
+  u16 wide[1024];
+  size_t count = 0;
+  while (count < 1024 && path[count]) ++count;
+  if (count == 1024) { trt_SetLastError(206); return 0; }
+  if (trt_MultiByteToWideChar(0, 0, path, -1, wide, 1024) != int(count + 1)) {
+    trt_SetLastError(1113);
+    return 0;
+  }
+  return trt_RemoveDirectoryW(wide);
 }
 
 int TRT_STDCALL trt_CopyFileW(const u16* src, const u16* dst, bool fail) {
@@ -666,6 +679,7 @@ int trt_bridge_register_system(void) {
       {"DeleteFileW", (void*)&trt_DeleteFileW},
       {"CreateDirectoryW", (void*)&trt_CreateDirectoryW},
       {"CreateDirectoryExW", (void*)&trt_CreateDirectoryExW},
+      {"RemoveDirectoryA", (void*)&trt_RemoveDirectoryA},
       {"RemoveDirectoryW", (void*)&trt_RemoveDirectoryW},
       {"CopyFileW", (void*)&trt_CopyFileW},
   };
