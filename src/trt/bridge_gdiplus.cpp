@@ -25,6 +25,8 @@
 //     vertex. Bitmaps and glyphs are only placed by the transformed origin
 //     when the matrix has rotation/skew (named), 1:1 sampled otherwise.
 //   - Region/ImageAttributes colour matrices are stored, not applied.
+//   - GdipSetClipRectI is applied to the raster (all CombineModes);
+//     GdipResetClip restores the full surface.
 #include "bridge_gdiplus.h"
 #include "bridge_gdi.h"
 #include "bridge_img.h"
@@ -94,6 +96,7 @@ struct gp_obj {
   i32 smoothing = 0;                 // GdipSetSmoothingMode state
   float clip[4] = {0, 0, 0, 0};      // GdipSetClipRectI state (x, y, w, h)
   bool has_clip = false;
+  trt_raster::clip_state clip_st;     // applied raster clip (bounds+mask)
   u32 argb2 = 0;                     // line brush: second colour
   float brush_angle = 0.0f;          // line brush: gradient angle
   i32 brush_rect[4] = {0, 0, 0, 0};  // line brush: bounding rect
@@ -686,6 +689,7 @@ struct gp_state {
   i32 smoothing = 0;
   float clip[4] = {0, 0, 0, 0};
   bool has_clip = false;
+  trt_raster::clip_state clip_st;
 };
 gp_state g_gp_states[256];
 
@@ -701,6 +705,7 @@ i32 TRT_GUEST_ABI gdiplus_GdipSaveGraphics(void* graphics, u32* state) {
       s.smoothing = g->smoothing;
       memcpy(s.clip, g->clip, sizeof(s.clip));
       s.has_clip = g->has_clip;
+      s.clip_st = g->clip_st;
       *state = (u32)(i + 1);
       return 0;
     }
@@ -718,6 +723,9 @@ i32 TRT_GUEST_ABI gdiplus_GdipRestoreGraphics(void* graphics, u32 state) {
   g->smoothing = s.smoothing;
   memcpy(g->clip, s.clip, sizeof(g->clip));
   g->has_clip = s.has_clip;
+  g->clip_st = s.clip_st;
+  if (g->hdc && g->clip_st.valid)
+    trt_raster::clip_restore(g->hdc, g->clip_st);
   return 0;
 }
 
@@ -749,33 +757,57 @@ i32 TRT_GUEST_ABI gdiplus_GdipTranslateWorldTransform(void* graphics,
   return 0;
 }
 
-// The clip rect is tracked state; the analytic rasterizer does not
-// clip against it (same standing limitation as the smoothing mode).
+// GdipSetClipRectI: the clip is APPLIED to the DC raster surface (the
+// same per-pixel mask GDI clipping uses), honouring CombineMode
+// 0 Replace, 1 Intersect, 2 Union, 3 Xor, 4 Exclude, 5 Complement.
+// The rect is world-space: axis-aligned transforms are exact; under
+// rotation/skew the transformed quad is clipped as a path mask for
+// Replace/Intersect and the bounding box for the other modes (named).
 i32 TRT_GUEST_ABI gdiplus_GdipSetClipRectI(void* graphics, i32 x, i32 y,
                                            i32 w, i32 h, i32 mode) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g) return 2;
-  log_once("GdipSetClipRectI: clip tracked, rasterizer does not clip");
-  if (mode == 1 && g->has_clip) {  // CombineModeIntersect
-    const i32 nx = x > (i32)g->clip[0] ? x : (i32)g->clip[0];
-    const i32 ny = y > (i32)g->clip[1] ? y : (i32)g->clip[1];
-    const i32 nr = x + w < (i32)(g->clip[0] + g->clip[2])
-                       ? x + w
-                       : (i32)(g->clip[0] + g->clip[2]);
-    const i32 nb = y + h < (i32)(g->clip[1] + g->clip[3])
-                       ? y + h
-                       : (i32)(g->clip[1] + g->clip[3]);
-    g->clip[0] = (float)nx;
-    g->clip[1] = (float)ny;
-    g->clip[2] = (float)(nr > nx ? nr - nx : 0);
-    g->clip[3] = (float)(nb > ny ? nb - ny : 0);
+  if (mode < 0 || mode > 5) return 2;
+  if (!g->hdc) return 2;
+  using trt_raster::clip_op;
+  const clip_op op = mode == 0 ? clip_op::replace
+                     : mode == 1 ? clip_op::intersect
+                     : mode == 2 ? clip_op::union_
+                     : mode == 3 ? clip_op::xor_
+                     : mode == 4 ? clip_op::diff
+                                 : clip_op::complement;
+  if (!gp_axis(g) && (mode == 0 || mode == 1)) {
+    i32 quad[8];
+    gp_quad(g, x, y, w, h, quad);
+    const int counts[1] = {4};
+    if (!trt_raster::clip_path(g->hdc, quad, counts, 1, 2, mode == 1))
+      return 3;
   } else {
-    g->clip[0] = (float)x;
-    g->clip[1] = (float)y;
-    g->clip[2] = (float)w;
-    g->clip[3] = (float)h;
+    if (!gp_axis(g))
+      log_once("GdipSetClipRectI under rotation/skew: bounding-box clip "
+               "for Union/Xor/Exclude/Complement");
+    i32 l, t, r, b;
+    gp_box(g, x, y, w, h, &l, &t, &r, &b);
+    if (trt_raster::clip_rect_op(g->hdc, l, t, r, b, op) < 0) return 3;
   }
+  g->clip[0] = (float)x;
+  g->clip[1] = (float)y;
+  g->clip[2] = (float)w;
+  g->clip[3] = (float)h;
   g->has_clip = true;
+  trt_raster::clip_snapshot(g->hdc, &g->clip_st);
+  return 0;
+}
+
+i32 TRT_GUEST_ABI gdiplus_GdipResetClip(void* graphics) {
+  gp_obj* g = obj_get(graphics, GP_GRAPHICS);
+  if (!g || !g->hdc) return 2;
+  const i32 w = trt_raster::width(g->hdc), h = trt_raster::height(g->hdc);
+  trt_raster::set_clip(g->hdc, 0, 0, w, h);
+  trt_raster::clear_mask(g->hdc);
+  g->has_clip = false;
+  g->clip[0] = g->clip[1] = g->clip[2] = g->clip[3] = 0;
+  trt_raster::clip_snapshot(g->hdc, &g->clip_st);
   return 0;
 }
 
@@ -2101,6 +2133,7 @@ int trt_bridge_register_gdiplus(void) {
       {"GdipTranslateWorldTransform",
        (void*)&gdiplus_GdipTranslateWorldTransform},
       {"GdipSetClipRectI", (void*)&gdiplus_GdipSetClipRectI},
+      {"GdipResetClip", (void*)&gdiplus_GdipResetClip},
       {"GdipGetSmoothingMode", (void*)&gdiplus_GdipGetSmoothingMode},
       {"GdipImageRotateFlip", (void*)&gdiplus_GdipImageRotateFlip},
       {"GdipCreateHalftonePalette",

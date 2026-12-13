@@ -690,6 +690,7 @@ struct dc_saved {
   trt_dc_text_state ts;
   i32 clip[4];
   bool has_clip;
+  trt_raster::clip_state clip_st;  // bounds + mask (boolean/path clips)
   int level;
 };
 std::vector<dc_saved> g_saved;
@@ -736,6 +737,7 @@ int TRT_GUEST_ABI trt_SaveDC(void* hdc) {
   f.ts = ts;
   f.has_clip = trt_raster::clip_box(hdc, &f.clip[0], &f.clip[1], &f.clip[2],
                                     &f.clip[3]);
+  trt_raster::clip_snapshot(hdc, &f.clip_st);
   std::lock_guard<std::mutex> lk(g_saved_mu);
   int level = 1;
   for (const dc_saved& e : g_saved)
@@ -810,7 +812,9 @@ int TRT_GUEST_ABI trt_RestoreDC(void* hdc, int nSavedDC) {
     }
   }
   trt_user32_dc_set_text_state(hdc, &f.ts);
-  if (f.has_clip)
+  if (f.clip_st.valid)
+    trt_raster::clip_restore(hdc, f.clip_st);
+  else if (f.has_clip)
     trt_raster::set_clip(hdc, f.clip[0], f.clip[1], f.clip[2], f.clip[3]);
   char line[96];
   snprintf(line, sizeof(line), "gdi32: RestoreDC(level %d) restored",
@@ -1890,23 +1894,24 @@ int TRT_GUEST_ABI trt_IntersectClipRect(void* hdc, i32 l, i32 t, i32 r,
            "gdi32: IntersectClipRect (%d,%d)-(%d,%d) -> %s", l, t, r, b,
            empty ? "NULLREGION" : "SIMPLEREGION");
   log_line(line);
-  return empty ? 1 : 2;  // NULLREGION / SIMPLEREGION
+  if (empty) return 1;  // NULLREGION
+  const int type = trt_raster::clip_region_type(hdc);
+  return type > 0 ? type : 2;
 }
 
 int TRT_GUEST_ABI trt_ExcludeClipRect(void* hdc, i32 l, i32 t, i32 r, i32 b) {
   if (!trt_user32_dc_is_valid(hdc)) return 0;  // ERROR
-  i32 cl = 0, ct = 0, cr = 0, cb = 0;
-  bool empty = false;
-  if (trt_raster::clip_box(hdc, &cl, &ct, &cr, &cb)) {
-    empty = trt_raster::exclude_clip(hdc, l, t, r, b);
-  }
+  // Real exclusion: the excluded rectangle becomes a hole in the
+  // per-pixel clip mask; painting there is discarded.
+  const int type = trt_raster::clip_rect_op(
+      hdc, l, t, r, b, trt_raster::clip_op::diff);
   char line[160];
-  snprintf(line, sizeof(line),
-           "gdi32: ExcludeClipRect (%d,%d)-(%d,%d) -> %s", l, t, r, b,
-           empty ? "NULLREGION"
-                 : "SIMPLEREGION (clip kept: single-rect model)");
+  snprintf(line, sizeof(line), "gdi32: ExcludeClipRect (%d,%d)-(%d,%d) -> %s",
+           l, t, r, b,
+           type == 1 ? "NULLREGION"
+                     : type == 3 ? "COMPLEXREGION" : "SIMPLEREGION");
   log_line(line);
-  return empty ? 1 : 2;
+  return type < 0 ? 0 : type;
 }
 
 int TRT_GUEST_ABI trt_UnrealizeObject(void* hobj) {
@@ -2113,15 +2118,39 @@ int TRT_GUEST_ABI trt_SelectClipRgn(void* hdc, void* hrgn) {
   return 2;
 }
 int TRT_GUEST_ABI trt_ExtSelectClipRgn(void* hdc, void* hrgn, int mode) {
-  constexpr int k_RGN_AND = 1, k_RGN_DIFF = 4;
+  // RGN_AND=1 RGN_OR=2 RGN_XOR=3 RGN_DIFF=4 RGN_COPY=5. All modes are
+  // real boolean ops on the per-pixel clip mask now (region objects are
+  // still rectangle-bounded; see CreatePolygonRgn/CreateEllipticRgn).
   if (!trt_user32_dc_is_valid(hdc)) return 0;  // ERROR
-  if (mode == k_RGN_AND) return trt_SelectClipRgn(hdc, hrgn);
-  if (mode == k_RGN_DIFF) {
-    log_line("gdi32: ExtSelectClipRgn(k_RGN_DIFF) -> clip unchanged "
-             "(single-rect model: named)");
-    return 2;
+  if (mode < 1 || mode > 5) return 0;
+  i32 l = 0, t = 0, r = 0, b = 0;
+  if (hrgn) {
+    gdi_obj* o = obj_by_handle((u32)(uintptr_t)hrgn);
+    if (!o || o->type != TRT_GDI_OBJ_REGION) {
+      log_line("gdi32: ExtSelectClipRgn(bad region handle) -> ERROR");
+      return 0;
+    }
+    l = o->rg_l; t = o->rg_t; r = o->rg_r; b = o->rg_b;
+  } else if (mode != 5) {
+    // NULL region with a combine mode: Win32 requires RGN_COPY.
+    log_line("gdi32: ExtSelectClipRgn(NULL, non-COPY) -> ERROR");
+    return 0;
+  } else {
+    r = trt_raster::width(hdc);
+    b = trt_raster::height(hdc);
   }
-  return trt_SelectClipRgn(hdc, hrgn);
+  using trt_raster::clip_op;
+  const clip_op op = mode == 1 ? clip_op::intersect
+                     : mode == 2 ? clip_op::union_
+                     : mode == 3 ? clip_op::xor_
+                     : mode == 4 ? clip_op::diff
+                                 : clip_op::replace;
+  const int type = trt_raster::clip_rect_op(hdc, l, t, r, b, op);
+  char line[128];
+  snprintf(line, sizeof(line), "gdi32: ExtSelectClipRgn mode=%d -> %d", mode,
+           type);
+  log_line(line);
+  return type < 0 ? 0 : type;
 }
 int TRT_GUEST_ABI trt_GetClipBox(void* hdc, void* lprect) {
   if (!trt_user32_dc_is_valid(hdc)) return 0;  // ERROR
@@ -2136,7 +2165,8 @@ int TRT_GUEST_ABI trt_GetClipBox(void* hdc, void* lprect) {
     rc[0] = l; rc[1] = t; rc[2] = r; rc[3] = b;
   }
   if (r <= l || b <= t) return 1;  // NULLREGION
-  return 2;
+  const int type = trt_raster::clip_region_type(hdc);
+  return type > 0 ? type : 2;
 }
 int TRT_GUEST_ABI trt_SetMapMode(void* hdc, int iMode) {
   if (!trt_user32_dc_is_valid(hdc) || iMode < 1 || iMode > 8) return 0;
@@ -2441,9 +2471,8 @@ int TRT_GUEST_ABI trt_PtVisible(void* hdc, int x, int y) {
   if (!dc_xform_of(hdc, &xf)) return 0;
   i32 dx = x, dy = y;
   xform_lp_to_dp(xf, &dx, &dy);
-  i32 clip[4];
-  if (trt_GetClipBox(hdc, clip) == 0) return 0;
-  return dx >= clip[0] && dx < clip[2] && dy >= clip[1] && dy < clip[3] ? 1 : 0;
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  return trt_raster::clip_visible(hdc, dx, dy) ? 1 : 0;
 }
 int TRT_GUEST_ABI trt_RectVisible(void* hdc, const void* lprect) {
   dc_xform xf;
@@ -2454,9 +2483,8 @@ int TRT_GUEST_ABI trt_RectVisible(void* hdc, const void* lprect) {
   xform_lp_to_dp(xf, &x2, &y2);
   if (x2 < x1) { const i32 t = x1; x1 = x2; x2 = t; }
   if (y2 < y1) { const i32 t = y1; y1 = y2; y2 = t; }
-  i32 clip[4];
-  if (trt_GetClipBox(hdc, clip) == 0) return 0;
-  return x1 < clip[2] && x2 > clip[0] && y1 < clip[3] && y2 > clip[1] ? 1 : 0;
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  return trt_raster::clip_rect_visible(hdc, x1, y1, x2, y2) ? 1 : 0;
 }
 int TRT_GUEST_ABI trt_SetRectRgn(void* hrgn, int l, int t, int r, int b) {
   gdi_obj* o = obj_by_handle((u32)(uintptr_t)hrgn);

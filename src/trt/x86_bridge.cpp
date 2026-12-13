@@ -1166,7 +1166,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"gdiplus","GdipGetDC",2},{"gdiplus","GdipReleaseDC",2},
         {"gdiplus","GdipGetDpiX",2},{"gdiplus","GdipGetDpiY",2},
         {"gdiplus","GdipTranslateTransform",4},
-        {"gdiplus","GdipResetTransform",1},{"gdiplus","GdipScaleTransform",4},
+        {"gdiplus","GdipResetTransform",1},{"gdiplus","GdipResetClip",1},{"gdiplus","GdipScaleTransform",4},
         {"gdiplus","GdipRotateTransform",3},{"gdiplus","GdipSetPageUnit",2},
         // GDI+ matrices and the world transform
         {"gdiplus","GdipCreateMatrix",1},{"gdiplus","GdipCreateMatrix2",7},

@@ -87,6 +87,17 @@ std::unordered_map<std::string, size_t> g_session_gfx_errors_idx;
 std::vector<std::string> g_session_progress;
 std::unordered_set<std::string> g_session_progress_seen;
 std::deque<std::string> g_session_events;
+
+// Diagnostic events that name WHY a launch died. Ordinary api:/ms: noise
+// must never evict these from the 10-event record tail: the Mono (36),
+// invalid-handle (69) and x86 host-fault clusters shipped detail-free
+// records because the naming event fell out of the tail before the
+// outcome was recorded. Priority events are capped at 72 chars so the
+// server's per-event cap cannot truncate them either.
+bool is_priority_event(const std::string& e) {
+  return e.rfind("mono:", 0) == 0 || e.rfind("mapfail:", 0) == 0 ||
+         e.rfind("fault:", 0) == 0;
+}
 std::vector<std::pair<uint32_t, uint32_t>> g_session_exc;
 uint64_t g_session_peak_mem_mb = 0;
 std::string g_session_guard_hit;
@@ -461,8 +472,13 @@ std::string serialize_record_capped(telemetry_record_fields r) {
   // The completeness fields are the most expendable: they shrink first so
   // the established drop order (missing_apis, failed_loads, backtrace,
   // missing_imports, gfx_errors) is preserved for oversized records.
-  while (json.size() > k_telemetry_max_record_bytes && !r.last_events.empty()) {
-    r.last_events.erase(r.last_events.begin());
+  // Oversized record: ordinary events shrink first; priority diagnostics
+  // (mono:/mapfail:/fault:) are dropped only in the final pass below.
+  while (json.size() > k_telemetry_max_record_bytes) {
+    auto it = r.last_events.begin();
+    while (it != r.last_events.end() && is_priority_event(*it)) ++it;
+    if (it == r.last_events.end()) break;
+    r.last_events.erase(it);
     json = serialize_record_raw(r);
   }
   while (json.size() > k_telemetry_max_record_bytes && !r.exc_seen.empty()) {
@@ -502,6 +518,10 @@ std::string serialize_record_capped(telemetry_record_fields r) {
   }
   while (json.size() > k_telemetry_max_record_bytes && !r.gfx_errors.empty()) {
     r.gfx_errors.pop_back();
+    json = serialize_record_raw(r);
+  }
+  while (json.size() > k_telemetry_max_record_bytes && !r.last_events.empty()) {
+    r.last_events.erase(r.last_events.begin());
     json = serialize_record_raw(r);
   }
   return json;
@@ -910,11 +930,19 @@ std::string telemetry_settings_snapshot(const host_settings& s) {
 // Caller must hold g_session_mu. Keeps the last ~64 distinct-in-a-row
 // notable events; records ship only the tail (k_telemetry_max_last_events).
 void note_event_locked(const std::string& tag) {
-  const std::string clean = sanitize_api_name(tag);
+  std::string clean = sanitize_api_name(tag);
   if (clean.empty()) return;
+  if (is_priority_event(clean) && clean.size() > 72) clean.resize(72);
   if (!g_session_events.empty() && g_session_events.back() == clean) return;
   g_session_events.push_back(clean);
-  while (g_session_events.size() > 64) g_session_events.pop_front();
+  while (g_session_events.size() > 64) {
+    // Evict the oldest ordinary event first so a burst of api: noise
+    // cannot push the naming diagnostic out of the ring.
+    auto it = g_session_events.begin();
+    while (it != g_session_events.end() && is_priority_event(*it)) ++it;
+    if (it == g_session_events.end()) it = g_session_events.begin();
+    g_session_events.erase(it);
+  }
 }
 
 void telemetry_note_event(const std::string& tag) {
@@ -956,9 +984,31 @@ std::vector<std::string> telemetry_session_progress(size_t max_items) {
 
 std::vector<std::string> telemetry_session_last_events(size_t max_items) {
   std::lock_guard<std::mutex> lk(g_session_mu);
-  const size_t n = std::min(max_items, g_session_events.size());
-  return std::vector<std::string>(g_session_events.end() - n,
-                                  g_session_events.end());
+  if (g_session_events.size() <= max_items)
+    return std::vector<std::string>(g_session_events.begin(),
+                                    g_session_events.end());
+  // Keep the latest priority diagnostics (up to 6 of the slots) plus the
+  // latest ordinary events, in chronological order.
+  const size_t pri_cap = max_items > 4 ? max_items - 4 : max_items;
+  std::vector<bool> keep(g_session_events.size(), false);
+  size_t kept = 0, pri_kept = 0;
+  for (size_t i = g_session_events.size(); i-- > 0 && kept < max_items;) {
+    if (is_priority_event(g_session_events[i]) && pri_kept < pri_cap) {
+      keep[i] = true; ++kept; ++pri_kept;
+    }
+  }
+  for (size_t i = g_session_events.size(); i-- > 0 && kept < max_items;) {
+    if (!keep[i] && !is_priority_event(g_session_events[i])) {
+      keep[i] = true; ++kept;
+    }
+  }
+  for (size_t i = g_session_events.size(); i-- > 0 && kept < max_items;) {
+    if (!keep[i]) { keep[i] = true; ++kept; }
+  }
+  std::vector<std::string> out;
+  for (size_t i = 0; i < g_session_events.size(); ++i)
+    if (keep[i]) out.push_back(g_session_events[i]);
+  return out;
 }
 
 std::vector<std::string> telemetry_session_exc_seen(size_t max_items) {
@@ -1131,7 +1181,7 @@ void telemetry_observe_log(const char* line) {
   if (sv.starts_with("mono: unhandled exception ")) {
     std::string ev = "mono:";
     const std::string_view rest = sv.substr(26);
-    ev += rest.substr(0, std::min<size_t>(rest.size(), 160));
+    ev += rest.substr(0, std::min<size_t>(rest.size(), 67));  // 72-char cap
     telemetry_note_event(ev);
     return;
   }
@@ -1294,7 +1344,7 @@ void telemetry_observe_log(const char* line) {
     ev += code.substr(0, std::min<size_t>(code.size(), 24));
     if (!detail.empty()) {
       ev += ':';
-      ev += detail.substr(0, std::min<size_t>(detail.size(), 40));
+      ev += detail.substr(0, std::min<size_t>(detail.size(), 39));  // 72-char cap
     }
     telemetry_note_event(ev);
     return;

@@ -1090,10 +1090,21 @@ void log_guest_memory(const char* stage) {
 
 // ---------------- guest launch ----------------
 #ifdef _WIN32
+static int capture_fault_stack(const CONTEXT* initial, DWORD64* frames, int cap);
+// Frames from the most recent launch_seh_call fault, noted into telemetry
+// last_events by the caller before checkpoint_outcome ships the record.
+static DWORD64 g_launch_fault_frames[16] = {};
+static int g_launch_fault_frame_count = 0;
 static int launch_seh_filter(EXCEPTION_POINTERS* ep, u32* code_out, uintptr_t* addr_out) {
   if (ep && ep->ExceptionRecord) {
     if (code_out) *code_out = static_cast<u32>(ep->ExceptionRecord->ExceptionCode);
     if (addr_out) *addr_out = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+    g_launch_fault_frame_count = 0;
+    if (ep->ContextRecord &&
+        ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) {
+      g_launch_fault_frame_count =
+          capture_fault_stack(ep->ContextRecord, g_launch_fault_frames, 16);
+    }
   }
   return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -1378,6 +1389,31 @@ static void describe_fault_pc(uintptr_t pc, char* out, size_t cap) {
   describe_fault_pc_parts(pc, nullptr, 0, nullptr, 0, out, cap);
 }
 
+// Note up to 6 fault frames as priority telemetry events
+// (fault:<code>:<mod>+<off>, fault:frameN:<mod>+<off>) so the LAUNCH
+// record names the caller chain. Previously only the separate crash
+// record carried a backtrace, so the invalid-handle (0xc0000008),
+// Mono (0xe0000001) and x86 host-fault clusters aggregated as
+// detail-free launch records with no caller. Must run BEFORE
+// checkpoint_outcome() ships the launch record.
+static void note_fault_frames(u32 code, const DWORD64* frames, int count) {
+  const int n = count < 6 ? count : 6;
+  for (int i = 0; i < n; ++i) {
+    char mod[160] = {};
+    char off[32] = {};
+    if (!describe_fault_pc_parts(static_cast<uintptr_t>(frames[i]), nullptr, 0,
+                                 off, sizeof(off), nullptr, 0, mod,
+                                 sizeof(mod)))
+      continue;
+    char ev[96];
+    if (i == 0)
+      snprintf(ev, sizeof(ev), "fault:0x%08x:%.40s+%s", code, mod, off);
+    else
+      snprintf(ev, sizeof(ev), "fault:frame%d:%.40s+%s", i, mod, off);
+    longan::telemetry_note_event(ev);
+  }
+}
+
 // Keep unwind faults in this frame, separate from the primary guest filter.
 __declspec(noinline) static int capture_fault_stack(const CONTEXT* initial, DWORD64* frames, int cap) {
   ULONG_PTR stack_low = 0, stack_high = 0;
@@ -1576,6 +1612,9 @@ int call_guest_seh(trt_image* img, u64* out_rc, DWORD* out_ex) {
   } __except (guest_seh_filter(GetExceptionInformation(), &fault)) {
     *out_ex = GetExceptionCode();
   }
+  if (fault.has_record)
+    note_fault_frames(static_cast<u32>(fault.record.ExceptionCode),
+                      fault.frames, fault.frame_count);
   checkpoint_outcome(longan::launch_outcome::guest_fault, *out_ex,
                      fault.has_record
                          ? reinterpret_cast<uintptr_t>(fault.record.ExceptionAddress)
@@ -2474,6 +2513,8 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
                "host: trt_map_pe raised host SEH 0x%08x at 0x%llx",
                map_seh_code, (unsigned long long)map_seh_addr);
       longan::log_line(errline);
+      note_fault_frames(map_seh_code, g_launch_fault_frames,
+                        g_launch_fault_frame_count);
       checkpoint_outcome(longan::launch_outcome::host_fault, map_seh_code, map_seh_addr,
                          static_cast<uint32_t>(GetCurrentThreadId()), "worker");
       // A host SEH during mapping is a fault, not a PE-signature failure.
@@ -2561,6 +2602,14 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
                run_seh_code, (unsigned long long)run_seh_addr, xctx.regs.eip,
                last_import[0] ? last_import : "(none)");
       longan::log_line(errline);
+      {
+        char ev[96];
+        snprintf(ev, sizeof(ev), "fault:x86:eip=0x%08x:bridge=%.40s",
+                 xctx.regs.eip, last_import[0] ? last_import : "(none)");
+        longan::telemetry_note_event(ev);
+      }
+      note_fault_frames(run_seh_code, g_launch_fault_frames,
+                        g_launch_fault_frame_count);
       checkpoint_outcome(longan::launch_outcome::host_fault, run_seh_code, run_seh_addr,
                          static_cast<uint32_t>(GetCurrentThreadId()), "worker");
       rc = X86_EXEC_GUEST_ERROR;
@@ -6546,6 +6595,13 @@ static LONG WINAPI startup_veh_filter(EXCEPTION_POINTERS* ep) {
 // CONTINUE_SEARCH so the OS terminates normally after logging.
 static LONG WINAPI host_unhandled_filter(EXCEPTION_POINTERS* ep) {
   if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+  if (ep->ContextRecord &&
+      ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) {
+    DWORD64 frames[16] = {};
+    const int count = capture_fault_stack(ep->ContextRecord, frames, 16);
+    note_fault_frames(static_cast<u32>(ep->ExceptionRecord->ExceptionCode),
+                      frames, count);
+  }
   checkpoint_outcome(longan::launch_outcome::host_fault, ep->ExceptionRecord->ExceptionCode,
                      reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress),
                      static_cast<uint32_t>(GetCurrentThreadId()), "host");

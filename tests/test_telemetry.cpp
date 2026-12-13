@@ -993,6 +993,37 @@ int main() {
           "launch JSON carries the exit-127 code");
   }
 
+  // 7. Priority diagnostics survive ordinary-event noise: a mono:/fault:
+  //    event noted early must still ship after >10 later api:/ms: events,
+  //    and every priority event fits the server 72-char cap.
+  {
+    longan::telemetry_begin_session("ClusterGame", "cluster.exe");
+    longan::telemetry_observe_log(
+        "mono: unhandled exception System.EntryPointNotFoundException: "
+        "a very long missing method name that would exceed the cap easily");
+    longan::telemetry_note_event("fault:0xc0000008:ntdll.dll+0x1234");
+    longan::telemetry_note_event("fault:frame1:UnityPlayer.dll+0xabcde");
+    for (int i = 0; i < 40; ++i) {
+      char buf[64];
+      snprintf(buf, sizeof(buf), "api:kernel32.dll!NoiseApi%d", i);
+      longan::telemetry_note_event(buf);
+    }
+    const auto events = longan::telemetry_session_last_events();
+    bool has_mono = false, has_fault = false, has_frame = false;
+    for (const auto& e : events) {
+      if (e.rfind("mono:System.EntryPointNotFoundException", 0) == 0)
+        has_mono = true;
+      if (e == "fault:0xc0000008:ntdll.dll+0x1234") has_fault = true;
+      if (e == "fault:frame1:UnityPlayer.dll+0xabcde") has_frame = true;
+      if (e.rfind("mono:", 0) == 0 || e.rfind("fault:", 0) == 0)
+        CHECK(e.size() <= 72, "priority event fits server 72-char cap");
+    }
+    CHECK(events.size() == 10, "last_events still capped at 10");
+    CHECK(has_mono, "mono diagnostic survives 40 ordinary events");
+    CHECK(has_fault, "fault diagnostic survives 40 ordinary events");
+    CHECK(has_frame, "fault frame survives 40 ordinary events");
+  }
+
   system((std::string("rm -rf ") + root_tmpl).c_str());
   printf("%s: %d checks, %d failed\n",
          g_failures ? "RESULT: FAIL" : "RESULT: ALL PASS", g_checks, g_failures);

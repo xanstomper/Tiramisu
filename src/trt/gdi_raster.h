@@ -18,6 +18,8 @@
 
 #include "trt.h"
 
+#include <vector>
+
 namespace trt_raster {
 
 struct surface {
@@ -59,6 +61,28 @@ bool clip_box(void* hdc, i32* l, i32* t, i32* r, i32* b);
 bool intersect_clip(void* hdc, i32 l, i32 t, i32 r, i32 b, bool* empty);
 bool exclude_clip(void* hdc, i32 l, i32 t, i32 r, i32 b);
 void set_clip(void* hdc, i32 l, i32 t, i32 r, i32 b);
+
+// Boolean rectangular clip operations against the real per-pixel
+// visibility (clip rect AND path mask). Returns -1 when the DC has no
+// surface, else the Win32 region type of the result: 1 NULLREGION
+// (empty), 2 SIMPLEREGION (one rectangle), 3 COMPLEXREGION.
+enum class clip_op { replace, intersect, union_, xor_, diff, complement };
+int clip_rect_op(void* hdc, i32 l, i32 t, i32 r, i32 b, clip_op op);
+// Region type of the current clip (1/2/3 as above, -1 = no surface).
+int clip_region_type(void* hdc);
+bool clip_visible(void* hdc, i32 x, i32 y);
+bool clip_rect_visible(void* hdc, i32 l, i32 t, i32 r, i32 b);
+
+// Full clip state (bounds + mask) for SaveDC/RestoreDC and GDI+
+// Save/RestoreGraphics: restoring bounds alone lost path/boolean clips.
+struct clip_state {
+  i32 l = 0, t = 0, r = 0, b = 0;
+  std::vector<u8> mask;
+  bool has_mask = false;
+  bool valid = false;
+};
+bool clip_snapshot(void* hdc, clip_state* out);
+bool clip_restore(void* hdc, const clip_state& st);
 
 // Primitives (all clipped to the DC clip rectangle).
 void fill(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 colorref);

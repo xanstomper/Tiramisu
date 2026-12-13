@@ -793,6 +793,27 @@ namespace {
 constexpr u32 TOKEN_HANDLE_TAG = 0x544B0000u;  // 'TK'
 bool g_token_used[8];
 
+// Held privileges per token record: {LUID low part, attributes}.
+// SE_PRIVILEGE_ENABLED=2, ENABLED_BY_DEFAULT=1, REMOVED=4.
+// A normal interactive token holds these; SeDebugPrivilege (20) is
+// deliberately NOT held (not elevated), so adjusting it reports
+// ERROR_NOT_ALL_ASSIGNED exactly like a non-admin Windows token.
+struct token_priv { u32 luid; u32 attrs; };
+constexpr int k_max_token_privs = 16;
+token_priv g_token_privs[8][k_max_token_privs];
+int g_token_priv_count[8];
+inline void token_privs_init(int slot) {
+  static const token_priv k_default[] = {
+      {23, 3},  // SeChangeNotifyPrivilege (enabled by default)
+      {19, 0},  // SeShutdownPrivilege
+      {25, 0},  // SeUndockPrivilege
+      {33, 0},  // SeIncreaseWorkingSetPrivilege
+      {34, 0},  // SeTimeZonePrivilege
+  };
+  g_token_priv_count[slot] = 5;
+  for (int i = 0; i < 5; ++i) g_token_privs[slot][i] = k_default[i];
+}
+
 bool token_is_valid(u32 h) {
   if ((h & 0xFFFF0000u) != TOKEN_HANDLE_TAG) return false;
   const u32 idx = h & 0xFFFFu;
@@ -875,6 +896,7 @@ void* TRT_GUEST_ABI trt_OpenProcessToken(void* process, u32 desired,
     return 0;
   }
   g_token_used[slot] = true;
+  token_privs_init(slot);
   *(void**)token_out = (void*)(uintptr_t)(TOKEN_HANDLE_TAG | (u32)(slot + 1));
   char line[128];
   snprintf(line, sizeof(line),
@@ -1274,28 +1296,129 @@ int TRT_GUEST_ABI trt_GetUserNameA(char* buf, u32* cch) {
 int TRT_GUEST_ABI trt_AdjustTokenPrivileges(void* tok, int disable_all,
                                             const void* new_state, u32 buf_len,
                                             void* prev_state, u32* ret_len) {
-  (void)disable_all; (void)new_state; (void)buf_len; (void)prev_state;
-  if (!token_is_valid((u32)(uintptr_t)tok)) {
-    token_set_last_error(6);
+  const u32 h = (u32)(uintptr_t)tok;
+  if (!token_is_valid(h)) {
+    token_set_last_error(6);  // ERROR_INVALID_HANDLE
     return 0;
   }
-  if (ret_len) *ret_len = 0;
-  token_set_last_error(0);  // ERROR_SUCCESS
+  const int slot = (int)(h & 0xFFFFu) - 1;
+  // TOKEN_PRIVILEGES: u32 count, then {u64 LUID, u32 attributes} entries
+  // (16 bytes each on x64; the guest layout here is the host layout).
+  struct priv_entry { u64 luid; u32 attrs; u32 pad; };
+  const u32 prev_count = (u32)g_token_priv_count[slot];
+  const u32 prev_need = 4u + prev_count * (u32)sizeof(priv_entry);
+  if (prev_state) {
+    if (buf_len < prev_need) {
+      if (ret_len) *ret_len = prev_need;
+      token_set_last_error(122);  // ERROR_INSUFFICIENT_BUFFER
+      return 0;
+    }
+    u8* out = (u8*)prev_state;
+    memcpy(out, &prev_count, 4);
+    for (u32 i = 0; i < prev_count; ++i) {
+      priv_entry e{(u64)g_token_privs[slot][i].luid,
+                   g_token_privs[slot][i].attrs, 0};
+      memcpy(out + 4 + i * sizeof(priv_entry), &e, sizeof(e));
+    }
+  }
+  if (ret_len) *ret_len = prev_need;
+  if (disable_all) {
+    for (int i = 0; i < g_token_priv_count[slot]; ++i)
+      g_token_privs[slot][i].attrs = 0;
+    token_set_last_error(0);
+    return 1;
+  }
+  if (!new_state) {
+    token_set_last_error(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  u32 count = 0;
+  memcpy(&count, new_state, 4);
+  if (count > 64) {
+    token_set_last_error(87);
+    return 0;
+  }
+  bool not_all = false;
+  const u8* in = (const u8*)new_state;
+  for (u32 i = 0; i < count; ++i) {
+    priv_entry e;
+    memcpy(&e, in + 4 + i * sizeof(priv_entry), sizeof(e));
+    bool held = false;
+    for (int j = 0; j < g_token_priv_count[slot]; ++j) {
+      if (g_token_privs[slot][j].luid == (u32)e.luid && e.luid >> 32 == 0) {
+        held = true;
+        if (e.attrs & 4u) {  // SE_PRIVILEGE_REMOVED
+          g_token_privs[slot][j] =
+              g_token_privs[slot][--g_token_priv_count[slot]];
+        } else {
+          g_token_privs[slot][j].attrs = e.attrs & 3u;
+        }
+        break;
+      }
+    }
+    if (!held) not_all = true;
+  }
+  // Win32: TRUE even when some privileges were not held, with
+  // ERROR_NOT_ALL_ASSIGNED (1300) as the last error.
+  token_set_last_error(not_all ? 1300u : 0u);
   return 1;
 }
 
+namespace {
+// Real privilege LUID low parts (winnt.h SE_*_PRIVILEGE values).
+struct priv_name { const char* name; u32 luid; };
+constexpr priv_name k_priv_names[] = {
+    {"SeCreateTokenPrivilege", 2}, {"SeAssignPrimaryTokenPrivilege", 3},
+    {"SeLockMemoryPrivilege", 4}, {"SeIncreaseQuotaPrivilege", 5},
+    {"SeMachineAccountPrivilege", 6}, {"SeTcbPrivilege", 7},
+    {"SeSecurityPrivilege", 8}, {"SeTakeOwnershipPrivilege", 9},
+    {"SeLoadDriverPrivilege", 10}, {"SeSystemProfilePrivilege", 11},
+    {"SeSystemtimePrivilege", 12}, {"SeProfileSingleProcessPrivilege", 13},
+    {"SeIncreaseBasePriorityPrivilege", 14}, {"SeCreatePagefilePrivilege", 15},
+    {"SeCreatePermanentPrivilege", 16}, {"SeBackupPrivilege", 17},
+    {"SeRestorePrivilege", 18}, {"SeShutdownPrivilege", 19},
+    {"SeDebugPrivilege", 20}, {"SeAuditPrivilege", 21},
+    {"SeSystemEnvironmentPrivilege", 22}, {"SeChangeNotifyPrivilege", 23},
+    {"SeRemoteShutdownPrivilege", 24}, {"SeUndockPrivilege", 25},
+    {"SeSyncAgentPrivilege", 26}, {"SeEnableDelegationPrivilege", 27},
+    {"SeManageVolumePrivilege", 28}, {"SeImpersonatePrivilege", 29},
+    {"SeCreateGlobalPrivilege", 30}, {"SeTrustedCredManAccessPrivilege", 31},
+    {"SeRelabelPrivilege", 32}, {"SeIncreaseWorkingSetPrivilege", 33},
+    {"SeTimeZonePrivilege", 34}, {"SeCreateSymbolicLinkPrivilege", 35},
+};
+bool lookup_privilege(const char* name, u64* luid) {
+  if (!name || !luid) return false;
+  for (const priv_name& p : k_priv_names) {
+    const char* a = name;
+    const char* b = p.name;
+    while (*a && *b && (*a | 32) == (*b | 32)) { ++a; ++b; }
+    if (!*a && !*b) { *luid = p.luid; return true; }
+  }
+  return false;
+}
+}  // namespace
+
 int TRT_GUEST_ABI trt_LookupPrivilegeValueW(const u16* sys, const u16* name,
                                             u64* luid) {
-  (void)sys; (void)name;
-  if (!luid) { token_set_last_error(87); return 0; }
-  *luid = 20ull;  // SE_DEBUG_PRIVILEGE nominal LUID
+  (void)sys;
+  if (!name || !luid) { token_set_last_error(87); return 0; }
+  char narrow[64] = {};
+  for (int i = 0; i < 63 && name[i]; ++i)
+    narrow[i] = name[i] < 128 ? (char)name[i] : '?';
+  if (!lookup_privilege(narrow, luid)) {
+    token_set_last_error(1313);  // ERROR_NO_SUCH_PRIVILEGE
+    return 0;
+  }
   return 1;
 }
 int TRT_GUEST_ABI trt_LookupPrivilegeValueA(const char* sys, const char* name,
                                             u64* luid) {
-  (void)sys; (void)name;
-  if (!luid) { token_set_last_error(87); return 0; }
-  *luid = 20ull;
+  (void)sys;
+  if (!name || !luid) { token_set_last_error(87); return 0; }
+  if (!lookup_privilege(name, luid)) {
+    token_set_last_error(1313);  // ERROR_NO_SUCH_PRIVILEGE
+    return 0;
+  }
   return 1;
 }
 u32 TRT_GUEST_ABI trt_LsaNtStatusToWinError(u32 status) {

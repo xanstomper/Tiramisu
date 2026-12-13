@@ -12181,6 +12181,62 @@ static void test_run113_portal_coffin() {
 }
 
 
+
+// NULLSLEEP.0.01: api-ms-win-security-base-l1-1-0 imports must reach the
+// advapi32 token/SID implementations (contract family was unmapped).
+static void test_security_base_nullsleep() {
+  const char* contract = "api-ms-win-security-base-l1-1-0.dll";
+  auto p_open = resolve_fn<int (*)(void*, u32, void**)>(
+      contract, "OpenProcessToken");
+  auto p_info = resolve_fn<int (*)(void*, u32, void*, u32, u32*)>(
+      contract, "GetTokenInformation");
+  auto p_adjust = resolve_fn<int (*)(void*, int, const void*, u32, void*, u32*)>(
+      contract, "AdjustTokenPrivileges");
+  auto p_sub = resolve_fn<u32* (*)(void*, u32)>(contract, "GetSidSubAuthority");
+  auto p_subcount = resolve_fn<u8* (*)(void*)>(
+      contract, "GetSidSubAuthorityCount");
+  auto p_lookup = resolve_fn<int (*)(const char*, const char*, u64*)>(
+      contract, "LookupPrivilegeValueA");
+  check(p_open && p_info && p_adjust && p_sub && p_subcount && p_lookup,
+        "security-base contract resolves token/SID surface");
+  if (!(p_open && p_info && p_adjust && p_sub && p_subcount && p_lookup))
+    return;
+  void* token = nullptr;
+  check(p_open(nullptr, 0x0008 | 0x0020, &token) == 1 && token,
+        "security-base OpenProcessToken");
+  // TokenUser (1): SID_AND_ATTRIBUTES + SID; walk it with the SID helpers.
+  u8 buf[128] = {};
+  u32 need = 0;
+  check(p_info(token, 1, buf, sizeof(buf), &need) == 1 && need >= 36,
+        "security-base GetTokenInformation TokenUser");
+  void* sid = nullptr;
+  memcpy(&sid, buf, sizeof(sid));
+  check(sid && p_subcount(sid) && *p_subcount(sid) == 3,
+        "GetSidSubAuthorityCount == 3");
+  check(sid && p_sub(sid, 2) && *p_sub(sid, 2) == 1001,
+        "GetSidSubAuthority RID == 1001");
+  check(sid && p_sub(sid, 3) == nullptr,
+        "GetSidSubAuthority out of range -> NULL");
+  // Privileges: SeChangeNotify (23) held; SeDebug (20) not held.
+  u64 luid = 0;
+  check(p_lookup(nullptr, "SeDebugPrivilege", &luid) == 1 && luid == 20,
+        "LookupPrivilegeValueA SeDebugPrivilege LUID 20");
+  check(p_lookup(nullptr, "SeNoSuchPrivilege", &luid) == 0,
+        "LookupPrivilegeValueA unknown -> FALSE");
+  struct { u32 count; u64 luid; u32 attrs; u32 pad; } tp{1, 23, 2, 0};
+  u8 prev[256] = {};
+  u32 ret_len = 0;
+  check(p_adjust(token, 0, &tp, sizeof(prev), prev, &ret_len) == 1 &&
+            ret_len > 4,
+        "AdjustTokenPrivileges held privilege + previous state");
+  tp.luid = 20;
+  check(p_adjust(token, 0, &tp, 0, nullptr, &ret_len) == 1,
+        "AdjustTokenPrivileges unheld privilege returns TRUE "
+        "(ERROR_NOT_ALL_ASSIGNED semantics)");
+  check(p_adjust((void*)(uintptr_t)0x1234, 0, &tp, 0, nullptr, nullptr) == 0,
+        "AdjustTokenPrivileges bad token -> FALSE");
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -12481,6 +12537,7 @@ int main(int argc, char** argv) {
   test_run108_geometrydash();
   test_run111_horizon();
   test_run113_portal_coffin();
+  test_security_base_nullsleep();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

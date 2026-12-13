@@ -149,6 +149,10 @@ const apiset_rule k_rules[] = {
 
     // ---- security / service ----
     {"api-ms-win-security-basecrypt", "bcrypt.dll"},
+    // api-ms-win-security-base-l1-1-0: token/SID/privilege APIs live
+    // in advapi32 (NULLSLEEP via D3D12Core: AdjustTokenPrivileges,
+    // GetSidSubAuthority{,Count}, GetTokenInformation).
+    {"api-ms-win-security-base", "advapi32.dll"},
     {"api-ms-win-security-cryptui", "cryptui.dll"},
     {"api-ms-win-security-sspi", "secur32.dll"},
     // STAGE 7 (dstoragecore): its obfuscation runtime lazy-loads

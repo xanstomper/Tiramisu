@@ -1257,6 +1257,110 @@ int main(int argc, char** argv) {
                 g_getpix(dc, 400, 710) == 0x00FFFFFFu,
             scrollmsg);
 
+      // ---- Boolean clip: ExcludeClipRect hole + ExtSelectClipRgn ----
+      {
+        auto p_exclude = (i32(TRT_GUEST_ABI*)(void*, i32, i32, i32, i32))
+            resolve_gdi("ExcludeClipRect");
+        auto p_extsel = (i32(TRT_GUEST_ABI*)(void*, void*, i32))
+            resolve_gdi("ExtSelectClipRgn");
+        auto p_selclip = (i32(TRT_GUEST_ABI*)(void*, void*))
+            resolve_gdi("SelectClipRgn");
+        auto p_rectrgn = (void*(TRT_GUEST_ABI*)(i32, i32, i32, i32))
+            resolve_gdi("CreateRectRgn");
+        auto p_ptvis = (i32(TRT_GUEST_ABI*)(void*, i32, i32))
+            resolve_gdi("PtVisible");
+        auto p_rectvis = (i32(TRT_GUEST_ABI*)(void*, const void*))
+            resolve_gdi("RectVisible");
+        auto p_save = (i32(TRT_GUEST_ABI*)(void*))resolve_gdi("SaveDC");
+        auto p_restore = (i32(TRT_GUEST_ABI*)(void*, i32))
+            resolve_gdi("RestoreDC");
+        CHECK(p_exclude && p_extsel && p_selclip && p_rectrgn && p_ptvis &&
+                  p_rectvis && p_save && p_restore,
+              "clip exports resolve");
+        // Start from a known full clip, white the test area.
+        p_selclip(dc, nullptr);
+        g_patblt(dc, 60, 900, 200, 120, 0x00FF0062u);  // WHITENESS
+        const i32 lvl = p_save(dc);
+        CHECK(lvl > 0, "SaveDC before clip test");
+        // Exclude the centre: painting black over the whole area must
+        // leave the hole white and blacken the surround.
+        const i32 ex_type = p_exclude(dc, 110, 940, 210, 980);
+        CHECK(ex_type == 3, "ExcludeClipRect centre -> COMPLEXREGION");
+        CHECK(p_ptvis(dc, 160, 960) == 0, "PtVisible inside hole is FALSE");
+        CHECK(p_ptvis(dc, 80, 920) == 1, "PtVisible outside hole is TRUE");
+        i32 hole_rect[4] = {120, 950, 200, 970};
+        CHECK(p_rectvis(dc, hole_rect) == 0,
+              "RectVisible fully inside hole is FALSE");
+        g_patblt(dc, 60, 900, 200, 120, 0x00000042u);  // BLACKNESS
+        CHECK(g_getpix(dc, 160, 960) == 0x00FFFFFFu,
+              "ExcludeClipRect hole is not painted");
+        CHECK(g_getpix(dc, 80, 920) == 0x00000000u,
+              "ExcludeClipRect surround is painted");
+        // RestoreDC must bring back the pre-exclude (full) clip incl. mask.
+        CHECK(p_restore(dc, lvl) == 1, "RestoreDC after clip test");
+        CHECK(p_ptvis(dc, 160, 960) == 1,
+              "RestoreDC removes the clip hole");
+        g_patblt(dc, 60, 900, 200, 120, 0x00FF0062u);
+        // ExtSelectClipRgn RGN_AND intersects (was: replaced).
+        void* rgn_a = p_rectrgn(60, 900, 160, 1020);
+        void* rgn_b = p_rectrgn(110, 900, 260, 1020);
+        CHECK(p_extsel(dc, rgn_a, 5) == 2, "ExtSelectClipRgn COPY simple");
+        CHECK(p_extsel(dc, rgn_b, 1) == 2, "ExtSelectClipRgn AND simple");
+        CHECK(p_ptvis(dc, 130, 960) == 1 && p_ptvis(dc, 80, 960) == 0 &&
+                  p_ptvis(dc, 200, 960) == 0,
+              "ExtSelectClipRgn AND keeps only the overlap");
+        // RGN_DIFF subtracts.
+        CHECK(p_extsel(dc, rgn_b, 4) == 1,
+              "ExtSelectClipRgn DIFF of overlap -> NULLREGION");
+        // RGN_OR unions disjoint rects -> complex, both sides visible.
+        p_selclip(dc, nullptr);
+        void* rgn_c = p_rectrgn(60, 900, 100, 940);
+        void* rgn_d = p_rectrgn(200, 980, 260, 1020);
+        p_extsel(dc, rgn_c, 5);
+        CHECK(p_extsel(dc, rgn_d, 2) == 3, "ExtSelectClipRgn OR complex");
+        g_patblt(dc, 60, 900, 200, 120, 0x00000042u);
+        CHECK(g_getpix(dc, 80, 920) == 0x00000000u &&
+                  g_getpix(dc, 230, 1000) == 0x00000000u &&
+                  g_getpix(dc, 150, 960) == 0x00FFFFFFu,
+              "ExtSelectClipRgn OR paints both rects, not the gap");
+        p_selclip(dc, nullptr);
+        g_patblt(dc, 60, 900, 200, 120, 0x00FF0062u);
+
+        // GDI+ clip is applied to the raster + ResetClip restores.
+        auto gp_setclip = (i32(TRT_GUEST_ABI*)(void*, i32, i32, i32, i32, i32))
+            resolve_gdiplus("GdipSetClipRectI");
+        auto gp_resetclip = (i32(TRT_GUEST_ABI*)(void*))
+            resolve_gdiplus("GdipResetClip");
+        auto gp_fromhdc2 = (i32(TRT_GUEST_ABI*)(void*, void**))
+            resolve_gdiplus("GdipCreateFromHDC");
+        auto gp_fill2 = (i32(TRT_GUEST_ABI*)(u32, void**))
+            resolve_gdiplus("GdipCreateSolidFill");
+        auto gp_fillrect2 =
+            (i32(TRT_GUEST_ABI*)(void*, void*, i32, i32, i32, i32))
+                resolve_gdiplus("GdipFillRectangleI");
+        void* gp2 = nullptr;
+        void* gp2_brush = nullptr;
+        CHECK(gp_setclip && gp_resetclip && gp_fromhdc2 && gp_fill2 &&
+                  gp_fillrect2,
+              "GDI+ clip exports resolve");
+        CHECK(gp_fromhdc2(dc, &gp2) == 0 && gp2, "GDI+ clip Graphics");
+        CHECK(gp_fill2(0xFFFF0000u, &gp2_brush) == 0 && gp2_brush,
+              "GDI+ clip brush");
+        CHECK(gp_setclip(gp2, 60, 900, 100, 120, 0) == 0,
+              "GdipSetClipRectI Replace");
+        CHECK(gp_fillrect2(gp2, gp2_brush, 60, 900, 200, 120) == 0,
+              "GDI+ fill under clip");
+        CHECK(g_getpix(dc, 80, 960) == 0x000000FFu &&
+                  g_getpix(dc, 200, 960) == 0x00FFFFFFu,
+              "GDI+ clip discards paint outside the clip rect");
+        CHECK(gp_resetclip(gp2) == 0, "GdipResetClip");
+        CHECK(gp_fillrect2(gp2, gp2_brush, 160, 900, 100, 120) == 0,
+              "GDI+ fill after ResetClip");
+        CHECK(g_getpix(dc, 200, 960) == 0x000000FFu,
+              "GdipResetClip restores painting");
+        g_patblt(dc, 60, 900, 200, 120, 0x00FF0062u);
+      }
+
       // BMP dump is the offline evidence path.
       CHECK(trt_raster::dump_bmp(dc, "/tmp/tir_gdi_raster_test.bmp"),
             "raster surface dumps a BMP");

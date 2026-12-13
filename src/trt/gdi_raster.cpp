@@ -385,20 +385,161 @@ void set_clip(void* hdc, i32 l, i32 t, i32 r, i32 b) {
 }
 
 bool exclude_clip(void* hdc, i32 l, i32 t, i32 r, i32 b2) {
-  // Single-rectangle clip model: excluding a rectangle that covers the whole
-  // clip empties it, otherwise the clip is left as-is (named by the caller).
+  // Real exclusion via the per-pixel mask (clip_rect_op diff). Returns
+  // true when the resulting clip is empty.
+  return clip_rect_op(hdc, l, t, r, b2, clip_op::diff) == 1;
+}
+
+namespace {
+// Caller holds g_mu. Materialize current visibility, apply the boolean
+// rect operation, then store bounds + (only when needed) mask.
+int clip_rect_op_locked(surface& s, i32 l, i32 t, i32 r, i32 b, clip_op op) {
+  const size_t n_px = (size_t)s.w * (size_t)s.h;
+  std::vector<u8> m(n_px, 0);
+  i32 bl = s.w, bt = s.h, br = 0, bb = 0;
+  size_t visible = 0;
+  for (i32 y = 0; y < s.h; ++y) {
+    for (i32 x = 0; x < s.w; ++x) {
+      const size_t idx = (size_t)y * (size_t)s.w + (size_t)x;
+      const bool cur = x >= s.clip_l && x < s.clip_r && y >= s.clip_t &&
+                       y < s.clip_b && (!s.mask || s.mask[idx]);
+      const bool in = x >= l && x < r && y >= t && y < b;
+      bool v = false;
+      switch (op) {
+        case clip_op::replace: v = in; break;
+        case clip_op::intersect: v = cur && in; break;
+        case clip_op::union_: v = cur || in; break;
+        case clip_op::xor_: v = cur != in; break;
+        case clip_op::diff: v = cur && !in; break;
+        case clip_op::complement: v = !in; break;
+      }
+      m[idx] = v ? 1 : 0;
+      if (v) {
+        ++visible;
+        if (x < bl) bl = x;
+        if (y < bt) bt = y;
+        if (x + 1 > br) br = x + 1;
+        if (y + 1 > bb) bb = y + 1;
+      }
+    }
+  }
+  if (visible == 0) {
+    s.clip_l = s.clip_r = 0;
+    s.clip_t = s.clip_b = 0;
+    free(s.mask);
+    s.mask = nullptr;
+    return 1;  // NULLREGION
+  }
+  s.clip_l = bl; s.clip_t = bt; s.clip_r = br; s.clip_b = bb;
+  const size_t bounds_area = (size_t)(br - bl) * (size_t)(bb - bt);
+  if (visible == bounds_area) {
+    free(s.mask);
+    s.mask = nullptr;
+    return 2;  // SIMPLEREGION
+  }
+  u8* nm = (u8*)malloc(n_px);
+  if (!nm) return 3;
+  memcpy(nm, m.data(), n_px);
+  free(s.mask);
+  s.mask = nm;
+  return 3;  // COMPLEXREGION
+}
+}  // namespace
+
+int clip_rect_op(void* hdc, i32 l, i32 t, i32 r, i32 b, clip_op op) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  surface* s = ensure_locked(hdc, 0, 0, nullptr);
+  if (!s) return -1;
+  return clip_rect_op_locked(*s, l, t, r, b, op);
+}
+
+int clip_region_type(void* hdc) {
   std::lock_guard<std::mutex> lk(g_mu);
   for (int i = 0; i < kMaxSurfaces; ++i) {
     if (g_surfaces[i].used && g_surfaces[i].hdc == hdc) {
-      surface& s = g_surfaces[i];
-      if (l <= s.clip_l && t <= s.clip_t && r >= s.clip_r && b2 >= s.clip_b) {
-        s.clip_r = s.clip_l;
-        s.clip_b = s.clip_t;
-      }
-      return true;
+      const surface& s = g_surfaces[i];
+      if (s.clip_r <= s.clip_l || s.clip_b <= s.clip_t) return 1;
+      if (!s.mask) return 2;
+      // A mask that covers its whole bounds is still simple.
+      for (i32 y = s.clip_t; y < s.clip_b; ++y)
+        for (i32 x = s.clip_l; x < s.clip_r; ++x)
+          if (!s.mask[(size_t)y * (size_t)s.w + (size_t)x]) return 3;
+      return 2;
+    }
+  }
+  return -1;
+}
+
+bool clip_visible(void* hdc, i32 x, i32 y) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (int i = 0; i < kMaxSurfaces; ++i) {
+    if (g_surfaces[i].used && g_surfaces[i].hdc == hdc) {
+      const surface& s = g_surfaces[i];
+      if (x < s.clip_l || x >= s.clip_r || y < s.clip_t || y >= s.clip_b)
+        return false;
+      if (x < 0 || y < 0 || x >= s.w || y >= s.h) return false;
+      return !s.mask || s.mask[(size_t)y * (size_t)s.w + (size_t)x];
     }
   }
   return false;
+}
+
+bool clip_rect_visible(void* hdc, i32 l, i32 t, i32 r, i32 b) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (int i = 0; i < kMaxSurfaces; ++i) {
+    if (g_surfaces[i].used && g_surfaces[i].hdc == hdc) {
+      const surface& s = g_surfaces[i];
+      const i32 il = l > s.clip_l ? l : s.clip_l;
+      const i32 it = t > s.clip_t ? t : s.clip_t;
+      const i32 ir = r < s.clip_r ? r : s.clip_r;
+      const i32 ib = b < s.clip_b ? b : s.clip_b;
+      if (ir <= il || ib <= it) return false;
+      if (!s.mask) return true;
+      for (i32 y = it; y < ib; ++y)
+        for (i32 x = il; x < ir; ++x)
+          if (x >= 0 && y >= 0 && x < s.w && y < s.h &&
+              s.mask[(size_t)y * (size_t)s.w + (size_t)x])
+            return true;
+      return false;
+    }
+  }
+  return false;
+}
+
+bool clip_snapshot(void* hdc, clip_state* out) {
+  if (!out) return false;
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (int i = 0; i < kMaxSurfaces; ++i) {
+    if (g_surfaces[i].used && g_surfaces[i].hdc == hdc) {
+      const surface& s = g_surfaces[i];
+      out->l = s.clip_l; out->t = s.clip_t;
+      out->r = s.clip_r; out->b = s.clip_b;
+      out->has_mask = s.mask != nullptr;
+      out->mask.clear();
+      if (s.mask)
+        out->mask.assign(s.mask, s.mask + (size_t)s.w * (size_t)s.h);
+      out->valid = true;
+      return true;
+    }
+  }
+  out->valid = false;
+  return false;
+}
+
+bool clip_restore(void* hdc, const clip_state& st) {
+  if (!st.valid) return false;
+  std::lock_guard<std::mutex> lk(g_mu);
+  surface* s = ensure_locked(hdc, 0, 0, nullptr);
+  if (!s) return false;
+  s->clip_l = st.l; s->clip_t = st.t; s->clip_r = st.r; s->clip_b = st.b;
+  free(s->mask);
+  s->mask = nullptr;
+  if (st.has_mask && st.mask.size() == (size_t)s->w * (size_t)s->h) {
+    s->mask = (u8*)malloc(st.mask.size());
+    if (!s->mask) return false;
+    memcpy(s->mask, st.mask.data(), st.mask.size());
+  }
+  return true;
 }
 
 
