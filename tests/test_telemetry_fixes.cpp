@@ -9919,6 +9919,19 @@ int net_test_http_start(net_test_http_server* srv) {
 }  // namespace
 
 static void test_net_bridges() {
+  // Exercise the public transport boundary without sending a packet.
+  for (const char* raw : {"GET / HTTP/1.1\r\n", "GET / HTTP/1.1\r\nbad\r\n\r\n",
+                          "GET / HTTP/1.1\r\nKey: a\nb\r\n\r\n"}) {
+    int err = 0;
+    check(!trt_http_open_tls("example.invalid", 443, 1, raw, (u32)strlen(raw), 50, &err) &&
+          err == TRT_HTTP_E_INVALID_URL && trt_http_last_error() == err,
+          "malformed HTTPS request rejected with matching thread error");
+  }
+#ifndef _WIN32
+  const char secure[] = "GET / HTTP/1.1\r\nHost: example.invalid\r\n\r\n";
+  check(!trt_http_open_tls("example.invalid",443,1,secure,sizeof(secure)-1,50,nullptr) &&
+        trt_http_last_error() == TRT_HTTP_E_TLS, "no plaintext fallback when TLS unavailable");
+#endif
   trt_bridge_register_wininet();
   trt_bridge_register_winhttp();
   trt_bridge_register_iphlpapi();
