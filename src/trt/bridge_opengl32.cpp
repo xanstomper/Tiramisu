@@ -4317,7 +4317,148 @@ void TRT_GUEST_ABI trt_glFramebufferRenderbuffer(u32 target, u32 attach, u32, u3
   }
   f.dirty = true;
 }
-void TRT_GUEST_ABI trt_glBlitFramebuffer(int, int, int, int, int, int, int, int, u32, u32) {}
+u8 TRT_GUEST_ABI trt_glIsFramebuffer(u32 fbo) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  return (c && fbo && c->fbos.count(fbo) && c->fbos[fbo].alive) ? 1 : 0;
+}
+u8 TRT_GUEST_ABI trt_glIsRenderbuffer(u32 rbo) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  return (c && rbo && c->share->rbos.count(rbo) &&
+          c->share->rbos[rbo].alive) ? 1 : 0;
+}
+void TRT_GUEST_ABI trt_glGetRenderbufferParameteriv(u32, u32 pname,
+                                                    int* params) {
+  if (!params) return;
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  *params = 0;
+  if (!c || !c->cur_rbo || !c->share->rbos.count(c->cur_rbo)) return;
+  const auto& r = c->share->rbos[c->cur_rbo];
+  switch (pname) {
+    case 0x8D42: *params = (int)r.w; break;   // RENDERBUFFER_WIDTH
+    case 0x8D43: *params = (int)r.h; break;   // RENDERBUFFER_HEIGHT
+    case 0x8D44: *params = 0x8058; break;     // INTERNAL_FORMAT RGBA8
+    case 0x8CAB: *params = 0; break;          // SAMPLES
+    case 0x8D50: case 0x8D51: case 0x8D52: case 0x8D53:
+      *params = 8; break;                     // R/G/B/A_SIZE
+    case 0x8D54: *params = 24; break;         // DEPTH_SIZE
+    case 0x8D55: *params = 8; break;          // STENCIL_SIZE
+    default: *params = 0; break;
+  }
+}
+void TRT_GUEST_ABI trt_glFramebufferTextureLayer(u32 target, u32 attach,
+                                                 u32 tex, int level,
+                                                 int layer) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  u32 fbo_id = (target == GL_READ_FRAMEBUFFER_V) ? c->cur_read_fbo
+                                                 : c->cur_draw_fbo;
+  if (!fbo_id) return;
+  auto& f = c->fbos[fbo_id];
+  if (attach >= GL_COLOR_ATTACHMENT0_V &&
+      attach < GL_COLOR_ATTACHMENT0_V + 8u) {
+    u32 slot = attach - GL_COLOR_ATTACHMENT0_V;
+    f.color_tex[slot] = tex;
+    f.color_mip[slot] = (u32)std::max(0, level);
+    f.color_layer[slot] = (u32)std::max(0, layer);
+    if (slot + 1 > f.draw_buf_count) f.draw_buf_count = slot + 1;
+  } else if (attach == GL_DEPTH_ATTACHMENT_V ||
+             attach == GL_DEPTH_STENCIL_ATTACHMENT_V) {
+    f.depth_tex = tex;
+    if (attach == GL_DEPTH_STENCIL_ATTACHMENT_V) f.stencil_tex = tex;
+  } else if (attach == GL_STENCIL_ATTACHMENT_V) {
+    f.stencil_tex = tex;
+  }
+  f.dirty = true;
+}
+void TRT_GUEST_ABI trt_glFramebufferTexture1D(u32 target, u32 attach, u32,
+                                              u32 tex, int level) {
+  trt_glFramebufferTextureLayer(target, attach, tex, level, 0);
+}
+void TRT_GUEST_ABI trt_glFramebufferTexture3D(u32 target, u32 attach, u32,
+                                              u32 tex, int level, int zoffset) {
+  trt_glFramebufferTextureLayer(target, attach, tex, level, zoffset);
+}
+// Real color blit: read the source rect through the host read_pixels
+// hook, scale on CPU (nearest/linear), upload into the draw FBO's
+// color texture. Depth/stencil masks are named, not faked.
+void TRT_GUEST_ABI trt_glBlitFramebuffer(int sx0, int sy0, int sx1, int sy1,
+                                         int dx0, int dy0, int dx1, int dy1,
+                                         u32 mask, u32 filter) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (mask & ~0x4000u) {  // not just GL_COLOR_BUFFER_BIT
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      trt_core_log("gl: BlitFramebuffer depth/stencil mask not copied "
+                   "(color only)");
+    }
+  }
+  if (!(mask & 0x4000u)) return;
+  const int sw = sx1 - sx0, sh = sy1 - sy0;
+  const int dw = dx1 - dx0, dh = dy1 - dy0;
+  if (!sw || !sh || !dw || !dh) return;
+  if (!g_gl_hooks_set || !g_gl_hooks.read_pixels) return;
+  if (!c->cur_draw_fbo || !c->fbos.count(c->cur_draw_fbo)) {
+    static bool logged2 = false;
+    if (!logged2) {
+      logged2 = true;
+      trt_core_log("gl: BlitFramebuffer to default framebuffer not "
+                   "presented (no host blit hook)");
+    }
+    return;
+  }
+  const u32 dst_tex = c->fbos[c->cur_draw_fbo].color_tex[0];
+  if (!dst_tex) return;
+  const int asw = sw < 0 ? -sw : sw, ash = sh < 0 ? -sh : sh;
+  const int adw = dw < 0 ? -dw : dw, adh = dh < 0 ? -dh : dh;
+  std::vector<u8> src((size_t)asw * ash * 4);
+  g_gl_hooks.read_pixels(c->cur_read_fbo, sw < 0 ? sx1 : sx0,
+                         sh < 0 ? sy1 : sy0, asw, ash, src.data(),
+                         g_gl_hooks.user);
+  std::vector<u8> dst((size_t)adw * adh * 4);
+  const bool linear = filter == 0x2601;  // GL_LINEAR
+  for (int y = 0; y < adh; ++y) {
+    float fy = ((float)y + 0.5f) * (float)ash / (float)adh - 0.5f;
+    if (sh < 0) fy = (float)(ash - 1) - fy;
+    if (dh < 0) fy = (float)(ash - 1) - fy;
+    for (int x = 0; x < adw; ++x) {
+      float fx = ((float)x + 0.5f) * (float)asw / (float)adw - 0.5f;
+      if (sw < 0) fx = (float)(asw - 1) - fx;
+      if (dw < 0) fx = (float)(asw - 1) - fx;
+      u8* out = dst.data() + ((size_t)y * adw + x) * 4;
+      if (!linear) {
+        int ix = (int)(fx + 0.5f), iy = (int)(fy + 0.5f);
+        ix = std::max(0, std::min(asw - 1, ix));
+        iy = std::max(0, std::min(ash - 1, iy));
+        memcpy(out, src.data() + ((size_t)iy * asw + ix) * 4, 4);
+      } else {
+        float cx = std::max(0.0f, std::min((float)(asw - 1), fx));
+        float cy = std::max(0.0f, std::min((float)(ash - 1), fy));
+        const int x0 = (int)cx, y0 = (int)cy;
+        const int x1 = std::min(asw - 1, x0 + 1), y1 = std::min(ash - 1, y0 + 1);
+        const float wx = cx - (float)x0, wy = cy - (float)y0;
+        for (int ch = 0; ch < 4; ++ch) {
+          const float v00 = src[((size_t)y0 * asw + x0) * 4 + ch];
+          const float v10 = src[((size_t)y0 * asw + x1) * 4 + ch];
+          const float v01 = src[((size_t)y1 * asw + x0) * 4 + ch];
+          const float v11 = src[((size_t)y1 * asw + x1) * 4 + ch];
+          const float top = v00 + (v10 - v00) * wx;
+          const float bot = v01 + (v11 - v01) * wx;
+          out[ch] = (u8)(top + (bot - top) * wy + 0.5f);
+        }
+      }
+    }
+  }
+  upload_tex_sub(c, dst_tex, GL_TEXTURE_2D_V, 0, 0, GL_RGBA8_V, adw, adh, 1,
+                 GL_RGBA_V, GL_UNSIGNED_BYTE_V, dst.data(), true,
+                 dw < 0 ? dx1 : dx0, dh < 0 ? dy1 : dy0);
+}
 
 void TRT_GUEST_ABI trt_glBindImageTexture(u32 unit, u32 tex, int, u8, int, u32, u32) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
@@ -4966,6 +5107,20 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glFramebufferRenderbuffer", (void*)&trt_glFramebufferRenderbuffer},
     {"glFramebufferRenderbufferEXT", (void*)&trt_glFramebufferRenderbuffer},
     {"glBlitFramebuffer", (void*)&trt_glBlitFramebuffer},
+    {"glBlitFramebufferEXT", (void*)&trt_glBlitFramebuffer},
+    {"glIsFramebuffer", (void*)&trt_glIsFramebuffer},
+    {"glIsFramebufferEXT", (void*)&trt_glIsFramebuffer},
+    {"glIsRenderbuffer", (void*)&trt_glIsRenderbuffer},
+    {"glIsRenderbufferEXT", (void*)&trt_glIsRenderbuffer},
+    {"glDeleteRenderbuffersEXT", (void*)&trt_glDeleteRenderbuffers},
+    {"glGetRenderbufferParameteriv", (void*)&trt_glGetRenderbufferParameteriv},
+    {"glGetRenderbufferParameterivEXT", (void*)&trt_glGetRenderbufferParameteriv},
+    {"glFramebufferTextureLayer", (void*)&trt_glFramebufferTextureLayer},
+    {"glFramebufferTextureLayerEXT", (void*)&trt_glFramebufferTextureLayer},
+    {"glFramebufferTexture1D", (void*)&trt_glFramebufferTexture1D},
+    {"glFramebufferTexture1DEXT", (void*)&trt_glFramebufferTexture1D},
+    {"glFramebufferTexture3D", (void*)&trt_glFramebufferTexture3D},
+    {"glFramebufferTexture3DEXT", (void*)&trt_glFramebufferTexture3D},
 
     {"glBindImageTexture", (void*)&trt_glBindImageTexture},
     {"glMemoryBarrier", (void*)&trt_glMemoryBarrier},
