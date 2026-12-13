@@ -75,6 +75,11 @@ enum class launch_failure_state { none, running, failed, dismissed, clean };
 // started (running), the failure that ended it (failed), or the user having
 // dismissed that failure (dismissed), or the clean end of a launch that
 // reached the screen (clean). Written on the launcher thread only.
+// Resolve the in-progress marker even when no present was observed.
+// A normal return without a frame is neither a host fault nor clean evidence.
+bool launch_record_return(const std::string& local_state, const std::string& game,
+                          uint64_t presents);
+bool launch_has_clean_record(const std::string& local_state, const std::string& game);
 bool launch_failure_store(const std::string& local_state,
                           launch_failure_state state,
                           const launch_failure& failure);

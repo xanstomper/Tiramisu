@@ -37,8 +37,18 @@ int main() {
   exit127.game = "Celeste";
   exit127.code = 127;
   exit127.detail = "guest ExitProcess(127)";
-  CHECK(contains(longan::launch_failure_explanation(exit127), "file"),
-        "127 says a file was not found");
+  CHECK(contains(longan::launch_failure_explanation(exit127), "cannot identify") &&
+        contains(longan::launch_failure_explanation(exit127), "127"),
+        "127 alone does not diagnose a missing file");
+  launch_failure mapping;
+  mapping.code = 7;
+  mapping.detail = "NO_BASE (fixed base required but unavailable)";
+  CHECK(contains(longan::launch_failure_explanation(mapping), "fixed memory address"), "fixed address conflict");
+  mapping.detail = "guest ExitProcess(7)";
+  CHECK(!contains(longan::launch_failure_explanation(mapping), "fixed memory address"), "application exit 7 is not a mapping fault");
+  mapping.code = 6;
+  mapping.detail = "SECTION_BOUNDS (section points outside file/image)";
+  CHECK(contains(longan::launch_failure_explanation(mapping), "extends outside"), "section bounds diagnostic");
   CHECK(contains(longan::launch_failure_advice(exit127), "Retry"),
         "127 advice starts with retry");
   CHECK(contains(longan::launch_failure_advice(exit127), "supported"),

@@ -4041,7 +4041,7 @@ struct tiramisu_host
       }
       break;
     }
-    if (code == 127) ev.missing_import = true;
+    // Exit codes are application-defined. Only preflight can establish a missing dependency here.
     ev.same_fault_before =
         !g_prev_failure.game.empty() &&
         _stricmp(g_prev_failure.game.c_str(), game.c_str()) == 0 &&
@@ -4052,16 +4052,7 @@ struct tiramisu_host
     // clean record saved aside at launch start too; the direct load
     // covers the crash-report opt-out path, where note_launch_started
     // never overwrites the record.
-    ev.ran_clean_before = false;
-    {
-      longan::launch_failure_state prev_state =
-          longan::launch_failure_state::none;
-      longan::launch_failure prev;
-      if (longan::launch_failure_load(g_local_state, &prev_state, &prev) &&
-          prev_state == longan::launch_failure_state::clean &&
-          _stricmp(prev.game.c_str(), game.c_str()) == 0)
-        ev.ran_clean_before = true;
-    }
+    ev.ran_clean_before = longan::launch_has_clean_record(g_local_state, game);
     if (!g_prev_clean_failure.game.empty() &&
         _stricmp(g_prev_clean_failure.game.c_str(), game.c_str()) == 0)
       ev.ran_clean_before = true;
@@ -5392,18 +5383,9 @@ struct tiramisu_host
             // the dashboard when the player leaves the game.
             longan::ui_launch_loader_hide();
             longan::launch_stage_reset();
-            // Supersede the "running" record with a clean end, so the next
-            // boot does not mistake this launch for a host fault -- but
-            // only when a real frame reached the screen: a game that exits
-            // 0 instantly without presenting (a self-exit) is not clean.
-            if (longan::trt_settings_crash_report() &&
-                trt_telemetry_presents() > 0) {
-              longan::launch_failure clean_end;
-              clean_end.game = reportable_game;
-              longan::launch_failure_store(g_local_state,
-                                           longan::launch_failure_state::clean,
-                                           clean_end);
-            }
+            // Resolve the running marker even for a zero-frame return.
+            if (longan::trt_settings_crash_report())
+              longan::launch_record_return(g_local_state, reportable_game, trt_telemetry_presents());
             reportable_game.clear();
           }
         }

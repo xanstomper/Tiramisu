@@ -65,10 +65,14 @@ std::string one_line(const std::string& in) {
 std::string launch_failure_explanation(const launch_failure& f) {
   // A host fault outranks the code: from the user's side the app vanished.
   if (f.host_fault) return "The game took the whole app down.";
+  if (f.code == 7 && f.detail.starts_with("NO_BASE ("))
+    return "The game requires a fixed memory address that was unavailable.";
+  if (f.code == 6 && f.detail.starts_with("SECTION_BOUNDS ("))
+    return "A section of the executable extends outside the file or its mapped image.";
   if (is_mapping_fault(f.detail))
     return "Tiramisu stopped while loading the executable. The game did not start.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
-    return "The game needed a file that wasn't found.";
+    return "The game exited with code 127. The code alone cannot identify a missing file or function.";
   if (f.code == 0xC0000005u || detail_mentions(f.detail, "0xc0000005"))
     return "The game crashed while accessing memory.";
   if (f.code == 0xC0000094u || detail_mentions(f.detail, "0xc0000094"))
@@ -79,6 +83,10 @@ std::string launch_failure_explanation(const launch_failure& f) {
 std::string launch_failure_advice(const launch_failure& f) {
   if (f.host_fault)
     return "Retry. If the app closes again, check that the game is supported.";
+  if (f.code == 7 && f.detail.starts_with("NO_BASE ("))
+    return "Keep the launch log. The loader could not move this executable to another address.";
+  if (f.code == 6 && f.detail.starts_with("SECTION_BOUNDS ("))
+    return "Verify the installation against your original files before retrying.";
   if (is_mapping_fault(f.detail))
     return "Save this attempt’s Tiramisu log before trying again.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
@@ -151,6 +159,26 @@ std::string launch_failure_code_line(const launch_failure& f) {
   if (f.code == 0) return "no code reported";
   snprintf(buf, sizeof(buf), "code 0x%08x", static_cast<unsigned>(f.code));
   return buf;
+}
+
+bool launch_record_return(const std::string& local_state, const std::string& game,
+                          uint64_t presents) {
+  launch_failure record;
+  if (presents && !game.empty()) record.game = game;
+  return launch_failure_store(local_state, record.game.empty() ? launch_failure_state::none
+                                                               : launch_failure_state::clean, record);
+}
+
+bool launch_has_clean_record(const std::string& local_state, const std::string& game) {
+  launch_failure_state state = launch_failure_state::none;
+  launch_failure prev;
+  if (game.empty() || !launch_failure_load(local_state, &state, &prev) ||
+      state != launch_failure_state::clean) return false;
+#if defined(_WIN32)
+  return _stricmp(prev.game.c_str(), game.c_str()) == 0;
+#else
+  return strcasecmp(prev.game.c_str(), game.c_str()) == 0;
+#endif
 }
 
 bool launch_failure_store(const std::string& local_state,
