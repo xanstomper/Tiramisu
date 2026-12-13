@@ -2238,6 +2238,187 @@ int TRT_STDCALL trt_GetVolumeInformationW(const u16* root, u16* vol, u32 vol_sz,
   return 1;
 }
 
+// ---- run113: Portal/Source-tools os-fallback kernel32 surface -----------
+// ANSI twins over the existing W implementations, the win.ini profile
+// family over the private-profile store, and a real global atom table.
+int TRT_STDCALL trt_CopyFileA(const char* src, const char* dst,
+                              int fail_if_exists) {
+  if (!src || !dst) { trt_SetLastError(87); return 0; }
+  u16 ws[512], wd[512];
+  gap_ascii_to_u16(src, ws, 512);
+  gap_ascii_to_u16(dst, wd, 512);
+  return trt_CopyFileExW(ws, wd, nullptr, nullptr, nullptr,
+                         fail_if_exists ? 1u : 0u);
+}
+int TRT_STDCALL trt_GetFileAttributesExA(const char* name, u32 level,
+                                         void* info) {
+  if (!name) { trt_SetLastError(87); return 0; }
+  u16 w[512];
+  gap_ascii_to_u16(name, w, 512);
+  return trt_GetFileAttributesExW(w, level, info);
+}
+int TRT_STDCALL trt_GetVolumeInformationA(const char* root, char* vol,
+                                          u32 vol_sz, u32* serial,
+                                          u32* max_comp, u32* fs_flags,
+                                          char* fs_name, u32 fs_sz) {
+  u16 wroot[64], wvol[128], wfs[64];
+  if (root) gap_ascii_to_u16(root, wroot, 64);
+  const int ok = trt_GetVolumeInformationW(
+      root ? wroot : nullptr, wvol, 128, serial, max_comp, fs_flags, wfs, 64);
+  if (!ok) return 0;
+  if (vol && vol_sz > 0) {
+    u32 i = 0;
+    for (; i + 1 < vol_sz && wvol[i]; ++i) vol[i] = (char)(wvol[i] & 0x7F);
+    vol[i] = 0;
+  }
+  if (fs_name && fs_sz > 0) {
+    u32 i = 0;
+    for (; i + 1 < fs_sz && wfs[i]; ++i) fs_name[i] = (char)(wfs[i] & 0x7F);
+    fs_name[i] = 0;
+  }
+  return 1;
+}
+u32 TRT_STDCALL trt_GetProfileStringA(const char* app, const char* key,
+                                      const char* def, char* buf, u32 size) {
+  return trt_GetPrivateProfileStringA(app, key, def, buf, size, "win.ini");
+}
+u32 TRT_STDCALL trt_GetProfileIntA(const char* app, const char* key,
+                                   int def) {
+  return trt_GetPrivateProfileIntA(app, key, def, "win.ini");
+}
+int TRT_STDCALL trt_WriteProfileStringA(const char* app, const char* key,
+                                        const char* value) {
+  return trt_WritePrivateProfileStringA(app, key, value, "win.ini");
+}
+
+// Global atom table: atoms 0xC000-0xFFFF, case-insensitive names,
+// reference counted (GlobalAddAtom/GlobalDeleteAtom pairs).
+extern "C++" {
+namespace {
+struct atom_rec {
+  std::string name;  // original case, for GlobalGetAtomName
+  u32 refs;
+};
+std::mutex g_atom_mu;
+std::vector<std::pair<std::string, atom_rec>> g_atoms;  // key: lowercased
+std::string atom_key(const char* s) {
+  std::string k;
+  for (; s && *s; ++s) k += ascii_tolower(*s);
+  return k;
+}
+u32 atom_add_locked(const char* name) {
+  const std::string key = atom_key(name);
+  for (size_t i = 0; i < g_atoms.size(); ++i) {
+    if (g_atoms[i].first == key) {
+      ++g_atoms[i].second.refs;
+      return 0xC000u + (u32)i;
+    }
+  }
+  if (g_atoms.size() >= 0x4000) return 0;
+  g_atoms.push_back({key, {name, 1}});
+  return 0xC000u + (u32)(g_atoms.size() - 1);
+}
+}  // namespace
+}  // extern "C++"
+u32 TRT_STDCALL trt_GlobalAddAtomA(const char* name) {
+  if (!name) { trt_SetLastError(87); return 0; }
+  const uintptr_t v = (uintptr_t)name;
+  if ((v >> 16) == 0)  // integer atom
+    return (v >= 0xC000 && v <= 0xFFFF) ? (u32)v : 0;
+  if (name[0] == '#' && name[1]) {
+    char* end = nullptr;
+    const long n = strtol(name + 1, &end, 10);
+    if (end && *end == 0 && n >= 0xC000 && n <= 0xFFFF) return (u32)n;
+  }
+  if (!name[0]) { trt_SetLastError(87); return 0; }
+  std::lock_guard<std::mutex> lk(g_atom_mu);
+  const u32 atom = atom_add_locked(name);
+  if (!atom) trt_SetLastError(8);  // ERROR_NOT_ENOUGH_MEMORY
+  return atom;
+}
+u32 TRT_STDCALL trt_GlobalAddAtomW(const u16* name) {
+  if (!name) { trt_SetLastError(87); return 0; }
+  const uintptr_t v = (uintptr_t)name;
+  if ((v >> 16) == 0)
+    return (v >= 0xC000 && v <= 0xFFFF) ? (u32)v : 0;
+  char narrow[256];
+  u32 i = 0;
+  for (; i + 1 < sizeof(narrow) && name[i]; ++i)
+    narrow[i] = (char)(name[i] & 0x7F);
+  narrow[i] = 0;
+  return trt_GlobalAddAtomA(narrow);
+}
+u32 TRT_STDCALL trt_GlobalFindAtomA(const char* name) {
+  if (!name) { trt_SetLastError(87); return 0; }
+  const uintptr_t v = (uintptr_t)name;
+  if ((v >> 16) == 0)
+    return (v >= 0xC000 && v <= 0xFFFF) ? (u32)v : 0;
+  std::lock_guard<std::mutex> lk(g_atom_mu);
+  const std::string key = atom_key(name);
+  for (size_t i = 0; i < g_atoms.size(); ++i)
+    if (g_atoms[i].first == key && g_atoms[i].second.refs > 0)
+      return 0xC000u + (u32)i;
+  trt_SetLastError(2);
+  return 0;
+}
+u32 TRT_STDCALL trt_GlobalFindAtomW(const u16* name) {
+  if (!name) { trt_SetLastError(87); return 0; }
+  const uintptr_t v = (uintptr_t)name;
+  if ((v >> 16) == 0)
+    return (v >= 0xC000 && v <= 0xFFFF) ? (u32)v : 0;
+  char narrow[256];
+  u32 i = 0;
+  for (; i + 1 < sizeof(narrow) && name[i]; ++i)
+    narrow[i] = (char)(name[i] & 0x7F);
+  narrow[i] = 0;
+  return trt_GlobalFindAtomA(narrow);
+}
+u32 TRT_STDCALL trt_GlobalDeleteAtom(u32 atom) {
+  if (atom < 0xC000 || atom > 0xFFFF) return atom;
+  std::lock_guard<std::mutex> lk(g_atom_mu);
+  const size_t idx = atom - 0xC000;
+  if (idx >= g_atoms.size() || g_atoms[idx].second.refs == 0) {
+    trt_SetLastError(87);
+    return atom;
+  }
+  --g_atoms[idx].second.refs;
+  return 0;
+}
+u32 TRT_STDCALL trt_GlobalGetAtomNameA(u32 atom, char* buf, int size) {
+  if (!buf || size <= 0) { trt_SetLastError(87); return 0; }
+  if (atom < 0xC000 || atom > 0xFFFF) { trt_SetLastError(87); return 0; }
+  std::lock_guard<std::mutex> lk(g_atom_mu);
+  const size_t idx = atom - 0xC000;
+  if (idx >= g_atoms.size() || g_atoms[idx].second.refs == 0) {
+    trt_SetLastError(87);
+    return 0;
+  }
+  const std::string& name = g_atoms[idx].second.name;
+  u32 n = (u32)name.size();
+  if (n >= (u32)size) n = (u32)size - 1;
+  memcpy(buf, name.data(), n);
+  buf[n] = 0;
+  return n;
+}
+u32 TRT_STDCALL trt_GlobalGetAtomNameW(u32 atom, u16* buf, int size) {
+  if (!buf || size <= 0) { trt_SetLastError(87); return 0; }
+  char narrow[256];
+  const u32 n = trt_GlobalGetAtomNameA(atom, narrow, sizeof(narrow));
+  if (!n) return 0;
+  u32 out = n;
+  if (out >= (u32)size) out = (u32)size - 1;
+  for (u32 i = 0; i < out; ++i) buf[i] = (u16)(u8)narrow[i];
+  buf[out] = 0;
+  return out;
+}
+void* TRT_STDCALL trt_GlobalHandle(const void* mem) {
+  // GlobalAlloc hands back the pointer itself as the handle.
+  return (void*)mem;
+}
+u32 TRT_STDCALL trt_GlobalFlags(void* h) {
+  if (!h) return 0x8000u;  // GMEM_INVALID_HANDLE
+  return 0;                // GMEM_FIXED, lock count 0
+}
 u32 TRT_STDCALL trt_GetLogicalDrives(void) {
   return (1u << 2) | (1u << 3) | (1u << 25);  // C:, D:, Z:
 }
@@ -4787,6 +4968,21 @@ static const trt_named_fn k_gap_fns[] = {
   {"GlobalLock", (void*)&trt_GlobalLock},
   {"GlobalUnlock", (void*)&trt_GlobalUnlock},
   {"GlobalSize", (void*)&trt_GlobalSize},
+  {"CopyFileA", (void*)&trt_CopyFileA},
+  {"GetFileAttributesExA", (void*)&trt_GetFileAttributesExA},
+  {"GetVolumeInformationA", (void*)&trt_GetVolumeInformationA},
+  {"GetProfileStringA", (void*)&trt_GetProfileStringA},
+  {"GetProfileIntA", (void*)&trt_GetProfileIntA},
+  {"WriteProfileStringA", (void*)&trt_WriteProfileStringA},
+  {"GlobalAddAtomA", (void*)&trt_GlobalAddAtomA},
+  {"GlobalAddAtomW", (void*)&trt_GlobalAddAtomW},
+  {"GlobalFindAtomA", (void*)&trt_GlobalFindAtomA},
+  {"GlobalFindAtomW", (void*)&trt_GlobalFindAtomW},
+  {"GlobalDeleteAtom", (void*)&trt_GlobalDeleteAtom},
+  {"GlobalGetAtomNameA", (void*)&trt_GlobalGetAtomNameA},
+  {"GlobalGetAtomNameW", (void*)&trt_GlobalGetAtomNameW},
+  {"GlobalHandle", (void*)&trt_GlobalHandle},
+  {"GlobalFlags", (void*)&trt_GlobalFlags},
   {"HeapDestroy", (void*)&trt_HeapDestroy},
   {"LoadLibraryA", (void*)&trt_LoadLibraryA},
   {"LoadLibraryExA", (void*)&trt_LoadLibraryExA},

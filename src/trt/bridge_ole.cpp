@@ -1917,6 +1917,386 @@ int TRT_GUEST_ABI ole_GetHGlobalFromStream(void* pstm, void** phglobal) {
 
 }  // namespace
 
+
+// ---- run113: OLEAUT32 ordinal surface (Portal/Source tools) --------------
+// #114 VarBstrFromDate, #161 LoadTypeLib, #184 SystemTimeToVariantTime,
+// #185 VariantTimeToSystemTime, #420 OleCreateFontIndirect. DATE math is
+// real (epoch 1899-12-30); LoadTypeLib fails named (no typelib parser);
+// OleCreateFontIndirect returns a real IFont object.
+namespace {
+// Days since civil 1970-01-01 (Howard Hinnant's algorithm).
+i64 ole_days_from_civil(i64 y, u32 m, u32 d) {
+  y -= m <= 2;
+  const i64 era = (y >= 0 ? y : y - 399) / 400;
+  const u32 yoe = (u32)(y - era * 400);
+  const u32 doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const u32 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (i64)doe - 719468;
+}
+void ole_civil_from_days(i64 z, i64* y, u32* m, u32* d) {
+  z += 719468;
+  const i64 era = (z >= 0 ? z : z - 146096) / 146097;
+  const u32 doe = (u32)(z - era * 146097);
+  const u32 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const i64 yy = (i64)yoe + era * 400;
+  const u32 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const u32 mp = (5 * doy + 2) / 153;
+  *d = doy - (153 * mp + 2) / 5 + 1;
+  *m = mp + (mp < 10 ? 3 : -9);
+  *y = yy + (*m <= 2);
+}
+const i64 kOleEpochDays = -25569;  // 1899-12-30 relative to 1970-01-01
+}  // namespace
+
+struct ole_systemtime {
+  u16 year, month, dow, day, hour, minute, second, ms;
+};
+int TRT_GUEST_ABI ole_SystemTimeToVariantTime(const void* lp_st, double* out) {
+  if (!lp_st || !out) return 0;
+  const ole_systemtime* st = (const ole_systemtime*)lp_st;
+  if (st->month < 1 || st->month > 12 || st->day < 1 || st->day > 31 ||
+      st->hour > 23 || st->minute > 59 || st->second > 59 || st->ms > 999)
+    return 0;
+  const i64 days = ole_days_from_civil(st->year, st->month, st->day);
+  double v = (double)(days - kOleEpochDays);
+  const double frac =
+      ((st->hour * 3600.0 + st->minute * 60.0 + st->second) +
+       st->ms / 1000.0) /
+      86400.0;
+  v += v < 0 ? -frac : frac;  // OLE DATE: fraction sign follows the day
+  *out = v;
+  return 1;
+}
+int TRT_GUEST_ABI ole_VariantTimeToSystemTime(double v, void* lp_st) {
+  if (!lp_st) return 0;
+  ole_systemtime* st = (ole_systemtime*)lp_st;
+  const i64 day_part = (i64)v;  // truncates toward zero, as OLE does
+  double frac = v - (double)day_part;
+  if (frac < 0) frac = -frac;
+  i64 y;
+  u32 m, d;
+  const i64 days = day_part + kOleEpochDays;
+  ole_civil_from_days(days, &y, &m, &d);
+  if (y < 0 || y > 9999) return 0;
+  double secs = frac * 86400.0;
+  i64 total_ms = (i64)(secs * 1000.0 + 0.5);
+  if (total_ms >= 86400000) total_ms = 86399999;
+  st->year = (u16)y;
+  st->month = (u16)m;
+  st->day = (u16)d;
+  // 1970-01-01 was a Thursday (4).
+  i64 dow = (days + 4) % 7;
+  if (dow < 0) dow += 7;
+  st->dow = (u16)dow;
+  st->hour = (u16)(total_ms / 3600000);
+  st->minute = (u16)((total_ms / 60000) % 60);
+  st->second = (u16)((total_ms / 1000) % 60);
+  st->ms = (u16)(total_ms % 1000);
+  return 1;
+}
+int TRT_GUEST_ABI ole_VarBstrFromDate(double v, u32 lcid, u32 flags,
+                                      void** out) {
+  (void)lcid;
+  if (!out) return (int)0x80070057;  // E_INVALIDARG
+  *out = nullptr;
+  ole_systemtime st;
+  if (!ole_VariantTimeToSystemTime(v, &st)) return (int)0x80020005;
+  char buf[64];
+  const bool date_only = (flags & 0x1u) != 0;  // VAR_DATEVALUEONLY
+  const bool time_only = (flags & 0x2u) != 0;  // VAR_TIMEVALUEONLY
+  const bool has_time = st.hour || st.minute || st.second || st.ms;
+  if (time_only || (!date_only && (i64)v == 0 && has_time)) {
+    snprintf(buf, sizeof(buf), "%u:%02u:%02u", st.hour, st.minute, st.second);
+  } else if (date_only || !has_time) {
+    snprintf(buf, sizeof(buf), "%u/%u/%u", st.month, st.day, st.year);
+  } else {
+    snprintf(buf, sizeof(buf), "%u/%u/%u %u:%02u:%02u", st.month, st.day,
+             st.year, st.hour, st.minute, st.second);
+  }
+  u16 wide[64];
+  u32 i = 0;
+  for (; buf[i] && i < 63; ++i) wide[i] = (u16)(u8)buf[i];
+  wide[i] = 0;
+  *out = ole_SysAllocString(wide);
+  return *out ? 0 : (int)0x8007000E;  // E_OUTOFMEMORY
+}
+int TRT_GUEST_ABI ole_LoadTypeLib(const u16* path, void** out) {
+  if (out) *out = nullptr;
+  char line[160];
+  snprintf(line, sizeof(line),
+           "oleaut32: LoadTypeLib(%s) -> TYPE_E_CANTLOADLIBRARY "
+           "(no typelib parser)",
+           path ? "path" : "null");
+  log_line(line);
+  return (int)0x80029C4A;  // TYPE_E_CANTLOADLIBRARY
+}
+
+// IFont (OleCreateFontIndirect): real property object over FONTDESC.
+namespace {
+struct ole_font {
+  void** vtbl;
+  volatile i32 refs;
+  u16 name[64];
+  i64 size_cy;  // CY: points * 10000
+  i32 weight;
+  i32 charset;
+  int italic, underline, strike;
+  void* hfont;  // cached GDI font, invalidated on property change
+};
+const u8 kIidIUnknown[16] = {0, 0, 0, 0, 0, 0, 0, 0,
+                             0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+const u8 kIidIDispatch[16] = {0, 0x04, 0x02, 0, 0, 0, 0, 0,
+                              0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+// {B196B286-BAB4-101A-B69C-00AA00341D07}
+const u8 kIidIFont[16] = {0x86, 0xB2, 0x96, 0xB1, 0xB4, 0xBA, 0x1A, 0x10,
+                          0xB6, 0x9C, 0x00, 0xAA, 0x00, 0x34, 0x1D, 0x07};
+// {B196B283-BAB4-101A-B69C-00AA00341D07}
+const u8 kIidIFontDisp[16] = {0x83, 0xB2, 0x96, 0xB1, 0xB4, 0xBA, 0x1A, 0x10,
+                              0xB6, 0x9C, 0x00, 0xAA, 0x00, 0x34, 0x1D, 0x07};
+bool ole_iid_eq(const void* a, const u8* b) {
+  return a && memcmp(a, b, 16) == 0;
+}
+extern "C" void* TRT_GUEST_ABI trt_CreateFontW(int, int, int, int, int, u32,
+                                               u32, u32, u32, u32, u32, u32,
+                                               u32, const u16*);
+void ole_font_invalidate(ole_font* f) { f->hfont = nullptr; }
+}  // namespace
+static int TRT_GUEST_ABI ole_font_qi(void* self, const void* iid, void** out) {
+  ole_font* f = (ole_font*)self;
+  if (!out) return (int)0x80070057;
+  *out = nullptr;
+  if (ole_iid_eq(iid, kIidIUnknown) || ole_iid_eq(iid, kIidIDispatch) ||
+      ole_iid_eq(iid, kIidIFont) || ole_iid_eq(iid, kIidIFontDisp)) {
+    __sync_add_and_fetch(&f->refs, 1);
+    *out = self;
+    return 0;
+  }
+  return (int)0x80004002;  // E_NOINTERFACE
+}
+static u32 TRT_GUEST_ABI ole_font_addref(void* self) {
+  return (u32)__sync_add_and_fetch(&((ole_font*)self)->refs, 1);
+}
+static u32 TRT_GUEST_ABI ole_font_release(void* self) {
+  ole_font* f = (ole_font*)self;
+  const i32 r = __sync_sub_and_fetch(&f->refs, 1);
+  if (r == 0) free(f);
+  return (u32)(r < 0 ? 0 : r);
+}
+static int TRT_GUEST_ABI ole_font_notimpl(void* self) {
+  (void)self;
+  log_line("oleaut32: IFont IDispatch method -> E_NOTIMPL (no typeinfo)");
+  return (int)0x80004001;
+}
+static int TRT_GUEST_ABI ole_font_get_name(void* self, void** out) {
+  if (!out) return (int)0x80070057;
+  *out = ole_SysAllocString(((ole_font*)self)->name);
+  return *out ? 0 : (int)0x8007000E;
+}
+static int TRT_GUEST_ABI ole_font_put_name(void* self, const u16* name) {
+  ole_font* f = (ole_font*)self;
+  u32 i = 0;
+  if (name)
+    for (; i < 63 && name[i]; ++i) f->name[i] = name[i];
+  f->name[i] = 0;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_size(void* self, i64* out) {
+  if (!out) return (int)0x80070057;
+  *out = ((ole_font*)self)->size_cy;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_size(void* self, i64 cy) {
+  ole_font* f = (ole_font*)self;
+  f->size_cy = cy;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_bold(void* self, i16* out) {
+  if (!out) return (int)0x80070057;
+  *out = ((ole_font*)self)->weight >= 700 ? (i16)-1 : (i16)0;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_bold(void* self, i16 bold) {
+  ole_font* f = (ole_font*)self;
+  f->weight = bold ? 700 : 400;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_italic(void* self, i16* out) {
+  if (!out) return (int)0x80070057;
+  *out = ((ole_font*)self)->italic ? (i16)-1 : (i16)0;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_italic(void* self, i16 v) {
+  ole_font* f = (ole_font*)self;
+  f->italic = v != 0;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_underline(void* self, i16* out) {
+  if (!out) return (int)0x80070057;
+  *out = ((ole_font*)self)->underline ? (i16)-1 : (i16)0;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_underline(void* self, i16 v) {
+  ole_font* f = (ole_font*)self;
+  f->underline = v != 0;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_strike(void* self, i16* out) {
+  if (!out) return (int)0x80070057;
+  *out = ((ole_font*)self)->strike ? (i16)-1 : (i16)0;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_strike(void* self, i16 v) {
+  ole_font* f = (ole_font*)self;
+  f->strike = v != 0;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_weight(void* self, i16* out) {
+  if (!out) return (int)0x80070057;
+  *out = (i16)((ole_font*)self)->weight;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_weight(void* self, i16 v) {
+  ole_font* f = (ole_font*)self;
+  f->weight = v;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_charset(void* self, i16* out) {
+  if (!out) return (int)0x80070057;
+  *out = (i16)((ole_font*)self)->charset;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_put_charset(void* self, i16 v) {
+  ole_font* f = (ole_font*)self;
+  f->charset = v;
+  ole_font_invalidate(f);
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_get_hfont(void* self, void** out) {
+  ole_font* f = (ole_font*)self;
+  if (!out) return (int)0x80070057;
+  if (!f->hfont) {
+    const int px = (int)(f->size_cy / 10000);
+    f->hfont = trt_CreateFontW(-(px > 0 ? px : 12), 0, 0, 0, f->weight,
+                               f->italic ? 1u : 0u, f->underline ? 1u : 0u,
+                               f->strike ? 1u : 0u, (u32)f->charset, 0, 0, 0,
+                               0, f->name[0] ? f->name : nullptr);
+  }
+  *out = f->hfont;
+  return f->hfont ? 0 : (int)0x80004005;
+}
+static int TRT_GUEST_ABI ole_font_clone(void* self, void** out);
+static int TRT_GUEST_ABI ole_font_isequal(void* self, void* other) {
+  ole_font* a = (ole_font*)self;
+  ole_font* b = (ole_font*)other;
+  if (!b) return (int)0x80070057;
+  const bool eq = a->size_cy == b->size_cy && a->weight == b->weight &&
+                  a->charset == b->charset && a->italic == b->italic &&
+                  a->underline == b->underline && a->strike == b->strike &&
+                  memcmp(a->name, b->name, sizeof(a->name)) == 0;
+  return eq ? 0 : 1;  // S_OK equal, S_FALSE different
+}
+static int TRT_GUEST_ABI ole_font_setratio(void* self, i32 logical, i32 himetric) {
+  (void)self; (void)logical; (void)himetric;
+  log_line("oleaut32: IFont::SetRatio -> E_NOTIMPL (1:1 ratio kept)");
+  return (int)0x80004001;
+}
+static int TRT_GUEST_ABI ole_font_querytm(void* self, void* tm) {
+  (void)self; (void)tm;
+  log_line("oleaut32: IFont::QueryTextMetrics -> E_NOTIMPL");
+  return (int)0x80004001;
+}
+static int TRT_GUEST_ABI ole_font_addrefhfont(void* self, void* hfont) {
+  (void)self; (void)hfont;
+  return 0;  // GDI objects here are table-owned; nothing to refcount
+}
+static int TRT_GUEST_ABI ole_font_releasehfont(void* self, void* hfont) {
+  (void)self; (void)hfont;
+  return 0;
+}
+static int TRT_GUEST_ABI ole_font_sethdc(void* self, void* hdc) {
+  (void)self; (void)hdc;
+  return 0;  // font realization is DC-independent in this bridge
+}
+static void* g_ole_font_vtbl[] = {
+    (void*)&ole_font_qi,          (void*)&ole_font_addref,
+    (void*)&ole_font_release,     (void*)&ole_font_notimpl,  // GetTypeInfoCount
+    (void*)&ole_font_notimpl,     (void*)&ole_font_notimpl,  // GetTypeInfo
+    (void*)&ole_font_notimpl,     // GetIDsOfNames
+    (void*)&ole_font_notimpl,     // Invoke
+    (void*)&ole_font_get_name,    (void*)&ole_font_put_name,
+    (void*)&ole_font_get_size,    (void*)&ole_font_put_size,
+    (void*)&ole_font_get_bold,    (void*)&ole_font_put_bold,
+    (void*)&ole_font_get_italic,  (void*)&ole_font_put_italic,
+    (void*)&ole_font_get_underline, (void*)&ole_font_put_underline,
+    (void*)&ole_font_get_strike,  (void*)&ole_font_put_strike,
+    (void*)&ole_font_get_weight,  (void*)&ole_font_put_weight,
+    (void*)&ole_font_get_charset, (void*)&ole_font_put_charset,
+    (void*)&ole_font_get_hfont,   (void*)&ole_font_clone,
+    (void*)&ole_font_isequal,     (void*)&ole_font_setratio,
+    (void*)&ole_font_querytm,     (void*)&ole_font_addrefhfont,
+    (void*)&ole_font_releasehfont, (void*)&ole_font_sethdc,
+};
+static ole_font* ole_font_new() {
+  ole_font* f = (ole_font*)calloc(1, sizeof(ole_font));
+  if (!f) return nullptr;
+  f->vtbl = g_ole_font_vtbl;
+  f->refs = 1;
+  f->size_cy = 12 * 10000;
+  f->weight = 400;
+  return f;
+}
+static int TRT_GUEST_ABI ole_font_clone(void* self, void** out) {
+  if (!out) return (int)0x80070057;
+  ole_font* src = (ole_font*)self;
+  ole_font* f = ole_font_new();
+  if (!f) return (int)0x8007000E;
+  memcpy(f->name, src->name, sizeof(f->name));
+  f->size_cy = src->size_cy;
+  f->weight = src->weight;
+  f->charset = src->charset;
+  f->italic = src->italic;
+  f->underline = src->underline;
+  f->strike = src->strike;
+  *out = f;
+  return 0;
+}
+int TRT_GUEST_ABI ole_OleCreateFontIndirect(const void* font_desc,
+                                            const void* riid, void** out) {
+  if (!out) return (int)0x80070057;
+  *out = nullptr;
+  ole_font* f = ole_font_new();
+  if (!f) return (int)0x8007000E;
+  if (font_desc) {
+    // FONTDESC: cbSizeofstruct, lpstrName, cySize, sWeight, sCharset,
+    // fItalic, fUnderline, fStrikethrough (guest 64-bit layout).
+    const u8* d = (const u8*)font_desc;
+    const u16* name = *(const u16* const*)(d + 8);
+    if (name) ole_font_put_name(f, name);
+    f->size_cy = *(const i64*)(d + 16);
+    if (f->size_cy <= 0) f->size_cy = 12 * 10000;
+    f->weight = *(const i16*)(d + 24);
+    f->charset = *(const i16*)(d + 26);
+    f->italic = *(const i16*)(d + 28) != 0;
+    f->underline = *(const i16*)(d + 30) != 0;
+    f->strike = *(const i16*)(d + 32) != 0;
+  }
+  if (riid && !ole_iid_eq(riid, kIidIUnknown) &&
+      !ole_iid_eq(riid, kIidIDispatch) && !ole_iid_eq(riid, kIidIFont) &&
+      !ole_iid_eq(riid, kIidIFontDisp)) {
+    ole_font_release(f);
+    return (int)0x80004002;  // E_NOINTERFACE
+  }
+  *out = f;
+  return 0;
+}
+
 int trt_bridge_register_ole(void) {
   // Ensure WASAPI CLSID_MMDeviceEnumerator is registered into g_classes.
   trt_bridge_register_wasapi();
@@ -2044,6 +2424,16 @@ int trt_bridge_register_ole(void) {
       {"SafeArrayPtrOfIndex", (void*)&ole_SafeArrayPtrOfIndex},
       {"SetErrorInfo", (void*)&ole_SetErrorInfo},
       {"GetErrorInfo", (void*)&ole_GetErrorInfo},
+      {"VarBstrFromDate", (void*)&ole_VarBstrFromDate},
+      {"#114", (void*)&ole_VarBstrFromDate},
+      {"LoadTypeLib", (void*)&ole_LoadTypeLib},
+      {"#161", (void*)&ole_LoadTypeLib},
+      {"SystemTimeToVariantTime", (void*)&ole_SystemTimeToVariantTime},
+      {"#184", (void*)&ole_SystemTimeToVariantTime},
+      {"VariantTimeToSystemTime", (void*)&ole_VariantTimeToSystemTime},
+      {"#185", (void*)&ole_VariantTimeToSystemTime},
+      {"OleCreateFontIndirect", (void*)&ole_OleCreateFontIndirect},
+        {"#420", (void*)&ole_OleCreateFontIndirect},
   };
   trt_module_register("ole32.dll", TRT_ROUTE_BUILTIN, k_ole32,
                       (int)(sizeof(k_ole32) / sizeof(k_ole32[0])));

@@ -514,6 +514,27 @@ int TRT_STDCALL trt_DestroyAcceleratorTable(void* haccel) {
   delete table;
   return 1;
 }
+int TRT_STDCALL trt_CopyAcceleratorTableA(void* haccel, void* lp_accel,
+                                          int count) {
+  auto* table = static_cast<accel_table*>(haccel);
+  if (!table || table->magic != 0x31434341u) return 0;
+  const int total = (int)table->entries.size();
+  if (!lp_accel || count <= 0) return total;  // size query
+  const int n = count < total ? count : total;
+  u8* p = static_cast<u8*>(lp_accel);
+  for (int i = 0; i < n; ++i, p += 6) {  // ACCEL is 6 bytes packed
+    const accel_entry& e = table->entries[(size_t)i];
+    p[0] = e.fvirt;
+    p[1] = 0;
+    memcpy(p + 2, &e.key, 2);
+    memcpy(p + 4, &e.cmd, 2);
+  }
+  return n;
+}
+int TRT_STDCALL trt_CopyAcceleratorTableW(void* haccel, void* lp_accel,
+                                          int count) {
+  return trt_CopyAcceleratorTableA(haccel, lp_accel, count);
+}
 int TRT_STDCALL trt_TranslateAcceleratorA(void* hwnd, void* haccel,
                                           const void* lp_msg) {
   auto* table = static_cast<accel_table*>(haccel);
@@ -2715,6 +2736,12 @@ u32 TRT_STDCALL trt_CharUpperBuffW(u16* lpsz, u32 cchLength) {
     if (lpsz[i] >= 'a' && lpsz[i] <= 'z') lpsz[i] = (u16)(lpsz[i] - 'a' + 'A');
   return cchLength;
 }
+u32 TRT_STDCALL trt_CharUpperBuffA(char* lpsz, u32 cchLength) {
+  if (!lpsz) return 0;
+  for (u32 i = 0; i < cchLength; ++i)
+    if (lpsz[i] >= 'a' && lpsz[i] <= 'z') lpsz[i] = (char)(lpsz[i] - 'a' + 'A');
+  return cchLength;
+}
 u16* TRT_STDCALL trt_CharLowerW(u16* lpsz) {
   if (((uintptr_t)lpsz >> 16) == 0) {
     u16 c = (u16)(uintptr_t)lpsz;
@@ -3266,6 +3293,35 @@ void* TRT_STDCALL trt_CreateDialogParamA(void* hInst, const char* tmpl,
                                          i64 initParam) {
   (void)tmpl;
   return trt_CreateDialogParamW(hInst, nullptr, parent, dlgProc, initParam);
+}
+void* TRT_STDCALL trt_CreateDialogIndirectParamW(void* hInst,
+                                                 const void* tmpl,
+                                                 void* parent, void* dlgProc,
+                                                 i64 initParam) {
+  (void)tmpl;  // same no-dialog-host model as CreateDialogParamW
+  return trt_CreateDialogParamW(hInst, nullptr, parent, dlgProc, initParam);
+}
+void* TRT_STDCALL trt_CreateDialogIndirectParamA(void* hInst,
+                                                 const void* tmpl,
+                                                 void* parent, void* dlgProc,
+                                                 i64 initParam) {
+  return trt_CreateDialogIndirectParamW(hInst, tmpl, parent, dlgProc,
+                                        initParam);
+}
+i64 TRT_STDCALL trt_DefFrameProcW(void* hwnd, void* hwnd_mdi_client, u32 msg,
+                                  u64 wp, i64 lp) {
+  (void)hwnd_mdi_client;  // no MDI client window model; frame defaults apply
+  return trt_DefWindowProcW(hwnd, msg, wp, lp);
+}
+i64 TRT_STDCALL trt_DefFrameProcA(void* hwnd, void* hwnd_mdi_client, u32 msg,
+                                  u64 wp, i64 lp) {
+  return trt_DefFrameProcW(hwnd, hwnd_mdi_client, msg, wp, lp);
+}
+i64 TRT_STDCALL trt_DefMDIChildProcW(void* hwnd, u32 msg, u64 wp, i64 lp) {
+  return trt_DefWindowProcW(hwnd, msg, wp, lp);
+}
+i64 TRT_STDCALL trt_DefMDIChildProcA(void* hwnd, u32 msg, u64 wp, i64 lp) {
+  return trt_DefMDIChildProcW(hwnd, msg, wp, lp);
 }
 
 int TRT_STDCALL trt_InsertMenuW(void* hMenu, u32 uPosition, u32 uFlags,
@@ -4099,6 +4155,16 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"DdeQueryStringA", (void*)&trt_DdeQueryStringA},
   {"DdeFreeStringHandle", (void*)&trt_DdeFreeStringHandle},
   {"DdeGetLastError", (void*)&trt_DdeGetLastError},
+  // run113 Portal/Source-tools os-fallback surface
+  {"CharUpperBuffA", (void*)&trt_CharUpperBuffA},
+  {"CopyAcceleratorTableA", (void*)&trt_CopyAcceleratorTableA},
+  {"CopyAcceleratorTableW", (void*)&trt_CopyAcceleratorTableW},
+  {"CreateDialogIndirectParamA", (void*)&trt_CreateDialogIndirectParamA},
+  {"CreateDialogIndirectParamW", (void*)&trt_CreateDialogIndirectParamW},
+  {"DefFrameProcA", (void*)&trt_DefFrameProcA},
+  {"DefFrameProcW", (void*)&trt_DefFrameProcW},
+  {"DefMDIChildProcA", (void*)&trt_DefMDIChildProcA},
+  {"DefMDIChildProcW", (void*)&trt_DefMDIChildProcW},
 };
 
 void trt_u32_gap_register(void) {

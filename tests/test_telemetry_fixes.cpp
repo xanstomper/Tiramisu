@@ -11784,6 +11784,403 @@ static void test_run111_horizon() {
         "run111 RegisterSuspendResumeNotification null recipient fails");
 }
 
+
+// run113: Portal/Source-tools (20 records, 70 os-fallback APIs) + Coffin of
+// Andy and Leyley (14 APIs, already bridged in run102 post-0.2.52).
+static void test_run113_portal_coffin() {
+  // Coffin surface resolves (run102 bridge, present on master).
+  check(resolve_fn<void*>("advapi32.dll", "GetKernelObjectSecurity") &&
+            resolve_fn<void*>("user32.dll", "CreateDesktopW") &&
+            resolve_fn<void*>("psapi.dll", "GetPerformanceInfo") &&
+            resolve_fn<void*>("dbghelp.dll", "SymGetSearchPathW") &&
+            resolve_fn<void*>("kernel32.dll", "CreateRemoteThread"),
+        "run113 Coffin os-fallback surface resolves");
+
+  // GDI DC state.
+  auto create_dc = resolve_fn<void*(TRT_GUEST_ABI*)(void*)>(
+      "gdi32.dll", "CreateCompatibleDC");
+  void* dc = create_dc ? create_dc(nullptr) : nullptr;
+  check(dc != nullptr, "run113 CreateCompatibleDC");
+  auto set_text = resolve_fn<u32(TRT_GUEST_ABI*)(void*, u32)>(
+      "gdi32.dll", "SetTextColor");
+  auto get_text = resolve_fn<u32(TRT_GUEST_ABI*)(void*)>(
+      "gdi32.dll", "GetTextColor");
+  auto set_bk = resolve_fn<u32(TRT_GUEST_ABI*)(void*, u32)>(
+      "gdi32.dll", "SetBkColor");
+  auto get_bk = resolve_fn<u32(TRT_GUEST_ABI*)(void*)>("gdi32.dll",
+                                                       "GetBkColor");
+  if (dc && set_text && get_text && set_bk && get_bk) {
+    set_text(dc, 0x112233);
+    set_bk(dc, 0x445566);
+    check(get_text(dc) == 0x112233 && get_bk(dc) == 0x445566,
+          "run113 GetTextColor/GetBkColor round-trip");
+  } else {
+    check(false, "run113 GetTextColor/GetBkColor round-trip");
+  }
+  auto set_rop = resolve_fn<int(TRT_GUEST_ABI*)(void*, int)>("gdi32.dll",
+                                                              "SetROP2");
+  auto get_rop = resolve_fn<int(TRT_GUEST_ABI*)(void*)>("gdi32.dll",
+                                                        "GetROP2");
+  check(dc && set_rop && get_rop && set_rop(dc, 7) == 13 &&
+            get_rop(dc) == 7 && set_rop(dc, 99) == 0 && get_rop(dc) == 7,
+        "run113 SetROP2/GetROP2");
+  auto set_layout = resolve_fn<u32(TRT_GUEST_ABI*)(void*, u32)>(
+      "gdi32.dll", "SetLayout");
+  auto get_layout = resolve_fn<u32(TRT_GUEST_ABI*)(void*)>("gdi32.dll",
+                                                           "GetLayout");
+  check(dc && set_layout && get_layout && set_layout(dc, 1) == 0 &&
+            get_layout(dc) == 1 && set_layout(dc, 0x40) == (u32)-1,
+        "run113 SetLayout/GetLayout");
+
+  // Map mode + extents + origins + transforms.
+  auto set_mm = resolve_fn<int(TRT_GUEST_ABI*)(void*, int)>("gdi32.dll",
+                                                            "SetMapMode");
+  auto set_vp_ext = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, void*)>(
+      "gdi32.dll", "SetViewportExtEx");
+  auto set_win_ext = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, void*)>(
+      "gdi32.dll", "SetWindowExtEx");
+  auto get_vp_ext = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*)>(
+      "gdi32.dll", "GetViewportExtEx");
+  auto scale_vp = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, int, int,
+                                                 void*)>(
+      "gdi32.dll", "ScaleViewportExtEx");
+  auto set_vp_org = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, void*)>(
+      "gdi32.dll", "SetViewportOrgEx");
+  auto set_win_org = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, void*)>(
+      "gdi32.dll", "SetWindowOrgEx");
+  auto off_vp = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, void*)>(
+      "gdi32.dll", "OffsetViewportOrgEx");
+  auto off_win = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, void*)>(
+      "gdi32.dll", "OffsetWindowOrgEx");
+  auto lp2dp = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*, int)>(
+      "gdi32.dll", "LPtoDP");
+  auto dp2lp = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*, int)>(
+      "gdi32.dll", "DPtoLP");
+  bool xform_ok = false;
+  if (dc && set_mm && set_vp_ext && set_win_ext && get_vp_ext && scale_vp &&
+      set_vp_org && set_win_org && off_vp && off_win && lp2dp && dp2lp) {
+    i32 prev[2] = {-1, -1};
+    xform_ok = set_vp_ext(dc, 5, 5, prev) == 0;  // MM_TEXT rejects extents
+    set_mm(dc, 8);                               // MM_ANISOTROPIC
+    xform_ok = xform_ok && set_win_ext(dc, 100, 100, prev) == 1 &&
+               set_vp_ext(dc, 200, 50, prev) == 1;
+    i32 ext[2] = {0, 0};
+    xform_ok = xform_ok && get_vp_ext(dc, ext) == 1 && ext[0] == 200 &&
+               ext[1] == 50;
+    xform_ok = xform_ok && scale_vp(dc, 1, 2, 2, 1, prev) == 1 &&
+               prev[0] == 200 && prev[1] == 50;
+    // vp ext now 100x100, win ext 100x100: identity scale.
+    set_win_ext(dc, 50, 200, prev);  // x scale 2, y scale 0.5
+    set_vp_org(dc, 10, 20, prev);
+    set_win_org(dc, 5, 5, prev);
+    i32 pt[2] = {15, 25};
+    // dev = (15-5)*2+10=30, (25-5)*0.5+20=30
+    xform_ok = xform_ok && lp2dp(dc, pt, 1) == 1 && pt[0] == 30 &&
+               pt[1] == 30;
+    xform_ok = xform_ok && dp2lp(dc, pt, 1) == 1 && pt[0] == 15 &&
+               pt[1] == 25;
+    i32 org[2] = {0, 0};
+    xform_ok = xform_ok && off_vp(dc, 1, 2, org) == 1 && org[0] == 10 &&
+               org[1] == 20 && off_win(dc, -5, -5, org) == 1 &&
+               org[0] == 5 && org[1] == 5;
+    set_mm(dc, 1);
+    set_vp_org(dc, 0, 0, prev);
+    set_win_org(dc, 0, 0, prev);
+  }
+  check(xform_ok, "run113 GDI extents/origins/DPtoLP/LPtoDP");
+
+  auto pt_vis = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int)>(
+      "gdi32.dll", "PtVisible");
+  auto rect_vis = resolve_fn<int(TRT_GUEST_ABI*)(void*, const void*)>(
+      "gdi32.dll", "RectVisible");
+  i32 far_rect[4] = {100000, 100000, 100100, 100100};
+  check(dc && pt_vis && rect_vis && pt_vis(dc, 1, 1) == 1 &&
+            pt_vis(dc, 100000, 100000) == 0 &&
+            rect_vis(dc, far_rect) == 0,
+        "run113 PtVisible/RectVisible");
+
+  auto create_rgn = resolve_fn<void*(TRT_GUEST_ABI*)(int, int, int, int)>(
+      "gdi32.dll", "CreateRectRgn");
+  auto set_rgn = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, int, int)>(
+      "gdi32.dll", "SetRectRgn");
+  auto get_rgn_box = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*)>(
+      "gdi32.dll", "GetRgnBox");
+  void* rgn = create_rgn ? create_rgn(0, 0, 10, 10) : nullptr;
+  i32 box[4] = {};
+  check(rgn && set_rgn && set_rgn(rgn, 3, 4, 30, 40) == 1 && get_rgn_box &&
+            get_rgn_box(rgn, box) != 0 && box[0] == 3 && box[2] == 30,
+        "run113 SetRectRgn");
+
+  auto hatch = resolve_fn<void*(TRT_GUEST_ABI*)(int, u32)>(
+      "gdi32.dll", "CreateHatchBrush");
+  auto get_obj = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, void*)>(
+      "gdi32.dll", "GetObjectW");
+  auto obj_type = resolve_fn<u32(TRT_GUEST_ABI*)(void*)>("gdi32.dll",
+                                                         "GetObjectType");
+  void* hb = hatch ? hatch(2, 0x0000FF) : nullptr;
+  u8 lb[24] = {};
+  u32 lb_style = 99, lb_color = 0;
+  u64 lb_hatch = 99;
+  const int lb_n = (hb && get_obj) ? get_obj(hb, sizeof(lb), lb) : 0;
+  memcpy(&lb_style, lb, 4);
+  memcpy(&lb_color, lb + 4, 4);
+  memcpy(&lb_hatch, lb + 8, 8);
+  check(hb && lb_n == 16 && lb_style == 2 && lb_color == 0x0000FF &&
+            lb_hatch == 2,
+        "run113 CreateHatchBrush GetObjectW LOGBRUSH");
+  check(obj_type && hb && obj_type(hb) == 2 && rgn && obj_type(rgn) == 8 &&
+            dc && obj_type(dc) == 3 && obj_type(nullptr) == 0 &&
+            obj_type((void*)(uintptr_t)0x8000001F) == 5,
+        "run113 GetObjectType");
+
+  auto create_dib = resolve_fn<void*(TRT_GUEST_ABI*)(void*, const void*, u32,
+                                                      const void*, const void*,
+                                                      u32)>(
+      "gdi32.dll", "CreateDIBitmap");
+  u8 bmih[40] = {};
+  u32 hdr_size = 40;
+  i32 bw = 2, bh = 2;
+  u16 planes = 1, bpp = 32;
+  memcpy(bmih, &hdr_size, 4);
+  memcpy(bmih + 4, &bw, 4);
+  memcpy(bmih + 8, &bh, 4);
+  memcpy(bmih + 12, &planes, 2);
+  memcpy(bmih + 14, &bpp, 2);
+  u32 pixels[4] = {0x11111111, 0x22222222, 0x33333333, 0x44444444};
+  void* dib = create_dib
+                  ? create_dib(dc, bmih, 4 /*CBM_INIT*/, pixels, bmih, 0)
+                  : nullptr;
+  check(dib != nullptr && obj_type && obj_type(dib) == 7,
+        "run113 CreateDIBitmap");
+  check(create_dib && create_dib(dc, nullptr, 0, nullptr, nullptr, 0) ==
+                          nullptr,
+        "run113 CreateDIBitmap null header fails");
+
+  auto sys_pal = resolve_fn<u32(TRT_GUEST_ABI*)(void*, u32, u32, void*)>(
+      "gdi32.dll", "GetSystemPaletteEntries");
+  u8 pal[256 * 4] = {};
+  check(dc && sys_pal && sys_pal(dc, 0, 256, pal) == 256 && pal[0] == 0 &&
+            pal[255 * 4] == 255 && pal[255 * 4 + 1] == 255 &&
+            pal[255 * 4 + 2] == 255 && sys_pal(dc, 250, 256, pal) == 6,
+        "run113 GetSystemPaletteEntries");
+  auto nearest = resolve_fn<u32(TRT_GUEST_ABI*)(void*, u32)>(
+      "gdi32.dll", "GetNearestPaletteIndex");
+  check(nearest && nearest((void*)(uintptr_t)0x8000001F, 0xFFFFFF) == 225 &&
+            nearest(nullptr, 0) == (u32)-1,
+        "run113 GetNearestPaletteIndex");
+  auto escape = resolve_fn<int(TRT_GUEST_ABI*)(void*, int, int, const void*,
+                                                int, void*)>("gdi32.dll",
+                                                             "Escape");
+  check(dc && escape && escape(dc, 8 /*QUERYESCSUPPORT*/, 4, nullptr, 0,
+                               nullptr) == 0,
+        "run113 Escape QUERYESCSUPPORT unsupported");
+  auto copy_meta = resolve_fn<void*(TRT_GUEST_ABI*)(void*, const char*)>(
+      "gdi32.dll", "CopyMetaFileA");
+  check(copy_meta && copy_meta(nullptr, nullptr) == nullptr,
+        "run113 CopyMetaFileA invalid handle NULL");
+
+  // kernel32 atoms / profile / volume / ANSI file twins.
+  auto add_atom = resolve_fn<u32(TRT_STDCALL*)(const char*)>(
+      "kernel32.dll", "GlobalAddAtomA");
+  auto find_atom = resolve_fn<u32(TRT_STDCALL*)(const char*)>(
+      "kernel32.dll", "GlobalFindAtomA");
+  auto del_atom = resolve_fn<u32(TRT_STDCALL*)(u32)>("kernel32.dll",
+                                                     "GlobalDeleteAtom");
+  auto atom_name = resolve_fn<u32(TRT_STDCALL*)(u32, char*, int)>(
+      "kernel32.dll", "GlobalGetAtomNameA");
+  bool atom_ok = false;
+  if (add_atom && find_atom && del_atom && atom_name) {
+    const u32 a1 = add_atom("Run113TestAtom");
+    const u32 a2 = add_atom("run113testatom");
+    char name_buf[64] = {};
+    atom_ok = a1 >= 0xC000 && a1 == a2 &&
+              find_atom("RUN113TESTATOM") == a1 &&
+              atom_name(a1, name_buf, sizeof(name_buf)) == 14 &&
+              strcmp(name_buf, "Run113TestAtom") == 0 &&
+              del_atom(a1) == 0 && find_atom("Run113TestAtom") == a1 &&
+              del_atom(a1) == 0 && find_atom("Run113TestAtom") == 0 &&
+              add_atom((const char*)(uintptr_t)0xC123) == 0xC123;
+  }
+  check(atom_ok, "run113 global atom table");
+  auto g_handle = resolve_fn<void*(TRT_STDCALL*)(const void*)>(
+      "kernel32.dll", "GlobalHandle");
+  auto g_flags = resolve_fn<u32(TRT_STDCALL*)(void*)>("kernel32.dll",
+                                                      "GlobalFlags");
+  int anchor = 0;
+  check(g_handle && g_flags && g_handle(&anchor) == &anchor &&
+            g_flags(&anchor) == 0 && g_flags(nullptr) == 0x8000,
+        "run113 GlobalHandle/GlobalFlags");
+  auto prof_int = resolve_fn<u32(TRT_STDCALL*)(const char*, const char*, int)>(
+      "kernel32.dll", "GetProfileIntA");
+  check(prof_int && prof_int("run113", "missing", 42) == 42,
+        "run113 GetProfileIntA default");
+  auto vol_info = resolve_fn<int(TRT_STDCALL*)(const char*, char*, u32, u32*,
+                                                u32*, u32*, char*, u32)>(
+      "kernel32.dll", "GetVolumeInformationA");
+  char vol[64] = {}, fs[32] = {};
+  u32 serial = 0, max_comp = 0, fs_flags = 0;
+  check(vol_info &&
+            vol_info("C:\\", vol, sizeof(vol), &serial, &max_comp, &fs_flags,
+                     fs, sizeof(fs)) == 1 &&
+            strcmp(vol, "TIRAMISU") == 0 && strcmp(fs, "NTFS") == 0,
+        "run113 GetVolumeInformationA");
+  auto copy_file = resolve_fn<int(TRT_STDCALL*)(const char*, const char*, int)>(
+      "kernel32.dll", "CopyFileA");
+  auto file_attrs = resolve_fn<int(TRT_STDCALL*)(const char*, u32, void*)>(
+      "kernel32.dll", "GetFileAttributesExA");
+  u8 attr_info[64] = {};
+  check(copy_file && copy_file("C:\\nope113.bin", "C:\\nope113b.bin", 0) == 0 &&
+            file_attrs &&
+            file_attrs("C:\\nope113.bin", 0, attr_info) == 0,
+        "run113 CopyFileA/GetFileAttributesExA missing file fails");
+
+  // user32 surface.
+  auto char_upper = resolve_fn<u32(TRT_STDCALL*)(char*, u32)>(
+      "user32.dll", "CharUpperBuffA");
+  char upper_buf[] = "aBc9z";
+  check(char_upper && char_upper(upper_buf, 5) == 5 &&
+            strcmp(upper_buf, "ABC9Z") == 0,
+        "run113 CharUpperBuffA");
+  auto create_accel = resolve_fn<void*(TRT_STDCALL*)(void*, int)>(
+      "user32.dll", "CreateAcceleratorTableA");
+  auto copy_accel = resolve_fn<int(TRT_STDCALL*)(void*, void*, int)>(
+      "user32.dll", "CopyAcceleratorTableA");
+  u8 accel_in[12] = {1, 0, 0x41, 0, 0x64, 0, 3, 0, 0x42, 0, 0x65, 0};
+  void* haccel = create_accel ? create_accel(accel_in, 2) : nullptr;
+  u8 accel_out[12] = {};
+  check(haccel && copy_accel && copy_accel(haccel, nullptr, 0) == 2 &&
+            copy_accel(haccel, accel_out, 2) == 2 &&
+            memcmp(accel_in, accel_out, 12) == 0,
+        "run113 CopyAcceleratorTableA");
+  check(resolve_fn<void*>("user32.dll", "CreateDialogIndirectParamA") &&
+            resolve_fn<void*>("user32.dll", "DefFrameProcA") &&
+            resolve_fn<void*>("user32.dll", "DefMDIChildProcA"),
+        "run113 dialog/MDI defaults resolve");
+  auto load_str_a = resolve_fn<int(TRT_STDCALL*)(void*, u32, char*, int)>(
+      "user32.dll", "LoadStringA");
+  char str_buf[64] = {};
+  check(load_str_a && load_str_a(nullptr, 99999, str_buf, sizeof(str_buf)) == 0 &&
+            resolve_fn<void*>("user32.dll", "LoadStringW") != nullptr,
+        "run113 LoadStringA/W on user32");
+
+  // shell / shlwapi / registry.
+  auto browse = resolve_fn<void*(TRT_GUEST_ABI*)(const void*)>(
+      "shell32.dll", "SHBrowseForFolderA");
+  check(browse && browse(nullptr) == nullptr,
+        "run113 SHBrowseForFolderA cancelled (no picker)");
+  auto path_ext = resolve_fn<char*(TRT_GUEST_ABI*)(const char*)>(
+      "shlwapi.dll", "PathFindExtensionA");
+  check(path_ext && strcmp(path_ext("C:\\a\\file.tar.gz"), ".gz") == 0 &&
+            strcmp(path_ext("C:\\a\\file"), "") == 0,
+        "run113 PathFindExtensionA last dot");
+  auto strip_root = resolve_fn<int(TRT_GUEST_ABI*)(char*)>(
+      "shlwapi.dll", "PathStripToRootA");
+  char drive_path[] = "C:\\foo\\bar.txt";
+  char unc_path[] = "\\\\server\\share\\foo";
+  char rel_path[] = "foo\\bar";
+  check(strip_root && strip_root(drive_path) == 1 &&
+            strcmp(drive_path, "C:\\") == 0 && strip_root(unc_path) == 1 &&
+            strcmp(unc_path, "\\\\server\\share\\") == 0 &&
+            strip_root(rel_path) == 0 && strcmp(rel_path, "foo\\bar") == 0,
+        "run113 PathStripToRootA");
+  auto reg_query = resolve_fn<int(TRT_GUEST_ABI*)(u64, const char*, char*,
+                                                  i32*)>(
+      "advapi32.dll", "RegQueryValueA");
+  i32 reg_len = 0;
+  check(reg_query &&
+            reg_query(0x80000002ULL, "Software\\Run113Missing", nullptr,
+                      &reg_len) != 0,
+        "run113 RegQueryValueA missing subkey errors");
+
+  // oleaut32 DATE + LoadTypeLib + IFont.
+  struct st_t { u16 year, month, dow, day, hour, minute, second, ms; };
+  auto st2vt = resolve_fn<int(TRT_GUEST_ABI*)(const void*, double*)>(
+      "oleaut32.dll", "SystemTimeToVariantTime");
+  auto vt2st = resolve_fn<int(TRT_GUEST_ABI*)(double, void*)>(
+      "oleaut32.dll", "VariantTimeToSystemTime");
+  st_t st{2026, 12, 0, 12, 18, 30, 15, 0};
+  double vt = 0;
+  st_t back{};
+  check(st2vt && vt2st && st2vt(&st, &vt) == 1 && vt > 46300 &&
+            vt2st(vt, &back) == 1 && back.year == 2026 && back.month == 12 &&
+            back.day == 12 && back.hour == 18 && back.minute == 30 &&
+            back.dow == 6 /*Saturday*/,
+        "run113 SystemTimeToVariantTime round-trip");
+  auto var_bstr = resolve_fn<int(TRT_GUEST_ABI*)(double, u32, u32, void**)>(
+      "oleaut32.dll", "VarBstrFromDate");
+  void* bstr = nullptr;
+  const int vb_rc = var_bstr ? var_bstr(vt, 0, 1 /*DATEVALUEONLY*/, &bstr) : -1;
+  check(vb_rc == 0 && bstr && ((u16*)bstr)[0] == '1' &&
+            ((u16*)bstr)[1] == '2',
+        "run113 VarBstrFromDate date only");
+  auto load_tl = resolve_fn<int(TRT_GUEST_ABI*)(const u16*, void**)>(
+      "oleaut32.dll", "LoadTypeLib");
+  void* tl = (void*)(uintptr_t)0xdead;
+  check(load_tl && load_tl(nullptr, &tl) == (int)0x80029C4A &&
+            tl == nullptr,
+        "run113 LoadTypeLib TYPE_E_CANTLOADLIBRARY");
+  check(resolve_fn<void*>("oleaut32.dll", "#114") &&
+            resolve_fn<void*>("oleaut32.dll", "#161") &&
+            resolve_fn<void*>("oleaut32.dll", "#184") &&
+            resolve_fn<void*>("oleaut32.dll", "#185") &&
+            resolve_fn<void*>("oleaut32.dll", "#420"),
+        "run113 oleaut32 ordinals resolve");
+  auto create_font = resolve_fn<int(TRT_GUEST_ABI*)(const void*, const void*,
+                                                     void**)>(
+      "oleaut32.dll", "OleCreateFontIndirect");
+  static const u8 iid_ifont[16] = {0x86, 0xB2, 0x96, 0xB1, 0xB4, 0xBA, 0x1A,
+                                   0x10, 0xB6, 0x9C, 0x00, 0xAA, 0x00, 0x34,
+                                   0x1D, 0x07};
+  u8 font_desc[40] = {};
+  const u16 font_name[] = {'T', 'a', 'h', 'o', 'm', 'a', 0};
+  const u32 fd_cb = sizeof(font_desc);
+  memcpy(font_desc, &fd_cb, 4);
+  const u16* name_ptr = font_name;
+  memcpy(font_desc + 8, &name_ptr, 8);
+  const i64 cy = 14 * 10000;
+  memcpy(font_desc + 16, &cy, 8);
+  const i16 weight = 700, charset = 0, italic = -1;
+  memcpy(font_desc + 24, &weight, 2);
+  memcpy(font_desc + 26, &charset, 2);
+  memcpy(font_desc + 28, &italic, 2);
+  void* font = nullptr;
+  bool font_ok = create_font &&
+                 create_font(font_desc, iid_ifont, &font) == 0 && font;
+  if (font_ok) {
+    void** vt2 = *(void***)font;
+    using get_name_fn = int(TRT_GUEST_ABI*)(void*, void**);
+    using get_size_fn = int(TRT_GUEST_ABI*)(void*, i64*);
+    using get_bold_fn = int(TRT_GUEST_ABI*)(void*, i16*);
+    using get_hfont_fn = int(TRT_GUEST_ABI*)(void*, void**);
+    using clone_fn = int(TRT_GUEST_ABI*)(void*, void**);
+    using release_fn = u32(TRT_GUEST_ABI*)(void*);
+    void* name_bstr = nullptr;
+    i64 got_cy = 0;
+    i16 bold = 0;
+    void* hfont = nullptr;
+    void* clone = nullptr;
+    font_ok = ((get_name_fn)vt2[8])(font, &name_bstr) == 0 && name_bstr &&
+              ((u16*)name_bstr)[0] == 'T' &&
+              ((get_size_fn)vt2[10])(font, &got_cy) == 0 && got_cy == cy &&
+              ((get_bold_fn)vt2[12])(font, &bold) == 0 && bold == -1 &&
+              ((get_hfont_fn)vt2[24])(font, &hfont) == 0 && hfont &&
+              ((clone_fn)vt2[25])(font, &clone) == 0 && clone;
+    if (clone) ((release_fn)(*(void***)clone)[2])(clone);
+    ((release_fn)vt2[2])(font);
+  }
+  check(font_ok, "run113 OleCreateFontIndirect IFont");
+
+  // x86 arity answers for the new surface (slots, doubles count twice).
+  check(trt_abi_arg_count("gdi32.dll", "DPtoLP") == 3 &&
+            trt_abi_arg_count("kernel32.dll", "GlobalAddAtomA") == 1 &&
+            trt_abi_arg_count("user32.dll", "LoadStringA") == 4 &&
+            trt_abi_arg_count("oleaut32.dll", "VarBstrFromDate") == 5 &&
+            trt_abi_arg_count("oleaut32.dll", "#185") == 3 &&
+            trt_abi_arg_count("oleaut32.dll", "OleCreateFontIndirect") == 3,
+        "run113 x86 arity answers");
+}
+
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -12083,6 +12480,7 @@ int main(int argc, char** argv) {
   test_run107_isaac_crt();
   test_run108_geometrydash();
   test_run111_horizon();
+  test_run113_portal_coffin();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

@@ -182,13 +182,79 @@ void TRT_GUEST_ABI shw_PathStripPathW(u16* path) {
   path[i] = 0;
 }
 
-// ---- PathFindExtensionW: pointer at the '.' (or at the NUL) ----
+// ---- PathFindExtensionW: pointer at the last '.' (or at the NUL) ----
 const u16* TRT_GUEST_ABI shw_PathFindExtensionW(const u16* path) {
   if (!path) return nullptr;
   const u16* fn = shw_PathFindFileNameW(path);
+  const u16* dot = nullptr;
   for (u32 i = 0; fn[i]; ++i)
-    if (fn[i] == '.') return fn + i;
-  return fn + wlen(fn);
+    if (fn[i] == '.') dot = fn + i;
+  return dot ? dot : fn + wlen(fn);
+}
+char* TRT_GUEST_ABI shw_PathFindExtensionA(const char* path) {
+  if (!path) return nullptr;
+  const char* fn = shw_PathFindFileNameA(path);
+  const char* dot = nullptr;
+  for (u32 i = 0; fn[i]; ++i)
+    if (fn[i] == '.') dot = fn + i;
+  if (dot) return (char*)dot;
+  u32 n = 0;
+  while (fn[n]) ++n;
+  return (char*)(fn + n);
+}
+// ---- PathStripToRootW/A: keep only the root ("C:\\", "\\\\srv\\share\\") ----
+int TRT_GUEST_ABI shw_PathStripToRootW(u16* path) {
+  if (!path || !path[0]) return 0;
+  if (path[0] == '\\' && path[1] == '\\') {
+    // UNC path: keep server and share components only.
+    u32 i = 2;
+    while (path[i] && path[i] != '\\' && path[i] != '/') ++i;
+    if (!path[i]) return 0;
+    ++i;
+    const u32 share_start = i;
+    while (path[i] && path[i] != '\\' && path[i] != '/') ++i;
+    if (i == share_start) return 0;
+    path[i] = '\\';
+    path[i + 1] = 0;
+    return 1;
+  }
+  if (path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+    path[2] = '\\';
+    path[3] = 0;
+    return 1;
+  }
+  if (path[0] == '\\' || path[0] == '/') {
+    path[0] = '\\';
+    path[1] = 0;
+    return 1;
+  }
+  return 0;  // relative path has no root to strip to
+}
+int TRT_GUEST_ABI shw_PathStripToRootA(char* path) {
+  if (!path || !path[0]) return 0;
+  if (path[0] == '\\' && path[1] == '\\') {
+    u32 i = 2;
+    while (path[i] && path[i] != '\\' && path[i] != '/') ++i;
+    if (!path[i]) return 0;
+    ++i;
+    const u32 share_start = i;
+    while (path[i] && path[i] != '\\' && path[i] != '/') ++i;
+    if (i == share_start) return 0;
+    path[i] = '\\';
+    path[i + 1] = 0;
+    return 1;
+  }
+  if (path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+    path[2] = '\\';
+    path[3] = 0;
+    return 1;
+  }
+  if (path[0] == '\\' || path[0] == '/') {
+    path[0] = '\\';
+    path[1] = 0;
+    return 1;
+  }
+  return 0;
 }
 
 // ---- PathRemoveExtensionW ----
@@ -1653,6 +1719,9 @@ int trt_bridge_register_shlwapi(void) {
       {"PathAppendW", (void*)&shw_PathAppendW},
       {"PathStripPathW", (void*)&shw_PathStripPathW},
       {"PathFindExtensionW", (void*)&shw_PathFindExtensionW},
+      {"PathFindExtensionA", (void*)&shw_PathFindExtensionA},
+      {"PathStripToRootW", (void*)&shw_PathStripToRootW},
+      {"PathStripToRootA", (void*)&shw_PathStripToRootA},
       {"PathRemoveExtensionW", (void*)&shw_PathRemoveExtensionW},
       {"PathIsRelativeW", (void*)&shw_PathIsRelativeW},
       {"PathCanonicalizeW", (void*)&shw_PathCanonicalizeW},

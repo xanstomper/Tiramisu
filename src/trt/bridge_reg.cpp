@@ -1137,6 +1137,41 @@ int TRT_GUEST_ABI trt_RegQueryValueExA(u64 hkey, const char* name, u32* reserved
   return REG_SUCCESS;
 }
 
+// Legacy RegQueryValueA/W: default value of a subkey, as a string.
+int TRT_GUEST_ABI trt_RegQueryValueA(u64 hkey, const char* subkey, char* data,
+                                     i32* lpcb_data) {
+  void* sub = nullptr;
+  u64 target = hkey;
+  if (subkey && subkey[0]) {
+    const int rc = trt_RegOpenKeyExA(hkey, subkey, 0, 0, &sub);
+    if (rc != REG_SUCCESS) return rc;
+    target = (u64)(uintptr_t)sub;
+  }
+  u32 bytes = lpcb_data ? (u32)*lpcb_data : 0;
+  const int rc =
+      trt_RegQueryValueExA(target, nullptr, nullptr, nullptr, (u8*)data,
+                           lpcb_data ? &bytes : nullptr);
+  if (lpcb_data) *lpcb_data = (i32)bytes;
+  if (sub) trt_RegCloseKey(target);
+  return rc;
+}
+int TRT_GUEST_ABI trt_RegQueryValueW(u64 hkey, const u16* subkey, u16* data,
+                                     i32* lpcb_data) {
+  void* sub = nullptr;
+  u64 target = hkey;
+  if (subkey && subkey[0]) {
+    const int rc = trt_RegOpenKeyExW(hkey, subkey, 0, 0, &sub);
+    if (rc != REG_SUCCESS) return rc;
+    target = (u64)(uintptr_t)sub;
+  }
+  u32 bytes = lpcb_data ? (u32)*lpcb_data : 0;
+  const int rc =
+      trt_RegQueryValueExW(target, nullptr, nullptr, nullptr, (u8*)data,
+                           lpcb_data ? &bytes : nullptr);
+  if (lpcb_data) *lpcb_data = (i32)bytes;
+  if (sub) trt_RegCloseKey(target);
+  return rc;
+}
 int TRT_GUEST_ABI trt_RegSetValueExA(u64 hkey, const char* name, u32 reserved,
                                      u32 type, const u8* data, u32 cbData) {
   (void)reserved;
@@ -3785,6 +3820,8 @@ int trt_bridge_register_registry(void) {
       {"RegOpenKeyA", (void*)&trt_RegOpenKeyA},
       {"RegQueryValueExW", (void*)&trt_RegQueryValueExW},
       {"RegQueryValueExA", (void*)&trt_RegQueryValueExA},
+      {"RegQueryValueW", (void*)&trt_RegQueryValueW},
+      {"RegQueryValueA", (void*)&trt_RegQueryValueA},
       {"RegSetValueExW", (void*)&trt_RegSetValueExW},
       {"RegSetValueExA", (void*)&trt_RegSetValueExA},
       {"RegDeleteValueW", (void*)&trt_RegDeleteValueW},

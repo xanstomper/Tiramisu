@@ -557,6 +557,10 @@ void* TRT_GUEST_ABI shell_SHBrowseForFolderW(const void* /*browse_info*/) {
   return nullptr;
 }
 
+void* TRT_GUEST_ABI shell_SHBrowseForFolderA(const void* browse_info) {
+  return shell_SHBrowseForFolderW(browse_info);
+}
+
 int TRT_GUEST_ABI shell_SHGetPathFromIDListW(const void* pidl, u16* path) {
   if (!path) return 0;
   path[0] = 0;
@@ -1478,6 +1482,7 @@ int trt_bridge_register_shell(void) {
       {"DragQueryFileW", (void*)&shell_DragQueryFileW},
       {"DragFinish", (void*)&shell_DragFinish},
       {"SHBrowseForFolderW", (void*)&shell_SHBrowseForFolderW},
+      {"SHBrowseForFolderA", (void*)&shell_SHBrowseForFolderA},
       {"SHGetPathFromIDListW", (void*)&shell_SHGetPathFromIDListW},
       {"SHCreateItemFromParsingName", (void*)&shell_SHCreateItemFromParsingName},
       {"SHGetPropertyStoreForWindow", (void*)&shell_SHGetPropertyStoreForWindow},

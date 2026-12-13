@@ -113,6 +113,12 @@ struct dc_selection {
   void* palette;
   i32 cur_x, cur_y;    // current position (MoveToEx/LineTo)
   i32 vp_x, vp_y;      // viewport origin (SetViewportOrgEx), added to drawing
+  i32 win_x, win_y;    // window origin (SetWindowOrgEx)
+  i32 vp_ext_x, vp_ext_y;    // viewport extents (0 = default 1)
+  i32 win_ext_x, win_ext_y;  // window extents (0 = default 1)
+  i32 map_mode;        // SetMapMode (0 = default MM_TEXT)
+  u32 rop2;            // SetROP2 (0 = default R2_COPYPEN)
+  u32 layout;          // SetLayout flags
   u32 brush_color;     // SetDCBrushColor, for the DC_BRUSH stock object
   u32 pen_color;       // SetDCPenColor
   bool used;
@@ -677,7 +683,9 @@ struct dc_saved {
   void* pen;
   void* brush;
   void* font;
-  i32 cur_x, cur_y, vp_x, vp_y;
+  i32 cur_x, cur_y, vp_x, vp_y, win_x, win_y;
+  i32 vp_ext_x, vp_ext_y, win_ext_x, win_ext_y, map_mode;
+  u32 rop2, layout;
   u32 brush_color, pen_color;
   trt_dc_text_state ts;
   i32 clip[4];
@@ -711,6 +719,15 @@ int TRT_GUEST_ABI trt_SaveDC(void* hdc) {
     f.cur_y = s->cur_y;
     f.vp_x = s->vp_x;
     f.vp_y = s->vp_y;
+    f.win_x = s->win_x;
+    f.win_y = s->win_y;
+    f.vp_ext_x = s->vp_ext_x;
+    f.vp_ext_y = s->vp_ext_y;
+    f.win_ext_x = s->win_ext_x;
+    f.win_ext_y = s->win_ext_y;
+    f.map_mode = s->map_mode;
+    f.rop2 = s->rop2;
+    f.layout = s->layout;
     f.brush_color = s->brush_color;
     f.pen_color = s->pen_color;
   }
@@ -779,6 +796,15 @@ int TRT_GUEST_ABI trt_RestoreDC(void* hdc, int nSavedDC) {
       s->cur_y = f.cur_y;
       s->vp_x = f.vp_x;
       s->vp_y = f.vp_y;
+      s->win_x = f.win_x;
+      s->win_y = f.win_y;
+      s->vp_ext_x = f.vp_ext_x;
+      s->vp_ext_y = f.vp_ext_y;
+      s->win_ext_x = f.win_ext_x;
+      s->win_ext_y = f.win_ext_y;
+      s->map_mode = f.map_mode;
+      s->rop2 = f.rop2;
+      s->layout = f.layout;
       s->brush_color = f.brush_color;
       s->pen_color = f.pen_color;
     }
@@ -1555,6 +1581,20 @@ int TRT_GUEST_ABI trt_GetObjectW(void* handle, int cap, void* out) {
     memcpy(out, o->data, LF_BYTES);
     return (int)LF_BYTES;
   }
+  if (o->type == TRT_GDI_OBJ_BRUSH) {
+    struct win64_logbrush {
+      u32 lbStyle;
+      u32 lbColor;
+      u64 lbHatch;
+    };
+    if (!out) return (int)sizeof(win64_logbrush);
+    if (cap < (int)sizeof(win64_logbrush)) return 0;
+    win64_logbrush* b = (win64_logbrush*)out;
+    b->lbStyle = o->size ? 2u : 0u;  // BS_HATCHED / BS_SOLID
+    b->lbColor = o->color;
+    b->lbHatch = o->size ? o->data[0] : 0;
+    return (int)sizeof(win64_logbrush);
+  }
   return 0;
 }
 
@@ -2099,17 +2139,28 @@ int TRT_GUEST_ABI trt_GetClipBox(void* hdc, void* lprect) {
   return 2;
 }
 int TRT_GUEST_ABI trt_SetMapMode(void* hdc, int iMode) {
-  (void)hdc;
-  char line[96];
-  snprintf(line, sizeof(line),
-           "gdi32: SetMapMode mode=%d (mapping not applied: fail-visible)",
-           iMode);
-  log_line(line);
-  return 1;  // MM_TEXT
+  if (!trt_user32_dc_is_valid(hdc) || iMode < 1 || iMode > 8) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  const int prev = s->map_mode ? s->map_mode : 1;  // MM_TEXT
+  s->map_mode = iMode;
+  if (iMode != 1) {
+    // Extents/origins are stored and DPtoLP/LPtoDP honour them; the raster
+    // still paints 1:1 (named, not silent).
+    char line[112];
+    snprintf(line, sizeof(line),
+             "gdi32: SetMapMode mode=%d (state stored; raster paints 1:1)",
+             iMode);
+    log_line(line);
+  }
+  return prev;
 }
 int TRT_GUEST_ABI trt_GetMapMode(void* hdc) {
-  (void)hdc;
-  return 1;
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  return s && s->map_mode ? s->map_mode : 1;
 }
 // Viewport origin: real GDI adds it to every logical coordinate, which is how
 // a scrolling window reuses one set of drawing coordinates.
@@ -2139,9 +2190,451 @@ int TRT_GUEST_ABI trt_SetViewportOrgEx(void* hdc, int x, int y, void* lppt) {
   return 1;
 }
 int TRT_GUEST_ABI trt_SetWindowOrgEx(void* hdc, int x, int y, void* lppt) {
-  (void)hdc; (void)x; (void)y;
-  if (lppt) memset(lppt, 0, 8);
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if (lppt) {
+    i32* p = (i32*)lppt;
+    p[0] = s->win_x;
+    p[1] = s->win_y;
+  }
+  s->win_x = x;
+  s->win_y = y;
   return 1;
+}
+
+// ---- run113: Portal/Source-tools os-fallback GDI surface ------------------
+// 18 Source SDK tool exes on 0.2.51.0 named 24 GDI32 APIs as os-fallback.
+// All are real DC/object state over the existing dc_selection + object
+// table; nothing here fakes a paint result.
+namespace {
+struct dc_xform {
+  i32 vp_x, vp_y, win_x, win_y, vp_ext_x, vp_ext_y, win_ext_x, win_ext_y;
+};
+bool dc_xform_of(void* hdc, dc_xform* xf) {
+  if (!trt_user32_dc_is_valid(hdc)) return false;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return false;
+  xf->vp_x = s->vp_x;
+  xf->vp_y = s->vp_y;
+  xf->win_x = s->win_x;
+  xf->win_y = s->win_y;
+  xf->vp_ext_x = s->vp_ext_x ? s->vp_ext_x : 1;
+  xf->vp_ext_y = s->vp_ext_y ? s->vp_ext_y : 1;
+  xf->win_ext_x = s->win_ext_x ? s->win_ext_x : 1;
+  xf->win_ext_y = s->win_ext_y ? s->win_ext_y : 1;
+  return true;
+}
+i32 xform_scale(i64 v, i32 num, i32 den) {
+  // MulDiv-style rounding to nearest, sign-aware.
+  i64 r = v * (i64)num;
+  if (den < 0) { den = -den; r = -r; }
+  if (r >= 0) return (i32)((r + den / 2) / den);
+  return (i32)(-((-r + den / 2) / den));
+}
+void xform_lp_to_dp(const dc_xform& xf, i32* x, i32* y) {
+  *x = xform_scale((i64)*x - xf.win_x, xf.vp_ext_x, xf.win_ext_x) + xf.vp_x;
+  *y = xform_scale((i64)*y - xf.win_y, xf.vp_ext_y, xf.win_ext_y) + xf.vp_y;
+}
+void xform_dp_to_lp(const dc_xform& xf, i32* x, i32* y) {
+  *x = xform_scale((i64)*x - xf.vp_x, xf.win_ext_x, xf.vp_ext_x) + xf.win_x;
+  *y = xform_scale((i64)*y - xf.vp_y, xf.win_ext_y, xf.vp_ext_y) + xf.win_y;
+}
+}  // namespace
+
+u32 TRT_GUEST_ABI trt_GetBkColor(void* hdc) {
+  trt_dc_text_state st;
+  if (!dc_text_state(hdc, &st)) return (u32)-1;  // CLR_INVALID
+  return st.bk_color;
+}
+u32 TRT_GUEST_ABI trt_GetTextColor(void* hdc) {
+  trt_dc_text_state st;
+  if (!dc_text_state(hdc, &st)) return (u32)-1;  // CLR_INVALID
+  return st.text_color;
+}
+int TRT_GUEST_ABI trt_SetROP2(void* hdc, int mode) {
+  if (!trt_user32_dc_is_valid(hdc) || mode < 1 || mode > 16) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  const int prev = s->rop2 ? (int)s->rop2 : 13;  // R2_COPYPEN
+  s->rop2 = (u32)mode;
+  return prev;
+}
+int TRT_GUEST_ABI trt_GetROP2(void* hdc) {
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  return s && s->rop2 ? (int)s->rop2 : 13;
+}
+u32 TRT_GUEST_ABI trt_GetLayout(void* hdc) {
+  if (!trt_user32_dc_is_valid(hdc)) return (u32)-1;  // GDI_ERROR
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  return s ? s->layout : (u32)-1;
+}
+u32 TRT_GUEST_ABI trt_SetLayout(void* hdc, u32 layout) {
+  // LAYOUT_RTL | LAYOUT_BTT | LAYOUT_BITMAPORIENTATIONPRESERVED |
+  // NOMIRRORBITMAP are the only bits real GDI accepts here.
+  if (!trt_user32_dc_is_valid(hdc) ||
+      (layout & ~(0x1u | 0x2u | 0x8u | 0x80000000u)) != 0)
+    return (u32)-1;  // GDI_ERROR
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return (u32)-1;
+  const u32 prev = s->layout;
+  s->layout = layout;
+  return prev;
+}
+int TRT_GUEST_ABI trt_GetViewportOrgEx(void* hdc, void* lppt) {
+  dc_xform xf;
+  if (!lppt || !dc_xform_of(hdc, &xf)) return 0;
+  i32* p = (i32*)lppt;
+  p[0] = xf.vp_x;
+  p[1] = xf.vp_y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_GetWindowOrgEx(void* hdc, void* lppt) {
+  dc_xform xf;
+  if (!lppt || !dc_xform_of(hdc, &xf)) return 0;
+  i32* p = (i32*)lppt;
+  p[0] = xf.win_x;
+  p[1] = xf.win_y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_OffsetViewportOrgEx(void* hdc, int dx, int dy,
+                                          void* lppt) {
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if (lppt) {
+    i32* p = (i32*)lppt;
+    p[0] = s->vp_x;
+    p[1] = s->vp_y;
+  }
+  s->vp_x += dx;
+  s->vp_y += dy;
+  return 1;
+}
+int TRT_GUEST_ABI trt_OffsetWindowOrgEx(void* hdc, int dx, int dy,
+                                        void* lppt) {
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if (lppt) {
+    i32* p = (i32*)lppt;
+    p[0] = s->win_x;
+    p[1] = s->win_y;
+  }
+  s->win_x += dx;
+  s->win_y += dy;
+  return 1;
+}
+int TRT_GUEST_ABI trt_GetViewportExtEx(void* hdc, void* lpsz) {
+  dc_xform xf;
+  if (!lpsz || !dc_xform_of(hdc, &xf)) return 0;
+  i32* p = (i32*)lpsz;
+  p[0] = xf.vp_ext_x;
+  p[1] = xf.vp_ext_y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_GetWindowExtEx(void* hdc, void* lpsz) {
+  dc_xform xf;
+  if (!lpsz || !dc_xform_of(hdc, &xf)) return 0;
+  i32* p = (i32*)lpsz;
+  p[0] = xf.win_ext_x;
+  p[1] = xf.win_ext_y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_SetViewportExtEx(void* hdc, int x, int y, void* lpsz) {
+  if (!trt_user32_dc_is_valid(hdc) || x == 0 || y == 0) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if ((s->map_mode ? s->map_mode : 1) == 1) return 0;  // MM_TEXT: ignored
+  if (lpsz) {
+    i32* p = (i32*)lpsz;
+    p[0] = s->vp_ext_x ? s->vp_ext_x : 1;
+    p[1] = s->vp_ext_y ? s->vp_ext_y : 1;
+  }
+  s->vp_ext_x = x;
+  s->vp_ext_y = y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_SetWindowExtEx(void* hdc, int x, int y, void* lpsz) {
+  if (!trt_user32_dc_is_valid(hdc) || x == 0 || y == 0) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if ((s->map_mode ? s->map_mode : 1) == 1) return 0;  // MM_TEXT: ignored
+  if (lpsz) {
+    i32* p = (i32*)lpsz;
+    p[0] = s->win_ext_x ? s->win_ext_x : 1;
+    p[1] = s->win_ext_y ? s->win_ext_y : 1;
+  }
+  s->win_ext_x = x;
+  s->win_ext_y = y;
+  return 1;
+}
+int TRT_GUEST_ABI trt_ScaleViewportExtEx(void* hdc, int xn, int xd, int yn,
+                                         int yd, void* lpsz) {
+  if (!trt_user32_dc_is_valid(hdc) || xd == 0 || yd == 0) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if ((s->map_mode ? s->map_mode : 1) == 1) return 0;
+  const i32 ox = s->vp_ext_x ? s->vp_ext_x : 1;
+  const i32 oy = s->vp_ext_y ? s->vp_ext_y : 1;
+  const i32 nx = xform_scale(ox, xn, xd);
+  const i32 ny = xform_scale(oy, yn, yd);
+  if (nx == 0 || ny == 0) return 0;
+  if (lpsz) {
+    i32* p = (i32*)lpsz;
+    p[0] = ox;
+    p[1] = oy;
+  }
+  s->vp_ext_x = nx;
+  s->vp_ext_y = ny;
+  return 1;
+}
+int TRT_GUEST_ABI trt_ScaleWindowExtEx(void* hdc, int xn, int xd, int yn,
+                                       int yd, void* lpsz) {
+  if (!trt_user32_dc_is_valid(hdc) || xd == 0 || yd == 0) return 0;
+  std::lock_guard<std::mutex> lk(g_sel_mu);
+  dc_selection* s = dc_sel(hdc, true);
+  if (!s) return 0;
+  if ((s->map_mode ? s->map_mode : 1) == 1) return 0;
+  const i32 ox = s->win_ext_x ? s->win_ext_x : 1;
+  const i32 oy = s->win_ext_y ? s->win_ext_y : 1;
+  const i32 nx = xform_scale(ox, xn, xd);
+  const i32 ny = xform_scale(oy, yn, yd);
+  if (nx == 0 || ny == 0) return 0;
+  if (lpsz) {
+    i32* p = (i32*)lpsz;
+    p[0] = ox;
+    p[1] = oy;
+  }
+  s->win_ext_x = nx;
+  s->win_ext_y = ny;
+  return 1;
+}
+int TRT_GUEST_ABI trt_DPtoLP(void* hdc, void* lppt, int count) {
+  dc_xform xf;
+  if (!lppt || count < 0 || !dc_xform_of(hdc, &xf)) return 0;
+  i32* p = (i32*)lppt;
+  for (int i = 0; i < count; ++i) xform_dp_to_lp(xf, &p[2 * i], &p[2 * i + 1]);
+  return 1;
+}
+int TRT_GUEST_ABI trt_LPtoDP(void* hdc, void* lppt, int count) {
+  dc_xform xf;
+  if (!lppt || count < 0 || !dc_xform_of(hdc, &xf)) return 0;
+  i32* p = (i32*)lppt;
+  for (int i = 0; i < count; ++i) xform_lp_to_dp(xf, &p[2 * i], &p[2 * i + 1]);
+  return 1;
+}
+int TRT_GUEST_ABI trt_PtVisible(void* hdc, int x, int y) {
+  dc_xform xf;
+  if (!dc_xform_of(hdc, &xf)) return 0;
+  i32 dx = x, dy = y;
+  xform_lp_to_dp(xf, &dx, &dy);
+  i32 clip[4];
+  if (trt_GetClipBox(hdc, clip) == 0) return 0;
+  return dx >= clip[0] && dx < clip[2] && dy >= clip[1] && dy < clip[3] ? 1 : 0;
+}
+int TRT_GUEST_ABI trt_RectVisible(void* hdc, const void* lprect) {
+  dc_xform xf;
+  if (!lprect || !dc_xform_of(hdc, &xf)) return 0;
+  const i32* r = (const i32*)lprect;
+  i32 x1 = r[0], y1 = r[1], x2 = r[2], y2 = r[3];
+  xform_lp_to_dp(xf, &x1, &y1);
+  xform_lp_to_dp(xf, &x2, &y2);
+  if (x2 < x1) { const i32 t = x1; x1 = x2; x2 = t; }
+  if (y2 < y1) { const i32 t = y1; y1 = y2; y2 = t; }
+  i32 clip[4];
+  if (trt_GetClipBox(hdc, clip) == 0) return 0;
+  return x1 < clip[2] && x2 > clip[0] && y1 < clip[3] && y2 > clip[1] ? 1 : 0;
+}
+int TRT_GUEST_ABI trt_SetRectRgn(void* hrgn, int l, int t, int r, int b) {
+  gdi_obj* o = obj_by_handle((u32)(uintptr_t)hrgn);
+  if (!o || o->type != TRT_GDI_OBJ_REGION) return 0;
+  o->rg_l = l;
+  o->rg_t = t;
+  o->rg_r = r;
+  o->rg_b = b;
+  return 1;
+}
+u32 TRT_GUEST_ABI trt_GetObjectType(void* h) {
+  const u32 v = (u32)(uintptr_t)h;
+  if (!v) return 0;
+  if (trt_user32_dc_is_valid(h)) return 3;  // OBJ_DC
+  // Stock objects (GetStockObject handle encoding).
+  if ((v >= 0x80000010u && v <= 0x80000014u) || v == 0x80000005u ||
+      v == 0x80000022u)
+    return 2;  // OBJ_BRUSH
+  if (v == 0x80000006u || v == 0x80000017u || v == 0x80000018u ||
+      v == 0x80000023u)
+    return 1;  // OBJ_PEN
+  if (v == 0x8000001Fu || v == 0x8000000Fu) return 5;    // OBJ_PAL
+  if (v >= 0x80000019u && v <= 0x80000021u) return 6;    // OBJ_FONT
+  if (v == 0x80000026u) return 7;                        // OBJ_BITMAP
+  gdi_obj* o = obj_by_handle(v);
+  if (!o) return 0;
+  switch (o->type) {
+    case TRT_GDI_OBJ_PEN: return 1;
+    case TRT_GDI_OBJ_BRUSH: return 2;
+    case TRT_GDI_OBJ_PALETTE: return 5;
+    case TRT_GDI_OBJ_FONT: return 6;
+    case TRT_GDI_OBJ_BITMAP: return 7;
+    case TRT_GDI_OBJ_REGION: return 8;
+    default: return 0;
+  }
+}
+void* TRT_GUEST_ABI trt_CreateHatchBrush(int style, u32 color) {
+  if (style < 0 || style > 5) return nullptr;  // HS_HORIZONTAL..HS_DIAGCROSS
+  const int slot = obj_alloc(TRT_GDI_OBJ_BRUSH);
+  if (slot < 0) return nullptr;
+  g_objs[slot].color = color;
+  g_objs[slot].size = 1;  // marker: hatched (GetObjectW reports BS_HATCHED)
+  g_objs[slot].data[0] = (u8)style;
+  return make_handle(slot);
+}
+void* TRT_GUEST_ABI trt_CreateDIBitmap(void* hdc, const void* pbmih, u32 init,
+                                       const void* bits, const void* pbmi,
+                                       u32 usage) {
+  (void)hdc; (void)usage;
+  if (!pbmih) return nullptr;
+  const u8* b = (const u8*)pbmih;
+  const i32 w = *(const i32*)(b + 4);
+  i32 h = *(const i32*)(b + 8);
+  const u16 bpp = *(const u16*)(b + 14);
+  if (w <= 0 || h == 0) return nullptr;
+  if (h < 0) h = -h;
+  void* hbm = trt_CreateBitmap(w, h, 1, bpp ? bpp : 32, nullptr);
+  if (!hbm) return nullptr;
+  if ((init & 0x4u) /*CBM_INIT*/ && bits) {
+    // DIB rows are bottom-up when biHeight is positive; the bitmap buffer
+    // is stored top-down, so flip while copying.
+    gdi_obj* o = obj_by_handle((u32)(uintptr_t)hbm);
+    const i32 src_h = *(const i32*)(b + 8);
+    const u16 use_bpp = bpp ? bpp : 32;
+    const size_t stride = (((size_t)w * use_bpp + 31) / 32) * 4;
+    if (o && o->bm_bits) {
+      for (i32 row = 0; row < h; ++row) {
+        const i32 src_row = src_h > 0 ? (h - 1 - row) : row;
+        memcpy((u8*)o->bm_bits + stride * (size_t)row,
+               (const u8*)bits + stride * (size_t)src_row, stride);
+      }
+    }
+    (void)pbmi;
+  }
+  return hbm;
+}
+void* TRT_GUEST_ABI trt_CopyMetaFileA(void* hmf, const char* filename) {
+  (void)filename;
+  // No metafile objects exist in this bridge (no CreateMetaFile), so any
+  // handle a guest presents is not one of ours: NULL is the real answer
+  // for an invalid HMETAFILE, named in the log.
+  char line[128];
+  snprintf(line, sizeof(line),
+           "gdi32: CopyMetaFileA(hmf=%p) -> NULL (no metafile objects)", hmf);
+  log_line(line);
+  return nullptr;
+}
+void* TRT_GUEST_ABI trt_CopyMetaFileW(void* hmf, const u16* filename) {
+  (void)filename;
+  return trt_CopyMetaFileA(hmf, nullptr);
+}
+int TRT_GUEST_ABI trt_Escape(void* hdc, int code, int cb_in, const void* in,
+                             int cb_out, void* out) {
+  (void)cb_in; (void)in; (void)cb_out; (void)out;
+  if (!trt_user32_dc_is_valid(hdc)) return -1;  // SP_ERROR
+  // QUERYESCSUPPORT (8) and every device escape: not supported, which is
+  // exactly what the return value 0 means for Escape.
+  char line[96];
+  snprintf(line, sizeof(line), "gdi32: Escape(code=%d) -> 0 (not supported)",
+           code);
+  log_line(line);
+  return 0;
+}
+namespace {
+// The 256-entry system palette model: 10 static + 216 halftone cube +
+// 10 static, with the remaining 20 as a grey ramp (documented model; the
+// console has no palette hardware to read back).
+void system_palette_entry(u32 i, u8 rgb[3]) {
+  static const u8 k_first[10][3] = {
+      {0, 0, 0},       {128, 0, 0},   {0, 128, 0},   {128, 128, 0},
+      {0, 0, 128},     {128, 0, 128}, {0, 128, 128}, {192, 192, 192},
+      {192, 220, 192}, {166, 202, 240}};
+  static const u8 k_last[10][3] = {
+      {255, 251, 240}, {160, 160, 164}, {128, 128, 128}, {255, 0, 0},
+      {0, 255, 0},     {255, 255, 0},   {0, 0, 255},     {255, 0, 255},
+      {0, 255, 255},   {255, 255, 255}};
+  if (i < 10) { memcpy(rgb, k_first[i], 3); return; }
+  if (i >= 246) { memcpy(rgb, k_last[i - 246], 3); return; }
+  const u32 j = i - 10;
+  if (j < 216) {
+    static const u8 k_levels[6] = {0, 51, 102, 153, 204, 255};
+    rgb[0] = k_levels[j / 36];
+    rgb[1] = k_levels[(j / 6) % 6];
+    rgb[2] = k_levels[j % 6];
+    return;
+  }
+  const u8 g = (u8)((j - 216) * 255 / 19);
+  rgb[0] = rgb[1] = rgb[2] = g;
+}
+}  // namespace
+u32 TRT_GUEST_ABI trt_GetSystemPaletteEntries(void* hdc, u32 start, u32 count,
+                                              void* entries) {
+  if (!trt_user32_dc_is_valid(hdc)) return 0;
+  if (start >= 256) return 0;
+  u32 n = 256 - start;
+  if (count < n) n = count;
+  if (!entries) return n;
+  u8* p = (u8*)entries;  // PALETTEENTRY: peRed, peGreen, peBlue, peFlags
+  for (u32 i = 0; i < n; ++i) {
+    system_palette_entry(start + i, p + i * 4);
+    p[i * 4 + 3] = 0;
+  }
+  return n;
+}
+u32 TRT_GUEST_ABI trt_GetNearestPaletteIndex(void* hpal, u32 color) {
+  const i32 r = (i32)(color & 0xFFu);
+  const i32 g = (i32)((color >> 8) & 0xFFu);
+  const i32 b = (i32)((color >> 16) & 0xFFu);
+  auto dist = [&](i32 er, i32 eg, i32 eb) {
+    const i32 dr = r - er, dg = g - eg, db = b - eb;
+    return dr * dr + dg * dg + db * db;
+  };
+  gdi_obj* o = obj_by_handle((u32)(uintptr_t)hpal);
+  if (o && o->type == TRT_GDI_OBJ_PALETTE) {
+    if (o->pal_count == 0) return (u32)-1;  // CLR_INVALID
+    u32 best = 0;
+    i32 best_d = 0x7FFFFFFF;
+    for (u32 i = 0; i < o->pal_count; ++i) {
+      const u32 e = o->pal_entries[i];
+      const i32 d = dist((i32)(e & 0xFFu), (i32)((e >> 8) & 0xFFu),
+                         (i32)((e >> 16) & 0xFFu));
+      if (d < best_d) { best_d = d; best = i; }
+    }
+    return best;
+  }
+  const u32 v = (u32)(uintptr_t)hpal;
+  if (v == 0x8000001Fu || v == 0x8000000Fu) {  // DEFAULT_PALETTE
+    u32 best = 0;
+    i32 best_d = 0x7FFFFFFF;
+    for (u32 i = 0; i < 256; ++i) {
+      u8 rgb[3];
+      system_palette_entry(i, rgb);
+      const i32 d = dist(rgb[0], rgb[1], rgb[2]);
+      if (d < best_d) { best_d = d; best = i; }
+    }
+    return best;
+  }
+  return (u32)-1;  // CLR_INVALID
 }
 // Defined further down (Polyline) and just above it (dc_argb); the path
 // replay needs both.
@@ -3275,6 +3768,36 @@ int trt_bridge_register_gdi(void) {
       {"SetDeviceGammaRamp", (void*)&trt_SetDeviceGammaRamp},
       {"GetDeviceGammaRamp", (void*)&trt_GetDeviceGammaRamp},
       {"GetDeviceCaps", (void*)&trt_GetDeviceCaps},
+      // run113 Portal/Source-tools os-fallback surface
+      {"GetBkColor", (void*)&trt_GetBkColor},
+      {"GetTextColor", (void*)&trt_GetTextColor},
+      {"SetROP2", (void*)&trt_SetROP2},
+      {"GetROP2", (void*)&trt_GetROP2},
+      {"GetLayout", (void*)&trt_GetLayout},
+      {"SetLayout", (void*)&trt_SetLayout},
+      {"GetViewportOrgEx", (void*)&trt_GetViewportOrgEx},
+      {"GetWindowOrgEx", (void*)&trt_GetWindowOrgEx},
+      {"OffsetViewportOrgEx", (void*)&trt_OffsetViewportOrgEx},
+      {"OffsetWindowOrgEx", (void*)&trt_OffsetWindowOrgEx},
+      {"GetViewportExtEx", (void*)&trt_GetViewportExtEx},
+      {"GetWindowExtEx", (void*)&trt_GetWindowExtEx},
+      {"SetViewportExtEx", (void*)&trt_SetViewportExtEx},
+      {"SetWindowExtEx", (void*)&trt_SetWindowExtEx},
+      {"ScaleViewportExtEx", (void*)&trt_ScaleViewportExtEx},
+      {"ScaleWindowExtEx", (void*)&trt_ScaleWindowExtEx},
+      {"DPtoLP", (void*)&trt_DPtoLP},
+      {"LPtoDP", (void*)&trt_LPtoDP},
+      {"PtVisible", (void*)&trt_PtVisible},
+      {"RectVisible", (void*)&trt_RectVisible},
+      {"SetRectRgn", (void*)&trt_SetRectRgn},
+      {"GetObjectType", (void*)&trt_GetObjectType},
+      {"CreateHatchBrush", (void*)&trt_CreateHatchBrush},
+      {"CreateDIBitmap", (void*)&trt_CreateDIBitmap},
+      {"CopyMetaFileA", (void*)&trt_CopyMetaFileA},
+      {"CopyMetaFileW", (void*)&trt_CopyMetaFileW},
+      {"Escape", (void*)&trt_Escape},
+      {"GetSystemPaletteEntries", (void*)&trt_GetSystemPaletteEntries},
+      {"GetNearestPaletteIndex", (void*)&trt_GetNearestPaletteIndex},
   };
   trt_module_register("gdi32.dll", TRT_ROUTE_BUILTIN, k_gdi32_fns,
                       (int)(sizeof(k_gdi32_fns) / sizeof(k_gdi32_fns[0])));

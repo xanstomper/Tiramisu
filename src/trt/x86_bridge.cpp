@@ -181,6 +181,35 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
             return x86_static_gl_string(ctx, reinterpret_cast<Query>(fn)());
         }
     }
+    // oleaut32 DATE APIs take a double by value: the generic wide path
+    // would pass its bits in a GPR while the bridge reads xmm.
+    if (mod_eq(module, "oleaut32") &&
+        (sym_eq(symbol, "VarBstrFromDate") || sym_eq(symbol, "#114")) &&
+        nargs >= 5) {
+        double v;
+        const uint32_t words[2] = {args[0], args[1]};
+        memcpy(&v, words, sizeof(v));
+        void** out = (args[4] && ctx->mem.base)
+                         ? reinterpret_cast<void**>(ctx->mem.base + args[4])
+                         : nullptr;
+        using fn_type = int (TRT_BRIDGE_ABI *)(double, uint32_t, uint32_t,
+                                               void**);
+        return (uint32_t)reinterpret_cast<fn_type>(fn)(v, args[2], args[3],
+                                                       out);
+    }
+    if (mod_eq(module, "oleaut32") &&
+        (sym_eq(symbol, "VariantTimeToSystemTime") ||
+         sym_eq(symbol, "#185")) &&
+        nargs >= 3) {
+        double v;
+        const uint32_t words[2] = {args[0], args[1]};
+        memcpy(&v, words, sizeof(v));
+        void* st = (args[2] && ctx->mem.base)
+                       ? reinterpret_cast<void*>(ctx->mem.base + args[2])
+                       : nullptr;
+        using fn_type = int (TRT_BRIDGE_ABI *)(double, void*);
+        return (uint32_t)reinterpret_cast<fn_type>(fn)(v, st);
+    }
     if (nargs == 3 && mod_eq(module, "opengl32") &&
         sym_eq(symbol, "glGetTexParameteriv")) {
         if (ctx->mem.base && x86_nt_span(ctx, args[2], sizeof(int))) {
@@ -474,6 +503,12 @@ static int lookup_generated_abi(const char* module, const char* symbol,
 static unsigned lookup_wide_mask(const char* module, const char* symbol) {
     unsigned wide = 0;
     lookup_generated_abi(module, symbol, nullptr, &wide);
+    if (wide) return wide;
+    // run113: oleaut32 DATE doubles (parameter 0 is two guest slots).
+    if (mod_eq(module, "oleaut32") &&
+        (sym_eq(symbol, "VarBstrFromDate") || sym_eq(symbol, "#114") ||
+         sym_eq(symbol, "VariantTimeToSystemTime") || sym_eq(symbol, "#185")))
+        return 0x1;
     return wide;
 }
 
@@ -1849,6 +1884,52 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"shfolder","SHOpenFolderAndSelectItems",4},
         {"shfolder","SHGetDesktopFolder",1},
         {"shfolder","SHOpenFolderAndSelectItems",4},
+        // run113 Portal/Source-tools os-fallback surface
+        {"gdi32","GetBkColor",1},{"gdi32","GetTextColor",1},
+        {"gdi32","SetROP2",2},{"gdi32","GetROP2",1},
+        {"gdi32","GetLayout",1},{"gdi32","SetLayout",2},
+        {"gdi32","GetViewportOrgEx",2},{"gdi32","GetWindowOrgEx",2},
+        {"gdi32","OffsetViewportOrgEx",4},{"gdi32","OffsetWindowOrgEx",4},
+        {"gdi32","GetViewportExtEx",2},{"gdi32","GetWindowExtEx",2},
+        {"gdi32","SetViewportExtEx",4},{"gdi32","SetWindowExtEx",4},
+        {"gdi32","ScaleViewportExtEx",6},{"gdi32","ScaleWindowExtEx",6},
+        {"gdi32","DPtoLP",3},{"gdi32","LPtoDP",3},
+        {"gdi32","PtVisible",3},{"gdi32","RectVisible",2},
+        {"gdi32","SetRectRgn",5},{"gdi32","GetObjectType",1},
+        {"gdi32","CreateHatchBrush",2},{"gdi32","CreateDIBitmap",6},
+        {"gdi32","CopyMetaFileA",2},{"gdi32","CopyMetaFileW",2},
+        {"gdi32","Escape",6},{"gdi32","GetSystemPaletteEntries",4},
+        {"gdi32","GetNearestPaletteIndex",2},
+        {"kernel32","GetFileAttributesExA",3},
+        {"kernel32","GetVolumeInformationA",8},
+        {"kernel32","GetProfileStringA",5},{"kernel32","GetProfileIntA",3},
+        {"kernel32","WriteProfileStringA",3},
+        {"kernel32","GlobalAddAtomA",1},{"kernel32","GlobalAddAtomW",1},
+        {"kernel32","GlobalFindAtomA",1},{"kernel32","GlobalFindAtomW",1},
+        {"kernel32","GlobalDeleteAtom",1},
+        {"kernel32","GlobalGetAtomNameA",3},
+        {"kernel32","GlobalGetAtomNameW",3},
+        {"kernel32","GlobalHandle",1},{"kernel32","GlobalFlags",1},
+        {"kernel32","LoadStringA",4},
+        {"user32","LoadStringA",4},{"user32","LoadStringW",4},
+        {"user32","CharUpperBuffA",2},
+        {"user32","CopyAcceleratorTableA",3},
+        {"user32","CopyAcceleratorTableW",3},
+        {"user32","CreateDialogIndirectParamA",5},
+        {"user32","CreateDialogIndirectParamW",5},
+        {"user32","DefFrameProcA",5},{"user32","DefFrameProcW",5},
+        {"user32","DefMDIChildProcA",4},{"user32","DefMDIChildProcW",4},
+        {"shell32","SHBrowseForFolderA",1},
+        {"shfolder","SHBrowseForFolderA",1},
+        {"shell32","SHGetPathFromIDListA",2},
+        {"shell32","SHGetSpecialFolderLocation",3},
+        {"shlwapi","PathFindExtensionA",1},
+        {"shlwapi","PathStripToRootA",1},{"shlwapi","PathStripToRootW",1},
+        {"oleaut32","VarBstrFromDate",5},{"oleaut32","#114",5},
+        {"oleaut32","LoadTypeLib",2},{"oleaut32","#161",2},
+        {"oleaut32","SystemTimeToVariantTime",2},{"oleaut32","#184",2},
+        {"oleaut32","VariantTimeToSystemTime",3},{"oleaut32","#185",3},
+        {"oleaut32","OleCreateFontIndirect",3},{"oleaut32","#420",3},
         // advapi32 security/token/ACL gaps
         {"advapi32","OpenThreadToken",4},
         {"advapi32","DuplicateToken",3},
@@ -3051,6 +3132,78 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
     if (mod_eq(module, "gdi32")) {
         if (sym_eq(symbol, "TextOutA") || sym_eq(symbol, "TextOutW")) P(0x8);
         if (sym_eq(symbol, "SelectObject")) P(0x0);
+        // run113: POINT/SIZE/RECT out-pointers and array arguments.
+        if (sym_eq(symbol, "GetViewportOrgEx") ||
+            sym_eq(symbol, "GetWindowOrgEx") ||
+            sym_eq(symbol, "GetViewportExtEx") ||
+            sym_eq(symbol, "GetWindowExtEx") ||
+            sym_eq(symbol, "RectVisible")) P(0x2);
+        if (sym_eq(symbol, "OffsetViewportOrgEx") ||
+            sym_eq(symbol, "OffsetWindowOrgEx") ||
+            sym_eq(symbol, "SetViewportExtEx") ||
+            sym_eq(symbol, "SetWindowExtEx") ||
+            sym_eq(symbol, "DPtoLP") || sym_eq(symbol, "LPtoDP")) P(0x8);
+        if (sym_eq(symbol, "ScaleViewportExtEx") ||
+            sym_eq(symbol, "ScaleWindowExtEx")) P(0x20);
+        if (sym_eq(symbol, "CreateDIBitmap")) P(0x1A);
+        if (sym_eq(symbol, "CopyMetaFileA") ||
+            sym_eq(symbol, "CopyMetaFileW")) P(0x2);
+        if (sym_eq(symbol, "Escape")) P(0x28);
+        if (sym_eq(symbol, "GetSystemPaletteEntries")) P(0x8);
+    }
+    // run113 Portal/Source-tools pointer arguments.
+    if (mod_eq(module, "kernel32") || mod_eq(module, "kernelbase")) {
+        if (sym_eq(symbol, "CopyFileA")) P(0x3);
+        if (sym_eq(symbol, "GetFileAttributesExA")) P(0x5);
+        if (sym_eq(symbol, "GetVolumeInformationA")) P(0x7B);
+        if (sym_eq(symbol, "GetProfileStringA")) P(0xF);
+        if (sym_eq(symbol, "GetProfileIntA")) P(0x3);
+        if (sym_eq(symbol, "WriteProfileStringA")) P(0x7);
+        if (sym_eq(symbol, "GlobalAddAtomA") ||
+            sym_eq(symbol, "GlobalAddAtomW") ||
+            sym_eq(symbol, "GlobalFindAtomA") ||
+            sym_eq(symbol, "GlobalFindAtomW")) P(0x1);
+        if (sym_eq(symbol, "GlobalGetAtomNameA") ||
+            sym_eq(symbol, "GlobalGetAtomNameW")) P(0x2);
+        if (sym_eq(symbol, "LoadStringA")) P(0x4);
+    }
+    if (mod_eq(module, "user32")) {
+        if (sym_eq(symbol, "LoadStringA") || sym_eq(symbol, "LoadStringW"))
+            P(0x4);
+        if (sym_eq(symbol, "CharUpperBuffA")) P(0x1);
+        if (sym_eq(symbol, "CopyAcceleratorTableA") ||
+            sym_eq(symbol, "CopyAcceleratorTableW")) P(0x2);
+        if (sym_eq(symbol, "CreateDialogIndirectParamA") ||
+            sym_eq(symbol, "CreateDialogIndirectParamW")) P(0x2);
+    }
+    if (mod_eq(module, "shell32")) {
+        if (sym_eq(symbol, "SHBrowseForFolderA") ||
+            sym_eq(symbol, "SHBrowseForFolderW")) P(0x1);
+        if (sym_eq(symbol, "DragQueryFileA") ||
+            sym_eq(symbol, "DragQueryFileW")) P(0x4);
+        if (sym_eq(symbol, "SHAppBarMessage")) P(0x2);
+        if (sym_eq(symbol, "SHGetPathFromIDListA") ||
+            sym_eq(symbol, "SHGetPathFromIDListW")) P(0x3);
+        if (sym_eq(symbol, "SHGetSpecialFolderLocation")) P(0x4);
+    }
+    if (mod_eq(module, "shlwapi")) {
+        if (sym_eq(symbol, "PathFindExtensionA") ||
+            sym_eq(symbol, "PathFindExtensionW") ||
+            sym_eq(symbol, "PathStripToRootA") ||
+            sym_eq(symbol, "PathStripToRootW") ||
+            sym_eq(symbol, "PathIsUNCA") || sym_eq(symbol, "PathIsUNCW"))
+            P(0x1);
+    }
+    if (mod_eq(module, "advapi32")) {
+        if (sym_eq(symbol, "RegQueryValueA") ||
+            sym_eq(symbol, "RegQueryValueW")) P(0xE);
+    }
+    if (mod_eq(module, "oleaut32")) {
+        if (sym_eq(symbol, "LoadTypeLib") || sym_eq(symbol, "#161")) P(0x3);
+        if (sym_eq(symbol, "SystemTimeToVariantTime") ||
+            sym_eq(symbol, "#184")) P(0x3);
+        if (sym_eq(symbol, "OleCreateFontIndirect") ||
+            sym_eq(symbol, "#420")) P(0x7);
     }
     if (mod_eq(module, "opengl32")) {
         if (sym_eq(symbol, "wglCreateContextAttribsARB")) P(0x4);

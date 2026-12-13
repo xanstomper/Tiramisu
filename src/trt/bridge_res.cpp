@@ -556,6 +556,17 @@ int TRT_STDCALL trt_LoadStringW(void* inst, u32 id, u16* buf, int cch) {
   return 0;
 }
 
+int TRT_STDCALL trt_LoadStringA(void* inst, u32 id, char* buf, int cch) {
+  if (!buf || cch <= 0) return 0;
+  u16 wide[1024];
+  const int cap = cch < 1024 ? cch : 1024;
+  const int n = trt_LoadStringW(inst, id, wide, cap);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; ++i) buf[i] = (char)(wide[i] & 0x7F);
+  buf[n] = 0;
+  return n;
+}
+
 // registration: the kernel32 surface (resource APIs ARE kernel32 exports)
 static const trt_named_fn k_res_fns[] = {
     {"FindResourceW", (void*)&trt_FindResourceW},
@@ -570,11 +581,22 @@ static const trt_named_fn k_res_fns[] = {
     {"EnumResourceNamesW", (void*)&trt_EnumResourceNamesW},
     {"EnumResourceNamesA", (void*)&trt_EnumResourceNamesA},
     {"LoadStringW", (void*)&trt_LoadStringW},
+    {"LoadStringA", (void*)&trt_LoadStringA},
+};
+
+// LoadString is a USER32 export on Windows; the Portal/Source tools import
+// it from user32, so register the same implementations there too.
+static const trt_named_fn k_res_user32_fns[] = {
+    {"LoadStringW", (void*)&trt_LoadStringW},
+    {"LoadStringA", (void*)&trt_LoadStringA},
 };
 
 int trt_bridge_register_res(void) {
   trt_module_register("kernel32.dll", TRT_ROUTE_BUILTIN, k_res_fns,
                       (int)(sizeof(k_res_fns) / sizeof(k_res_fns[0])));
+  trt_module_register("user32.dll", TRT_ROUTE_BUILTIN, k_res_user32_fns,
+                      (int)(sizeof(k_res_user32_fns) /
+                            sizeof(k_res_user32_fns[0])));
   char l[128];
   snprintf(l, sizeof(l),
            "res: %d resource APIs registered on kernel32 (.rsrc walk live)",
