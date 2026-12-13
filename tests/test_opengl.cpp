@@ -742,9 +742,31 @@ int main(int argc, char** argv) {
       constexpr int nearest = 0x2600;
       u32 tid = 0;
       gentex(1, &tid);
-      u8 res = 0;
+      bindtex(texture_2d,tid);
+      u8 res = 0x5a;
       u32 all_res = ares(1, &tid, &res);
-      CHECK(all_res == 1 && res == 1, "glAreTexturesResident reports generated texture resident");
+      CHECK(all_res == 1 && res == 0x5a, "all resident leaves GL output array untouched");
+      auto glerr=(u32(TRT_GUEST_ABI*)())gpa("glGetError");
+      u32 invalid_tex=0;
+      CHECK(glerr && !ares(1,&invalid_tex,&res) && glerr()==0x501 && res==0x5a,
+            "unknown texture rejected without partial writes");
+      CHECK(glerr && !ares(~0u,&tid,&res) && glerr()==0x501,"negative count rejected before read");
+      using Vector=void(TRT_GUEST_ABI*)(u32,const i32*);
+      using Read=void(TRT_GUEST_ABI*)(u32,float*);
+      auto fog=(Vector)gpa("glFogiv");
+      auto ambient=(Vector)gpa("glLightModeliv");
+      auto read=(Read)gpa("glGetFloatv");
+      i32 iv[]={2147483647,0,1073741824,2147483647};
+      float fv[4]={};
+      CHECK(fog && ambient && read,"integer vector state entry points");
+      if (fog && ambient && read) {
+        fog(0xb66,iv); read(0xb66,fv);
+        CHECK(fv[0]==1 && fv[1]==0 && fv[2]==0.5f && fv[3]==1,"normalized integer fog color");
+        ambient(0xb53,iv); fv[2]=0; read(0xb53,fv);
+        CHECK(fv[2]==0.5f,"normalized integer ambient light");
+        i32 end=15; fog(0xb64,&end); read(0xb64,fv);
+        CHECK(fv[0]==15,"integer fog distance is unscaled");
+      }
       float pr = 0.5f;
       prio(1, &tid, &pr);
 

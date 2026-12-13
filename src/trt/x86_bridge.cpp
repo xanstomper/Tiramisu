@@ -385,6 +385,26 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
             return reg_key32<char>(ctx,fn,symbol,args);
     }
     if (mod_eq(module, "opengl32")) {
+        if (sym_eq(symbol,"glAreTexturesResident")) {
+            using Query = u32(TRT_BRIDGE_ABI*)(u32,const u32*,u8*);
+            if (!args[0] || args[0]>0x3fffffffu ||
+                !x86_nt_span(ctx,args[1],args[0]*4) || !x86_nt_span(ctx,args[2],args[0]))
+                return ((Query)fn)(args[0],nullptr,nullptr);
+            return ((Query)fn)(args[0],(const u32*)(ctx->mem.base+args[1]),ctx->mem.base+args[2]);
+        }
+        if (sym_eq(symbol,"glFogiv") || sym_eq(symbol,"glLightModeliv")) {
+            const u32 len=(args[0]==0xb66 || args[0]==0xb53) ? 16 : 4;
+            if (x86_nt_span(ctx,args[1],len))
+                ((void(TRT_BRIDGE_ABI*)(u32,const void*))fn)(args[0],ctx->mem.base+args[1]);
+            return 0;
+        }
+        if (sym_eq(symbol,"glLightiv") || sym_eq(symbol,"glMaterialiv") ||
+            sym_eq(symbol,"glTexGeniv") || sym_eq(symbol,"glTexEnviv")) {
+            const u32 len=(sym_eq(symbol,"glLightiv") || sym_eq(symbol,"glMaterialiv")) ? 16 : 4;
+            if (x86_nt_span(ctx,args[2],len))
+                ((void(TRT_BRIDGE_ABI*)(u32,u32,const void*))fn)(args[0],args[1],ctx->mem.base+args[2]);
+            return 0;
+        }
         // Immediate commands take unpromoted IEEE floats, never host GPRs.
         if (sym_eq(symbol, "glTexCoord1f") || sym_eq(symbol, "glTexCoord2f") ||
             sym_eq(symbol, "glTexCoord3f") || sym_eq(symbol, "glTexCoord4f") ||
@@ -1584,6 +1604,9 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"opengl32","wglGetProcAddress",1},{"opengl32","wglCreateContext",1},
         {"opengl32","wglDeleteContext",1},{"opengl32","wglMakeCurrent",2},
         {"opengl32","wglSwapBuffers",1},
+        {"opengl32","glFogiv",2},{"opengl32","glLightModeliv",2},
+        {"opengl32","glLightiv",3},{"opengl32","glMaterialiv",3},
+        {"opengl32","glTexGeniv",3},{"opengl32","glTexEnviv",3},
         {"opengl32","glGenQueriesARB",2},{"opengl32","glDeleteQueriesARB",2},
         {"opengl32","glBeginQueryARB",2},{"opengl32","glEndQueryARB",1},
         {"opengl32","glGetQueryObjectivARB",3},{"opengl32","glGetQueryObjectuivARB",3},

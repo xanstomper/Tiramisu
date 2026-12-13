@@ -2007,6 +2007,11 @@ template<typename T> static void gl_query_state(u32 pname, T* data) {
         data[i] = gl_query_convert<T>(values[i]);
     };
     switch (pname) {
+      case GL_FOG_COLOR_V: copy(c->fog_color); return;
+      case GL_LIGHT_MODEL_AMBIENT_V: copy(c->light_ambient); return;
+      case GL_FOG_START_V: *data=gl_query_convert<T>(c->fog_start); return;
+      case GL_FOG_END_V: *data=gl_query_convert<T>(c->fog_end); return;
+      case GL_FOG_DENSITY_V: *data=gl_query_convert<T>(c->fog_density); return;
       case GL_VIEWPORT_V: copy(c->rs.vp); return;
       case GL_SCISSOR_BOX_V: copy(c->rs.sc); return;
       case 0x0ba6: copy(c->mv_stack.back().m); return; // GL_MODELVIEW_MATRIX
@@ -2283,6 +2288,51 @@ void TRT_GUEST_ABI trt_glMaterialfv(u32, u32 pname, const float* params) {
   if (!c) return;
   if (pname == GL_DIFFUSE_V) memcpy(c->mat_diffuse, params, 16);
   else if (pname == GL_AMBIENT_V) memcpy(c->mat_ambient, params, 16);
+}
+// Integer color vectors use the signed normalized domain. Positions
+// and scalar distances retain their numeric values instead.
+static void fixed_vector(float* dst,const i32* src,bool color) {
+  for (int i=0; i<4; ++i)
+    dst[i]=color ? std::max(-1.f,float(src[i]/2147483647.0)) : (float)src[i];
+}
+static void fixed_error(u32 code) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  set_gl_err(cur_ctx(),code);
+}
+void TRT_GUEST_ABI trt_glFogiv(u32 key,const i32* v) {
+  if (!v) return;
+  if (key==GL_FOG_COLOR_V) {
+    float color[4]; fixed_vector(color,v,true);
+    trt_glFogfv(key,color);
+  } else if (key==GL_FOG_DENSITY_V && *v<0) fixed_error(GL_INVALID_VALUE_V);
+  else if (key==GL_FOG_START_V || key==GL_FOG_END_V || key==GL_FOG_DENSITY_V ||
+           key==GL_FOG_MODE_V) trt_glFogi(key,*v);
+  else fixed_error(GL_INVALID_ENUM_V);
+}
+void TRT_GUEST_ABI trt_glLightModeliv(u32 key,const i32* v) {
+  if (!v) return;
+  if (key!=GL_LIGHT_MODEL_AMBIENT_V) return fixed_error(GL_INVALID_ENUM_V);
+  float color[4]; fixed_vector(color,v,true);
+  trt_glLightModelfv(key,color);
+}
+void TRT_GUEST_ABI trt_glLightiv(u32 light,u32 key,const i32* v) {
+  if (!v) return;
+  if (light!=GL_LIGHT0_V || (key!=GL_POSITION_V && key!=GL_DIFFUSE_V && key!=GL_AMBIENT_V))
+    return fixed_error(GL_INVALID_ENUM_V);
+  float vec[4]; fixed_vector(vec,v,key!=GL_POSITION_V);
+  trt_glLightfv(light,key,vec);
+}
+void TRT_GUEST_ABI trt_glMaterialiv(u32 face,u32 key,const i32* v) {
+  if (!v) return;
+  if ((face!=GL_FRONT_AND_BACK_V && face!=GL_FRONT_V) ||
+      (key!=GL_DIFFUSE_V && key!=GL_AMBIENT_V && key!=0x1602))
+    return fixed_error(GL_INVALID_ENUM_V);
+  float vec[4]; fixed_vector(vec,v,true);
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  if (auto* c=cur_ctx()) {
+    if (key!=GL_DIFFUSE_V) memcpy(c->mat_ambient,vec,16);
+    if (key!=GL_AMBIENT_V) memcpy(c->mat_diffuse,vec,16);
+  }
 }
 // Scalar fixed-function variants delegate to the vector forms with a full
 // 4-component buffer so the vector paths never read past the value.
@@ -3326,6 +3376,16 @@ void TRT_GUEST_ABI trt_glTexEnvi(u32 target, u32 pname, int param) {
   if (!c) return;
   c->texenv_mode[std::min(c->active_tex_unit, 7u)] = param;
 }
+void TRT_GUEST_ABI trt_glTexEnviv(u32 target,u32 key,const i32* v) {
+  if (!v) return;
+  if (target!=GL_TEXTURE_ENV_V || key!=GL_TEXTURE_ENV_MODE_V) return fixed_error(GL_INVALID_ENUM_V);
+  trt_glTexEnvi(target,key,*v);
+}
+void TRT_GUEST_ABI trt_glTexGeniv(u32 coord,u32 key,const i32* v) {
+  if (!v) return;
+  if (key!=GL_TEXTURE_GEN_MODE_V || coord<GL_S_V || coord>GL_S_V+3) return fixed_error(GL_INVALID_ENUM_V);
+  trt_glTexGeni(coord,key,*v);
+}
 void TRT_GUEST_ABI trt_glTexEnvf(u32 target, u32 pname, float param) {
   trt_glTexEnvi(target, pname, (int)param);
 }
@@ -3403,17 +3463,21 @@ void TRT_GUEST_ABI trt_glGetTexLevelParameterfv(u32 target, int, u32 pname, floa
   else *params = 0.0f;
 }
 u32 TRT_GUEST_ABI trt_glAreTexturesResident(u32 n, const u32* textures, u8* residences) {
-  if (!textures || !residences) return 0;
   std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = cur_ctx();
+  auto* c=cur_ctx();
   if (!c) return 0;
-  u32 all_res = 1;
-  for (u32 i = 0; i < n; ++i) {
-    bool exists = c->share->texs.find(textures[i]) != c->share->texs.end();
-    residences[i] = exists ? 1 : 0;
-    if (!exists) all_res = 0;
+  if (c->in_begin) { set_gl_err(c,GL_INVALID_OPERATION_V); return 0; }
+  if ((i32)n<0 || (n && (!textures || !residences))) {
+    set_gl_err(c,GL_INVALID_VALUE_V); return 0;
   }
-  return all_res;
+  // Software residency does not evict names. OpenGL leaves the output
+  // array unchanged when all textures are resident or the query errors.
+  for (u32 i=0;i<n;++i)
+    if (!textures[i] || !c->share->texs.count(textures[i])) {
+      set_gl_err(c,GL_INVALID_VALUE_V);
+      return 0;
+    }
+  return 1;
 }
 void TRT_GUEST_ABI trt_glPrioritizeTextures(u32 n, const u32* textures, const float* priorities) {
   if (!textures || !priorities) return;
@@ -5014,6 +5078,12 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glTexEnvi", (void*)&trt_glTexEnvi},
     {"glTexEnvf", (void*)&trt_glTexEnvf},
     {"glTexEnvfv", (void*)&trt_glTexEnvfv},
+    {"glFogiv", (void*)&trt_glFogiv},
+    {"glLightModeliv", (void*)&trt_glLightModeliv},
+    {"glLightiv", (void*)&trt_glLightiv},
+    {"glMaterialiv", (void*)&trt_glMaterialiv},
+    {"glTexEnviv", (void*)&trt_glTexEnviv},
+    {"glTexGeniv", (void*)&trt_glTexGeniv},
     {"glTexGeni", (void*)&trt_glTexGeni},
     {"glTexGenfv", (void*)&trt_glTexGenfv},
     {"glColorMaterial", (void*)&trt_glColorMaterial},
