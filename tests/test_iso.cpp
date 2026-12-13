@@ -17,6 +17,15 @@
 #include <string>
 #include <vector>
 
+#include <filesystem>
+
+// Each invocation owns its images and extracted files, even when two
+// checkouts run under different accounts on the same builder.
+static char fixture_root[] = "/tmp/trt-iso-XXXXXX";
+static std::string fixture(const char* name) {
+  return std::string(fixture_root) + "/" + name;
+}
+
 static int g_pass = 0, g_fail = 0;
 static void check(bool ok, const char* what) {
   if (ok) {
@@ -399,7 +408,8 @@ static void write_file(const char* path, const std::vector<unsigned char>& b) {
 
 static void test_iso9660_joliet() {
   printf("STAGE 1 ISO9660 + Joliet\n");
-  const char* path = "/tmp/opencode/tiramisu-test.iso";
+  const auto path_path = fixture("tiramisu-test.iso");
+  const char* path = path_path.c_str();
   write_file(path, build_iso9660());
   trt_iso* iso = trt_iso_open(path);
   check(iso != nullptr, "mounts a real ISO9660 image");
@@ -443,7 +453,8 @@ static void test_iso9660_joliet() {
   check(root.names.size() == 2 && root.dirs.size() == 1,
         "root lists 1 file + 1 directory");
 
-  const char* out = "/tmp/opencode/tiramisu-iso-extract.pak";
+  const auto out_path = fixture("tiramisu-iso-extract.pak");
+  const char* out = out_path.c_str();
   remove(out);
   check(trt_iso_extract(iso, "/Data/Level1.pak", out) == 0, "extracts to cache");
   FILE* f = fopen(out, "rb");
@@ -460,7 +471,8 @@ static void test_iso9660_joliet() {
 
 static void test_udf() {
   printf("STAGE 2 UDF 1.02\n");
-  const char* path = "/tmp/opencode/tiramisu-test.udf.iso";
+  const auto path_path = fixture("tiramisu-test.udf.iso");
+  const char* path = path_path.c_str();
   write_file(path, build_udf());
   trt_iso* iso = trt_iso_open(path);
   check(iso != nullptr, "mounts a real UDF image");
@@ -507,7 +519,8 @@ static void test_raw_2352() {
     sec[15] = 0x01;  // mode 1
     memcpy(sec + 16, cooked.data() + s * kSec, kSec);
   }
-  const char* path = "/tmp/opencode/tiramisu-test.bin";
+  const auto path_path = fixture("tiramisu-test.bin");
+  const char* path = path_path.c_str();
   write_file(path, raw);
   trt_iso* iso = trt_iso_open(path);
   check(iso != nullptr, "detects raw 2352 mode-1 sectors");
@@ -533,8 +546,8 @@ static void test_raw_2352() {
 static void test_not_an_image() {
   printf("STAGE 4 negative: a file that is not an image\n");
   std::vector<unsigned char> junk(200000, 0x5A);
-  write_file("/tmp/opencode/tiramisu-not-an-image.iso", junk);
-  trt_iso* iso = trt_iso_open("/tmp/opencode/tiramisu-not-an-image.iso");
+  write_file(fixture("tiramisu-not-an-image.iso").c_str(), junk);
+  trt_iso* iso = trt_iso_open(fixture("tiramisu-not-an-image.iso").c_str());
   check(iso == nullptr, "refuses a non-image (no silent empty drive)");
 }
 
@@ -562,10 +575,11 @@ static void ascii_to_u16(const char* in, u16* out, size_t cap) {
 
 static void test_guest_apis() {
   printf("STAGE 5 guest path requests on a mounted disc\n");
-  const char* img = "/tmp/opencode/tiramisu-test.iso";
+  const auto img_path = fixture("tiramisu-test.iso");
+  const char* img = img_path.c_str();
   write_file(img, build_iso9660());
 
-  trt_vfs_set_iso_cache_root("/tmp/opencode/tiramisu-iso-cache");
+  trt_vfs_set_iso_cache_root(fixture("tiramisu-iso-cache").c_str());
   check(trt_vfs_mount_image("d:", img) == 1, "image mounts as a drive");
   u16 wpath[512];
   ascii_to_u16("D:\\Data\\Level1.pak", wpath, 512);
@@ -632,7 +646,8 @@ static void test_guest_apis() {
 
 static void test_image_root_dll() {
   printf("STAGE 6 DLL resolution from a mounted image root\n");
-  char root[] = "/tmp/opencode/tiramisu-image-dll-XXXXXX";
+  auto root_path = fixture("tiramisu-image-dll-XXXXXX");
+  char* root = root_path.data();
   if (!mkdtemp(root)) {
     check(false, "fixture directory created");
     return;
@@ -676,8 +691,7 @@ static void test_image_root_dll() {
         "a new runtime clears the image root");
   trt_vfs_unmount_image("d:");
   trt_vfs_set_iso_cache_root("");
-  const std::string clean = "rm -rf " + base;
-  if (system(clean.c_str()) != 0) check(false, "removed the fixture");
+  if (!std::filesystem::remove_all(base)) check(false, "removed the fixture");
 }
 
 // Discovery: a game that keeps its disc in a subfolder, and a .cue sheet whose
@@ -685,11 +699,11 @@ static void test_image_root_dll() {
 // layouts where "the game files were not mounted" used to be the whole bug.
 static void test_image_discovery() {
   printf("STAGE 7 image discovery (.cue, nested folders)\n");
-  const char* root = "/tmp/opencode/tira-discover";
-  const char* nested = "/tmp/opencode/tira-discover/game/disc";
-  char cmd[512];
-  snprintf(cmd, sizeof(cmd), "rm -rf %s && mkdir -p %s", root, nested);
-  if (system(cmd) != 0) check(false, "fixture directories created");
+  const auto root_path = fixture("tira-discover");
+  const char* root = root_path.c_str();
+  const auto nested_path = fixture("tira-discover/game/disc");
+  const char* nested = nested_path.c_str();
+  if (!std::filesystem::create_directories(nested)) check(false, "fixture directories created");
 
   std::string iso_rel = std::string(nested) + "/payload.iso";
   write_file(iso_rel.c_str(), build_iso9660());
@@ -701,7 +715,8 @@ static void test_image_discovery() {
 
   // The same image referenced by a .cue sheet: the sheet is not mountable, its
   // FILE track is.
-  const char* sheet = "/tmp/opencode/tira-discover/game/disc/game.cue";
+  const auto sheet_path = fixture("tira-discover/game/disc/game.cue");
+  const char* sheet = sheet_path.c_str();
   FILE* f = fopen(sheet, "w");
   if (f) {
     fprintf(f, "FILE \"payload.iso\" BINARY\n  TRACK 01 MODE1/2048\n");
@@ -715,9 +730,9 @@ static void test_image_discovery() {
 
   // A folder whose only disc artefact is a .cue naming a track that is not a
   // real image must report nothing rather than mounting garbage.
-  const char* junk = "/tmp/opencode/tira-discover/junk";
-  snprintf(cmd, sizeof(cmd), "rm -rf %s && mkdir -p %s", junk, junk);
-  if (system(cmd) != 0) check(false, "junk fixture created");
+  const auto junk_path = fixture("tira-discover/junk");
+  const char* junk = junk_path.c_str();
+  if (!std::filesystem::create_directories(junk)) check(false, "junk fixture created");
   FILE* g = fopen((std::string(junk) + "/data.bin").c_str(), "wb");
   if (g) {
     const char text[] = "not a filesystem";
@@ -736,6 +751,7 @@ static void test_image_discovery() {
 
 int main() {
   printf("== tiramisu disc-image gate ==\n");
+  if (!mkdtemp(fixture_root)) { perror("mkdtemp"); return 1; }
   test_iso9660_joliet();
   test_udf();
   test_raw_2352();
@@ -743,6 +759,7 @@ int main() {
   test_guest_apis();
   test_image_root_dll();
   test_image_discovery();
+  std::filesystem::remove_all(fixture_root);
   printf("%s (%d pass, %d fail)\n", g_fail ? "RESULT: FAIL" : "RESULT: ALL PASS",
          g_pass, g_fail);
   return g_fail ? 1 : 0;
