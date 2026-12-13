@@ -627,6 +627,30 @@ static void test_shell_settings() {
             x86_mem_read32(&ctx,handle) && x86_mem_read32(&ctx,handle+4) == 0xa55aa55au,
             "PE32 open preserves the adjacent DWORD");
       close_key(x86_mem_read32(&ctx,handle));
+      memcpy(ctx.mem.base+path,"AbiProbe",9);
+      auto put_value = resolve_fn<int(TRT_GUEST_ABI*)(u64,const char*,u32,u32,const u8*,u32)>(
+          "advapi32.dll","RegSetValueExA");
+      check(call("RegOpenKeyExA",{0x80000001u,path,0,2,handle})==0 &&
+            put_value && put_value(x86_mem_read32(&ctx,handle),"Mode",0,1,(const u8*)"day",4)==0,
+            "PE32 opens private key to seed a REG_SZ");
+      const u32 h = x86_mem_read32(&ctx,handle);
+      constexpr u32 name=0x15000, data=0x16000, bytes=0x17000;
+      memcpy(ctx.mem.base+name,"Mode",5);
+      x86_mem_write32(&ctx,bytes,3);
+      x86_mem_write32(&ctx,data,0xaaaaaaaa);
+      check(call("RegGetValueA",{h,0,name,0x20000002,0,data,bytes})==234 &&
+            x86_mem_read32(&ctx,bytes)==4 && x86_mem_read32(&ctx,data)==0xaa000000,
+            "PE32 type filter and zero-on-failure respect original buffer");
+      check(call("RegGetValueA",{h,0,name,0x10,0,data,bytes})==1630 &&
+            call("RegGetValueA",{h,0,name,2,0,data,bytes})==0 &&
+            !memcmp(ctx.mem.base+data,"day",4),"PE32 rejects DWORD filter, reads ANSI string");
+      x86_mem_write32(&ctx,length,16);
+      x86_mem_write32(&ctx,bytes,8);
+      check(call("RegEnumValueW",{h,0,name,length,0,0,data,bytes})==0 &&
+            x86_mem_read32(&ctx,length)==4 && x86_mem_read32(&ctx,bytes)==8 &&
+            !memcmp(ctx.mem.base+name,u"Mode",10) && !memcmp(ctx.mem.base+data,u"day",8),
+            "PE32 enumeration separates character count from byte size");
+      close_key(h);
       x86_mem_write32(&ctx,length,256);
       check(call("RegEnumKeyExW",{0x80000001u,0,path,length,0,0,0,0}) == 0 &&
             x86_mem_read32(&ctx,length) > 0 && x86_mem_read32(&ctx,length) < 256,

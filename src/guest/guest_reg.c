@@ -64,22 +64,18 @@ __attribute__((dllimport)) i32 GSTD RegQueryInfoKeyA(void* key, char* cls,
                                                      u32* maxValLen,
                                                      void* sd, void* ft);
 __attribute__((dllimport)) i32 GSTD RegEnumValueA(void* key, u32 index,
-                                                  char* name, u32 cchMax,
-                                                  u32* reserved,
-                                                  u32* lpcchName,
-                                                  u32* lastWrite, u32* type,
-                                                  u8* data, u32* cbData);
+    char* name, u32* chars, u32* reserved, u32* type, u8* data, u32* bytes);
 __attribute__((dllimport)) i32 GSTD RegSetValueA(void* key, const char* sub,
                                                  u32 type, const char* data,
                                                  u32 cbData);
 __attribute__((dllimport)) i32 GSTD RegGetValueA(void* key, const char* sub,
                                                  const char* value, u32 flags,
                                                  u32* type, u8* data,
-                                                 u32 cbData, u32* cbDataOut);
+                                                 u32* cbData);
 __attribute__((dllimport)) i32 GSTD RegGetValueW(void* key, const u16* sub,
                                                  const u16* value, u32 flags,
                                                  u32* type, u8* data,
-                                                 u32 cbData, u32* cbDataOut);
+                                                 u32* cbData);
 __attribute__((dllimport)) i32 GSTD RegCreateKeyTransactedA(void* key,
                                                             const char* sub,
                                                             u32 reserved,
@@ -238,8 +234,8 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
     u8 gbuf[64];
     u32 gtype = 0, gsize = sizeof(gbuf);
     hr = RegGetValueA(HKEY_CURRENT_USER, "Software\\Tiramisu", "LastLevel", 0,
-                      &gtype, gbuf, (u32)sizeof(gbuf), &gsize);
-    bits |= (hr == 0 && gtype == REG_SZ && gbuf[0] == 's' && gbuf[2] == 'h')
+                      &gtype, gbuf, &gsize);
+    bits |= (hr == 0 && gtype == REG_SZ && gbuf[0] == 's' && gbuf[1] == 'h' && gsize == 7)
                 ? 0x100000u
                 : 0u;
     // RegEnumKeyExA over HKCU\Software finds our key
@@ -258,12 +254,12 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
     bits |= efound ? 0x200000u : 0u;
     // RegEnumValueA finds LastLevel on the Tiramisu key
     char vname[64];
-    u32 vlen = 0, vtype = 0;
+    u32 vlen = sizeof(vname), vtype = 0;
     u8 vdata[64];
     u32 vsize = sizeof(vdata);
-    i32 venum = RegEnumValueA(key, 0, vname, (u32)sizeof(vname), 0, &vlen, 0,
+    i32 venum = RegEnumValueA(key, 0, vname, &vlen, 0,
                               &vtype, vdata, &vsize);
-    bits |= (venum == 0 && vtype == REG_SZ && vlen == 10 &&
+    bits |= (venum == 0 && vtype == REG_SZ && vlen == 9 && vsize == 7 &&
              vname[0] == 'L' && vdata[0] == 's')
                 ? 0x400000u
                 : 0u;
@@ -274,9 +270,8 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
     // RegGetValueW with a too-small buffer fails ERROR_MORE_DATA (234) and
     // reports the required size — it must NOT silently succeed.
     u8 tiny[1];
-    u32 ttype = 0, tsize = 0;
-    hr = RegGetValueW(key, 0, value, 0, &ttype, tiny, (u32)sizeof(tiny),
-                      &tsize);
+    u32 ttype = 0, tsize = sizeof(tiny);
+    hr = RegGetValueW(key, 0, value, 0, &ttype, tiny, &tsize);
     bits |= (hr == 234 && tsize == sizeof(payload)) ? 0x8000000u : 0u;
     // ---- Security descriptor / ACL struct ops (batch 2a) ----
   // Build a real SD: init, set owner/group/dacl, read them back, convert to

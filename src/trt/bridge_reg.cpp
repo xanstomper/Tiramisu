@@ -554,14 +554,13 @@ int TRT_GUEST_ABI trt_RegQueryValueExW(u64 hkey, const u16* name, u32* reserved,
   trt_core_log(line);
   if (!key) return REG_ERROR_INVALID_HANDLE;
   reg_value* v = find_value(key, vname);
-  if (!v) { char st_line[256]; snprintf(st_line, sizeof(st_line), "strtrace: RegQueryValueExW -> name=\"%.64s\" value=NULL (not found)", vname); trt_core_log(st_line); return REG_ERROR_FILE_NOT_FOUND; }
+  if (!v) return REG_ERROR_FILE_NOT_FOUND;
   if (type) *type = v->type;
   const u32 capacity = lpcbData && data ? *lpcbData : 0;
   if (lpcbData) *lpcbData = v->size;
   if (!data) return REG_SUCCESS;
   if (capacity < v->size) return REG_ERROR_MORE_DATA;
   memcpy(data, v->data, v->size);
-  { char st_tmp[136]; char st_line[256]; if (v->type == TRT_REG_SZ || v->type == TRT_REG_EXPAND_SZ) { const u16* st_w = (const u16*)v->data; size_t st_n = v->size / 2; if (st_n > 132) st_n = 132; size_t st_i = 0; for (; st_i < st_n && st_w[st_i]; ++st_i) st_tmp[st_i] = (char)(st_w[st_i] & 0x7f); st_tmp[st_i] = 0; snprintf(st_line, sizeof(st_line), "strtrace: RegQueryValueExW -> name=\"%.64s\" type=%u value=\"%.128s\"", vname, v->type, st_tmp); } else { snprintf(st_line, sizeof(st_line), "strtrace: RegQueryValueExW -> name=\"%.64s\" type=%u size=%u (non-string)", vname, v->type, v->size); } trt_core_log(st_line); }
   return REG_SUCCESS;
 }
 
@@ -723,58 +722,89 @@ int TRT_GUEST_ABI trt_RegEnumKeyExW(u64 hkey, u32 index, u16* name,
   return REG_SUCCESS;
 }
 
-int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32 cchMax,
-                                     u32* reserved, u32* lpcchName,
-                                     u32* last_write, u32* type, u8* data,
-                                     u32* cbData) {
-  (void)reserved; (void)last_write;
+// A and W share the same registry. The guest supplies a pointer to a
+// byte count, never a separate capacity and return pointer.
+static int read_value_bytes(const reg_value& v, bool ansi, bool terminate,
+                            u32* type, u8* data, u32* bytes) {
+  if (data && !bytes) return 87;
+  const bool string = v.type == TRT_REG_SZ || v.type == TRT_REG_EXPAND_SZ || v.type == 7;
+  if (type) *type = v.type;
+  if (!bytes) return REG_SUCCESS;
+  const u32 cap = data ? *bytes : 0;
+  if (string && (v.size & 1)) return 13; // malformed UTF-16
+  const u32 units = string ? v.size / 2 : v.size;
+  const u32 width = string && !ansi ? 2 : 1;
+  u32 extra = 0;
+  if (terminate && string) {
+    const u32 ends = v.type == 7 ? 2 : 1;
+    u32 zeros = 0;
+    while (zeros < ends && zeros < units &&
+           !v.data[v.size - 2*zeros - 1] && !v.data[v.size - 2*zeros - 2]) ++zeros;
+    extra = ends - zeros;
+  }
+  *bytes = (units + extra) * width;
+  if (!data) return REG_SUCCESS;
+  if (cap < *bytes) return REG_ERROR_MORE_DATA;
+  if (string && ansi) {
+    for (u32 i = 0; i < units; ++i)
+      data[i] = v.data[i*2+1] ? '?' : v.data[i*2];
+  } else if (v.size) memcpy(data, v.data, v.size);
+  if (extra) memset(data + width*units, 0, width*extra);
+  return REG_SUCCESS;
+}
+static int enum_value(u64 hkey, u32 index, void* name, u32* chars, u32* reserved,
+                      u32* type, u8* data, u32* bytes, bool ansi) {
+  if (!name || !chars || reserved || (data && !bytes)) return 87;
   load_hive();
   reg_key* key = key_for_handle(hkey);
   if (!key) return REG_ERROR_INVALID_HANDLE;
-  u32 n = 0;
-  for (reg_value* v = key->values; v; v = v->next) {
-    if (n == index) {
-      const u32 len = (u32)strlen(v->name) + 1;
-      if (lpcchName) *lpcchName = len;
-      if (type) *type = v->type;
-      const u32 cap = cbData ? *cbData : 0;  // caller capacity, before we overwrite it
-      if (cbData) *cbData = v->size;
-      if (!name) return REG_SUCCESS;
-      if (cchMax < len) return REG_ERROR_MORE_DATA;
-      for (u32 i = 0; i < len; ++i) name[i] = (u16)(u8)v->name[i];
-      if (data && cbData && cap < v->size) return REG_ERROR_MORE_DATA;
-      if (data && cbData) memcpy(data, v->data, v->size);
-      return REG_SUCCESS;
-    }
-    ++n;
-  }
-  return REG_ERROR_NO_MORE_ITEMS;
+  reg_value* v = key->values;
+  while (v && index) { --index; v = v->next; }
+  if (!v) return REG_ERROR_NO_MORE_ITEMS;
+  const char* value_name = !strcmp(v->name, "(Default)") ? "" : v->name;
+  const u32 len = (u32)strlen(value_name);
+  if (*chars <= len) return REG_ERROR_MORE_DATA;
+  if (ansi) memcpy(name, value_name, len+1);
+  else for (u32 i=0; i<=len; ++i) ((u16*)name)[i] = (u8)value_name[i];
+  *chars = len;
+  return read_value_bytes(*v,ansi,false,type,data,bytes);
+}
+int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32* chars,
+                                    u32* reserved, u32* type, u8* data, u32* bytes) {
+  return enum_value(hkey,index,name,chars,reserved,type,data,bytes,false);
 }
 
-// modern API: RegGetValueW(HKEY, subkey, value, flags, type, data, cb, cbOut)
-int TRT_GUEST_ABI trt_RegGetValueW(u64 hkey, const u16* subkey, const u16* value,
-                                    u32 flags, u32* type, u8* data, u32 cbData,
-                                    u32* cbDataOut) {
-  (void)flags;
+static int get_value(u64 hkey, const u16* subkey, const u16* value, u32 flags,
+                     u32* type, u8* data, u32* bytes, bool ansi) {
+  if (data && !bytes) return 87;
+  const u32 cap = data ? *bytes : 0;
+  auto failure = [&](int rc) {
+    if (rc && (flags & 0x20000000u) && cap) memset(data,0,cap); // RRF_ZEROONFAILURE
+    return rc;
+  };
+  if (flags & ~0x3000ffffu) return failure(50); // no alternate hive views
   load_hive();
   reg_key* root = key_for_handle(hkey);
-  if (!root) return REG_ERROR_INVALID_HANDLE;
-  char path[256];
-  reg_to_utf8(subkey, path, sizeof(path));
-  reg_key* key = path[0] ? open_path(root, path, false) : root;
-  if (!key) return REG_ERROR_FILE_NOT_FOUND;
-  char vname[128];
-  reg_to_utf8(value, vname, sizeof(vname));
-  reg_value* v = find_value(key, vname);
-  if (!v) return REG_ERROR_FILE_NOT_FOUND;
-  if (type) *type = v->type;
-  if (cbDataOut) *cbDataOut = v->size;
-  // Windows: a buffer too small for the value fails ERROR_MORE_DATA and
-  // reports the required size through cbDataOut (set above). Silently
-  // returning SUCCESS here let callers trust an empty buffer.
-  if (data && cbData < v->size) return REG_ERROR_MORE_DATA;
-  if (data && cbData >= v->size) memcpy(data, v->data, v->size);
-  return REG_SUCCESS;
+  if (!root) return failure(REG_ERROR_INVALID_HANDLE);
+  char path[256], vname[128];
+  reg_to_utf8(subkey,path,sizeof(path));
+  reg_key* key = *path ? open_path(root,path,false) : root;
+  if (!key) return failure(REG_ERROR_FILE_NOT_FOUND);
+  reg_to_utf8(value,vname,sizeof(vname));
+  reg_value* v = find_value(key,vname);
+  if (!v && !*vname) v = find_value(key,"(Default)");
+  if (!v) return failure(REG_ERROR_FILE_NOT_FOUND);
+  const u32 filter = flags & 0xffff;
+  const u32 bit = v->type < 5 ? (1u << v->type) : v->type == 7 ? 32u : v->type == 11 ? 64u : 0u;
+  if (filter && filter != 0xffff && !(filter & bit)) return failure(1630);
+  if (v->type == 3 && ((filter == 0x18 && v->size != 4) ||
+                       (filter == 0x48 && v->size != 8))) return failure(1629);
+  if (v->type == TRT_REG_EXPAND_SZ && !(flags & 0x10000000u)) return failure(50);
+  return failure(read_value_bytes(*v,ansi,true,type,data,bytes));
+}
+int TRT_GUEST_ABI trt_RegGetValueW(u64 hkey, const u16* subkey, const u16* value,
+                                   u32 flags, u32* type, u8* data, u32* bytes) {
+  return get_value(hkey,subkey,value,flags,type,data,bytes,false);
 }
 
 // ============================ token / security ==============================
@@ -1145,7 +1175,7 @@ int TRT_GUEST_ABI trt_RegQueryValueExA(u64 hkey, const char* name, u32* reserved
   if (!key) return REG_ERROR_INVALID_HANDLE;
   const char* vname = (name && name[0]) ? name : "(Default)";
   reg_value* v = find_value(key, vname);
-  if (!v) { char st_line[256]; snprintf(st_line, sizeof(st_line), "strtrace: RegQueryValueExA -> name=\"%.64s\" value=NULL (not found)", vname); trt_core_log(st_line); return REG_ERROR_FILE_NOT_FOUND; }
+  if (!v) return REG_ERROR_FILE_NOT_FOUND;
   if (type) *type = v->type;
   const bool conv_sz = (v->type == TRT_REG_SZ || v->type == TRT_REG_EXPAND_SZ) &&
                        bytes_look_utf16_sz(v->data, v->size);
@@ -1159,7 +1189,6 @@ int TRT_GUEST_ABI trt_RegQueryValueExA(u64 hkey, const char* name, u32* reserved
   } else if (v->size) {
     memcpy(data, v->data, v->size);
   }
-  { char st_tmp[136]; char st_line[256]; if (v->type == TRT_REG_SZ || v->type == TRT_REG_EXPAND_SZ) { size_t st_n = need; if (st_n > 132) st_n = 132; size_t st_i = 0; for (; st_i < st_n && data[st_i]; ++st_i) st_tmp[st_i] = (char)data[st_i]; st_tmp[st_i] = 0; snprintf(st_line, sizeof(st_line), "strtrace: RegQueryValueExA -> name=\"%.64s\" type=%u value=\"%.128s\"", vname, v->type, st_tmp); } else { snprintf(st_line, sizeof(st_line), "strtrace: RegQueryValueExA -> name=\"%.64s\" type=%u size=%u (non-string)", vname, v->type, v->size); } trt_core_log(st_line); }
   return REG_SUCCESS;
 }
 
@@ -1814,20 +1843,9 @@ int TRT_GUEST_ABI trt_RegQueryInfoKeyA(u64 hkey, char* cls, u32* cb_cls,
                               max_val_name_len, max_val_len, sd, ft);
 }
 
-int TRT_GUEST_ABI trt_RegEnumValueA(u64 hkey, u32 index, char* name, u32 cchMax,
-                                     u32* reserved, u32* lpcchName,
-                                     u32* last_write, u32* type, u8* data,
-                                     u32* cbData) {
-  u16 w[256];
-  u32 len = 0;
-  const int rc = trt_RegEnumValueW(hkey, index, w, 256, reserved, &len,
-                                   last_write, type, data, cbData);
-  if (rc != REG_SUCCESS) return rc;
-  if (lpcchName) *lpcchName = len;
-  if (!name) return REG_SUCCESS;
-  if (cchMax < len) return REG_ERROR_MORE_DATA;
-  for (u32 i = 0; i < len; ++i) name[i] = (char)(w[i] & 0x7f);
-  return REG_SUCCESS;
+int TRT_GUEST_ABI trt_RegEnumValueA(u64 hkey, u32 index, char* name, u32* chars,
+                                    u32* reserved, u32* type, u8* data, u32* bytes) {
+  return enum_value(hkey,index,name,chars,reserved,type,data,bytes,true);
 }
 
 int TRT_GUEST_ABI trt_RegSetValueA(u64 hkey, const char* subkey, u32 type,
@@ -1861,14 +1879,13 @@ int TRT_GUEST_ABI trt_RegSetValueA(u64 hkey, const char* subkey, u32 type,
 
 int TRT_GUEST_ABI trt_RegGetValueA(u64 hkey, const char* subkey,
                                     const char* value, u32 flags, u32* type,
-                                    u8* data, u32 cbData, u32* cbDataOut) {
+                                    u8* data, u32* bytes) {
   u16 wsub[256];
   u16 wval[128];
   if (subkey) ascii_to_u16(subkey, wsub, 256);
   if (value) ascii_to_u16(value, wval, 128);
-  return trt_RegGetValueW(hkey, subkey ? wsub : nullptr,
-                          value ? wval : nullptr, flags, type, data, cbData,
-                          cbDataOut);
+  return get_value(hkey, subkey ? wsub : nullptr,
+                   value ? wval : nullptr, flags, type, data, bytes, true);
 }
 
 int TRT_GUEST_ABI trt_RegCreateKeyTransactedA(

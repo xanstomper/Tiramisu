@@ -247,6 +247,37 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
         return 0;
     }
     if (mod_eq(module, "advapi32")) {
+        const bool get = sym_eq(symbol,"RegGetValueA") || sym_eq(symbol,"RegGetValueW");
+        const bool enumerate = sym_eq(symbol,"RegEnumValueA") || sym_eq(symbol,"RegEnumValueW");
+        if (get || enumerate) {
+            const bool w = sym_eq(symbol,"RegGetValueW") || sym_eq(symbol,"RegEnumValueW");
+            const int first = get ? 4 : 5;
+            const u32 type = args[first], data = args[first+1], size = args[first+2];
+            auto ptr = [&](u32 a) -> void* { return a ? ctx->mem.base+a : nullptr; };
+            if ((type && !x86_nt_span(ctx,type,4)) || (size && !x86_nt_span(ctx,size,4)) ||
+                (data && !size)) return 87;
+            u32 cap = data ? x86_mem_read32(ctx,size) : 0;
+            if (data && !x86_nt_span(ctx,data,cap ? cap : 1)) return 87;
+            int rc;
+            if (get) {
+                if (!x86_process_text(ctx,args[1],w,false) ||
+                    !x86_process_text(ctx,args[2],w,false)) return 87;
+                using Get = int (TRT_BRIDGE_ABI*)(u64,const void*,const void*,u32,void*,void*,u32*);
+                rc = reinterpret_cast<Get>(fn)(args[0],ptr(args[1]),ptr(args[2]),args[3],
+                                               ptr(type),ptr(data),size ? &cap : nullptr);
+            } else {
+                if (args[4] || !args[2] || !x86_nt_span(ctx,args[3],4)) return 87;
+                u32 len = x86_mem_read32(ctx,args[3]);
+                const u32 limit = len > 128 ? 128 : len;
+                if (limit && !x86_nt_span(ctx,args[2],limit*(w ? 2 : 1))) return 87;
+                using Enum = int (TRT_BRIDGE_ABI*)(u64,u32,void*,u32*,void*,void*,void*,u32*);
+                rc = reinterpret_cast<Enum>(fn)(args[0],args[1],ptr(args[2]),&len,nullptr,
+                                                ptr(type),ptr(data),size ? &cap : nullptr);
+                if (!rc) x86_mem_write32(ctx,args[3],len);
+            }
+            if (size && (!rc || rc == 234)) x86_mem_write32(ctx,size,cap);
+            return rc;
+        }
         if (sym_eq(symbol,"RegCreateKeyExW") || sym_eq(symbol,"RegOpenKeyExW") || sym_eq(symbol,"RegEnumKeyExW"))
             return reg_key32<u16>(ctx,fn,symbol,args);
         if (sym_eq(symbol,"RegCreateKeyExA") || sym_eq(symbol,"RegOpenKeyExA") || sym_eq(symbol,"RegEnumKeyExA"))
