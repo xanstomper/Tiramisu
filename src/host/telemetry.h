@@ -144,6 +144,7 @@ void telemetry_record_gfx_counted_error(const std::string& key);
 // what it was doing last (short event ring), which exceptions it raised
 // and survived, and the session's peak memory. All anonymous, no paths.
 void telemetry_mark_progress(const std::string& milestone);
+void telemetry_note_x86_stop(int status, uint32_t guest_eip);
 void telemetry_note_event(const std::string& tag);
 void telemetry_record_exception(uint32_t code);
 std::vector<std::string> telemetry_session_progress(

@@ -1040,6 +1040,17 @@ int main() {
     CHECK(one.size() == 1 && one.front() == "fault:frame79", "one slot holds newest diagnostic");
     longan::telemetry_begin_session("New", "new.exe");
     CHECK(longan::telemetry_session_last_events().empty(), "no diagnostic leaks between launches");
+    longan::telemetry_note_x86_stop(3, 0x4012ab);
+    for (int i = 0; i < 50; ++i)
+      longan::telemetry_note_event("trace:" + std::to_string(i));
+    longan::telemetry_launch_input stop;
+    stop.outcome = longan::launch_outcome::returned;
+    stop.code = 19;
+    longan::telemetry_purge_queue(local_state);
+    CHECK(longan::telemetry_record_launch(local_state, true, stop), "PE32 stop queued");
+    const auto files = longan::telemetry_queue_files(local_state);
+    CHECK(files.size() == 1 && slurp(files.front()).find("fault:x86:status=3:eip=004012ab") !=
+              std::string::npos, "PE32 status and guest EIP reach launch JSON");
   }
 
   system((std::string("rm -rf ") + root_tmpl).c_str());

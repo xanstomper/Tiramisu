@@ -48,6 +48,15 @@ int main() {
   CHECK(!contains(longan::launch_failure_explanation(mapping), "fixed memory address"), "application exit 7 is not a mapping fault");
   mapping.code = 6;
   mapping.detail = "SECTION_BOUNDS (section points outside file/image)";
+  auto x86 = mapping;
+  x86.code = 19;
+  x86.detail = "x86 stopped with status 2 at EIP 00400100";
+  CHECK(contains(longan::launch_failure_explanation(x86), "32-bit") &&
+        contains(longan::launch_failure_advice(x86), "instruction"), "PE32 execution stopped");
+  x86.detail = "x86 could not call GetMessageA (EIP 00400100)";
+  CHECK(contains(longan::launch_failure_explanation(x86), "call"), "PE32 call failure");
+  x86.detail = "ExitProcess(19)";
+  CHECK(!contains(longan::launch_failure_explanation(x86), "32-bit"), "unrelated game exit");
   CHECK(contains(longan::launch_failure_explanation(mapping), "extends outside"), "section bounds diagnostic");
   CHECK(contains(longan::launch_failure_advice(exit127), "Retry"),
         "127 advice starts with retry");

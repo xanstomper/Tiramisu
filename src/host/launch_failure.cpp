@@ -69,6 +69,10 @@ std::string launch_failure_explanation(const launch_failure& f) {
     return "The game requires a fixed memory address that was unavailable.";
   if (f.code == 6 && f.detail.starts_with("SECTION_BOUNDS ("))
     return "A section of the executable extends outside the file or its mapped image.";
+  if (f.code == 19 && f.detail.starts_with("x86 could not call "))
+    return "The 32-bit engine stopped at a call it could not handle.";
+  if (f.code == 19 && f.detail.starts_with("x86 stopped with status "))
+    return "The 32-bit engine stopped while executing game code.";
   if (is_mapping_fault(f.detail))
     return "Tiramisu stopped while loading the executable. The game did not start.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
@@ -87,6 +91,9 @@ std::string launch_failure_advice(const launch_failure& f) {
     return "Keep the launch log. The loader could not move this executable to another address.";
   if (f.code == 6 && f.detail.starts_with("SECTION_BOUNDS ("))
     return "Verify the installation against your original files before retrying.";
+  if (f.code == 19 && (f.detail.starts_with("x86 stopped with status ") ||
+                       f.detail.starts_with("x86 could not call ")))
+    return "Keep the log with the 32-bit stop details and instruction address.";
   if (is_mapping_fault(f.detail))
     return "Save this attempt’s Tiramisu log before trying again.";
   if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))

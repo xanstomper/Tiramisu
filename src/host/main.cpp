@@ -2622,6 +2622,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
 #endif
     if (rc != X86_EXEC_OK) {
       r.map_rc = TRT_ERR_PE32_EXECUTION;
+      longan::telemetry_note_x86_stop(rc, xctx.regs.eip);
       const char* import = x86_last_import_name();
       if (rc == X86_EXEC_UNHANDLED_TRAP && import[0])
         snprintf(r.detail, sizeof(r.detail), "x86 could not call %.112s (EIP %08X)",

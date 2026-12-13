@@ -955,6 +955,12 @@ void note_event_locked(const std::string& tag) {
   }
 }
 
+void telemetry_note_x86_stop(int status, uint32_t guest_eip) {
+  char event[64];
+  snprintf(event, sizeof(event), "fault:x86:status=%d:eip=%08x", status, guest_eip);
+  telemetry_note_event(event);
+}
+
 void telemetry_note_event(const std::string& tag) {
   std::lock_guard<std::mutex> lk(g_session_mu);
   note_event_locked(tag);
