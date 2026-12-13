@@ -101,6 +101,14 @@ static void TRT_GUEST_ABI capture_translation(double x, double y, double z) {
   observed_translation[1] = y;
   observed_translation[2] = z;
 }
+static float tex4[4];
+static double vertex4[4];
+static void TRT_GUEST_ABI capture_tex(float x, float y, float z, float w) {
+  tex4[0]=x; tex4[1]=y; tex4[2]=z; tex4[3]=w;
+}
+static void TRT_GUEST_ABI capture_vertex(double x, double y, double z, double w) {
+  vertex4[0]=x; vertex4[1]=y; vertex4[2]=z; vertex4[3]=w;
+}
 static void test_pe32_graphics_wide_arguments() {
   x86_context ctx{};
   x86_cpu_init(&ctx);
@@ -128,6 +136,17 @@ static void test_pe32_graphics_wide_arguments() {
   memcpy(doubles, values, sizeof(values));
   dispatch("opengl32", "glTranslated", (void*)capture_translation,doubles,6,0);
   check(!memcmp(observed_translation,values,sizeof(values)), "GL doubles reach the host floating-point ABI");
+  double vertex[]{-22.0, 1.125, 3.5, 0.25};
+  float tex[]{0.125f,-1.25f,8.5f,2.f};
+  u32 vd[8], tf[4];
+  memcpy(vd,vertex,sizeof(vd));
+  memcpy(tf,tex,sizeof(tf));
+  dispatch("opengl32","glVertex4d",(void*)capture_vertex,vd,8,0);
+  check(!memcmp(vertex4,vertex,sizeof(vd)), "PE32 vertex passes all four doubles");
+  dispatch("opengl32","glTexCoord4f",(void*)capture_tex,tf,4,0);
+  check(!memcmp(tex4,tex,sizeof(tf)), "PE32 texture coordinates arrive in float registers");
+  dispatch("opengl32","glTexCoord3d",(void*)capture_translation,vd,6,0);
+  check(!memcmp(observed_translation,vertex,sizeof(observed_translation)), "PE32 texture doubles use six words");
   x86_cpu_reset(&ctx);
 }
 
@@ -7073,7 +7092,7 @@ static void test_wineport_crt_residuals() {
       {"glRectiv", 2},
       {"glRects", 4},
       {"glRectsv", 2},
-      {"glTexCoord1d", 1},
+      {"glTexCoord1d", 2},
       {"glTexCoord1dv", 1},
       {"glTexCoord1f", 1},
       {"glTexCoord1fv", 1},
@@ -7086,7 +7105,12 @@ static void test_wineport_crt_residuals() {
       {"glTexCoord2iv", 1},
       {"glTexCoord2s", 2},
       {"glTexCoord2sv", 1},
-      {"glTexCoord3d", 3},
+      {"glVertex4d", 8},
+      {"glTexCoord4d", 8},
+      {"glBlitFramebufferEXT", 10},
+      {"glFramebufferTexture3DEXT", 6},
+      {"glFramebufferTextureLayer", 5},
+      {"glTexCoord3d", 6},
       {"glTexCoord3dv", 1},
       {"glTexCoord3f", 3},
       {"glTexCoord3fv", 1},

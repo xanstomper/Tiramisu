@@ -2011,6 +2011,7 @@ template<typename T> static void gl_query_state(u32 pname, T* data) {
       case GL_SCISSOR_BOX_V: copy(c->rs.sc); return;
       case 0x0ba6: copy(c->mv_stack.back().m); return; // GL_MODELVIEW_MATRIX
       case 0x0ba7: copy(c->proj_stack.back().m); return; // GL_PROJECTION_MATRIX
+      case 0x0b03: copy(c->cur_attrib[8 + std::min(c->active_tex_unit, 7u)]); return; // GL_CURRENT_TEXTURE_COORDS
       case 0x0b07: copy(c->raster_pos); return; // GL_CURRENT_RASTER_POSITION
       case 0x0b08: *data = T(c->raster_valid); return; // GL_CURRENT_RASTER_POSITION_VALID
     }
@@ -2321,15 +2322,16 @@ void TRT_GUEST_ABI trt_glColorMaterial(u32 face, u32 mode) {
 
 void TRT_GUEST_ABI trt_glReadPixels(int x, int y, int w, int h, u32 fmt,
                                     u32 type, void* pixels) {
-  (void)fmt; (void)type;
-  if (!pixels || w <= 0 || h <= 0) return;
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
-  if (c && g_gl_hooks_set && g_gl_hooks.read_pixels) {
-    g_gl_hooks.read_pixels(c->cur_read_fbo, x, y, w, h, pixels, g_gl_hooks.user);
-  } else {
-    memset(pixels, 0, (size_t)w * (size_t)h * 4u);
-  }
+  if (!c) return;
+  if (w < 0 || h < 0) { set_gl_err(c, GL_INVALID_VALUE_V); return; }
+  if (!w || !h) return;
+  // Never write four bytes per pixel into e.g. an RGB caller's three.
+  if (!pixels || fmt != GL_RGBA_V || type != GL_UNSIGNED_BYTE_V ||
+      (u64)w * h > 16777216 || !g_gl_hooks_set || !g_gl_hooks.read_pixels ||
+      !g_gl_hooks.read_pixels(c->cur_read_fbo, x, y, w, h, pixels, g_gl_hooks.user))
+    set_gl_err(c, GL_INVALID_OPERATION_V);
 }
 
 void TRT_GUEST_ABI trt_glHint(u32, u32) {}
@@ -2581,6 +2583,21 @@ void TRT_GUEST_ABI trt_glVertex3f(float x, float y, float z) { push_immed_v(x, y
 void TRT_GUEST_ABI trt_glVertex3d(double x, double y, double z) { push_immed_v((float)x, (float)y, (float)z, 1.0f); }
 void TRT_GUEST_ABI trt_glVertex3fv(const float* v) { if (v) push_immed_v(v[0], v[1], v[2], 1.0f); }
 void TRT_GUEST_ABI trt_glVertex4f(float x, float y, float z, float w) { push_immed_v(x, y, z, w); }
+void TRT_GUEST_ABI trt_glVertex2dv(const double* v) { if (v) trt_glVertex2d(v[0], v[1]); }
+void TRT_GUEST_ABI trt_glVertex2iv(const i32* v) { if (v) trt_glVertex2i(v[0], v[1]); }
+void TRT_GUEST_ABI trt_glVertex2s(i16 x, i16 y) { trt_glVertex2f((float)x, (float)y); }
+void TRT_GUEST_ABI trt_glVertex2sv(const i16* v) { if (v) trt_glVertex2s(v[0], v[1]); }
+void TRT_GUEST_ABI trt_glVertex3dv(const double* v) { if (v) trt_glVertex3d(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glVertex3i(i32 x, i32 y, i32 z) { trt_glVertex3f((float)x, (float)y, (float)z); }
+void TRT_GUEST_ABI trt_glVertex3iv(const i32* v) { if (v) trt_glVertex3i(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glVertex3s(i16 x, i16 y, i16 z) { trt_glVertex3f((float)x, (float)y, (float)z); }
+void TRT_GUEST_ABI trt_glVertex3sv(const i16* v) { if (v) trt_glVertex3s(v[0], v[1], v[2]); }
+void TRT_GUEST_ABI trt_glVertex4d(double x, double y, double z, double w) { trt_glVertex4f((float)x, (float)y, (float)z, (float)w); }
+void TRT_GUEST_ABI trt_glVertex4dv(const double* v) { if (v) trt_glVertex4d(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glVertex4i(i32 x, i32 y, i32 z, i32 w) { trt_glVertex4f((float)x, (float)y, (float)z, (float)w); }
+void TRT_GUEST_ABI trt_glVertex4iv(const i32* v) { if (v) trt_glVertex4i(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glVertex4s(i16 x, i16 y, i16 z, i16 w) { trt_glVertex4f((float)x, (float)y, (float)z, (float)w); }
+void TRT_GUEST_ABI trt_glVertex4sv(const i16* v) { if (v) trt_glVertex4s(v[0], v[1], v[2], v[3]); }
 void TRT_GUEST_ABI trt_glVertex4fv(const float* v) { if (v) push_immed_v(v[0], v[1], v[2], v[3]); }
 void TRT_GUEST_ABI trt_glRectf(float x1, float y1, float x2, float y2) {
   // A rect draws its own quad through the immediate path. A rect inside
@@ -2660,6 +2677,20 @@ void TRT_GUEST_ABI trt_glColor4ui(u32 r, u32 g, u32 b, u32 a) { trt_glColor4f((f
 void TRT_GUEST_ABI trt_glColor4uiv(const u32* v) { if (v) trt_glColor4ui(v[0], v[1], v[2], v[3]); }
 void TRT_GUEST_ABI trt_glColor4us(u16 r, u16 g, u16 b, u16 a) { trt_glColor4f(r / 65535.0f, g / 65535.0f, b / 65535.0f, a / 65535.0f); }
 void TRT_GUEST_ABI trt_glColor4usv(const u16* v) { if (v) trt_glColor4us(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glTexCoord4f(float s, float t, float r, float q) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  if (wgl_ctx* c = cur_ctx()) {
+    c->cur_attrib[8][0] = s; c->cur_attrib[8][1] = t;
+    c->cur_attrib[8][2] = r; c->cur_attrib[8][3] = q;
+  }
+}
+void TRT_GUEST_ABI trt_glTexCoord4fv(const float* v) { if (v) trt_glTexCoord4f(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glTexCoord4d(double s, double t, double r, double q) { trt_glTexCoord4f((float)s, (float)t, (float)r, (float)q); }
+void TRT_GUEST_ABI trt_glTexCoord4dv(const double* v) { if (v) trt_glTexCoord4d(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glTexCoord4i(i32 s, i32 t, i32 r, i32 q) { trt_glTexCoord4f((float)s, (float)t, (float)r, (float)q); }
+void TRT_GUEST_ABI trt_glTexCoord4iv(const i32* v) { if (v) trt_glTexCoord4i(v[0], v[1], v[2], v[3]); }
+void TRT_GUEST_ABI trt_glTexCoord4s(i16 s, i16 t, i16 r, i16 q) { trt_glTexCoord4f((float)s, (float)t, (float)r, (float)q); }
+void TRT_GUEST_ABI trt_glTexCoord4sv(const i16* v) { if (v) trt_glTexCoord4s(v[0], v[1], v[2], v[3]); }
 void TRT_GUEST_ABI trt_glTexCoord2f(float s, float t) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) {
@@ -2725,14 +2756,13 @@ void TRT_GUEST_ABI trt_glMultiTexCoord4dv(u32 unit_gl, const double* v) {
   if (v) trt_glMultiTexCoord4d(unit_gl, v[0], v[1], v[2], v[3]);
 }
 void TRT_GUEST_ABI trt_glMultiTexCoord4i(u32 unit_gl, i32 s, i32 t, i32 r, i32 q) {
-  trt_glMultiTexCoord4f(unit_gl, (float)(s / 2147483647.0), (float)(t / 2147483647.0),
-                        (float)(r / 2147483647.0), (float)(q / 2147483647.0));
+  trt_glMultiTexCoord4f(unit_gl, (float)s, (float)t, (float)r, (float)q);
 }
 void TRT_GUEST_ABI trt_glMultiTexCoord4iv(u32 unit_gl, const i32* v) {
   if (v) trt_glMultiTexCoord4i(unit_gl, v[0], v[1], v[2], v[3]);
 }
 void TRT_GUEST_ABI trt_glMultiTexCoord4s(u32 unit_gl, i16 s, i16 t, i16 r, i16 q) {
-  trt_glMultiTexCoord4f(unit_gl, s / 32767.0f, t / 32767.0f, r / 32767.0f, q / 32767.0f);
+  trt_glMultiTexCoord4f(unit_gl, (float)s, (float)t, (float)r, (float)q);
 }
 void TRT_GUEST_ABI trt_glMultiTexCoord4sv(u32 unit_gl, const i16* v) {
   if (v) trt_glMultiTexCoord4s(unit_gl, v[0], v[1], v[2], v[3]);
@@ -4382,46 +4412,53 @@ void TRT_GUEST_ABI trt_glFramebufferTexture3D(u32 target, u32 attach, u32,
                                               u32 tex, int level, int zoffset) {
   trt_glFramebufferTextureLayer(target, attach, tex, level, zoffset);
 }
-// Real color blit: read the source rect through the host read_pixels
-// hook, scale on CPU (nearest/linear), upload into the draw FBO's
-// color texture. Depth/stencil masks are named, not faked.
+// The transfer hooks use tightly packed RGBA8 rows, independent of client
+// pixel store state. Don't overwrite unrelated texels via a stale CPU mirror.
 void TRT_GUEST_ABI trt_glBlitFramebuffer(int sx0, int sy0, int sx1, int sy1,
                                          int dx0, int dy0, int dx1, int dy1,
                                          u32 mask, u32 filter) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c) return;
-  if (mask & ~0x4000u) {  // not just GL_COLOR_BUFFER_BIT
-    static bool logged = false;
-    if (!logged) {
-      logged = true;
-      trt_core_log("gl: BlitFramebuffer depth/stencil mask not copied "
-                   "(color only)");
-    }
-  }
-  if (!(mask & 0x4000u)) return;
-  const int sw = sx1 - sx0, sh = sy1 - sy0;
-  const int dw = dx1 - dx0, dh = dy1 - dy0;
+  if (filter != 0x2600 && filter != 0x2601) { set_gl_err(c, GL_INVALID_ENUM_V); return; }
+  if (mask & ~0x4500u) { set_gl_err(c, GL_INVALID_VALUE_V); return; }
+  if (!mask) return;
+  if (mask != 0x4000u) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  const i64 sw = (i64)sx1 - sx0, sh = (i64)sy1 - sy0;
+  const i64 dw = (i64)dx1 - dx0, dh = (i64)dy1 - dy0;
   if (!sw || !sh || !dw || !dh) return;
-  if (!g_gl_hooks_set || !g_gl_hooks.read_pixels) return;
-  if (!c->cur_draw_fbo || !c->fbos.count(c->cur_draw_fbo)) {
-    static bool logged2 = false;
-    if (!logged2) {
-      logged2 = true;
-      trt_core_log("gl: BlitFramebuffer to default framebuffer not "
-                   "presented (no host blit hook)");
-    }
-    return;
+  if (sw < -16384 || sw > 16384 || sh < -16384 || sh > 16384 ||
+      dw < -16384 || dw > 16384 || dh < -16384 || dh > 16384) {
+    set_gl_err(c, GL_OUT_OF_MEMORY_V); return;
   }
-  const u32 dst_tex = c->fbos[c->cur_draw_fbo].color_tex[0];
-  if (!dst_tex) return;
-  const int asw = sw < 0 ? -sw : sw, ash = sh < 0 ? -sh : sh;
-  const int adw = dw < 0 ? -dw : dw, adh = dh < 0 ? -dh : dh;
-  std::vector<u8> src((size_t)asw * ash * 4);
-  g_gl_hooks.read_pixels(c->cur_read_fbo, sw < 0 ? sx1 : sx0,
-                         sh < 0 ? sy1 : sy0, asw, ash, src.data(),
-                         g_gl_hooks.user);
-  std::vector<u8> dst((size_t)adw * adh * 4);
+  auto supported = [&](u32 id) {
+    if (!id) return true;
+    auto it = c->fbos.find(id);
+    return it != c->fbos.end() && it->second.color_tex[0] &&
+           !it->second.color_mip[0] && !it->second.color_layer[0];
+  };
+  if (!supported(c->cur_read_fbo) || !supported(c->cur_draw_fbo)) {
+    set_gl_err(c, GL_INVALID_FRAMEBUFFER_OPERATION_V); return;
+  }
+  if (!g_gl_hooks_set || !g_gl_hooks.read_pixels || !g_gl_hooks.write_pixels) {
+    set_gl_err(c, GL_INVALID_OPERATION_V); return;
+  }
+  const int asw = (int)(sw < 0 ? -sw : sw), ash = (int)(sh < 0 ? -sh : sh);
+  const int adw = (int)(dw < 0 ? -dw : dw), adh = (int)(dh < 0 ? -dh : dh);
+  if (asw * ash > 16777216 || adw * adh > 16777216) {
+    set_gl_err(c, GL_OUT_OF_MEMORY_V); return;
+  }
+  std::vector<u8> src, dst;
+  try {
+    src.resize((size_t)asw * ash * 4);
+    dst.resize((size_t)adw * adh * 4);
+  } catch (const std::bad_alloc&) {
+    set_gl_err(c, GL_OUT_OF_MEMORY_V); return;
+  }
+  if (!g_gl_hooks.read_pixels(c->cur_read_fbo, std::min(sx0, sx1),
+                               std::min(sy0, sy1), asw, ash, src.data(), g_gl_hooks.user)) {
+    set_gl_err(c, GL_INVALID_OPERATION_V); return;
+  }
   const bool linear = filter == 0x2601;  // GL_LINEAR
   for (int y = 0; y < adh; ++y) {
     float fy = ((float)y + 0.5f) * (float)ash / (float)adh - 0.5f;
@@ -4455,9 +4492,9 @@ void TRT_GUEST_ABI trt_glBlitFramebuffer(int sx0, int sy0, int sx1, int sy1,
       }
     }
   }
-  upload_tex_sub(c, dst_tex, GL_TEXTURE_2D_V, 0, 0, GL_RGBA8_V, adw, adh, 1,
-                 GL_RGBA_V, GL_UNSIGNED_BYTE_V, dst.data(), true,
-                 dw < 0 ? dx1 : dx0, dh < 0 ? dy1 : dy0);
+  if (!g_gl_hooks.write_pixels(c->cur_draw_fbo, std::min(dx0, dx1), std::min(dy0, dy1),
+                               adw, adh, dst.data(), g_gl_hooks.user))
+    set_gl_err(c, GL_INVALID_OPERATION_V);
 }
 
 void TRT_GUEST_ABI trt_glBindImageTexture(u32 unit, u32 tex, int, u8, int, u32, u32) {
@@ -4780,6 +4817,21 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glVertex3d", (void*)&trt_glVertex3d},
     {"glVertex3fv", (void*)&trt_glVertex3fv},
     {"glVertex4f", (void*)&trt_glVertex4f},
+    {"glVertex2dv", (void*)&trt_glVertex2dv},
+    {"glVertex2iv", (void*)&trt_glVertex2iv},
+    {"glVertex2s", (void*)&trt_glVertex2s},
+    {"glVertex2sv", (void*)&trt_glVertex2sv},
+    {"glVertex3dv", (void*)&trt_glVertex3dv},
+    {"glVertex3i", (void*)&trt_glVertex3i},
+    {"glVertex3iv", (void*)&trt_glVertex3iv},
+    {"glVertex3s", (void*)&trt_glVertex3s},
+    {"glVertex3sv", (void*)&trt_glVertex3sv},
+    {"glVertex4d", (void*)&trt_glVertex4d},
+    {"glVertex4dv", (void*)&trt_glVertex4dv},
+    {"glVertex4i", (void*)&trt_glVertex4i},
+    {"glVertex4iv", (void*)&trt_glVertex4iv},
+    {"glVertex4s", (void*)&trt_glVertex4s},
+    {"glVertex4sv", (void*)&trt_glVertex4sv},
     {"glVertex4fv", (void*)&trt_glVertex4fv},
     {"glNormal3f", (void*)&trt_glNormal3f},
     {"glNormal3fv", (void*)&trt_glNormal3fv},
@@ -4823,6 +4875,14 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glColor4uiv", (void*)&trt_glColor4uiv},
     {"glColor4us", (void*)&trt_glColor4us},
     {"glColor4usv", (void*)&trt_glColor4usv},
+    {"glTexCoord4f", (void*)&trt_glTexCoord4f},
+    {"glTexCoord4fv", (void*)&trt_glTexCoord4fv},
+    {"glTexCoord4d", (void*)&trt_glTexCoord4d},
+    {"glTexCoord4dv", (void*)&trt_glTexCoord4dv},
+    {"glTexCoord4i", (void*)&trt_glTexCoord4i},
+    {"glTexCoord4iv", (void*)&trt_glTexCoord4iv},
+    {"glTexCoord4s", (void*)&trt_glTexCoord4s},
+    {"glTexCoord4sv", (void*)&trt_glTexCoord4sv},
     {"glTexCoord2f", (void*)&trt_glTexCoord2f},
     {"glTexCoord2d", (void*)&trt_glTexCoord2d},
     {"glTexCoord2fv", (void*)&trt_glTexCoord2fv},

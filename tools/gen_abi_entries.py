@@ -949,6 +949,24 @@ def lookup(spec, mod: str, sym: str, ordinals=None):
     return None
 
 
+def update_legacy_gl(entries):
+    # Explicitly refresh old inferred entries, even if no longer reported as gaps.
+    for family, minimum in (("Vertex", 2), ("TexCoord", 1), ("RasterPos", 2)):
+        for count in range(minimum, 5):
+            for kind in "dfis":
+                name = f"gl{family}{count}{kind}"
+                wide = kind == "d"
+                entries["opengl32", name] = ("stdcall", count * (2 if wide else 1),
+                                               (1 << count) - 1 if wide else 0)
+                entries["opengl32", name + "v"] = ("stdcall", 1, 0)
+    for name, slots in (("BlitFramebuffer", 10), ("DeleteRenderbuffers", 2),
+                        ("FramebufferTexture1D", 5), ("FramebufferTexture3D", 6),
+                        ("FramebufferTextureLayer", 5), ("GetRenderbufferParameteriv", 3),
+                        ("IsFramebuffer", 1), ("IsRenderbuffer", 1)):
+        for suffix in ("", "EXT"):
+            entries["opengl32", "gl" + name + suffix] = ("stdcall", slots, 0)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", action="store_true")
@@ -1036,6 +1054,7 @@ def main() -> int:
                    else "no declaration")
             reasons.setdefault(key, []).append(f"{mod}!{sym}")
 
+    update_legacy_gl(entries)
     cdecl = [k for k, v in entries.items() if v[0] in ("cdecl", "varargs")]
     stdcall = [k for k, v in entries.items() if v[0] not in ("cdecl", "varargs")]
     remaining = sum(len(v) for v in unresolved.values())

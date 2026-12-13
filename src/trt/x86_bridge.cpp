@@ -138,7 +138,7 @@ static bool gl_double_command(const char* symbol) {
         "glFrustum", "glIndexd", "glNormal3d", "glOrtho",
         "glRasterPos2d", "glRasterPos3d", "glRasterPos4d", "glRotated",
         "glScaled", "glTexCoord2d", "glTranslated", "glVertex2d",
-        "glVertex3d",
+        "glVertex3d", "glVertex4d", "glTexCoord1d", "glTexCoord3d", "glTexCoord4d",
     };
     for (const char* name : names) if (sym_eq(name, symbol)) return true;
     return false;
@@ -161,6 +161,23 @@ static void call_gl_doubles(void* fn, const uint32_t* words, int slots) {
 static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
                             const char* symbol, uint32_t* args, int nargs) {
     if (mod_eq(module, "opengl32")) {
+        // Immediate commands take unpromoted IEEE floats, never host GPRs.
+        if (sym_eq(symbol, "glTexCoord1f") || sym_eq(symbol, "glTexCoord2f") ||
+            sym_eq(symbol, "glTexCoord3f") || sym_eq(symbol, "glTexCoord4f") ||
+            sym_eq(symbol, "glVertex2f") || sym_eq(symbol, "glVertex3f") ||
+            sym_eq(symbol, "glVertex4f") || sym_eq(symbol, "glRasterPos2f") ||
+            sym_eq(symbol, "glRasterPos3f") || sym_eq(symbol, "glRasterPos4f")) {
+            float f[4]{};
+            if (nargs < 1 || nargs > 4) return 0;
+            memcpy(f, args, nargs * sizeof(float));
+            switch (nargs) {
+                case 1: reinterpret_cast<void (TRT_BRIDGE_ABI *)(float)>(fn)(f[0]); break;
+                case 2: reinterpret_cast<void (TRT_BRIDGE_ABI *)(float,float)>(fn)(f[0],f[1]); break;
+                case 3: reinterpret_cast<void (TRT_BRIDGE_ABI *)(float,float,float)>(fn)(f[0],f[1],f[2]); break;
+                case 4: reinterpret_cast<void (TRT_BRIDGE_ABI *)(float,float,float,float)>(fn)(f[0],f[1],f[2],f[3]); break;
+            }
+            return 0;
+        }
         if (sym_eq(symbol, "glGetString")) {
             using Query = const u8* (TRT_BRIDGE_ABI*)(u32);
             const auto* text = reinterpret_cast<Query>(fn)(args[0]);
@@ -1883,8 +1900,6 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"shell32","SHOpenFolderAndSelectItems",4},
         {"shfolder","SHGetDesktopFolder",1},
         {"shfolder","SHOpenFolderAndSelectItems",4},
-        {"shfolder","SHGetDesktopFolder",1},
-        {"shfolder","SHOpenFolderAndSelectItems",4},
         // run113 Portal/Source-tools os-fallback surface
         {"gdi32","GetBkColor",1},{"gdi32","GetTextColor",1},
         {"gdi32","SetROP2",2},{"gdi32","GetROP2",1},
@@ -3207,6 +3222,19 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
             sym_eq(symbol, "#420")) P(0x7);
     }
     if (mod_eq(module, "opengl32")) {
+        // Scalar integers can resemble guest addresses. Only vector forms point into guest RAM.
+        if (symbol) {
+            const char* tail = !strncmp(symbol,"glVertex",8) ? symbol+8 :
+                               !strncmp(symbol,"glTexCoord",10) ? symbol+10 :
+                               !strncmp(symbol,"glRasterPos",11) ? symbol+11 : nullptr;
+            if (tail && tail[0] >= '1' && tail[0] <= '4' && tail[1] && strchr("dfis",tail[1])) {
+                if (!strcmp(tail+2, "v")) P(1);
+                if (!tail[2]) P(0);
+            }
+        }
+        if (sym_eq(symbol, "glDeleteRenderbuffersEXT") || sym_eq(symbol, "glDeleteRenderbuffers")) P(2);
+        if (sym_eq(symbol, "glGetRenderbufferParameterivEXT") || sym_eq(symbol, "glGetRenderbufferParameteriv")) P(4);
+        if (sym_eq(symbol, "glBlitFramebufferEXT") || sym_eq(symbol, "glBlitFramebuffer")) P(0);
         if (sym_eq(symbol, "wglCreateContextAttribsARB")) P(0x4);
         if (sym_eq(symbol, "wglCreateContext") || sym_eq(symbol, "wglCreateLayerContext") ||
             sym_eq(symbol, "wglDeleteContext") || sym_eq(symbol, "wglMakeCurrent") ||

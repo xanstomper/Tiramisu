@@ -260,6 +260,20 @@ int main(int argc, char** argv) {
   hk.sync_buffer = &ob_sync_buf;
   hk.sync_texture = &ob_sync_tex;
   hk.sync_fbo = &ob_sync_fbo;
+  static u8 blit_bytes[12]{};
+  static int writes = 0;
+  hk.read_pixels = [](u32, int x, int y, int w, int h, void* pixels, void*) {
+    if (x != 7 || y != 5 || w != 2 || h != 1) return false;
+    const u8 pair[]{10,20,30,255, 90,80,70,255};
+    memcpy(pixels, pair, sizeof(pair));
+    return true;
+  };
+  hk.write_pixels = [](u32, int x, int y, int w, int h, const void* pixels, void*) {
+    if (x != 3 || y != 2 || w != 3 || h != 1) return false;
+    memcpy(blit_bytes, pixels, sizeof(blit_bytes));
+    ++writes;
+    return true;
+  };
   hk.draw = &ob_draw;
   hk.dispatch_compute = &ob_dispatch;
   trt_gl_set_hooks(&hk);
@@ -463,6 +477,22 @@ int main(int argc, char** argv) {
     auto fn_clear = (void(TRT_GUEST_ABI*)(u32))resolve_gl("opengl32.dll", "glClear");
     if (fn_clear) fn_clear(0x4000u);
     CHECK(g_obs.fbo_syncs >= 1, "glBindFramebuffer + glFramebufferTexture2D syncs FBO");
+    u32 top = 0;
+    CHECK(trt_gl_box_top(640,480,12,15,20,30,&top) && top == 435,
+          "D3D readback uses full source height");
+    CHECK(!trt_gl_box_top(640,480,630,15,20,30,&top) &&
+          !trt_gl_box_top(640,480,0,2147483647,20,30,&top), "out-of-bounds readback refused");
+    using BlitRegion = void (TRT_GUEST_ABI*)(int,int,int,int,int,int,int,int,u32,u32);
+    if (auto blit = (BlitRegion)gpa("glBlitFramebufferEXT")) {
+      blit(7,5,9,6,6,2,3,3,0x4000,0x2601);
+      const u8 expected[]{90,80,70,255, 50,50,50,255, 10,20,30,255};
+      CHECK(writes == 1 && !memcmp(blit_bytes,expected,sizeof(expected)), "linear color blit flips and scales offset rectangle");
+      blit(7,5,9,6,3,2,6,3,0x4000,0x2600);
+      CHECK(writes == 2 && blit_bytes[0] == 10 && blit_bytes[8] == 90, "nearest color blit preserves endpoints");
+      blit(8,5,10,6,3,2,6,3,0x4000,0x2600);
+      auto error = (u32 (TRT_GUEST_ABI*)())gpa("glGetError");
+      CHECK(writes == 2 && error && error() == 0x502, "failed read never uploads black pixels");
+    }
     const char* cs_code = "#version 430\nlayout(local_size_x=4) in;\nvoid main() {}\n";
     u32 cs = cr_sh(0x91B9u);
     sh_src(cs, 1, &cs_code, nullptr);
@@ -590,6 +620,12 @@ int main(int argc, char** argv) {
         "glTexCoord1i", "glTexCoord1iv", "glTexCoord1s", "glTexCoord1sv",
         "glTexCoord2dv", "glTexCoord2i", "glTexCoord2iv", "glTexCoord2s", "glTexCoord2sv",
         "glTexCoord3d", "glTexCoord3dv", "glTexCoord3f", "glTexCoord3fv",
+        "glVertex2dv", "glVertex2iv", "glVertex2s", "glVertex2sv",
+        "glVertex3dv", "glVertex3i", "glVertex3iv", "glVertex3s",
+        "glVertex3sv", "glVertex4d", "glVertex4dv", "glVertex4i",
+        "glVertex4iv", "glVertex4s", "glVertex4sv", "glTexCoord4f",
+        "glTexCoord4fv", "glTexCoord4d", "glTexCoord4dv", "glTexCoord4i",
+        "glTexCoord4iv", "glTexCoord4s", "glTexCoord4sv",
         "glTexCoord3i", "glTexCoord3iv", "glTexCoord3s", "glTexCoord3sv",
         "glTexSubImage1D",
         "glVertexAttrib2sv", "glVertexAttrib3d", "glVertexAttrib3dv",
@@ -782,6 +818,45 @@ int main(int argc, char** argv) {
       auto get_err = (p_geterr)gpa("glGetError");
       CHECK(get_err != nullptr, "glGetError resolves for gap-closure tests");
       if (get_err) {
+        // Check values as well as resolution. Integer coordinates are not colors.
+        using Blit = void (TRT_GUEST_ABI*)(int,int,int,int,int,int,int,int,u32,u32);
+        if (auto blit = (Blit)gpa("glBlitFramebufferEXT")) {
+          blit(0,0,1,1,0,0,1,1,0x4000,0x2602);
+          CHECK(get_err() == 0x500, "blit rejects invalid filter");
+          blit(0,0,1,1,0,0,1,1,0x8000,0x2600);
+          CHECK(get_err() == 0x501, "blit rejects invalid mask");
+          blit(-2147483647,0,2147483647,1,0,0,1,1,0x4000,0x2600);
+          CHECK(get_err() == 0x505, "blit rejects unbounded staging allocation");
+        }
+        auto coords = (p_getfv)gpa("glGetFloatv");
+        auto active = (void (TRT_GUEST_ABI*)(u32))gpa("glActiveTexture");
+        if (active) active(0x84c0);
+        auto check_coords = [&](const char* label) {
+          float result[5]{0,0,0,0,71};
+          if (coords) coords(0x0b03, result);
+          CHECK(result[0] == -3 && result[1] == 7 && result[2] == 5 &&
+                result[3] == 2 && result[4] == 71 && get_err() == 0, label);
+        };
+        auto exercise = [&]<class T>(const char* scalar, const char* vector) {
+          T v[]{-3,7,5,2};
+          auto fn = (void (TRT_GUEST_ABI*)(T,T,T,T))gpa(scalar);
+          auto fv = (void (TRT_GUEST_ABI*)(const T*))gpa(vector);
+          if (fn && fv) {
+            fn(-3,7,5,2);
+            check_coords(scalar);
+            fn(0,0,0,1);
+            fv(v);
+            check_coords(vector);
+          }
+        };
+        exercise.operator()<double>("glTexCoord4d","glTexCoord4dv");
+        exercise.operator()<float>("glTexCoord4f","glTexCoord4fv");
+        exercise.operator()<i32>("glTexCoord4i","glTexCoord4iv");
+        exercise.operator()<i16>("glTexCoord4s","glTexCoord4sv");
+        if (auto multi = (void (TRT_GUEST_ABI*)(u32,i32,i32,i32,i32))gpa("glMultiTexCoord4i")) {
+          multi(0x84c0,-3,7,5,2);
+          check_coords("multitexture integer coordinates retain magnitude");
+        }
         // TexCoord 1/2/3 (all 21): call each form, expect no GL error.
         ((p_tc1f)gpa("glTexCoord1f"))(0.5f);
         ((p_tc1d)gpa("glTexCoord1d"))(0.5);

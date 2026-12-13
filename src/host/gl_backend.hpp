@@ -17,6 +17,9 @@
 #include <map>
 #include <vector>
 
+namespace longan { void draw_guest_pointer(); }
+extern "C" void trt_telemetry_note_present(int hr);
+
 namespace gl_rt {
 
 struct prog_rec {
@@ -280,7 +283,9 @@ inline void hk_clear(u32 mask, const float rgba[4], float depth, int stencil, vo
 inline void hk_swap_buffers(u64, void*) {
   if (!g_glrt.initialized || !g_glrt.swap) return;
   longan::draw_guest_pointer();
-  g_glrt.swap->Present(1, 0);
+  // This is the host swap chain, so the D3D proxy never sees the result.
+  const HRESULT hr = g_glrt.swap->Present(1, 0);
+  trt_telemetry_note_present((int)hr);
 }
 
 inline u32 hk_compile_program(u32 gl_prog, const char* vs_hlsl, u32 vs_len,
@@ -525,47 +530,69 @@ inline void hk_delete_fbo(u32 gl_fbo, void*) {
   g_glrt.fbos.erase(gl_fbo);
 }
 
-inline void hk_read_pixels(u32 fbo, int x, int y, int w, int h, void* out_rgba8, void*) {
-  if (!g_glrt.initialized || !out_rgba8 || w <= 0 || h <= 0) return;
-  memset(out_rgba8, 0, (size_t)w * (size_t)h * 4u);
-  ID3D11Texture2D* src_tex = nullptr;
-  bool release_src = false;
-  if (fbo && g_glrt.fbos.count(fbo) && g_glrt.fbos[fbo].color_count > 0) {
-    auto it = g_glrt.texs.find(g_glrt.fbos[fbo].color_tex[0]);
-    if (it != g_glrt.texs.end()) src_tex = it->second.tex2d;
-  } else if (g_glrt.swap) {
-    g_glrt.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&src_tex);
-    release_src = (src_tex != nullptr);
+// Returns a retained reference. Missing named attachments must never
+// silently redirect reads or writes to the swap chain.
+inline ID3D11Texture2D* transfer_surface(u32 fbo) {
+  if (!g_glrt.initialized || !g_glrt.dev || !g_glrt.ctx) return nullptr;
+  ID3D11Texture2D* tex = nullptr;
+  if (!fbo) {
+    if (g_glrt.swap) g_glrt.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&tex);
+  } else {
+    auto fb = g_glrt.fbos.find(fbo);
+    if (fb == g_glrt.fbos.end() || !fb->second.color_count) return nullptr;
+    auto it = g_glrt.texs.find(fb->second.color_tex[0]);
+    if (it != g_glrt.texs.end()) tex = it->second.tex2d;
+    if (tex) tex->AddRef();
   }
-  if (!src_tex) return;
+  return tex;
+}
+
+inline bool transfer_pixels(u32 fbo, int x, int y, int w, int h, void* out, const void* in) {
+  if (!out && !in) return false;
+  auto* tex = transfer_surface(fbo);
+  if (!tex) return false;
   D3D11_TEXTURE2D_DESC td{};
-  src_tex->GetDesc(&td);
-  td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
-  td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  td.MiscFlags = 0;
-  ID3D11Texture2D* stg = nullptr;
-  if (SUCCEEDED(g_glrt.dev->CreateTexture2D(&td, nullptr, &stg))) {
-    int sy = std::max(0, (int)td.Height - (y + h));
-    UINT bx0 = (UINT)std::max(0, x);
-    UINT by0 = (UINT)sy;
-    UINT bx1 = (UINT)std::min<int>((int)td.Width, (int)bx0 + w);
-    UINT by1 = (UINT)std::min<int>((int)td.Height, (int)by0 + h);
-    if (bx1 > bx0 && by1 > by0) {
-      D3D11_BOX box{bx0, by0, 0, bx1, by1, 1};
-      g_glrt.ctx->CopySubresourceRegion(stg, 0, 0, 0, 0, src_tex, 0, &box);
-    }
-    D3D11_MAPPED_SUBRESOURCE mr{};
-    if (SUCCEEDED(g_glrt.ctx->Map(stg, 0, D3D11_MAP_READ, 0, &mr))) {
-      for (int row = 0; row < h; ++row) {
-        // Flip back to OpenGL bottom-to-top row order
-        memcpy((uint8_t*)out_rgba8 + (size_t)(h - 1 - row) * (size_t)w * 4u,
-               (const uint8_t*)mr.pData + (size_t)row * mr.RowPitch, (size_t)w * 4u);
-      }
-      g_glrt.ctx->Unmap(stg, 0);
-    }
-    stg->Release();
+  tex->GetDesc(&td);
+  u32 top = 0;
+  const bool bgra = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                    td.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  if ((!bgra && td.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+       td.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) || td.SampleDesc.Count != 1 ||
+      !trt_gl_box_top(td.Width, td.Height, x, y, w, h, &top)) {
+    tex->Release(); return false;
   }
-  if (release_src) src_tex->Release();
+  const D3D11_BOX box{(UINT)x, top, 0, (UINT)x + (UINT)w, top + (UINT)h, 1};
+  td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
+  td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.MiscFlags = 0;
+  td.CPUAccessFlags = out ? D3D11_CPU_ACCESS_READ : D3D11_CPU_ACCESS_WRITE;
+  ID3D11Texture2D* stage = nullptr;
+  if (FAILED(g_glrt.dev->CreateTexture2D(&td, nullptr, &stage))) {
+    tex->Release(); return false;
+  }
+  if (out) g_glrt.ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
+  D3D11_MAPPED_SUBRESOURCE mr{};
+  const bool ok = SUCCEEDED(g_glrt.ctx->Map(stage, 0, out ? D3D11_MAP_READ : D3D11_MAP_WRITE, 0, &mr));
+  if (ok) {
+    for (int row = 0; row < h; ++row) {
+      auto* host = (uint8_t*)mr.pData + (size_t)row * mr.RowPitch;
+      const size_t offset = (size_t)(h - 1 - row) * w * 4;
+      auto* dest = out ? (uint8_t*)out + offset : host;
+      const auto* src = out ? host : (const uint8_t*)in + offset;
+      memcpy(dest, src, (size_t)w * 4);
+      if (bgra) for (int i = 0; i < w; ++i) std::swap(dest[i*4], dest[i*4+2]);
+    }
+    g_glrt.ctx->Unmap(stage, 0);
+    if (in) g_glrt.ctx->CopySubresourceRegion(tex, 0, (UINT)x, top, 0, stage, 0, nullptr);
+  }
+  stage->Release();
+  tex->Release();
+  return ok;
+}
+inline bool hk_read_pixels(u32 fbo, int x, int y, int w, int h, void* out, void*) {
+  return transfer_pixels(fbo, x, y, w, h, out, nullptr);
+}
+inline bool hk_write_pixels(u32 fbo, int x, int y, int w, int h, const void* in, void*) {
+  return transfer_pixels(fbo, x, y, w, h, nullptr, in);
 }
 
 inline ID3D11SamplerState* get_sampler(const trt_gl_sampler_slot& s) {
@@ -954,6 +981,7 @@ inline void bind(ID3D11Device1* dev, ID3D11DeviceContext1* ctx,
   hk.sync_fbo = &hk_sync_fbo;
   hk.delete_fbo = &hk_delete_fbo;
   hk.read_pixels = &hk_read_pixels;
+  hk.write_pixels = &hk_write_pixels;
   hk.draw = &hk_draw;
   hk.dispatch_compute = &hk_dispatch_compute;
   trt_gl_set_hooks(g_glrt.initialized && swap ? &hk : nullptr);

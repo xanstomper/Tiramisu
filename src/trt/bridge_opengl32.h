@@ -161,6 +161,15 @@ struct trt_gl_draw_cmd {
   trt_gl_render_state rs;
 };
 
+// GL boxes start at bottom left. Compute the D3D top edge from the full
+// texture, never from the smaller readback staging texture.
+static inline bool trt_gl_box_top(u32 width, u32 height, int x, int y, int w, int h, u32* top) {
+  if (x < 0 || y < 0 || w <= 0 || h <= 0 ||
+      (u64)x + (u32)w > width || (u64)y + (u32)h > height) return false;
+  *top = height - (u32)y - (u32)h;
+  return true;
+}
+
 struct trt_gl_hooks {
   void* user;
   void (*clear)(u32 mask /*bit0=color, bit1=depth, bit2=stencil*/,
@@ -182,8 +191,9 @@ struct trt_gl_hooks {
                   const u32* color_layer, u32 color_count, u32 depth_tex,
                   u32 stencil_tex, void* user);
   void (*delete_fbo)(u32 gl_fbo, void* user);
-  void (*read_pixels)(u32 fbo, int x, int y, int w, int h, void* out_rgba8,
+  bool (*read_pixels)(u32 fbo, int x, int y, int w, int h, void* out_rgba8,
                       void* user);
+  bool (*write_pixels)(u32 fbo, int x, int y, int w, int h, const void* rgba8, void* user);
   void (*draw)(const trt_gl_draw_cmd* cmd, void* user);
   void (*dispatch_compute)(u32 gl_prog, u32 gx, u32 gy, u32 gz,
                            const void* cs_cb0, u32 cs_cb0_bytes,
