@@ -826,6 +826,7 @@ bool parse_request_text(const char* req, u32 req_len, parsed_request* out) {
   out->body = text.substr(pos);
   return true;
 }
+#ifdef _WIN32
 bool header_is(const std::string& name, const char* want) {
   const size_t n = strlen(want);
   if (name.size() != n) return false;
@@ -866,6 +867,7 @@ struct trt_http_conn* tls_conn_from_response(
   if (err_out) *err_out = TRT_HTTP_E_OK;
   return c;
 }
+#endif  // _WIN32
 }  // namespace
 
 #if defined(_WIN32) && defined(TIRAMISU_UWP_HOST)
