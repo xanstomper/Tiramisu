@@ -1024,6 +1024,24 @@ int main() {
     CHECK(has_frame, "fault frame survives 40 ordinary events");
   }
 
+  {
+    longan::telemetry_begin_session("Burst", "burst.exe");
+    longan::telemetry_observe_log("mono: unhandled exception FirstError: stale");
+    longan::telemetry_observe_log("mono: unhandled exception SecondError: detail");
+    longan::telemetry_observe_log("trt: FAIL NO_BASE (fixed base): occupied");
+    for (int i = 0; i < 80; ++i)
+      longan::telemetry_note_event("fault:frame" + std::to_string(i));
+    const auto events = longan::telemetry_session_last_events();
+    CHECK(events.size() == 10 && events[0] == "mono:SecondError: detail" &&
+          events[1] == "mapfail:NO_BASE:occupied" && events.back() == "fault:frame79",
+          "distinct diagnostic families survive fault bursts in original order");
+    CHECK(longan::telemetry_session_last_events(0).empty(), "empty tail requested");
+    const auto one = longan::telemetry_session_last_events(1);
+    CHECK(one.size() == 1 && one.front() == "fault:frame79", "one slot holds newest diagnostic");
+    longan::telemetry_begin_session("New", "new.exe");
+    CHECK(longan::telemetry_session_last_events().empty(), "no diagnostic leaks between launches");
+  }
+
   system((std::string("rm -rf ") + root_tmpl).c_str());
   printf("%s: %d checks, %d failed\n",
          g_failures ? "RESULT: FAIL" : "RESULT: ALL PASS", g_checks, g_failures);

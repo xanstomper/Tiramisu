@@ -94,10 +94,13 @@ std::deque<std::string> g_session_events;
 // records because the naming event fell out of the tail before the
 // outcome was recorded. Priority events are capped at 72 chars so the
 // server's per-event cap cannot truncate them either.
-bool is_priority_event(const std::string& e) {
-  return e.rfind("mono:", 0) == 0 || e.rfind("mapfail:", 0) == 0 ||
-         e.rfind("fault:", 0) == 0;
+unsigned diagnostic_kind(const std::string& e) {
+  if (e.rfind("mono:", 0) == 0) return 1;
+  if (e.rfind("mapfail:", 0) == 0) return 2;
+  if (e.rfind("fault:", 0) == 0) return 4;
+  return 0;
 }
+bool is_priority_event(const std::string& e) { return diagnostic_kind(e) != 0; }
 std::vector<std::pair<uint32_t, uint32_t>> g_session_exc;
 uint64_t g_session_peak_mem_mb = 0;
 std::string g_session_guard_hit;
@@ -381,9 +384,8 @@ std::string sanitize_short_field(std::string_view raw, size_t max_len) {
 
 // FIELD CONTRACT: every key serialized below MUST also exist in the ingest
 // server's field allowlist; the server silently drops keys it does not know.
-// Known dropped keys as of 2026-12-12: "exit_gpa" (no server handler) and
-// "launch_id" (absent from the server string fields). Adding or renaming a
-// key here requires the matching server allowlist change in the same release.
+// The server now accepts exit_gpa and launch_id. Older reports can lack
+// either field. Coordinate future key changes with the ingest allowlist.
 std::string serialize_record_raw(const telemetry_record_fields& r) {
   std::string json;
   json.reserve(768 + (r.missing_apis.size() + r.missing_imports.size() +
@@ -940,7 +942,15 @@ void note_event_locked(const std::string& tag) {
     // cannot push the naming diagnostic out of the ring.
     auto it = g_session_events.begin();
     while (it != g_session_events.end() && is_priority_event(*it)) ++it;
-    if (it == g_session_events.end()) it = g_session_events.begin();
+    if (it == g_session_events.end()) {
+      // All diagnostics. Evict the oldest one with a newer sibling.
+      unsigned seen = 0;
+      for (auto pos = g_session_events.end(); pos != g_session_events.begin();) {
+        const auto kind = diagnostic_kind(*--pos);
+        if (seen & kind) it = pos;
+        seen |= kind;
+      }
+    }
     g_session_events.erase(it);
   }
 }
@@ -992,8 +1002,17 @@ std::vector<std::string> telemetry_session_last_events(size_t max_items) {
   const size_t pri_cap = max_items > 4 ? max_items - 4 : max_items;
   std::vector<bool> keep(g_session_events.size(), false);
   size_t kept = 0, pri_kept = 0;
+  // Keep one latest event per family before allocating spare frame slots.
+  unsigned seen = 0;
   for (size_t i = g_session_events.size(); i-- > 0 && kept < max_items;) {
-    if (is_priority_event(g_session_events[i]) && pri_kept < pri_cap) {
+    const auto kind = diagnostic_kind(g_session_events[i]);
+    if (kind && !(seen & kind)) {
+      keep[i] = true; ++kept; ++pri_kept;
+      seen |= kind;
+    }
+  }
+  for (size_t i = g_session_events.size(); i-- > 0 && kept < max_items;) {
+    if (!keep[i] && is_priority_event(g_session_events[i]) && pri_kept < pri_cap) {
       keep[i] = true; ++kept; ++pri_kept;
     }
   }
