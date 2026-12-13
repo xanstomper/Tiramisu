@@ -12552,6 +12552,22 @@ int main(int argc, char** argv) {
 
 
   test_run54_osrs_imports();
+  {
+    using GetFacet = u64 (TRT_GUEST_ABI*)(void**,const void*);
+    using Lower = char (TRT_GUEST_ABI*)(const void*,char);
+    using Norm = float (TRT_GUEST_ABI*)(float,float,float);
+    auto get = resolve_fn<GetFacet>("msvcp140.dll","?_Getcat@?$ctype@D@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z");
+    auto lower = resolve_fn<Lower>("msvcp140.dll","?tolower@?$ctype@D@std@@QEBADD@Z");
+    void* facet = nullptr;
+    check(get && lower && get(&facet,nullptr) == 2 && facet &&
+          lower(facet,'G') == 'g' && lower(facet,'4') == '4', "PE64 ctype<char> lowercase on runtime facet");
+    for (const char* dll : {"msvcp140_2.dll","msvcp140_2_app.dll"}) {
+      auto norm = resolve_fn<Norm>(dll,"__std_smf_hypot3f");
+      check(norm && norm(3,-4,12) == 13 && norm(0,0,0) == 0 &&
+            norm(1e30f,0,0) == 1e30f && norm(0,1e-30f,0) == 1e-30f,
+            "MSVCP140_2 three-axis norm avoids intermediate float overflow and underflow");
+    }
+  }
   test_pe32_graphics_wide_arguments();
   test_pe32_wgl_proc_address();
   test_net_bridges();

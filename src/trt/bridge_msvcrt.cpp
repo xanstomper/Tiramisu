@@ -7412,6 +7412,12 @@ extern "C" float TRT_GUEST_ABI trt_msvcp_fsinh(float value, float scale) {
   return static_cast<float>(scale * sinh(static_cast<double>(value)));
 }
 
+// PE64 MSVCP140_2 imports this out of line. Widen before taking a norm
+// so a representable result does not disappear in intermediate squares.
+static float TRT_GUEST_ABI msvcp_hypot3f(float x, float y, float z) {
+  return (float)hypot(hypot((double)x, (double)y), (double)z);
+}
+
 extern "C" int trt_bridge_register_msvcp140_fallback(void) {
   static const trt_named_fn k_msvcp140_fns[] = {
       {"_Dtest", (void*)&trt_msvcp_dtest},
@@ -7697,6 +7703,7 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
       {"??_7facet@locale@std@@6B@", (void*)g_pe64_vtable_facet},
       {"??_7_Facet_base@std@@6B@", (void*)g_pe64_vtable_facet_base},
       {"?classic@locale@std@@SAAEBV12@XZ", (void*)&msvcp_locale_classic},
+      {"?tolower@?$ctype@D@std@@QEBADD@Z", (void*)&msvcp_ctype_do_tolower},
       {"?_Getcat@?$ctype@D@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z", (void*)&msvcp_ctype_char_getcat},
       {"?_Getcat@?$time_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z", (void*)&msvcp_time_get_char_getcat},
       {"?get@?$time_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@QEBA?AV?$istreambuf_iterator@DU?$char_traits@D@std@@@2@V32@0AEAVios_base@2@AEAHPEAUtm@@D@Z", (void*)&msvcp_time_get_get},
@@ -7746,6 +7753,11 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
   };
   const int n = (int)(sizeof(k_msvcp140_fns) / sizeof(k_msvcp140_fns[0]));
   pe64_ensure_msvcp120_std_streams();  // cout/cerr/clog DATA exports must be live
+  static const trt_named_fn special_math[] = {
+      {"__std_smf_hypot3f", (void*)&msvcp_hypot3f},
+  };
+  trt_module_register("msvcp140_2.dll", TRT_ROUTE_SYSTEM, special_math, 1);
+  trt_module_register("msvcp140_2_app.dll", TRT_ROUTE_SYSTEM, special_math, 1);
   trt_module_register("msvcp140.dll", TRT_ROUTE_SYSTEM, k_msvcp140_fns, n);
   trt_module_register("msvcp140_app.dll", TRT_ROUTE_SYSTEM, k_msvcp140_fns, n);
   return 0;
