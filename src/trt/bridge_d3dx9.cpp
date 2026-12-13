@@ -983,11 +983,91 @@ u32 TRT_GUEST_ABI dx_GetShaderVersion(const u32* fn) {
 }
 
 int TRT_GUEST_ABI dx_CompileShader(const char* src, u32 len, const void* defs,
-                                   const void* inc, const char* /*entry*/,
-                                   const char* /*profile*/, u32 flags,
+                                   const void* inc, const char* entry,
+                                   const char* profile, u32 flags,
                                    void** pp_shader, void** pp_err,
                                    void** pp_ctab) {
   if (pp_ctab) *pp_ctab = nullptr;
+  if (pp_err) *pp_err = nullptr;
+  if (!pp_shader) return E_NOTIMPL_DX;
+  *pp_shader = nullptr;
+  // Real HLSL compile through the host-bound D3DCompile (console
+  // d3dcompiler): legacy vs_*/ps_* profiles produce DX9 token bytecode
+  // with a CTAB comment, which the effect bridge binds and the constant
+  // table parser reads. Without a bound compiler (Linux harness) fall
+  // back to the source-text passthrough the D3D9 bridge accepts.
+  extern void* trt_d3dx_get_compiler(void);
+  using d3dcompile_t = int(TRT_GUEST_ABI*)(const void*, size_t, const void*,
+                                           const void*, const void*,
+                                           const char*, const char*, u32, u32,
+                                           void**, void**);
+  d3dcompile_t compile = (d3dcompile_t)trt_d3dx_get_compiler();
+  if (compile && src && len && entry && profile) {
+    void* blob = nullptr;
+    void* err_blob = nullptr;
+    const int hr = compile(src, len, nullptr, defs, inc, entry, profile,
+                           flags, 0, &blob, &err_blob);
+    auto blob_ptr = [](void* b) -> const void* {
+      if (!b) return nullptr;
+      void** vt = *(void***)b;
+      return ((void*(TRT_GUEST_ABI*)(void*))vt[3])(b);
+    };
+    auto blob_size = [](void* b) -> u32 {
+      if (!b) return 0;
+      void** vt = *(void***)b;
+      return (u32)((size_t(TRT_GUEST_ABI*)(void*))vt[4])(b);
+    };
+    auto blob_release = [](void* b) {
+      if (!b) return;
+      void** vt = *(void***)b;
+      ((u32(TRT_GUEST_ABI*)(void*))vt[2])(b);
+    };
+    if (hr == 0 && blob) {
+      const u32 bytes = blob_size(blob);
+      dxbuf* b = (dxbuf*)malloc(sizeof(dxbuf) + bytes);
+      if (!b) {
+        blob_release(blob);
+        blob_release(err_blob);
+        return (int)0x8007000Eu;
+      }
+      b->vtbl = g_dxbuf_vtbl;
+      b->ref = 1;
+      b->bytes = bytes;
+      memcpy(b + 1, blob_ptr(blob), bytes);
+      *pp_shader = b;
+      if (pp_ctab && bytes >= 4) {
+        extern int TRT_GUEST_ABI dx_GetShaderConstantTable_real(
+            const u32*, void**);
+        dx_GetShaderConstantTable_real((const u32*)(b + 1), pp_ctab);
+      }
+      blob_release(blob);
+      blob_release(err_blob);
+      char line[128];
+      snprintf(line, sizeof(line),
+               "d3dx9: CompileShader %s %s -> %u bytes DX9 bytecode", entry,
+               profile, bytes);
+      log_line(line);
+      return 0;
+    }
+    if (pp_err && err_blob) {
+      const u32 bytes = blob_size(err_blob);
+      dxbuf* b = (dxbuf*)malloc(sizeof(dxbuf) + bytes);
+      if (b) {
+        b->vtbl = g_dxbuf_vtbl;
+        b->ref = 1;
+        b->bytes = bytes;
+        memcpy(b + 1, blob_ptr(err_blob), bytes);
+        *pp_err = b;
+      }
+    }
+    blob_release(blob);
+    blob_release(err_blob);
+    char line[128];
+    snprintf(line, sizeof(line), "d3dx9: CompileShader %s %s hr=0x%x", entry,
+             profile, hr);
+    log_line(line);
+    return hr;
+  }
   return dx_AssembleShader(src, len, defs, inc, flags, pp_shader, pp_err);
 }
 

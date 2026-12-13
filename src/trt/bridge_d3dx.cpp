@@ -459,6 +459,7 @@ using d3dcompile_t = int (TRT_GUEST_ABI *)(const void*, size_t, const void*,
 d3dcompile_t g_real_d3dcompile = nullptr;
 
 void trt_d3dx_set_compiler(void* fn) { g_real_d3dcompile = (d3dcompile_t)fn; }
+void* trt_d3dx_get_compiler(void) { return (void*)g_real_d3dcompile; }
 
 int TRT_GUEST_ABI dx11_CompileFromFileW(const u16* path, const void* defines,
                                         const void* includes,

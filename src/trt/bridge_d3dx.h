@@ -36,6 +36,7 @@ int trt_bridge_register_d3dx(void);
 // d3dcompiler_47); guests calling D3DCompile directly go through the
 // SYSTEM route and never need this
 void trt_d3dx_set_compiler(void* fn);
+void* trt_d3dx_get_compiler(void);
 
 #ifdef __cplusplus
 }
