@@ -1223,7 +1223,46 @@ i32 TRT_GUEST_ABI sec_SetContextAttributes(void*, u32, void*, u32) {
   return SEC_E_UNSUPPORTED_;
 }
 
-void* TRT_GUEST_ABI sec_InitSecurityInterface(void) { return nullptr; }
+// SecurityFunctionTableW layout (sspi.h): dwVersion then the function
+// pointers in documented order. Entries point at the same honest
+// implementations as the direct exports; unsupported operations return
+// SEC_E_UNSUPPORTED_FUNCTION rather than a null table crashing callers
+// that dereference it (curl/OpenSSL SSPI loaders do).
+i32 TRT_GUEST_ABI sec_Unsupported() { return SEC_E_UNSUPPORTED_; }
+void* TRT_GUEST_ABI sec_InitSecurityInterface(void) {
+  static void* table[28] = {};
+  if (!table[0]) {
+    table[0] = (void*)(uintptr_t)1;  // dwVersion
+    table[1] = (void*)&sec_EnumerateSecurityPackages;
+    table[2] = (void*)&sec_QuerySecurityPackageInfo;
+    table[3] = (void*)&sec_AcquireCredentialsHandle;
+    table[4] = (void*)&sec_FreeCredOrSecHandle;   // FreeCredentialsHandle
+    table[5] = (void*)&sec_Unsupported;           // Reserved2
+    table[6] = (void*)&sec_InitializeSecurityContext;
+    table[7] = (void*)&sec_AcceptSecurityContext;
+    table[8] = (void*)&sec_CompleteAuthToken;
+    table[9] = (void*)&sec_FreeCredOrSecHandle;   // DeleteSecurityContext
+    table[10] = (void*)&sec_ApplyControlToken;
+    table[11] = (void*)&sec_QueryContextAttributes;
+    table[12] = (void*)&sec_Unsupported;          // ImpersonateSecurityContext
+    table[13] = (void*)&sec_Unsupported;          // RevertSecurityContext
+    table[14] = (void*)&sec_CryptoMsgOp;          // MakeSignature
+    table[15] = (void*)&sec_CryptoMsgOp;          // VerifySignature
+    table[16] = (void*)&sec_FreeContextBuffer;
+    table[17] = (void*)&sec_QuerySecurityPackageInfo;
+    table[18] = (void*)&sec_Unsupported;          // Reserved3
+    table[19] = (void*)&sec_Unsupported;          // Reserved4
+    table[20] = (void*)&sec_Unsupported;          // ExportSecurityContext
+    table[21] = (void*)&sec_Unsupported;          // ImportSecurityContext
+    table[22] = (void*)&sec_Unsupported;          // AddCredentials
+    table[23] = (void*)&sec_Unsupported;          // Reserved8
+    table[24] = (void*)&sec_Unsupported;          // QuerySecurityContextToken
+    table[25] = (void*)&sec_CryptoMsgOp;          // EncryptMessage
+    table[26] = (void*)&sec_CryptoMsgOp;          // DecryptMessage
+    table[27] = (void*)&sec_SetContextAttributes;
+  }
+  return table;
+}
 
 i32 TRT_GUEST_ABI sec_LsaConnectUntrusted(void** handle) {
   if (handle) *handle = nullptr;

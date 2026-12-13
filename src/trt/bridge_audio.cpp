@@ -151,6 +151,20 @@ struct xaudio_voice {
   u32 stream_ended = 0;      // END_OF_STREAM buffer fully played
   u64 decay_ns = 0;          // steady-clock ns of the last playhead advance
   std::deque<xa_pending> pending;
+  float channel_volumes[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+  float output_matrix[64] = {};
+  u32 matrix_src = 0, matrix_dst = 0;
+  // XAUDIO2_FILTER_PARAMETERS + per-channel biquad state.
+  u32 filter_type = 0;  // 0 lowpass 1 bandpass 2 highpass 3 notch
+  float filter_freq = 1.0f;
+  float filter_q = 1.0f;
+  bool filter_set = false;
+  float filt_z1[8] = {}, filt_z2[8] = {};
+  // Effect chain state (descriptors stored; no DSP processors hosted).
+  u32 effect_count = 0;
+  bool effect_enabled[16] = {};
+  u8 effect_params[16][64] = {};
+  u32 effect_param_bytes[16] = {};
 };
 
 struct xaudio_engine {
@@ -402,18 +416,112 @@ void xa_decay(xaudio_voice* v) {
   for (const xa_event& e : events) xa_fire_callback(v, e.slot, e.arg);
 }
 
+// Apply channel volumes, a square output matrix and the voice biquad
+// filter to a copy of the PCM. Returns nullptr when no transform applies.
+std::vector<u8> xa_transform_pcm(xaudio_voice* v, const xa_pending& p,
+                                 u32 bps) {
+  const u32 ch = v->channels ? v->channels : 2;
+  bool need = v->filter_set;
+  for (u32 i = 0; i < ch && i < 8; ++i)
+    if (v->channel_volumes[i] != 1.0f) need = true;
+  const bool matrix = v->matrix_src == ch && v->matrix_dst == ch && ch <= 8;
+  if (matrix) need = true;
+  if (!need || (bps != 2 && bps != 4) || ch > 8) return {};
+  const u32 frames = p.frame_bytes ? p.pcm_bytes / p.frame_bytes : 0;
+  std::vector<u8> out(p.pcm_bytes);
+  memcpy(out.data(), p.pcm, p.pcm_bytes);
+  // Biquad coefficients (RBJ cookbook). XAudio2 Frequency is normalised
+  // 0..1 against Nyquist; OneOverQ is 1/Q.
+  float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+  if (v->filter_set) {
+    const float rate = v->sample_rate ? (float)v->sample_rate : 48000.0f;
+    float f = v->filter_freq * rate * 0.5f;
+    if (f < 10.0f) f = 10.0f;
+    if (f > rate * 0.49f) f = rate * 0.49f;
+    const float w0 = 6.2831853f * f / rate;
+    const float alpha = sinf(w0) * 0.5f * v->filter_q;
+    const float cw = cosf(w0);
+    const float a0 = 1.0f + alpha;
+    switch (v->filter_type) {
+      case 1:  // bandpass (constant 0 dB peak)
+        b0 = alpha / a0; b1 = 0; b2 = -alpha / a0; break;
+      case 2:  // highpass
+        b0 = (1 + cw) * 0.5f / a0; b1 = -(1 + cw) / a0;
+        b2 = (1 + cw) * 0.5f / a0; break;
+      case 3:  // notch
+        b0 = 1.0f / a0; b1 = -2 * cw / a0; b2 = 1.0f / a0; break;
+      default:  // lowpass
+        b0 = (1 - cw) * 0.5f / a0; b1 = (1 - cw) / a0;
+        b2 = (1 - cw) * 0.5f / a0; break;
+    }
+    a1 = -2 * cw / a0;
+    a2 = (1 - alpha) / a0;
+  }
+  for (u32 fr = 0; fr < frames; ++fr) {
+    float in[8] = {}, mixed[8] = {};
+    for (u32 c = 0; c < ch; ++c) {
+      const u8* px = out.data() + (size_t)fr * p.frame_bytes + (size_t)c * bps;
+      if (v->is_float && bps == 4) {
+        memcpy(&in[c], px, 4);
+      } else if (bps == 2) {
+        i16 s16;
+        memcpy(&s16, px, 2);
+        in[c] = (float)s16 / 32768.0f;
+      } else {
+        i32 s32;
+        memcpy(&s32, px, 4);
+        in[c] = (float)s32 / 2147483648.0f;
+      }
+      in[c] *= v->channel_volumes[c];
+    }
+    if (matrix) {
+      for (u32 d = 0; d < ch; ++d) {
+        float acc = 0;
+        for (u32 s2 = 0; s2 < ch; ++s2)
+          acc += in[s2] * v->output_matrix[s2 * ch + d];
+        mixed[d] = acc;
+      }
+    } else {
+      for (u32 c = 0; c < ch; ++c) mixed[c] = in[c];
+    }
+    for (u32 c = 0; c < ch; ++c) {
+      float y = mixed[c];
+      if (v->filter_set) {
+        y = b0 * mixed[c] + v->filt_z1[c];
+        v->filt_z1[c] = b1 * mixed[c] - a1 * y + v->filt_z2[c];
+        v->filt_z2[c] = b2 * mixed[c] - a2 * y;
+      }
+      if (y > 1.0f) y = 1.0f;
+      if (y < -1.0f) y = -1.0f;
+      u8* px = out.data() + (size_t)fr * p.frame_bytes + (size_t)c * bps;
+      if (v->is_float && bps == 4) {
+        memcpy(px, &y, 4);
+      } else if (bps == 2) {
+        const i16 s16 = (i16)(y * 32767.0f);
+        memcpy(px, &s16, 2);
+      } else {
+        const i32 s32 = (i32)(y * 2147483647.0f);
+        memcpy(px, &s32, 4);
+      }
+    }
+  }
+  return out;
+}
+
 // Hand one queued buffer's sliced PCM to the host sink.
 void xa_emit_pending(xaudio_voice* v, xa_pending& p) {
   if (p.emitted || !p.pcm || !p.pcm_bytes) return;
   const u32 bps = p.frame_bytes && v->channels
                       ? p.frame_bytes / (v->channels ? v->channels : 1)
                       : 2;
-  if (!trt_audio_submit_voice((u64)(uintptr_t)v, p.pcm, p.pcm_bytes,
+  std::vector<u8> transformed = xa_transform_pcm(v, p, bps);
+  const void* pcm = transformed.empty() ? p.pcm : transformed.data();
+  if (!trt_audio_submit_voice((u64)(uintptr_t)v, pcm, p.pcm_bytes,
                               v->sample_rate ? v->sample_rate : 48000,
                               v->channels ? v->channels : 2, bps,
                               v->is_float, v->volume)) {
     if (g_hooks.submit) {
-      g_hooks.submit(p.pcm, p.pcm_bytes, v->sample_rate, v->channels, bps,
+      g_hooks.submit(pcm, p.pcm_bytes, v->sample_rate, v->channels, bps,
                      g_hooks.user);
     }
   }
@@ -437,26 +545,82 @@ int TRT_GUEST_ABI xv_GetVoiceDetails(void* self, void* details) {
   return S_OK_;
 }
 int TRT_GUEST_ABI xv_SetOutputVoices(void*, const void*) { return S_OK_; }
-int TRT_GUEST_ABI xv_SetEffectChain(void*, const void*) { return S_OK_; }
-int TRT_GUEST_ABI xv_EnableEffect(void*, u32, u32, u32) { return S_OK_; }
-int TRT_GUEST_ABI xv_DisableEffect(void*, u32, u32, u32) { return S_OK_; }
-void TRT_GUEST_ABI xv_GetEffectState(void*, u32, u32* enabled) {
-  if (enabled) *enabled = 0;
-}
-int TRT_GUEST_ABI xv_SetEffectParameters(void*, u32, const void*, u32, u32) {
+int TRT_GUEST_ABI xv_SetEffectChain(void* self, const void* chain) {
+  // XAUDIO2_EFFECT_CHAIN: EffectCount, pEffectDescriptors[]
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v) return E_NOTIMPL_;
+  v->effect_count = 0;
+  if (chain) {
+    const u32 count = *(const u32*)chain;
+    v->effect_count = count > 16 ? 16 : count;
+    for (u32 i = 0; i < 16; ++i) v->effect_enabled[i] = i < v->effect_count;
+  }
   return S_OK_;
 }
-int TRT_GUEST_ABI xv_GetEffectParameters(void*, u32, void*, u32) {
-  return E_NOTIMPL_;
-}
-int TRT_GUEST_ABI xv_SetFilterParameters(void*, const void*, u32) {
+int TRT_GUEST_ABI xv_EnableEffect(void* self, u32 index, u32, u32) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || index >= v->effect_count) return E_NOTIMPL_;
+  v->effect_enabled[index] = true;
   return S_OK_;
 }
-void TRT_GUEST_ABI xv_GetFilterParameters(void*, void*) {}
-int TRT_GUEST_ABI xv_SetOutputFilterParameters(void*, void*, const void*, u32) {
+int TRT_GUEST_ABI xv_DisableEffect(void* self, u32 index, u32, u32) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || index >= v->effect_count) return E_NOTIMPL_;
+  v->effect_enabled[index] = false;
   return S_OK_;
 }
-void TRT_GUEST_ABI xv_GetOutputFilterParameters(void*, void*, void*) {}
+void TRT_GUEST_ABI xv_GetEffectState(void* self, u32 index, u32* enabled) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (enabled)
+    *enabled = (v && index < v->effect_count && v->effect_enabled[index])
+                   ? 1 : 0;
+}
+int TRT_GUEST_ABI xv_SetEffectParameters(void* self, u32 index,
+                                         const void* params, u32 bytes, u32) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || index >= 16 || !params) return E_NOTIMPL_;
+  const u32 n = bytes > 64 ? 64 : bytes;
+  memcpy(v->effect_params[index], params, n);
+  v->effect_param_bytes[index] = n;
+  return S_OK_;
+}
+int TRT_GUEST_ABI xv_GetEffectParameters(void* self, u32 index, void* params,
+                                         u32 bytes) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || index >= 16 || !params) return E_NOTIMPL_;
+  const u32 n = bytes < v->effect_param_bytes[index]
+                    ? bytes : v->effect_param_bytes[index];
+  memcpy(params, v->effect_params[index], n);
+  return S_OK_;
+}
+int TRT_GUEST_ABI xv_SetFilterParameters(void* self, const void* params, u32) {
+  // XAUDIO2_FILTER_PARAMETERS: Type, Frequency, OneOverQ
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || !params) return E_NOTIMPL_;
+  const u32* u = (const u32*)params;
+  const float* f = (const float*)params;
+  v->filter_type = u[0];
+  v->filter_freq = f[1];
+  v->filter_q = f[2] > 0.0f ? f[2] : 1.0f;
+  v->filter_set = true;
+  return S_OK_;
+}
+void TRT_GUEST_ABI xv_GetFilterParameters(void* self, void* params) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || !params) return;
+  u32* u = (u32*)params;
+  float* f = (float*)params;
+  u[0] = v->filter_type;
+  f[1] = v->filter_freq;
+  f[2] = v->filter_q;
+}
+int TRT_GUEST_ABI xv_SetOutputFilterParameters(void* self, void*, const void* p,
+                                               u32 opset) {
+  return xv_SetFilterParameters(self, p, opset);
+}
+void TRT_GUEST_ABI xv_GetOutputFilterParameters(void* self, void*, void* p) {
+  xv_GetFilterParameters(self, p);
+}
 int TRT_GUEST_ABI xv_SetVolume(void* self, float volume, u32 opset) {
   (void)opset;
   if (self) ((xaudio_voice*)self)->volume = volume;
@@ -465,17 +629,37 @@ int TRT_GUEST_ABI xv_SetVolume(void* self, float volume, u32 opset) {
 void TRT_GUEST_ABI xv_GetVolume(void* self, float* out) {
   if (out) *out = self ? ((xaudio_voice*)self)->volume : 1.0f;
 }
-int TRT_GUEST_ABI xv_SetChannelVolumes(void*, u32, const float*, u32) {
+int TRT_GUEST_ABI xv_SetChannelVolumes(void* self, u32 channels,
+                                       const float* vols, u32) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || !vols) return E_NOTIMPL_;
+  for (u32 i = 0; i < channels && i < 8; ++i) v->channel_volumes[i] = vols[i];
   return S_OK_;
 }
-void TRT_GUEST_ABI xv_GetChannelVolumes(void*, u32, float* out) {
-  if (out) out[0] = 1.0f;
+void TRT_GUEST_ABI xv_GetChannelVolumes(void* self, u32 channels, float* out) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!out) return;
+  for (u32 i = 0; i < channels; ++i)
+    out[i] = (v && i < 8) ? v->channel_volumes[i] : 1.0f;
 }
-int TRT_GUEST_ABI xv_SetOutputMatrix(void*, void*, u32, u32, const float*, u32) {
+int TRT_GUEST_ABI xv_SetOutputMatrix(void* self, void*, u32 src, u32 dst,
+                                     const float* matrix, u32) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!v || !matrix || src > 8 || dst > 8) return E_NOTIMPL_;
+  memcpy(v->output_matrix, matrix, (size_t)src * dst * sizeof(float));
+  v->matrix_src = src;
+  v->matrix_dst = dst;
   return S_OK_;
 }
-void TRT_GUEST_ABI xv_GetOutputMatrix(void*, void*, u32, u32, float* out) {
-  if (out) out[0] = 1.0f;
+void TRT_GUEST_ABI xv_GetOutputMatrix(void* self, void*, u32 src, u32 dst,
+                                      float* out) {
+  xaudio_voice* v = (xaudio_voice*)self;
+  if (!out) return;
+  for (u32 i = 0; i < src * dst; ++i) out[i] = 0.0f;
+  if (v && v->matrix_src == src && v->matrix_dst == dst)
+    memcpy(out, v->output_matrix, (size_t)src * dst * sizeof(float));
+  else
+    for (u32 i = 0; i < src && i < dst; ++i) out[i * dst + i] = 1.0f;
 }
 void TRT_GUEST_ABI xv_DestroyVoice(void*) {}
 
