@@ -12210,16 +12210,16 @@ static void test_run113_portal_coffin() {
 // advapi32 token/SID implementations (contract family was unmapped).
 static void test_security_base_nullsleep() {
   const char* contract = "api-ms-win-security-base-l1-1-0.dll";
-  auto p_open = resolve_fn<int (*)(void*, u32, void**)>(
+  auto p_open = resolve_fn<int (TRT_GUEST_ABI*)(void*, u32, void**)>(
       contract, "OpenProcessToken");
-  auto p_info = resolve_fn<int (*)(void*, u32, void*, u32, u32*)>(
+  auto p_info = resolve_fn<int (TRT_GUEST_ABI*)(void*, u32, void*, u32, u32*)>(
       contract, "GetTokenInformation");
-  auto p_adjust = resolve_fn<int (*)(void*, int, const void*, u32, void*, u32*)>(
+  auto p_adjust = resolve_fn<int (TRT_GUEST_ABI*)(void*, int, const void*, u32, void*, u32*)>(
       contract, "AdjustTokenPrivileges");
-  auto p_sub = resolve_fn<u32* (*)(void*, u32)>(contract, "GetSidSubAuthority");
-  auto p_subcount = resolve_fn<u8* (*)(void*)>(
+  auto p_sub = resolve_fn<u32* (TRT_GUEST_ABI*)(void*, u32)>(contract, "GetSidSubAuthority");
+  auto p_subcount = resolve_fn<u8* (TRT_GUEST_ABI*)(void*)>(
       contract, "GetSidSubAuthorityCount");
-  auto p_lookup = resolve_fn<int (*)(const char*, const char*, u64*)>(
+  auto p_lookup = resolve_fn<int (TRT_GUEST_ABI*)(const char*, const char*, u64*)>(
       contract, "LookupPrivilegeValueA");
   check(p_open && p_info && p_adjust && p_sub && p_subcount && p_lookup,
         "security-base contract resolves token/SID surface");
@@ -12229,9 +12229,12 @@ static void test_security_base_nullsleep() {
   check(p_open(nullptr, 0x0008 | 0x0020, &token) == 1 && token,
         "security-base OpenProcessToken");
   // TokenUser (1): SID_AND_ATTRIBUTES + SID; walk it with the SID helpers.
-  u8 buf[128] = {};
+  alignas(8) u8 buf[40] = {};
+  memset(buf + 36, 0x5a, 4);
   u32 need = 0;
-  check(p_info(token, 1, buf, sizeof(buf), &need) == 1 && need >= 36,
+  check(!p_info(token, 1, buf, 35, &need) && need == 36 && trt_GetLastError() == 122,
+        "short TokenUser reports required length");
+  check(p_info(token, 1, buf, 36, &need) == 1 && need == 36 && buf[36] == 0x5a && buf[39] == 0x5a,
         "security-base GetTokenInformation TokenUser");
   void* sid = nullptr;
   memcpy(&sid, buf, sizeof(sid));
@@ -12247,14 +12250,17 @@ static void test_security_base_nullsleep() {
         "LookupPrivilegeValueA SeDebugPrivilege LUID 20");
   check(p_lookup(nullptr, "SeNoSuchPrivilege", &luid) == 0,
         "LookupPrivilegeValueA unknown -> FALSE");
-  struct { u32 count; u64 luid; u32 attrs; u32 pad; } tp{1, 23, 2, 0};
+  struct { u32 count, luid, high, attrs; } tp{1, 23, 0, 0};
   u8 prev[256] = {};
   u32 ret_len = 0;
+  check(!p_adjust(token, 0, &tp, 15, prev, &ret_len) && ret_len == 16 &&
+            trt_GetLastError() == 122, "short privilege output is atomic");
   check(p_adjust(token, 0, &tp, sizeof(prev), prev, &ret_len) == 1 &&
-            ret_len > 4,
+            ret_len == 16 && prev[0] == 1 && prev[4] == 23 && prev[12] == 3 && trt_GetLastError() == 0,
         "AdjustTokenPrivileges held privilege + previous state");
   tp.luid = 20;
-  check(p_adjust(token, 0, &tp, 0, nullptr, &ret_len) == 1,
+  tp.attrs = 2;
+  check(p_adjust(token, 0, &tp, 0, nullptr, &ret_len) == 1 && trt_GetLastError() == 1300,
         "AdjustTokenPrivileges unheld privilege returns TRUE "
         "(ERROR_NOT_ALL_ASSIGNED semantics)");
   check(p_adjust((void*)(uintptr_t)0x1234, 0, &tp, 0, nullptr, nullptr) == 0,

@@ -481,7 +481,9 @@ bool clip_visible(void* hdc, i32 x, i32 y) {
       return !s.mask || s.mask[(size_t)y * (size_t)s.w + (size_t)x];
     }
   }
-  return false;
+  // Valid DC, no drawing yet. Query the same initial clip as ensure_locked
+  // without allocating a surface or evicting another DC's pixels.
+  return hdc && x >= 0 && x < kDefaultW && y >= 0 && y < kDefaultH;
 }
 
 bool clip_rect_visible(void* hdc, i32 l, i32 t, i32 r, i32 b) {
@@ -503,7 +505,7 @@ bool clip_rect_visible(void* hdc, i32 l, i32 t, i32 r, i32 b) {
       return false;
     }
   }
-  return false;
+  return hdc && l < r && t < b && r > 0 && b > 0 && l < kDefaultW && t < kDefaultH;
 }
 
 bool clip_snapshot(void* hdc, clip_state* out) {

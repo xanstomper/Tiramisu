@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mutex>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -791,6 +792,7 @@ namespace {
 
 // token records: OpenProcessToken hands these out
 constexpr u32 TOKEN_HANDLE_TAG = 0x544B0000u;  // 'TK'
+std::mutex g_token_mu;
 bool g_token_used[8];
 
 // Held privileges per token record: {LUID low part, attributes}.
@@ -815,6 +817,7 @@ inline void token_privs_init(int slot) {
 }
 
 bool token_is_valid(u32 h) {
+  std::lock_guard<std::mutex> guard(g_token_mu);
   if ((h & 0xFFFF0000u) != TOKEN_HANDLE_TAG) return false;
   const u32 idx = h & 0xFFFFu;
   return idx > 0 && idx <= 8 && g_token_used[idx - 1];
@@ -836,7 +839,7 @@ constexpr u32 TOKEN_APPCONTAINER_SID = 31;
 // the pseudo user SID: S-1-5-88-1-1001 (a domain-less local player).
 // SID layout: Revision u8, SubAuthorityCount u8, IdentifierAuthority
 // (6 bytes BE, 0x000000000005 = NT authority), SubAuthority[] u32 LE.
-constexpr u8 k_sid_bytes[24] = {
+constexpr u8 k_sid_bytes[] = {
     1,                 // revision
     3,                 // sub-authority count (88, 1, 1001)
     0, 0, 0, 0, 0, 5,  // ID authority: NT
@@ -848,7 +851,7 @@ constexpr u8 k_sid_bytes[24] = {
 // the integrity SID: S-1-16-8192 (medium integrity)
 constexpr u8 k_il_sid[12] = {1, 1, 0, 0, 0, 0, 0, 16, 0, 32, 0, 0};
 
-constexpr u32 k_token_user_size = 36;    // SID_AND_ATTRIBUTES(12) + SID(24)
+constexpr u32 k_token_user_size = 16 + sizeof(k_sid_bytes);  // PE64 header + 3 subauthorities
 constexpr u32 k_token_il_size = 40;      // SID_AND_ATTRIBUTES(12) + SID(12) + mask room
 constexpr u32 k_token_stats_size = 72;   // LUIDs + type/level fields
 constexpr u32 k_token_appcontainer_size = 8;  // { PSID } = NULL (no AppContainer)
@@ -888,6 +891,7 @@ void* TRT_GUEST_ABI trt_OpenProcessToken(void* process, u32 desired,
     token_set_last_error(5);  // ERROR_ACCESS_DENIED
     return 0;
   }
+  std::lock_guard<std::mutex> guard(g_token_mu);
   int slot = -1;
   for (int i = 0; i < 8; ++i)
     if (!g_token_used[i]) { slot = i; break; }
@@ -967,8 +971,7 @@ int TRT_GUEST_ABI trt_GetTokenInformation(void* token, u32 cls,
     // the u32 at +4, that would zero the pointer's upper half.
     u8* sid = out + 16;
     memcpy(sid, k_sid_bytes, sizeof(k_sid_bytes));
-    *(void**)(out + 0) = sid;
-    *(u32*)(out + 8) = 0;  // attributes
+    memcpy(out, &sid, sizeof(sid));  // attributes already zero
   } else if (cls == TOKEN_INTEGRITY_LEVEL) {
     u8* sid = out + 16;
     memcpy(sid, k_il_sid, sizeof(k_il_sid));
@@ -1302,62 +1305,50 @@ int TRT_GUEST_ABI trt_AdjustTokenPrivileges(void* tok, int disable_all,
     return 0;
   }
   const int slot = (int)(h & 0xFFFFu) - 1;
-  // TOKEN_PRIVILEGES: u32 count, then {u64 LUID, u32 attributes} entries
-  // (16 bytes each on x64; the guest layout here is the host layout).
-  struct priv_entry { u64 luid; u32 attrs; u32 pad; };
-  const u32 prev_count = (u32)g_token_priv_count[slot];
-  const u32 prev_need = 4u + prev_count * (u32)sizeof(priv_entry);
-  if (prev_state) {
-    if (buf_len < prev_need) {
-      if (ret_len) *ret_len = prev_need;
-      token_set_last_error(122);  // ERROR_INSUFFICIENT_BUFFER
-      return 0;
-    }
-    u8* out = (u8*)prev_state;
-    memcpy(out, &prev_count, 4);
-    for (u32 i = 0; i < prev_count; ++i) {
-      priv_entry e{(u64)g_token_privs[slot][i].luid,
-                   g_token_privs[slot][i].attrs, 0};
-      memcpy(out + 4 + i * sizeof(priv_entry), &e, sizeof(e));
-    }
-  }
-  if (ret_len) *ret_len = prev_need;
-  if (disable_all) {
-    for (int i = 0; i < g_token_priv_count[slot]; ++i)
-      g_token_privs[slot][i].attrs = 0;
-    token_set_last_error(0);
-    return 1;
-  }
-  if (!new_state) {
-    token_set_last_error(87);  // ERROR_INVALID_PARAMETER
-    return 0;
-  }
+  // A Windows LUID is two DWORDs, aligned to four bytes on both ABIs.
+  // Stage the update so a short PreviousState buffer changes nothing.
+  struct entry { u32 low, high, attrs; };
+  static_assert(sizeof(entry) == 12);
+  if (!disable_all && !new_state) { token_set_last_error(87); return 0; }
   u32 count = 0;
-  memcpy(&count, new_state, 4);
-  if (count > 64) {
-    token_set_last_error(87);
-    return 0;
-  }
+  if (!disable_all) memcpy(&count, new_state, 4);
+  if (count > 64) { token_set_last_error(87); return 0; }
+  std::lock_guard<std::mutex> guard(g_token_mu);
+  token_priv pending[k_max_token_privs]{};
+  int n = g_token_priv_count[slot];
+  memcpy(pending, g_token_privs[slot], sizeof(pending));
+  entry previous[k_max_token_privs]{};
+  u32 changed = 0;
   bool not_all = false;
-  const u8* in = (const u8*)new_state;
-  for (u32 i = 0; i < count; ++i) {
-    priv_entry e;
-    memcpy(&e, in + 4 + i * sizeof(priv_entry), sizeof(e));
-    bool held = false;
-    for (int j = 0; j < g_token_priv_count[slot]; ++j) {
-      if (g_token_privs[slot][j].luid == (u32)e.luid && e.luid >> 32 == 0) {
-        held = true;
-        if (e.attrs & 4u) {  // SE_PRIVILEGE_REMOVED
-          g_token_privs[slot][j] =
-              g_token_privs[slot][--g_token_priv_count[slot]];
-        } else {
-          g_token_privs[slot][j].attrs = e.attrs & 3u;
-        }
-        break;
-      }
+  for (u32 i = 0; i < (disable_all ? (u32)n : count); ++i) {
+    entry request{};
+    if (disable_all) request.low = pending[i].luid;
+    else memcpy(&request, (const u8*)new_state + 4 + i * sizeof(entry), sizeof(entry));
+    int j = 0;
+    while (j < n && pending[j].luid != request.low) ++j;
+    if (request.high || j == n) { not_all = true; continue; }
+    if (request.attrs & 4u) {
+      // Removal is irreversible and is not returned as a restorable entry.
+      for (int k = j + 1; k < n; ++k) pending[k - 1] = pending[k];
+      --n;
+      continue;
     }
-    if (!held) not_all = true;
+    const u32 next = (pending[j].attrs & ~2u) | (request.attrs & 2u);
+    if (next == pending[j].attrs) continue;
+    u32 k = 0;
+    while (k < changed && previous[k].low != request.low) ++k;
+    if (k == changed) previous[changed++] = {request.low, 0, pending[j].attrs};
+    pending[j].attrs = next;
   }
+  if (prev_state) {
+    const u32 need = 4 + changed * sizeof(entry);
+    if (ret_len) *ret_len = need;
+    if (buf_len < need) { token_set_last_error(122); return 0; }
+    memcpy(prev_state, &changed, 4);
+    memcpy((u8*)prev_state + 4, previous, changed * sizeof(entry));
+  }
+  g_token_priv_count[slot] = n;
+  memcpy(g_token_privs[slot], pending, sizeof(pending));
   // Win32: TRUE even when some privileges were not held, with
   // ERROR_NOT_ALL_ASSIGNED (1300) as the last error.
   token_set_last_error(not_all ? 1300u : 0u);
@@ -2275,6 +2266,7 @@ int TRT_GUEST_ABI trt_MakeSelfRelativeSD(const void* sd, void* dest, u32* dest_l
 static thread_local bool t_thread_impersonating = false;
 
 static void* alloc_dup_token_slot() {
+  std::lock_guard<std::mutex> guard(g_token_mu);
   for (int i = 0; i < 8; ++i) {
     if (!g_token_used[i]) {
       g_token_used[i] = true;
