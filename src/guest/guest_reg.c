@@ -24,7 +24,7 @@ __attribute__((dllimport)) i32 GSTD RegOpenKeyExW(void* key, const u16* sub,
 __attribute__((dllimport)) i32 GSTD RegCreateKeyExW(void* key, const u16* sub,
                                                     u32 reserved, void* cls,
                                                     u32 options, u32 sam,
-                                                    void** out, u32* disp);
+                                                    void* security, void** out, u32* disp);
 __attribute__((dllimport)) i32 GSTD RegQueryValueExW(void* key, const u16* name,
                                                       u32* reserved, u32* type,
                                                       u8* data, u32* size);
@@ -38,21 +38,21 @@ __attribute__((dllimport)) i32 GSTD RegQueryValueExA(void* key,
                                                       u32* type, u8* data,
                                                       u32* size);
 __attribute__((dllimport)) i32 GSTD RegEnumKeyExW(void* key, u32 index,
-                                                  u16* name, u32 cchMax,
+                                                  u16* name, u32* nameLen,
                                                   u32* reserved,
-                                                  u32* lpcchName,
+                                                  u16* cls, u32* classLen,
                                                   u32* lastWrite);
 
 __attribute__((dllimport)) i32 GSTD RegCreateKeyExA(void* key, const char* sub,
                                                     u32 reserved, void* cls,
                                                     u32 options, u32 sam,
-                                                    void** out, u32* disp);
+                                                    void* security, void** out, u32* disp);
 __attribute__((dllimport)) i32 GSTD RegCreateKeyA(void* key, const char* sub,
                                                   void** out);
 __attribute__((dllimport)) i32 GSTD RegEnumKeyExA(void* key, u32 index,
-                                                  char* name, u32 cchMax,
+                                                  char* name, u32* nameLen,
                                                   u32* reserved,
-                                                  u32* lpcchName,
+                                                  char* cls, u32* classLen,
                                                   u32* lastWrite);
 __attribute__((dllimport)) i32 GSTD RegQueryInfoKeyA(void* key, char* cls,
                                                      u32* cbCls, u32* reserved,
@@ -154,7 +154,7 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
 
   // 2. create it (as a game does on first run)
   u32 disposition = 0;
-  hr = RegCreateKeyExW(HKEY_CURRENT_USER, sub, 0, 0, 0, 0x20019, &key,
+  hr = RegCreateKeyExW(HKEY_CURRENT_USER, sub, 0, 0, 0, 0x20019, 0, &key,
                        &disposition);
   bits |= (hr == 0 && key != 0) ? 0x2u : 0u;
 
@@ -191,7 +191,7 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
                         '\\', 'T', 'i', 'r', 'a', 'm', 'i', 's', 'u',
                         '\\', 'H', 'K', 'L', 'M', 0};
   void* lmkey = 0;
-  hr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, lmsub, 0, 0, 0, 0x20019, &lmkey,
+  hr = RegCreateKeyExW(HKEY_LOCAL_MACHINE, lmsub, 0, 0, 0, 0x20019, 0, &lmkey,
                        &disposition);
   bits |= (hr == 0 && lmkey != 0) ? 0x20u : 0u;
 
@@ -204,8 +204,8 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
   i32 enum_hr = 2;
   if (hr == 0) {
     for (u32 i = 0; i < 8; ++i) {
-      enum_hr = RegEnumKeyExW(softkey, i, namebuf, (u32)(sizeof(namebuf) / 2),
-                              0, &name_len, 0);
+      name_len = (u32)(sizeof(namebuf) / 2);
+      enum_hr = RegEnumKeyExW(softkey, i, namebuf, &name_len, 0, 0, 0, 0);
       if (enum_hr != 0) break;
       if (name_len == 0) break;
     }
@@ -218,7 +218,7 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
   {
     void* akey = 0;
     hr = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Tiramisu", 0, 0, 0,
-                         0x20019, &akey, &disposition);
+                         0x20019, 0, &akey, &disposition);
     bits |= (hr == 0 && akey != 0) ? 0x4000u : 0u;
     void* bkey = 0;
     hr = RegCreateKeyA(HKEY_CURRENT_USER, "Software\\TiramisuA", &bkey);
@@ -249,10 +249,10 @@ u32 GSTD reg_boot(u64 a, u64 b, u64 c) {
     int efound = 0;
     if (softkey) {
       for (u32 i = 0; i < 8; ++i) {
-        eenum = RegEnumKeyExA(softkey, i, ename, (u32)sizeof(ename), 0, &elen,
-                              0);
+        elen = (u32)sizeof(ename);
+        eenum = RegEnumKeyExA(softkey, i, ename, &elen, 0, 0, 0, 0);
         if (eenum != 0) break;
-        if (elen == 9 && ename[0] == 'T') { efound = 1; break; }
+        if (elen == 8 && ename[8] == 0 && ename[0] == 'T') { efound = 1; break; }
       }
     }
     bits |= efound ? 0x200000u : 0u;

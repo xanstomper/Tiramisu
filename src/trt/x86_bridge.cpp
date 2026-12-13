@@ -157,9 +157,66 @@ static void call_gl_doubles(void* fn, const uint32_t* words, int slots) {
     }
 }
 
+// Registry return slots are DWORDs in PE32. Never give a guest HKEY*
+// directly to a PE64 routine that writes a pointer-sized handle.
+template<class Ch>
+static u32 reg_key32(x86_context* ctx, void* fn, const char* symbol, const u32* a) {
+    auto ptr = [&](u32 va) -> void* { return va ? ctx->mem.base + va : nullptr; };
+    auto span = [&](u32 va, u32 bytes) { return x86_nt_span(ctx, va, bytes); };
+    if (!ctx->mem.base) return 87;
+    if (sym_eq(symbol,"RegEnumKeyExW") || sym_eq(symbol,"RegEnumKeyExA")) {
+        if (a[4] || !span(a[3],4) || !a[2] || (a[5] && !a[6]) ||
+            (a[6] && !span(a[6],4)) || (a[7] && !span(a[7],8))) return 87;
+        u32 n = x86_mem_read32(ctx,a[3]);
+        u32 nc = a[6] ? x86_mem_read32(ctx,a[6]) : 0;
+        // Virtual hive names are at most 255 characters, plus terminator.
+        const u32 limit = n > 256 ? 256 : n;
+        if ((limit && !span(a[2],limit*sizeof(Ch))) || (a[5] && nc && !span(a[5],sizeof(Ch)))) return 87;
+        using Enum = int (TRT_BRIDGE_ABI*)(u64,u32,Ch*,u32*,u32*,Ch*,u32*,void*);
+        u32 rc = reinterpret_cast<Enum>(fn)(a[0],a[1],(Ch*)ptr(a[2]),&n,nullptr,
+                                             (Ch*)ptr(a[5]),a[6] ? &nc : nullptr,ptr(a[7]));
+        if (!rc) {
+            x86_mem_write32(ctx,a[3],n);
+            if (a[6]) x86_mem_write32(ctx,a[6],nc);
+        }
+        return rc;
+    }
+    const bool create = sym_eq(symbol,"RegCreateKeyExW") || sym_eq(symbol,"RegCreateKeyExA");
+    const u32 output = a[create ? 7 : 4];
+    if (!span(output,4) || !x86_process_text(ctx,a[1],sizeof(Ch)==2,false)) return 87;
+    void* key = nullptr;
+    int rc;
+    if (create) {
+        if (a[6]) return 50;  // SECURITY_ATTRIBUTES is not supported by the hive.
+        if (a[8] && !span(a[8],4)) return 87;
+        u32 disposition = 0;
+        using Create = int (TRT_BRIDGE_ABI*)(u64,const Ch*,u32,void*,u32,u32,void*,void**,u32*);
+        rc = reinterpret_cast<Create>(fn)(a[0],(const Ch*)ptr(a[1]),a[2],nullptr,
+                                          a[4],a[5],nullptr,&key,&disposition);
+        if (!rc && a[8]) x86_mem_write32(ctx,a[8],disposition);
+    } else {
+        using Open = int (TRT_BRIDGE_ABI*)(u64,const Ch*,u32,u32,void**);
+        rc = reinterpret_cast<Open>(fn)(a[0],(const Ch*)ptr(a[1]),a[2],a[3],&key);
+    }
+    if (!rc) x86_mem_write32(ctx,output,(u32)(uintptr_t)key);
+    return rc;
+}
+
 // Call an already-resolved 64-bit bridge function with 32-bit arguments.
 static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
                             const char* symbol, uint32_t* args, int nargs) {
+    // A host function table is neither addressable nor callable by a PE32 guest.
+    if ((mod_eq(module, "secur32") || mod_eq(module, "sspicli")) &&
+        (sym_eq(symbol,"InitSecurityInterfaceA") || sym_eq(symbol,"InitSecurityInterfaceW"))) {
+        ctx->last_error = 50;
+        return 0;
+    }
+    if (mod_eq(module, "advapi32")) {
+        if (sym_eq(symbol,"RegCreateKeyExW") || sym_eq(symbol,"RegOpenKeyExW") || sym_eq(symbol,"RegEnumKeyExW"))
+            return reg_key32<u16>(ctx,fn,symbol,args);
+        if (sym_eq(symbol,"RegCreateKeyExA") || sym_eq(symbol,"RegOpenKeyExA") || sym_eq(symbol,"RegEnumKeyExA"))
+            return reg_key32<char>(ctx,fn,symbol,args);
+    }
     if (mod_eq(module, "opengl32")) {
         // Immediate commands take unpromoted IEEE floats, never host GPRs.
         if (sym_eq(symbol, "glTexCoord1f") || sym_eq(symbol, "glTexCoord2f") ||

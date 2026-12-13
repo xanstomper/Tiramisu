@@ -1230,37 +1230,38 @@ i32 TRT_GUEST_ABI sec_SetContextAttributes(void*, u32, void*, u32) {
 // that dereference it (curl/OpenSSL SSPI loaders do).
 i32 TRT_GUEST_ABI sec_Unsupported() { return SEC_E_UNSUPPORTED_; }
 void* TRT_GUEST_ABI sec_InitSecurityInterface(void) {
-  static void* table[28] = {};
-  if (!table[0]) {
-    table[0] = (void*)(uintptr_t)1;  // dwVersion
-    table[1] = (void*)&sec_EnumerateSecurityPackages;
-    table[2] = (void*)&sec_QuerySecurityPackageInfo;
-    table[3] = (void*)&sec_AcquireCredentialsHandle;
-    table[4] = (void*)&sec_FreeCredOrSecHandle;   // FreeCredentialsHandle
-    table[5] = (void*)&sec_Unsupported;           // Reserved2
-    table[6] = (void*)&sec_InitializeSecurityContext;
-    table[7] = (void*)&sec_AcceptSecurityContext;
-    table[8] = (void*)&sec_CompleteAuthToken;
-    table[9] = (void*)&sec_FreeCredOrSecHandle;   // DeleteSecurityContext
-    table[10] = (void*)&sec_ApplyControlToken;
-    table[11] = (void*)&sec_QueryContextAttributes;
-    table[12] = (void*)&sec_Unsupported;          // ImpersonateSecurityContext
-    table[13] = (void*)&sec_Unsupported;          // RevertSecurityContext
-    table[14] = (void*)&sec_CryptoMsgOp;          // MakeSignature
-    table[15] = (void*)&sec_CryptoMsgOp;          // VerifySignature
-    table[16] = (void*)&sec_FreeContextBuffer;
-    table[17] = (void*)&sec_QuerySecurityPackageInfo;
-    table[18] = (void*)&sec_Unsupported;          // Reserved3
-    table[19] = (void*)&sec_Unsupported;          // Reserved4
-    table[20] = (void*)&sec_Unsupported;          // ExportSecurityContext
-    table[21] = (void*)&sec_Unsupported;          // ImportSecurityContext
-    table[22] = (void*)&sec_Unsupported;          // AddCredentials
-    table[23] = (void*)&sec_Unsupported;          // Reserved8
-    table[24] = (void*)&sec_Unsupported;          // QuerySecurityContextToken
-    table[25] = (void*)&sec_CryptoMsgOp;          // EncryptMessage
-    table[26] = (void*)&sec_CryptoMsgOp;          // DecryptMessage
-    table[27] = (void*)&sec_SetContextAttributes;
-  }
+  // Publish only the fully initialized v1 table. Credentials attributes
+  // have a three-argument ABI, unlike the two-argument package query.
+  static void* table[] = {
+      (void*)(uintptr_t)1,  // dwVersion
+      (void*)&sec_EnumerateSecurityPackages,
+      (void*)&sec_QueryContextAttributes,  // QueryCredentialsAttributes (same unsupported contract)
+      (void*)&sec_AcquireCredentialsHandle,
+      (void*)&sec_FreeCredOrSecHandle,   // FreeCredentialsHandle
+      (void*)&sec_Unsupported,           // Reserved2
+      (void*)&sec_InitializeSecurityContext,
+      (void*)&sec_AcceptSecurityContext,
+      (void*)&sec_CompleteAuthToken,
+      (void*)&sec_FreeCredOrSecHandle,   // DeleteSecurityContext
+      (void*)&sec_ApplyControlToken,
+      (void*)&sec_QueryContextAttributes,
+      (void*)&sec_Unsupported,          // ImpersonateSecurityContext
+      (void*)&sec_Unsupported,          // RevertSecurityContext
+      (void*)&sec_CryptoMsgOp,          // MakeSignature
+      (void*)&sec_CryptoMsgOp,          // VerifySignature
+      (void*)&sec_FreeContextBuffer,
+      (void*)&sec_QuerySecurityPackageInfo,
+      (void*)&sec_Unsupported,          // Reserved3
+      (void*)&sec_Unsupported,          // Reserved4
+      (void*)&sec_Unsupported,          // ExportSecurityContext
+      (void*)&sec_Unsupported,          // ImportSecurityContext
+      (void*)&sec_Unsupported,          // AddCredentials
+      (void*)&sec_Unsupported,          // Reserved8
+      (void*)&sec_Unsupported,          // QuerySecurityContextToken
+      (void*)&sec_CryptoMsgOp,          // EncryptMessage
+      (void*)&sec_CryptoMsgOp,          // DecryptMessage
+      (void*)&sec_SetContextAttributes,
+  };
   return table;
 }
 

@@ -499,8 +499,11 @@ int TRT_GUEST_ABI trt_RegOpenKeyExW(u64 hkey, const u16* subkey, u32 options,
 
 int TRT_GUEST_ABI trt_RegCreateKeyExW(u64 hkey, const u16* subkey, u32 reserved,
                                        void* cls, u32 options, u32 sam,
-                                       void** out, u32* disposition) {
-  (void)reserved; (void)cls; (void)options; (void)sam;
+                                       void* security, void** out, u32* disposition) {
+  // The private hive has no ACL inheritance or key class metadata.
+  if (reserved) return 87;
+  if (security) return 50;  // ERROR_NOT_SUPPORTED
+  (void)cls; (void)options; (void)sam;
   load_hive();
   reg_key* root = key_for_handle(hkey);
   if (!out) return 87;  // ERROR_INVALID_PARAMETER
@@ -701,25 +704,23 @@ int TRT_GUEST_ABI trt_RegCloseKey(u64 hkey) {
   return REG_SUCCESS;
 }
 int TRT_GUEST_ABI trt_RegEnumKeyExW(u64 hkey, u32 index, u16* name,
-                                     u32 cchMax, u32* reserved,
-                                     u32* lpcchName, u32* last_write) {
-  (void)reserved; (void)last_write;
+                                     u32* name_len, u32* reserved, u16* cls,
+                                     u32* class_len, void* last_write) {
+  if (!name || !name_len || reserved || (cls && !class_len)) return 87;
   load_hive();
   reg_key* key = key_for_handle(hkey);
   if (!key) return REG_ERROR_INVALID_HANDLE;
-  u32 n = 0;
-  for (reg_key* c = key->child; c; c = c->next_sibling) {
-    if (n == index) {
-      const u32 len = (u32)strlen(c->name) + 1;
-      if (lpcchName) *lpcchName = len;
-      if (!name) return REG_SUCCESS;
-      if (cchMax < len) return REG_ERROR_MORE_DATA;
-      for (u32 i = 0; i < len; ++i) name[i] = (u16)(u8)c->name[i];
-      return REG_SUCCESS;
-    }
-    ++n;
-  }
-  return REG_ERROR_NO_MORE_ITEMS;
+  reg_key* child = key->child;
+  while (child && index) { --index; child = child->next_sibling; }
+  if (!child) return REG_ERROR_NO_MORE_ITEMS;
+  const u32 len = (u32)strlen(child->name);
+  if (*name_len <= len || (cls && !*class_len)) return REG_ERROR_MORE_DATA;
+  for (u32 i = 0; i <= len; ++i) name[i] = (u16)(u8)child->name[i];
+  *name_len = len;  // Capacity includes terminator. Success count excludes it.
+  if (cls) *cls = 0;
+  if (class_len) *class_len = 0;
+  if (last_write) memset(last_write, 0, 8);  // No timestamps in the virtual hive.
+  return REG_SUCCESS;
 }
 
 int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32 cchMax,
@@ -1129,7 +1130,7 @@ int TRT_GUEST_ABI trt_RegOpenKeyExA(u64 hkey, const char* subkey, u32 options,
 }
 
 int TRT_GUEST_ABI trt_RegCreateKeyW(u64 hkey, const u16* subkey, void** out) {
-  return trt_RegCreateKeyExW(hkey, subkey, 0, nullptr, 0, 0, out, nullptr);
+  return trt_RegCreateKeyExW(hkey, subkey, 0, nullptr, 0, 0, nullptr, out, nullptr);
 }
 
 int TRT_GUEST_ABI trt_RegOpenKeyW(u64 hkey, const u16* subkey, void** out) {
@@ -1620,33 +1621,54 @@ u32 TRT_GUEST_ABI reg_TraceMessage(u64 /*handle*/, u32 /*flags*/,
 // handle answers the minimal self-relative descriptor. Pipe-client
 // impersonation has no client identity to assume: named failure.
 namespace {
+std::mutex g_kobj_mu;
 struct kobj_sd { void* handle; u32 len; u8 bytes[512]; };
 kobj_sd g_kobj_sd[16];
 }  // namespace
+int TRT_STDCALL trt_IsBadReadPtr(const void*, u64);
+// The descriptor has no total length field. Copy the relative header and
+// named components only, never guessed trailing bytes or padding in gaps.
+static bool copy_relative_sd(kobj_sd& tmp, const void* sd) {
+  const u8* data = (const u8*)sd;
+  if (trt_IsBadReadPtr(data, 4) || data[0] != 1 || !(data[3] & 0x80) ||
+      trt_IsBadReadPtr(data, 20)) return false;
+  memcpy(tmp.bytes, data, 20);
+  tmp.len = 20;
+  for (unsigned i = 0; i < 4; ++i) {
+    u32 off;
+    memcpy(&off, tmp.bytes + 4 + i * 4, 4);
+    if (!off) continue;
+    if (off < 20 || (off & 3) || off > sizeof(tmp.bytes) - 8 ||
+        trt_IsBadReadPtr(data + off, 8)) return false;
+    const u8* part = data + off;
+    u32 size;
+    if (i < 2) {
+      if (part[0] != 1 || part[1] > 15) return false;
+      size = 8u + 4u * part[1];
+    } else {
+      if (part[0] != 2 && part[0] != 4) return false;
+      size = (u32)part[2] | ((u32)part[3] << 8);
+      if (size < 8 || (size & 3)) return false;
+    }
+    if (size > sizeof(tmp.bytes) - off || trt_IsBadReadPtr(part, size)) return false;
+    memcpy(tmp.bytes + off, part, size);
+    if (tmp.len < off + size) tmp.len = off + size;
+  }
+  return true;
+}
 int TRT_GUEST_ABI reg_SetKernelObjectSecurity(void* handle, u32 /*info*/,
                                               const void* sd) {
   if (!handle || !sd) { trt_SetLastError(87); return 0; }
-  if (*(const u8*)sd != 1) { trt_SetLastError(1337); return 0; }  // bad revision
+  kobj_sd next{};
+  next.handle = handle;
+  if (!copy_relative_sd(next, sd)) { trt_SetLastError(1338); return 0; }
+  std::lock_guard<std::mutex> guard(g_kobj_mu);
   kobj_sd* slot = nullptr;
   for (auto& e : g_kobj_sd) if (e.handle == handle) slot = &e;
   if (!slot)
     for (auto& e : g_kobj_sd) if (!e.handle) { slot = &e; break; }
   if (!slot) { trt_SetLastError(8); return 0; }  // ERROR_NOT_ENOUGH_MEMORY
-  // Self-relative length is not in the header; store the 20-byte header
-  // plus any DACL/SACL/owner/group spans the offsets name, capped.
-  const u8* b = (const u8*)sd;
-  u32 len = 20;
-  const u16 control = (u16)(b[2] | (b[3] << 8));
-  if (control & 0x8000) {  // SE_SELF_RELATIVE: offsets are real
-    for (int i = 0; i < 4; ++i) {
-      u32 off = 0;
-      memcpy(&off, b + 4 + i * 4, 4);
-      if (off > len && off < 512) len = off + 64 < 512 ? off + 64 : 512;
-    }
-  }
-  slot->handle = handle;
-  slot->len = len;
-  memcpy(slot->bytes, sd, len);
+  *slot = next;
   return 1;
 }
 int TRT_GUEST_ABI reg_GetKernelObjectSecurity(void* handle, u32 /*info*/,
@@ -1656,6 +1678,7 @@ int TRT_GUEST_ABI reg_GetKernelObjectSecurity(void* handle, u32 /*info*/,
   const u8* src = nullptr;
   u32 src_len = 20;
   static const u8 k_min_sd[20] = {1, 0, 0x00, 0x80};  // rev1, self-relative
+  std::lock_guard<std::mutex> guard(g_kobj_mu);
   src = k_min_sd;
   for (auto& e : g_kobj_sd)
     if (e.handle == handle) { src = e.bytes; src_len = e.len; }
@@ -1729,27 +1752,16 @@ int TRT_GUEST_ABI trt_RegOpenKeyA(u64 hkey, const char* subkey, void** out) {
   return trt_RegOpenKeyExA(hkey, subkey, 0, 0, out);
 }
 
-int TRT_GUEST_ABI trt_RegEnumKeyA(u64 hkey, u32 index, char* name,
-                                  u32 cchName) {
-  u16 w[256];
-  u32 len = 0;
-  const int rc =
-      trt_RegEnumKeyExW(hkey, index, w, 256, nullptr, &len, nullptr);
-  if (rc != REG_SUCCESS) return rc;
-  if (!name) return REG_SUCCESS;
-  if (cchName < len) return REG_ERROR_MORE_DATA;
-  for (u32 i = 0; i < len; ++i) name[i] = (char)(w[i] & 0x7f);
-  return REG_SUCCESS;
+int TRT_GUEST_ABI trt_RegEnumKeyExA(u64, u32, char*, u32*, u32*, char*, u32*, void*);
+int TRT_GUEST_ABI trt_RegEnumKeyA(u64 hkey, u32 index, char* name, u32 cchName) {
+  return trt_RegEnumKeyExA(hkey, index, name, &cchName, nullptr, nullptr, nullptr, nullptr);
 }
 
 // run 95: TETR.IO os-fallback — RegEnumKeyA existed, the W spelling did
 // not, so it resolved to the real console advapi32.
 int TRT_GUEST_ABI trt_RegEnumKeyW(u64 hkey, u32 index, u16* name,
                                   u32 cchName) {
-  u32 len = 0;
-  const int rc =
-      trt_RegEnumKeyExW(hkey, index, name, cchName, nullptr, &len, nullptr);
-  return rc;
+  return trt_RegEnumKeyExW(hkey, index, name, &cchName, nullptr, nullptr, nullptr, nullptr);
 }
 
 // Forward declaration: defined below the A-twins.
@@ -1764,29 +1776,29 @@ int TRT_GUEST_ABI trt_RegCreateKeyTransactedW(u64 hkey, const u16* subkey,
 // hive behaviour is identical for both spellings.
 int TRT_GUEST_ABI trt_RegCreateKeyExA(u64 hkey, const char* subkey, u32 reserved,
                                        void* cls, u32 options, u32 sam,
-                                       void** out, u32* disposition) {
+                                       void* security, void** out, u32* disposition) {
   u16 w[256];
   if (subkey) ascii_to_u16(subkey, w, 256);
   return trt_RegCreateKeyExW(hkey, subkey ? w : nullptr, reserved, cls, options,
-                             sam, out, disposition);
+                             sam, security, out, disposition);
 }
 
 int TRT_GUEST_ABI trt_RegCreateKeyA(u64 hkey, const char* subkey, void** out) {
-  return trt_RegCreateKeyExA(hkey, subkey, 0, nullptr, 0, 0, out, nullptr);
+  return trt_RegCreateKeyExA(hkey, subkey, 0, nullptr, 0, 0, nullptr, out, nullptr);
 }
 
-int TRT_GUEST_ABI trt_RegEnumKeyExA(u64 hkey, u32 index, char* name, u32 cchMax,
-                                     u32* reserved, u32* lpcchName,
-                                     u32* last_write) {
-  u16 w[256];
-  u32 len = 0;
-  const int rc =
-      trt_RegEnumKeyExW(hkey, index, w, 256, reserved, &len, last_write);
+int TRT_GUEST_ABI trt_RegEnumKeyExA(u64 hkey, u32 index, char* name, u32* name_len,
+                                     u32* reserved, char* cls, u32* class_len,
+                                     void* last_write) {
+  if (!name || !name_len || (cls && !class_len)) return 87;
+  u16 w[256], empty_class = 0;
+  u32 len = *name_len < 256 ? *name_len : 256;
+  const int rc = trt_RegEnumKeyExW(hkey, index, w, &len, reserved,
+                                  cls ? &empty_class : nullptr, class_len, last_write);
   if (rc != REG_SUCCESS) return rc;
-  if (lpcchName) *lpcchName = len;
-  if (!name) return REG_SUCCESS;
-  if (cchMax < len) return REG_ERROR_MORE_DATA;
-  for (u32 i = 0; i < len; ++i) name[i] = (char)(w[i] & 0x7f);
+  for (u32 i = 0; i <= len; ++i) name[i] = (char)w[i];
+  if (cls) *cls = 0;
+  *name_len = len;
   return REG_SUCCESS;
 }
 
@@ -1827,7 +1839,7 @@ int TRT_GUEST_ABI trt_RegSetValueA(u64 hkey, const char* subkey, u32 type,
   if (subkey) ascii_to_u16(subkey, wsub, 256);
   void* key = nullptr;
   const int rc = trt_RegCreateKeyExW(hkey, subkey ? wsub : nullptr, 0, nullptr,
-                                     0, 0, &key, nullptr);
+                                     0, 0, nullptr, &key, nullptr);
   if (rc != REG_SUCCESS || !key)
     return rc != REG_SUCCESS ? rc : REG_ERROR_INVALID_HANDLE;
   const u64 hk = (u64)(uintptr_t)key;
@@ -2004,8 +2016,8 @@ int TRT_GUEST_ABI trt_ReportEventA(void* hEventLog, u16 type, u16 category,
 int TRT_GUEST_ABI trt_RegCreateKeyTransactedW(
     u64 hkey, const u16* subkey, u32 reserved, void* cls, u32 options, u32 sam,
     void* sa, void** out, u32* disposition, void* tx, void* ext) {
-  (void)sa; (void)tx; (void)ext;
-  return trt_RegCreateKeyExW(hkey, subkey, reserved, cls, options, sam, out,
+  (void)tx; (void)ext;
+  return trt_RegCreateKeyExW(hkey, subkey, reserved, cls, options, sam, sa, out,
                              disposition);
 }
 

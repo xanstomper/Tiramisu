@@ -15,11 +15,13 @@
 #include <unistd.h>
 
 extern "C" {
+TRT_GUEST_ABI int trt_RegEnumKeyExA(u64, u32, char*, u32*, u32*, char*, u32*, void*);
+TRT_GUEST_ABI int trt_RegEnumKeyExW(u64, u32, u16*, u32*, u32*, u16*, u32*, void*);
 TRT_GUEST_ABI int trt_RegOpenKeyExA(u64 hkey, const char* subkey, u32 options,
                                     u32 sam, void** out);
 TRT_GUEST_ABI int trt_RegCreateKeyExA(u64 hkey, const char* subkey, u32 reserved,
                                       void* cls, u32 options, u32 sam,
-                                      void** out, u32* disposition);
+                                      void* security, void** out, u32* disposition);
 TRT_GUEST_ABI int trt_RegSetValueExA(u64 hkey, const char* name, u32 reserved,
                                      u32 type, const u8* data, u32 size);
 TRT_GUEST_ABI int trt_RegQueryValueExA(u64 hkey, const char* name, u32* reserved,
@@ -510,7 +512,7 @@ int main(int argc, char** argv) {
   {
     void* h = nullptr;
     CHECK(trt_RegCreateKeyExA(0x80000002ull, "Software\\Valve\\Steam", 0, nullptr,
-                              0, 0xF003F, &h, nullptr) == 0 && h,
+                              0, 0xF003F, nullptr, &h, nullptr) == 0 && h,
           "RegCreateKeyExA(HKLM) returns an issued handle");
     const u64 hv = (u64)(uintptr_t)h;
     const u8 lang[] = "english";
@@ -519,6 +521,23 @@ int main(int argc, char** argv) {
     void* h32 = nullptr;
     CHECK(trt_RegOpenKeyExA(0xFFFFFFFF80000002ull, "Software\\Valve", 0, 1, &h32) == 0 && h32,
           "RegOpenKeyExA(sign-extended HKLM)");
+    const u64 parent = (u64)(uintptr_t)h32;
+    char name[7] = "------", cls[2] = "x";
+    u32 n = 5, nc = 2;
+    u64 stamp = ~0ull;
+    CHECK(trt_RegEnumKeyExA(parent, 0, name, &n, nullptr, cls, &nc, &stamp) == 234 &&
+          !strcmp(name,"------"), "no partial write without terminator space");
+    n = 6;
+    CHECK(trt_RegEnumKeyExA(parent, 0, name, &n, nullptr, cls, &nc, &stamp) == 0 &&
+          n == 5 && !strcmp(name,"Steam") && !nc && !cls[0] && !stamp,
+          "RegEnumKeyExA counts characters, writes class and FILETIME through correct slots");
+    u16 wide[7] = {0,0,0,0,0,1,77};
+    n = 6;
+    CHECK(trt_RegEnumKeyExW(parent, 0, wide, &n, nullptr, nullptr, nullptr, nullptr) == 0 &&
+          n == 5 && wide[0] == 'S' && wide[4] == 'm' && !wide[5] && wide[6] == 77,
+          "RegEnumKeyExW measures WCHARs and preserves sentinel");
+    CHECK(trt_RegEnumKeyExA(parent, 0, name, nullptr, nullptr, nullptr, nullptr, nullptr) == 87,
+          "RegEnumKeyExA requires a length pointer");
     void* h2 = nullptr;
     CHECK(trt_RegOpenKeyExA((u64)(uintptr_t)h32, "Steam", 0, 1, &h2) == 0 && h2,
           "RegOpenKeyExA(subkey of a returned handle)");

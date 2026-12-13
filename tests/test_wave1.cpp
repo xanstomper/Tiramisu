@@ -1415,7 +1415,7 @@ int main() {
           "Wave 6F: LockFileEx, DiskFreeSpace, DriveStrings, Tz, NUMA, and honest IoRing");
 
     // 6. Registry (RegDeleteKeyExW/RegDeleteTreeW/RegFlushKey) & LsaNtStatusToWinError
-    using RegCreate_t  = int(TRT_GUEST_ABI*)(u64, const u16*, u32, void*, u32, u32, void**, u32*);
+    using RegCreate_t  = int(TRT_GUEST_ABI*)(u64, const u16*, u32, void*, u32, u32, void*, void**, u32*);
     using RegOpen_t    = int(TRT_GUEST_ABI*)(u64, const u16*, u32, u32, void**);
     using RegClose_t   = int(TRT_GUEST_ABI*)(u64);
     using RegFlush_t   = int(TRT_GUEST_ABI*)(u64);
@@ -1434,8 +1434,8 @@ int main() {
     make_u16("Software\\TiramisuW6F\\Leaf", w_reg_leaf, 64);
     make_u16("Software\\TiramisuW6F", w_reg_root, 64);
     void *hk1 = nullptr, *hk2 = nullptr, *hk_chk = nullptr;
-    const int rc1 = pRegCreate ? pRegCreate(0x80000001ULL, w_reg_sub, 0, nullptr, 0, 0x20006u, &hk1, nullptr) : -1;
-    const int rc2 = pRegCreate ? pRegCreate(0x80000001ULL, w_reg_leaf, 0, nullptr, 0, 0x20006u, &hk2, nullptr) : -1;
+    const int rc1 = pRegCreate ? pRegCreate(0x80000001ULL, w_reg_sub, 0, nullptr, 0, 0x20006u, nullptr, &hk1, nullptr) : -1;
+    const int rc2 = pRegCreate ? pRegCreate(0x80000001ULL, w_reg_leaf, 0, nullptr, 0, 0x20006u, nullptr, &hk2, nullptr) : -1;
     if (hk1 && pRegClose) pRegClose((u64)(uintptr_t)hk1);
     if (hk2 && pRegClose) pRegClose((u64)(uintptr_t)hk2);
     const int rfl = pRegFlush ? pRegFlush(0x80000001ULL) : -1;

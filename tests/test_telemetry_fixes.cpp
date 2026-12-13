@@ -579,7 +579,7 @@ static void test_crt_descriptor_ownership() {
 
 static void test_shell_settings() {
   auto settings = resolve_fn<void(TRT_STDCALL*)(u32*, u32)>("shell32.dll", "SHGetSettings");
-  auto create = resolve_fn<int(TRT_STDCALL*)(u64, const u16*, u32, void*, u32, u32, void**, u32*)>(
+  auto create = resolve_fn<int(TRT_STDCALL*)(u64, const u16*, u32, void*, u32, u32, void*, void**, u32*)>(
       "advapi32.dll", "RegCreateKeyExW");
   auto set = resolve_fn<int(TRT_STDCALL*)(u64, const char*, u32, u32, const u8*, u32)>(
       "advapi32.dll", "RegSetValueExA");
@@ -587,6 +587,7 @@ static void test_shell_settings() {
   check(settings && create && set && close_key, "shell options and registry exports resolve");
   if (!settings || !create || !set || !close_key) return;
 
+  // The PE32 fixture below uses the same isolated registry.
   char filename[] = ".telemetry-registry-XXXXXX";
   const int seed = mkstemp(filename);
   check(seed >= 0, "create isolated registry fixture");
@@ -596,6 +597,53 @@ static void test_shell_settings() {
   for (size_t i = 0; filename[i]; ++i) hive[i + 3] = (u8)filename[i];
   trt_registry_set_hive_path(hive);
 
+  {
+    x86_context ctx{};
+    x86_cpu_init(&ctx);
+    if (x86_mem_commit(&ctx, 0x10000, 0x10000)) {
+      check(false,"PE32 registry memory");
+    } else {
+      ctx.regs.esp = 0x1f000;
+      auto call = [&](const char* name, std::initializer_list<u32> args) -> u32 {
+        auto fn = resolve_fn<void*>("advapi32.dll",name);
+        u32 va = trt_pe32_bind_dynamic("advapi32",name,0,fn);
+        if (!fn || !trt_pe32_is_trap(va)) return 127;
+        u32 off = 4;
+        for (auto arg : args) { x86_mem_write32(&ctx,ctx.regs.esp+off,arg); off += 4; }
+        int count = -1, caller = -1;
+        auto rc = x86_dispatch_import(&ctx,(va-TRT_PE32_TRAP_BASE)/4,"advapi32",name,&count,&caller);
+        check(count == (int)args.size() && !caller,"PE32 registry stdcall argument count");
+        return rc;
+      };
+      constexpr u32 path=0x11000, handle=0x12000, disp=0x13000, length=0x14000;
+      memcpy(ctx.mem.base+path,"AbiProbe",9);
+      x86_mem_write32(&ctx,handle+4,0xa55aa55au);
+      check(call("RegCreateKeyExA",{0x80000001u,path,0,0,0,2,0,handle,disp}) == 0 &&
+            x86_mem_read32(&ctx,handle+4) == 0xa55aa55au && x86_mem_read32(&ctx,disp) == 1,
+            "PE32 create writes a four-byte HKEY and separate disposition");
+      close_key(x86_mem_read32(&ctx,handle));
+      x86_mem_write32(&ctx,handle,0);
+      check(call("RegOpenKeyExA",{0x80000001u,path,0,2,handle}) == 0 &&
+            x86_mem_read32(&ctx,handle) && x86_mem_read32(&ctx,handle+4) == 0xa55aa55au,
+            "PE32 open preserves the adjacent DWORD");
+      close_key(x86_mem_read32(&ctx,handle));
+      x86_mem_write32(&ctx,length,256);
+      check(call("RegEnumKeyExW",{0x80000001u,0,path,length,0,0,0,0}) == 0 &&
+            x86_mem_read32(&ctx,length) > 0 && x86_mem_read32(&ctx,length) < 256,
+            "PE32 wide enum receives guest capacity pointer");
+      // The interpreter normally maps the full 4 GiB. Explicitly mark
+      // the second page unavailable, then also test the real arena limit.
+      memcpy(ctx.mem.base+path,"AbiProbe",9);
+      ctx.mem.map[0] &= ~(1ull << 32);
+      check(!x86_span_mapped(&ctx,0x1fffe,4) &&
+            call("RegOpenKeyExA",{0x80000001u,path,0,2,0x1fffe}) == 87,
+            "PE32 rejects split output slot");
+      ctx.mem.map[0] |= 1ull << 32;
+      check(call("RegOpenKeyExA",{0x80000001u,path,0,2,0xfffffffeu}) == 87,
+            "PE32 rejects output wrapping past the end of the guest arena");
+    }
+    x86_cpu_reset(&ctx);
+  }
   u32 state = 0x8000u;
   settings(&state, 0x2002u);
   check(state == 0x8800u, "shell option defaults preserve unrequested bits");
@@ -604,7 +652,7 @@ static void test_shell_settings() {
   u16 key_name[sizeof(advanced)]{};
   for (size_t i = 0; i < sizeof(advanced); ++i) key_name[i] = (u8)advanced[i];
   void* key = nullptr;
-  check(create(0x80000001u, key_name, 0, nullptr, 0, 2, &key, nullptr) == 0,
+  check(create(0x80000001u, key_name, 0, nullptr, 0, 2, nullptr, &key, nullptr) == 0,
         "create guest Explorer preferences");
   if (key) {
     const u32 hide_extensions = 0, show_hidden = 1;
@@ -11114,6 +11162,16 @@ static void test_run102_umineko_omori_undertale() {
                  nullptr) == 0,
           "run102 CreateRemoteThread other process is invalid handle");
 
+  auto init = resolve_fn<void**(TRT_GUEST_ABI*)()>("secur32.dll", "InitSecurityInterfaceW");
+  auto table = init ? init() : nullptr;
+  check(table && table == init() && table[2] && table[17] && table[2] != table[17],
+        "SSPI publishes separate credentials and package queries");
+  if (table && table[2]) {
+    u32 sentinel = 77;
+    auto attrs = (i32(TRT_GUEST_ABI*)(void*,u32,void*))table[2];
+    check((u32)attrs(nullptr, 1, &sentinel) == 0x80090302u && sentinel == 77,
+          "unsupported credentials query leaves output alone");
+  }
   // advapi32 security descriptor round-trip + impersonation failure.
   auto set_sd = resolve_fn<int(TRT_GUEST_ABI*)(void*, u32, const void*)>(
       "advapi32.dll", "SetKernelObjectSecurity");
@@ -11132,6 +11190,22 @@ static void test_run102_umineko_omori_undertale() {
           "run102 GetKernelObjectSecurity round-trips");
     check(get_sd(handle, 4, out, 4, &needed) == 0 && needed == 20,
           "run102 GetKernelObjectSecurity small buffer reports needed");
+    u8 relative[32] = {1,0,0,0x80,20};
+    relative[20] = relative[21] = 1;
+    relative[27] = 5;
+    relative[28] = 42;
+    check(set_sd(handle, 1, relative) && get_sd(handle, 1, out, sizeof(out), &needed) &&
+          needed == 32 && !memcmp(out,relative,32), "relative SID starts immediately after header");
+    relative[4] = 21;
+    check(!set_sd(handle,1,relative) && trt_GetLastError() == 1338 &&
+          get_sd(handle,1,out,sizeof(out),&needed) && needed == 32 && out[4] == 20,
+          "bad descriptor does not replace a valid record");
+    u8 acl[32] = {1,0,4,0x80};
+    acl[16] = 24; acl[20] = 99; acl[24] = 2; acl[26] = 8;
+    check(set_sd(handle,4,acl) && get_sd(handle,4,out,sizeof(out),&needed) &&
+          needed == 32 && !out[20] && out[24] == 2, "ACL size and padding respected");
+    acl[27] = 2;
+    check(!set_sd(handle,4,acl), "oversize ACL rejected before copy");
   }
   if (impersonate)
     check(impersonate(nullptr) == 0,
