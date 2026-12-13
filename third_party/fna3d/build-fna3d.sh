@@ -36,7 +36,7 @@ command -v cmake >/dev/null || { echo "ERROR: cmake not found" >&2; exit 2; }
 # SDL2, not SDL3: mineplex has SDL2 2.30.0 dev + runtime, no SDL3.
 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SDL3=OFF -DBUILD_SHARED_LIBS=ON
-cmake --build "$BUILD" -j"$(nproc)"
+cmake --build "$BUILD" -j"${TRT_JOBS:-$(nproc)}"
 
 cp -f "$BUILD/libFNA3D.so.0" "$BUILD/libFNA3D.so" "$OUT/" 2>/dev/null \
   || cp -f "$BUILD"/libFNA3D.so* "$OUT/"
