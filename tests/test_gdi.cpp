@@ -1388,6 +1388,24 @@ int main(int argc, char** argv) {
         CHECK(g_getpix(dc, 1, 1040) == 0x00000000u,
               "dash pen paints dash segment");
         CHECK(g_getpix(dc, 3, 1040) == 0x00FFFFFFu, "dash pen leaves gaps");
+        CHECK(g_getpix(dc, 4, 1040) == 0 && g_getpix(dc, 7, 1040) == 0x00ffffffu,
+              "dash resumes after the gap and repeats");
+        gp_line2(gfx2, pen2, 30, 1041, 15, 1041);
+        CHECK(g_getpix(dc, 27, 1041) == 0x00ffffffu && g_getpix(dc, 26, 1041) == 0,
+              "reverse dash keeps phase from the first endpoint");
+        CHECK(gp_dash(pen2, 2) == 0, "dot style accepted");
+        gp_line2(gfx2, pen2, 50, 1040, 50, 1049);
+        CHECK(g_getpix(dc, 50, 1040) == 0 && g_getpix(dc, 50, 1041) == 0x00ffffffu &&
+              g_getpix(dc, 50, 1042) == 0, "vertical dot spacing");
+        void* wide = nullptr;
+        CHECK(gp_pen2(0xff000000u, 2.0f, 2, &wide) == 0 && gp_dash(wide, 1) == 0,
+              "two-pixel dashed pen");
+        gp_line2(gfx2, wide, -2, 1044, 20, 1044);
+        CHECK(g_getpix(dc, 3, 1044) == 0 && g_getpix(dc, 4, 1044) == 0x00ffffffu &&
+              g_getpix(dc, 5, 1044) == 0x00ffffffu && g_getpix(dc, 6, 1044) == 0,
+              "clipping keeps phase and a two-pixel gap");
+        auto release_pen = (i32(TRT_GUEST_ABI*)(void*))resolve_gdiplus("GdipDeletePen");
+        CHECK(release_pen && release_pen(wide) == 0, "release wide dashed pen");
         i32 grect[4] = {0, 1050, 100, 20};
         void* gbrush = nullptr;
         CHECK(gp_grad(grect, 0xFF000000u, 0xFFFFFFFFu, 0.0f, 0, 0,

@@ -1040,6 +1040,7 @@ i32 TRT_GUEST_ABI gdiplus_GdipSetPenLineJoin(void* pen, i32 join) {
 i32 TRT_GUEST_ABI gdiplus_GdipSetPenDashStyle(void* pen, i32 style) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p) return 2;
+  if (style < 0 || style > 4) return 2;
   p->dash_style = style;
   return 0;
 }
@@ -1124,6 +1125,7 @@ i32 TRT_GUEST_ABI gdiplus_GdipDrawLineI(void* graphics, void* pen, i32 x1,
   float ax, ay, bx, by;
   gp_xf(g, (float)x1, (float)y1, &ax, &ay);
   gp_xf(g, (float)x2, (float)y2, &bx, &by);
+  if (!isfinite(p->width) || p->width > 65536.0f) return 2;
   const i32 pw = p->width > 0.0f ? (i32)p->width : 1;
   if (p->dash_style == 0) {
     trt_raster::line_argb(g->hdc, (i32)floorf(ax + 0.5f),
@@ -1131,32 +1133,7 @@ i32 TRT_GUEST_ABI gdiplus_GdipDrawLineI(void* graphics, void* pen, i32 x1,
                           (i32)floorf(by + 0.5f), p->argb, pw);
     return 0;
   }
-  // Dash patterns in pen-width units (GDI+ DashStyle).
-  static const float kDash[6] = {3, 1, 0, 0, 0, 0};
-  static const float kDot[6] = {1, 1, 0, 0, 0, 0};
-  static const float kDashDot[6] = {3, 1, 1, 1, 0, 0};
-  static const float kDashDotDot[6] = {3, 1, 1, 1, 1, 1};
-  const float* pat = p->dash_style == 1   ? kDash
-                     : p->dash_style == 2 ? kDot
-                     : p->dash_style == 3 ? kDashDot
-                                          : kDashDotDot;
-  const float len = sqrtf((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-  if (len < 0.5f) return 0;
-  float at = 0;
-  for (int seg = 0; at < len; ++seg) {
-    const float seg_len = pat[seg % 6] * (float)pw;
-    if (seg_len <= 0) { seg = -1; continue; }
-    const float end = at + seg_len > len ? len : at + seg_len;
-    if ((seg % 2) == 0) {
-      const float t0 = at / len, t1 = end / len;
-      trt_raster::line_argb(
-          g->hdc, (i32)floorf(ax + (bx - ax) * t0 + 0.5f),
-          (i32)floorf(ay + (by - ay) * t0 + 0.5f),
-          (i32)floorf(ax + (bx - ax) * t1 + 0.5f),
-          (i32)floorf(ay + (by - ay) * t1 + 0.5f), p->argb, pw);
-    }
-    at = end;
-  }
+  trt_raster::dashed_line_argb(g->hdc, ax, ay, bx, by, p->argb, p->width, p->dash_style);
   return 0;
 }
 

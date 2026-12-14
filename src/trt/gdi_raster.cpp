@@ -860,6 +860,44 @@ void line_argb(void* hdc, i32 x0, i32 y0, i32 x1, i32 y1, u32 argb,
   maybe_dump(s);
 }
 
+// Evaluate phase from the original (unclipped) start. Solid line_i draws
+// both endpoints and a square pen stamp, which would fill one-unit gaps.
+// Scan the visible strip along the major axis and blend each pixel once.
+void dashed_line_argb(void* hdc, double ax, double ay, double bx, double by,
+                      u32 argb, double width, i32 style) {
+  const double dx = bx-ax, dy = by-ay, length = hypot(dx,dy);
+  if (!isfinite(length) || length < 0.5 || !isfinite(width)) return;
+  width = std::max(1.0,width);
+  const double ux = dx/length, uy = dy/length;
+  const double period = style == 1 ? 4 : style == 2 ? 2 : style == 3 ? 6 : 8;
+  const bool steep = fabs(dy) > fabs(dx);
+  const double start = steep ? ay : ax, stop = steep ? by : bx;
+  const double slope = steep ? dx/dy : dy/dx;
+  const double half = width*0.5;
+  std::lock_guard<std::mutex> lk(g_mu);
+  surface* s = ensure_locked(hdc,0,0,nullptr);
+  if (!s) return;
+  const i32 l = std::max(0,s->clip_l), t = std::max(0,s->clip_t);
+  const i32 r = std::min(s->w,s->clip_r), b = std::min(s->h,s->clip_b);
+  for (i32 i = steep ? t : l; i < (steep ? b : r); ++i) {
+    if (i < std::min(start,stop)-half || i > std::max(start,stop)+half) continue;
+    const double center = (steep ? ax : ay) + (i-start)*slope;
+    const double low = std::max(double(steep ? l : t),ceil(center-width));
+    const double high = std::min(double(steep ? r : b),floor(center+width)+1);
+    if (!(low < high)) continue;
+    for (i32 j = (i32)low; j < high; ++j) {
+      const i32 x = steep ? j : i, y = steep ? i : j;
+      const double along = (x-ax)*ux + (y-ay)*uy;
+      const double side = ((y-ay)*ux - (x-ax)*uy) * ((steep ? -uy : ux)<0 ? -1 : 1);
+      if (along < 0 || along >= length || side <= -half || side > half) continue;
+      const double phase = fmod(along/width,period);
+      if (phase < (style==2 ? 1 : 3) || (phase>=4 && phase<5) || (phase>=6 && phase<7))
+        put_rgb(s,x,y,rgb_of(argb),alpha_of(argb));
+    }
+  }
+  maybe_dump(s);
+}
+
 void ellipse_argb(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 argb,
                   i32 pen_width, bool filled) {
   std::lock_guard<std::mutex> lk(g_mu);

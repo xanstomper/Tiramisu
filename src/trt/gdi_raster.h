@@ -117,6 +117,8 @@ void fill_argb(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 argb);
 void frame_argb(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 argb, i32 pen_width);
 void line_argb(void* hdc, i32 x0, i32 y0, i32 x1, i32 y1, u32 argb,
                i32 pen_width);
+void dashed_line_argb(void* hdc, double ax, double ay, double bx, double by,
+                      u32 argb, double width, i32 style);
 void ellipse_argb(void* hdc, i32 l, i32 t, i32 r, i32 b, u32 argb,
                   i32 pen_width, bool filled);
 void polygon_argb(void* hdc, const i32* xy, int n_points, u32 argb,
