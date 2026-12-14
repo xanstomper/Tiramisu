@@ -74,19 +74,9 @@ static int x86_legacy_extra(x86_context* ctx, const char* module, const char* sy
         }
         return 1;
     }
-    if (is("strcat") || is("strcpy")) {
-        const char* src=narrow(args[1]);
-        auto* dest=is("strcat") ? narrow(a) : nullptr;
-        if (!src || (!dest && is("strcat"))) return fail();
-        size_t off=dest ? strlen(dest) : 0, bytes=strlen(src)+1;
-        if (!span(a,off+bytes)) return fail();
-        memmove(ctx->mem.base+a+off,src,bytes);
-        *out=a;
-        return 1;
-    }
     if (is("iswspace")) { *out=iswspace(u16(a)) ? 8 : 0; return 1; }
     if (is("_ismbblead")) {
-        // Use the active CRT code page rather than the Linux locale.
+        // Follow the shared CRT single-byte code page policy.
         auto fn=reinterpret_cast<i32(TRT_GUEST_ABI*)(u32)>(trt_resolve_export("msvcrt.dll",symbol,0));
         if (!fn || (void*)fn==(void*)&trt_stub_thunk) return 0;
         *out=fn(a);
@@ -113,7 +103,7 @@ static int x86_legacy_extra(x86_context* ctx, const char* module, const char* sy
         if (!n || (a&1) || !span(a,2ull*n)) return fail(EINVAL,safe ? EINVAL : 0);
         u32 i=0;
         for (;i<n;++i) {
-            if ((src&1) || !span(src,2ull*i+2)) {
+            if ((src&1) || u64(src)+2ull*i>UINT32_MAX || !span(src+2*i,2)) {
                 if (safe) x86_mem_write16(ctx,a,0);
                 return fail(EINVAL,safe ? EINVAL : 0);
             }

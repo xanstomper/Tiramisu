@@ -26,6 +26,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <fstream>
 
 extern "C" int x86_is_cdecl(const char* module, const char* symbol);
 
@@ -95,6 +96,57 @@ int audit_requested_imports() {
   return counts.empty() || std::cin.bad() ? 2 : 0;
 }
 
+// The ordinary ratchet cannot see symbols the bridge does not advertise.
+// This second test freezes the historical input, including invalid probes.
+// The system observer intentionally returns null. It verifies the requested
+// provider and name without claiming the Xbox DLL is installed.
+static const char* wanted_provider;
+static const char* wanted_export;
+static bool saw_alias;
+static void* observe_system(const char* dll,const char* symbol) {
+  if (dll && symbol && !strcmp(dll,wanted_provider) && !strcmp(symbol,wanted_export)) saw_alias=true;
+  return nullptr;
+}
+static bool check_release_imports(bool detail) {
+  std::ifstream in("tests/imports-052.tsv");
+  std::string mod,name,route;
+  std::set<std::pair<std::string,std::string>> seen;
+  std::map<std::string,int> counts;
+  int errors=0;
+  while (in>>mod>>name>>route) {
+    const auto m=mod.c_str(), s=name.c_str();
+    auto* direct=trt_resolve_module(nullptr,m,s,0);
+    auto* trap=trt_pe32_crt_intrinsic(m,s);
+    const int arity=trt_abi_arg_count(m,s);
+    bool valid=false;
+    if (route=="gl") valid=direct && direct!=(void*)&trt_stub_thunk && arity>=0;
+    if (route=="serial-x86" || route=="guest-x86") valid=trap && arity>=0;
+    if (route=="guest-data") valid=trap && name=="_acmdln";
+    if (route=="negative-probe" || route=="truncated") valid=!direct && !trap;
+    if (route=="system-x64") {
+      wanted_provider=mod=="msvcp140.dll" ? "msvcp140_app.dll" : "msvcp140_1_app.dll";
+      wanted_export=s;
+      saw_alias=false;
+      trt_set_system_loader(observe_system);
+      trt_resolve_module(nullptr,m,s,0);
+      trt_set_system_loader(nullptr);
+      valid=saw_alias && !trap;
+    }
+    if (!seen.emplace(mod,name).second || !valid) {
+      fprintf(stderr,"FAIL import routing %s!%s (%s)\\n",m,s,route.c_str());
+      ++errors;
+    }
+    ++counts[route];
+    if (detail) printf("%s\\t%s\\t%s\\t%s\\n",m,s,route.c_str(),valid?"expected":"MISMATCH");
+  }
+  if (!detail) {
+    printf("IMPORT ROUTES: %zu distinct",seen.size());
+    for (const auto& [key,n]:counts) printf(" %s=%d",key.c_str(),n);
+    puts("");
+  }
+  return in.eof() && seen.size()==172 && !errors;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -110,6 +162,10 @@ int main(int argc, char** argv) {
   trt_bridge_register_user32();
   trt_bridge_register_res();
   if (argc == 2 && strcmp(argv[1],"--imports")==0) return audit_requested_imports();
+
+  const bool details=argc==2 && !strcmp(argv[1],"--release-imports");
+  if (!check_release_imports(details)) return 1;
+  if (details) return 0;
 
   std::vector<std::string> gaps;
   int exports = 0, builtin = 0, with_abi = 0, with_cdecl = 0, bad_class = 0,

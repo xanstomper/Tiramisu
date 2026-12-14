@@ -544,9 +544,12 @@ static bool pe32_mod_ieq(const char* a, const char* b) {
 // The interpreter supplies these CRT exports with a guest-specific ABI.
 extern "C" void* trt_pe32_crt_intrinsic(const char* module, const char* symbol) {
   if (!module) return nullptr;
-  if (trt_legacy_slots(module, symbol) >= 0) return &trt_pe32_intrinsic_marker;
+  // Do not mix an already loaded guest CRT with the interpreter heap.
+  if (trt_legacy_slots(module, symbol) >= 0)
+    return trt_images_find(module) ? nullptr : &trt_pe32_intrinsic_marker;
   const bool vc10 = pe32_mod_ieq(module, "msvcr100.dll") || pe32_mod_ieq(module, "msvcr100");
-  if (vc10 && symbol && !strcmp(symbol,"_acmdln")) return &trt_pe32_intrinsic_marker;
+  if (vc10 && symbol && !strcmp(symbol,"_acmdln"))
+    return trt_images_find(module) ? nullptr : &trt_pe32_intrinsic_marker;
   if (vc10 && trt_pe32_find_vc10_exception(symbol)) return &trt_pe32_intrinsic_marker;
   if ((pe32_mod_ieq(module, "msvcrt.dll") || pe32_mod_ieq(module, "msvcrt")) &&
       trt_pe32_find_msvcrt_exception(symbol))

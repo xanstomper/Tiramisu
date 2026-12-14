@@ -9,10 +9,18 @@
 inline int trt_legacy_slots(const char* module, const char* name) {
     if (!module || !name) return -1;
     struct Entry { const char* symbol; int words; };
+    const auto equal_ci=[](const char* a,const char* b,size_t n) {
+        for (size_t i=0;i<n;i++) {
+            char c=a[i];
+            if (c>='A' && c<='Z') c+=32;
+            if (c!=b[i]) return false;
+        }
+        return true;
+    };
     const size_t len = std::strcspn(module, ".");
-    if (module[len] && strcasecmp(module + len, ".dll")) return -1;
+    if (module[len] && !equal_ci(module+len,".dll",5)) return -1;
     const auto is = [&](const char* dll) {
-        return len == std::strlen(dll) && !strncasecmp(module, dll, len);
+        return len == std::strlen(dll) && equal_ci(module,dll,len);
     };
     if (is("vcomp120")) {
         static constexpr Entry entries[] = {
