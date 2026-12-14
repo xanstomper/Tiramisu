@@ -22,6 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <map>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -57,6 +59,42 @@ std::set<std::string> load_lines(const char* path, bool* exists_out) {
   return out;
 }
 
+// Optional, separate from the ABI ratchet. Consume filtered name pairs
+// only. Never identify a generic thunk as an implemented game import.
+// An unbound SYSTEM import can be provided on Xbox, so this is an offline
+// observation, not a prediction of launch failure.
+int audit_requested_imports() {
+  struct Totals {
+    int total=0, missing=0, stub=0, limited=0, other=0, builtin=0, stack=0, cdecl=0;
+  };
+  std::map<std::string,Totals> counts;
+  std::string dll, symbol;
+  while (std::cin >> dll) {
+    if (!(std::cin >> symbol) || dll.size()>63 || symbol.size()>255 ||
+        dll.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+            != std::string::npos) return 2;
+    auto& t=counts[dll];
+    ++t.total;
+    const auto route=trt_module_route(dll.c_str());
+    void* address=trt_resolve_module(nullptr,dll.c_str(),symbol.c_str(),0);
+    int cls=TRT_IMPL_UNRESOLVED;
+    if (!address) { ++t.missing; continue; }
+    if (address==(void*)&trt_stub_thunk || route==TRT_ROUTE_STUB) { ++t.stub; continue; }
+    if (route!=TRT_ROUTE_BUILTIN) { ++t.other; continue; }
+    if (!trt_symbol_class(dll.c_str(),symbol.c_str(),&cls) || cls!=TRT_IMPL_REAL) {
+      ++t.limited; continue;
+    }
+    ++t.builtin;
+    if (trt_abi_arg_count(dll.c_str(),symbol.c_str())>=0) ++t.stack;
+    else if (x86_is_cdecl(dll.c_str(),symbol.c_str())) ++t.cdecl;
+  }
+  puts("module\trequested\tno_address\tstub\tlimited\tother_route\tbuiltin_real_class\twith_arity\tcaller_clean");
+  for (const auto& [name,t] : counts)
+    printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", name.c_str(),t.total,
+           t.missing,t.stub,t.limited,t.other,t.builtin,t.stack,t.cdecl);
+  return counts.empty() || std::cin.bad() ? 2 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -71,6 +109,7 @@ int main(int argc, char** argv) {
   trt_bridge_register_nvapi();
   trt_bridge_register_user32();
   trt_bridge_register_res();
+  if (argc == 2 && strcmp(argv[1],"--imports")==0) return audit_requested_imports();
 
   std::vector<std::string> gaps;
   int exports = 0, builtin = 0, with_abi = 0, with_cdecl = 0, bad_class = 0,

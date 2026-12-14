@@ -1024,6 +1024,20 @@ bool trt_msg_peek(trt_msg* out, bool remove) {
   return trt_msg_peek_range(out, 0, 0, remove);
 }
 
+// GetInputState asks about keys and mouse buttons, not all posted work.
+// Scan under a single lock without consuming or reordering the queue.
+bool trt_msg_input_pending() {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  if (g_guest_starved) purge_guest_input_locked();
+  for (int i = 0; i < g.ring_count; ++i) {
+    const u32 m = g.ring[(g.ring_head + i) % TRT_MSG_RING].message;
+    if ((m >= 0x0100 && m <= 0x0109) || (m >= 0x0201 && m <= 0x0209) ||
+        (m >= 0x020b && m <= 0x020d) || (m >= 0x00a1 && m <= 0x00a9) ||
+        (m >= 0x00ab && m <= 0x00ad)) return true;
+  }
+  return false;
+}
+
 bool trt_msg_pending() {
   std::lock_guard<std::recursive_mutex> lk(g_input_mu);
   return g.ring_count > 0;

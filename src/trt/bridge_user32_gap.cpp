@@ -1576,6 +1576,7 @@ u32 TRT_STDCALL trt_GetMessagePos(void) {
   return ((u32)(u16)y << 16) | (u32)(u16)x;
 }
 i32 TRT_STDCALL trt_GetMessageTime(void) { return 0; }
+int TRT_STDCALL trt_GetInputState(void) { return trt_msg_input_pending() ? 1 : 0; }
 u32 TRT_STDCALL trt_GetQueueStatus(u32 flags) {
   (void)flags;
   return trt_msg_pending() ? 0x00FF00FFu : 0u;
@@ -4274,6 +4275,7 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"SetMessageExtraInfo", (void*)&trt_SetMessageExtraInfo},
   {"GetMessagePos", (void*)&trt_GetMessagePos},
   {"GetMessageTime", (void*)&trt_GetMessageTime},
+  {"GetInputState", (void*)&trt_GetInputState},
   {"GetQueueStatus", (void*)&trt_GetQueueStatus},
   {"WaitMessage", (void*)&trt_WaitMessage},
   {"InSendMessage", (void*)&trt_InSendMessage},

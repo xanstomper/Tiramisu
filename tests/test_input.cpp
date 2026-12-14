@@ -33,6 +33,7 @@ int TRT_STDCALL trt_ToUnicode(u32 vk, u32 scan, const u8* ks, u16* buf,
                               int cap, u32 flags);
 i16 TRT_STDCALL trt_VkKeyScanW(u16 ch);
 void TRT_STDCALL trt_PostQuitMessage(i32 code);
+int TRT_STDCALL trt_GetInputState(void);
 int TRT_STDCALL trt_GetMessageW(void* out, void* hwnd, u32 min, u32 max);
 int TRT_STDCALL trt_PeekMessageW(void* out, void* hwnd, u32 min, u32 max,
                                  u32 remove);
@@ -86,6 +87,23 @@ int main() {
   setvbuf(stdout, NULL, _IONBF, 0);
   printf("tiramisu offline input bridge test\n");
   trt_bridge_boot(nullptr);
+
+  {
+    trt_msg msg{};
+    while (trt_msg_peek(&msg, true)) {}
+    trt_msg_post(0x0200,0,0); // motion
+    trt_msg_post(0x000f,0,0); // paint
+    CHECK(!trt_GetInputState(), "motion and paint alone are not key/button input");
+    trt_msg_post(0x020b,0,0); // X button
+    CHECK(trt_GetInputState() && trt_GetInputState(), "pending button survives repeated queries");
+    CHECK(trt_msg_peek(&msg,true) && msg.message==0x0200 &&
+          trt_msg_peek(&msg,true) && msg.message==0x000f &&
+          trt_msg_peek(&msg,true) && msg.message==0x020b && !trt_GetInputState(),
+          "input query preserves posted order and detects drain");
+    trt_msg_post(0x0104,0,0);
+    CHECK(trt_GetInputState() && trt_msg_peek(&msg,true) && msg.message==0x0104,
+          "system keys count as input");
+  }
 
   // keyboard: feed W down/up, read async/sync; drain its queue, then test A
   trt_input_key_event('W', true);
