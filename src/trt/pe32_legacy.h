@@ -165,6 +165,10 @@ inline int trt_legacy_slots(const char* module, const char* name) {
     }
     if (is("msvcp140")) {
         static constexpr Entry entries[] = {
+            // Full constructor names only. The hidden virtual-base flag
+            // follows basic_streambuf*, with this in ECX.
+            {"??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z", 2},
+            {"??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@std@@@Z", 2},
             {"??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAE@XZ", 0},
             {"??1?$basic_ios@DU?$char_traits@D@std@@@std@@UAE@XZ", 0},
             {"??1?$basic_iostream@DU?$char_traits@D@std@@@std@@UAE@XZ", 0},

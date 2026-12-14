@@ -139,6 +139,23 @@ static bool check_release_imports(bool detail) {
     ++counts[route];
     if (detail) printf("%s\t%s\t%s\t%s\n",m,s,route.c_str(),valid?"expected":"MISMATCH");
   }
+  // Independently check complete spellings. Never treat the historical
+  // truncated telemetry strings as valid aliases.
+  for (const char* ctor : {
+      "??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z",
+      "??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@std@@@Z"}) {
+    if (!trt_pe32_crt_intrinsic("msvcp140.dll",ctor) ||
+        trt_abi_arg_count("msvcp140.dll",ctor)!=2 || x86_is_cdecl("msvcp140.dll",ctor)) {
+      fprintf(stderr,"FAIL complete PE32 iostream constructor\n");
+      ++errors;
+    }
+  }
+  const char* manip="??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@P6AAEAVios_base@1@AEAV21@@Z@Z";
+  void* fn=trt_resolve_module(nullptr,"msvcp140.dll",manip,0);
+  if (!fn || fn==(void*)&trt_stub_thunk) {
+    fprintf(stderr,"FAIL complete x64 istream manipulator\n");
+    ++errors;
+  }
   if (!detail) {
     printf("IMPORT ROUTES: %zu distinct",seen.size());
     for (const auto& [key,n]:counts) printf(" %s=%d",key.c_str(),n);
