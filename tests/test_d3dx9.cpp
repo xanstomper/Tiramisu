@@ -2,6 +2,7 @@
 // D3DX9: the guest runs exact matrix math, texture creation from a BMP,
 // sprite lifecycle, shader assembly — all through the IAT.
 #include "../src/trt/trt.h"
+#include "../src/trt/bridge_d3dx.h"
 #include "../src/trt/bridge_d3dx9.h"
 #include "../src/trt/bridge_d3d9.h"
 
@@ -111,6 +112,68 @@ int failures = 0;
     else { printf("  FAIL %s\n", msg); ++failures; }                 \
   } while (0)
 
+// Exercise the bound host compiler contract independently of the SM2
+// assembler. The fixture supplies blobs, not a GPU or a real HLSL compiler.
+namespace compiler_contract {
+struct Blob {
+  void** vt;
+  const void* data;
+  size_t size;
+  int releases;
+};
+u32 TRT_GUEST_ABI release(void* b) { ++static_cast<Blob*>(b)->releases; return 0; }
+void* TRT_GUEST_ABI data(void* b) { return const_cast<void*>(static_cast<Blob*>(b)->data); }
+size_t TRT_GUEST_ABI size(void* b) { return static_cast<Blob*>(b)->size; }
+void* vt[] = {nullptr, nullptr, (void*)release, (void*)data, (void*)size};
+constexpr u32 ps[] = {0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff};
+constexpr u32 vs[] = {0xfffe0200, 0x02000001, 0xc00f0000, 0x90e40000, 0xffff};
+constexpr u32 bad[] = {0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0};
+constexpr u32 text[] = {0x5f327376, 0x00305f30, 0xffff};
+enum Case { Pixel, Text, WrongStage, NoEnd, Unaligned, Empty, Failed, Unbound };
+Blob code, diagnostic;
+Case mode;
+int TRT_GUEST_ABI compile(const void* src, size_t len, const void*, const void*,
+                          const void*, const char* entry, const char* profile,
+                          u32 flags, u32, void** result, void** messages) {
+  if (!src || len != 3 || strcmp(entry, "main") || strcmp(profile, "ps_2_0") || flags)
+    return -1;
+  diagnostic = {vt, "diagnostic", 11, 0};
+  code = {vt, ps, sizeof ps, 0};
+  if (mode == Text) code = {vt, text, sizeof text, 0};
+  if (mode == WrongStage) code = {vt, vs, sizeof vs, 0};
+  if (mode == NoEnd) code = {vt, bad, sizeof bad, 0};
+  if (mode == Unaligned) --code.size;
+  *result = mode == Empty ? nullptr : &code;
+  *messages = &diagnostic;
+  return mode == Failed ? (int)0x80004005u : 0;
+}
+bool run(Case which) {
+  using Compile = int(TRT_GUEST_ABI*)(const char*, u32, const void*, const void*,
+      const char*, const char*, u32, void**, void**, void**);
+  auto fn = (Compile)trt_resolve_module(nullptr, "d3dx9_43.dll", "D3DXCompileShader", 0);
+  if (!fn || (void*)fn == (void*)&trt_stub_thunk) return false;
+  mode = which;
+  void* saved = trt_d3dx_get_compiler();
+  trt_d3dx_set_compiler(which == Unbound ? nullptr : (void*)compile);
+  void *shader = (void*)1, *errors = (void*)1;
+  const int hr = fn("src", 3, nullptr, nullptr, "main", "ps_2_0", 0,
+                    &shader, &errors, nullptr);
+  trt_d3dx_set_compiler(saved);
+  if (which != Unbound && (diagnostic.releases != 1 ||
+      code.releases != (which == Empty ? 0 : 1))) return false;
+  if (which == Unbound && hr != (int)0x80004001u) return false;
+  const bool success = which == Pixel;
+  if (success ? (hr != 0 || errors) : (hr >= 0 || shader)) return false;
+  void* blob = success ? shader : errors;
+  if (!blob || blob == (void*)1) return false;
+  void** methods = *(void***)blob;
+  const bool valid = !success ||
+      (((u32(TRT_GUEST_ABI*)(void*))methods[4])(blob) == sizeof ps &&
+       !memcmp(((void*(TRT_GUEST_ABI*)(void*))methods[3])(blob), ps, sizeof ps));
+  return ((u32(TRT_GUEST_ABI*)(void*))methods[2])(blob) == 0 && valid;
+}
+}  // namespace compiler_contract
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -173,6 +236,16 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x080u, "CreateTextureFromFileInMemory (BMP) -> handle");
   CHECK(ret & 0x100u, "SM2 assembly exact token stream and invalid-input diagnostic");
   CHECK(ret & 0x200u, "CreateSprite + Begin/End");
+
+  using namespace compiler_contract;
+  CHECK(run(Pixel), "compiler preserves valid PS tokens and releases both host blobs");
+  CHECK(run(Text), "compiler rejects source text");
+  CHECK(run(WrongStage), "compiler rejects a vertex shader for a pixel profile");
+  CHECK(run(NoEnd), "compiler rejects missing END");
+  CHECK(run(Unaligned), "compiler rejects partial words");
+  CHECK(run(Empty), "compiler rejects success without bytecode");
+  CHECK(run(Failed), "compiler propagates errors and drops partial bytecode");
+  CHECK(run(Unbound), "absent compiler clears shader output and returns E_NOTIMPL");
 
   // host-side: texture hooks actually fired
   CHECK(g_tex_count >= 2, "backend: 2 textures created (direct + BMP)");
