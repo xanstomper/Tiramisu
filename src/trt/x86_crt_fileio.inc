@@ -148,19 +148,28 @@ static uint32_t x86_crt_gmtime64_s(x86_context* ctx, uint32_t dest, uint32_t sou
 struct x86_va_cursor {
   x86_context* ctx;
   uint32_t cur;  // guest VA of the next vararg slot
+  bool valid = true;
 };
 // Scan (sscanf) output pointers come from the same vararg stream; the
 // secure-capacity value (for %s/%c with _s) follows the pointer.
-static void* x86_scan_next_out(void* user, size_t /*min_bytes*/, uint64_t* cap_out,
+static void* x86_scan_next_out(void* user, size_t min_bytes, uint64_t* cap_out,
                                bool need_cap) {
   auto* c = static_cast<x86_va_cursor*>(user);
+  if (!c->valid || !x86_nt_span(c->ctx,c->cur,need_cap ? 8 : 4)) {
+    c->valid = false;
+    return nullptr;
+  }
   uint32_t va = x86_mem_read32(c->ctx, c->cur);
   c->cur += 4;
   if (need_cap && cap_out) {
     *cap_out = x86_mem_read32(c->ctx, c->cur);
     c->cur += 4;
   }
-  if (!va || !c->ctx->mem.base) return nullptr;
+  if (need_cap && cap_out) min_bytes = *cap_out;
+  if (!min_bytes || min_bytes > UINT32_MAX || !x86_nt_span(c->ctx,va,u32(min_bytes))) {
+    c->valid = false;
+    return nullptr;
+  }
   return (void*)(c->ctx->mem.base + va);
 }
 

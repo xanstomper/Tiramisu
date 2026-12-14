@@ -17,6 +17,7 @@
 #include "pe.h"
 #include "pe_exports.h"
 #include "pe32_crt_intrinsics.h"
+#include "pe32_legacy.h"
 #include "pe32_vc10_exception.h"
 #include "dynamic_api.h"
 
@@ -657,6 +658,16 @@ uint32_t x86_call_bridge(x86_context* ctx, const char* module, const char* symbo
         return result;
     if (nargs == 10 && x86_create_process(ctx, module, symbol, args, &result))
         return result;
+    if (int words=trt_legacy_slots(module,symbol); words>=0) {
+        uint32_t local[16]{};
+        if (nargs>=words && nargs<=16 && (args || !nargs)) {
+            if (nargs) memcpy(local,args,nargs*sizeof(*args));
+            if (special_import(ctx,module,symbol,local,&result)) return result;
+        }
+        ctx->running = 0;
+        ctx->execution = X86_EXEC_UNHANDLED_TRAP;
+        return 0;
+    }
     if (mod_eq(module, "msvcr100")) {
         if ((x86_vc10_guest_export(symbol) || trt_pe32_find_vc10_exception(symbol)) &&
             special_import(ctx, module, symbol, args, &result))
@@ -1082,6 +1093,7 @@ static int x86_msvcp_math_arg_count(const char* module, const char* symbol) {
 }
 
 static int lookup_arg_count(const char* module, const char* symbol) {
+    if (int words = trt_legacy_slots(module, symbol); words >= 0) return words;
     if (x86_msvcp_clock(module, symbol)) return 0;
     if (module && mod_eq(module, "msvcr100"))
         if (const auto* method = trt_pe32_find_vc10_exception(symbol, true))
@@ -3273,6 +3285,7 @@ static bool x86_ansi_crt(const char* module) {
 // __cdecl / variadic exports: the CALLER cleans the stack, so the trap
 // dispatcher pops only the return address.
 static int lookup_cdecl(const char* module, const char* symbol) {
+    if (module && mod_eq(module,"vcomp120") && trt_legacy_slots(module,symbol)>=0) return 1;
     if (x86_msvcp_clock(module, symbol)) return 1;
     if (module && mod_eq(module, "msvcr100") && trt_pe32_find_vc10_exception(symbol, true))
         return 0;
@@ -4343,6 +4356,7 @@ static int x86_pe32_thread_runtime(x86_context* ctx, const char* module,
     return 0;
 }
 
+static u32 x86_acmdln_data(x86_context* ctx);
 static u32 x86_module_proc(x86_context* ctx, u32 module, const char* symbol,
                             u16 ordinal, bool* known) {
     *known = false;
@@ -4355,6 +4369,8 @@ static u32 x86_module_proc(x86_context* ctx, u32 module, const char* symbol,
     const char* name = (module == 0 || module == ctx->image_va) ? nullptr : x86_mod_name(module);
     if (!name) return 0;
     *known = true;
+    if (symbol && mod_eq(name,"msvcr100") && !strcmp(symbol,"_acmdln"))
+        return x86_acmdln_data(ctx);
     const char* resolved = name;
     void* fn = x86_resolve_dynamic(name, symbol, ordinal, &resolved);
     return fn ? trt_pe32_bind_dynamic(resolved, symbol, ordinal, fn) : 0;
@@ -4813,9 +4829,9 @@ static int x86_pe32_runtime(x86_context* ctx, const char* module,
         *out = 0;
         return 1;
     }
-    const bool vc10 = mod_eq(module, "msvcr100");
-    if (mod_eq(module, "msvcrt") || mod_eq(module, "ucrtbase") || vc10) {
-        if (sym_eq(symbol, "malloc") || (vc10 && sym_eq(symbol, "_malloc_crt"))) { *out = x86_guest_alloc(ctx, args[0], 0); return 1; }
+    const bool legacy_heap = mod_eq(module, "msvcr100") || mod_eq(module, "msvcr120");
+    if (mod_eq(module, "msvcrt") || mod_eq(module, "ucrtbase") || legacy_heap) {
+        if (sym_eq(symbol, "malloc") || (legacy_heap && sym_eq(symbol, "_malloc_crt"))) { *out = x86_guest_alloc(ctx, args[0], 0); return 1; }
         if (sym_eq(symbol, "calloc")) {
             const uint32_t total = args[0] * args[1];
             if (args[0] && args[1] && total / args[1] != args[0]) { *out = 0; return 1; }
@@ -4854,6 +4870,13 @@ struct x86_crt_state {
     uint32_t fpu_cw = 0x0009001Fu;
     int new_mode = 0;
     std::recursive_mutex crt_locks[64];
+    struct serial_loop { u32 first=0,last=0; bool ready=false; u32 depth=0; };
+    std::mutex omp_guard;
+    std::unordered_map<u32,serial_loop> omp_loops;
+    std::recursive_mutex omp_locks[64];
+    std::unordered_map<std::thread::id,std::unordered_map<u32,u32>> omp_owned;
+    std::mutex tokens_guard;
+    std::unordered_map<u32,u32> wcs_tokens;
     std::mutex mtx_tbl_guard;
     std::unordered_map<uint32_t, std::shared_ptr<std::recursive_mutex>> guest_mtx;
     trt_msvcp_cnd_table guest_msvcp_cnd;
@@ -5559,14 +5582,16 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
     if (sym_eq(symbol, "_XcptFilter")) { *out = 0; return 1; }
     if (sym_eq(symbol, "signal")) { *out = 0; return 1; }
 
-    if (sym_eq(symbol, "qsort") || sym_eq(symbol, "bsearch")) {
+    if (sym_eq(symbol, "qsort") || sym_eq(symbol, "qsort_s") || sym_eq(symbol, "bsearch")) {
+        const bool secure = sym_eq(symbol, "qsort_s");
         const bool is_bsearch = sym_eq(symbol, "bsearch");
         uint32_t key = is_bsearch ? args[0] : 0u;
         uint32_t base = is_bsearch ? args[1] : args[0];
         uint32_t num = is_bsearch ? args[2] : args[1];
         uint32_t sz = is_bsearch ? args[3] : args[2];
         uint32_t cmp = is_bsearch ? args[4] : args[3];
-        if (!base || !num || !sz || !cmp || !x86_span_mapped(ctx, cmp, 1)) {
+        if (!base || !num || !sz || !cmp || num > UINT32_MAX / sz ||
+            !x86_nt_span(ctx, base, num * sz) || !x86_span_mapped(ctx, cmp, 1)) {
             *out = 0;
             return 1;
         }
@@ -5592,8 +5617,8 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
                     uint32_t j = i;
                     while (j >= gap && ctx->running) {
                         uint32_t prev_va = base + (j - gap) * sz;
-                        uint32_t cargs[2] = { prev_va, cur_va };
-                        if ((int32_t)x86_call_guest(ctx, cmp, cargs, 2) <= 0) break;
+                        uint32_t cargs[3] = { secure ? args[4] : 0, prev_va, cur_va };
+                        if ((int32_t)x86_call_guest(ctx, cmp, cargs + !secure, secure ? 3 : 2) <= 0) break;
                         memcpy(ctx->mem.base + base + j * sz, ctx->mem.base + prev_va, sz);
                         j -= gap;
                     }
@@ -5776,6 +5801,30 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
     // the guest like the terminate path above, and _set_se_translator /
     // _heapchk / memmove_s / _calloc_crt carry their real semantics.
     if (is_crt) {
+        // _except1 is an eight-DWORD x86 call with a floating result.
+        // Flags: overflow, underflow, divide by zero, invalid, inexact.
+        if (mod_eq(module,"msvcr120") && sym_eq(symbol,"_except1")) {
+            const u32 flags=args[0], masks=args[6];
+            double result;
+            memcpy(&result,args+4,8);
+            constexpr u32 codes[]={0xc0000091,0xc0000093,0xc000008e,0xc0000090,0xc000008f};
+            constexpr u16 status[]={8,16,4,1,32};
+            for (unsigned i=0;i<5;i++) if (flags & (1u<<i)) {
+                ctx->regs.fpu_sw|=status[i];
+                if (!(masks & status[i])) {
+                    x86_raise_guest_or_halt(ctx,codes[i],0,0,nullptr,"_except1");
+                    *out=0;
+                    return 1;
+                }
+            }
+            if (flags&1) result=std::copysign(double(INFINITY),result);
+            else if (flags&2) result=std::copysign(0.0,result);
+            ctx->regs.fpu_top=(ctx->regs.fpu_top+7)&7;
+            ctx->regs.fpu[ctx->regs.fpu_top]=result;
+            ctx->regs.fpu_tags[ctx->regs.fpu_top]=0;
+            *out=0;
+            return 1;
+        }
         if (sym_eq(symbol, "__clean_type_info_names_internal") ||
             sym_eq(symbol, "_crt_debugger_hook") ||
             sym_eq(symbol, "_except1")) {
@@ -6187,7 +6236,15 @@ static int x86_special_shlwapi_and_cef(x86_context* ctx, const char* module,
 
 // Per-thread state the guest expects to be local, not host-global.
 #include "x86_crt_fileio.inc"
+#include "x86_legacy.inc"
+#include "x86_vcomp.inc"
 #include "x86_msvcp140.inc"
+
+static u32 x86_acmdln_data(x86_context* ctx) {
+    u32 result=0, args[16]{};
+    x86_special_crt_cpp_and_seh(ctx,"msvcr100","__p__acmdln",args,&result);
+    return result;
+}
 
 // Patch PE32 IAT trap sentinels for supported CRT data with guest VAs.
 // Unlike function imports, these are dereferenced, never called.
@@ -6260,7 +6317,7 @@ void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32
         char mod_name[256];
         if (!read_guest_cstr(desc.name, mod_name, sizeof(mod_name))) continue;
         const bool legacy_crt = mod_eq(mod_name, "msvcrt");
-        if (!legacy_crt && strcasecmp(mod_name, "msvcp120.dll") != 0 &&
+        if (!legacy_crt && !mod_eq(mod_name,"msvcr100") && strcasecmp(mod_name, "msvcp120.dll") != 0 &&
             strcasecmp(mod_name, "msvcp120") != 0) continue;
 
         for (uint32_t off = 0;; off += 4u) {
@@ -6288,7 +6345,9 @@ void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32
                 if (ord != 0 || sym_name[0] == '\0') continue;
             }
 
-            const uint32_t data_va = legacy_crt
+            const uint32_t data_va = mod_eq(mod_name,"msvcr100")
+                ? (sym_eq(sym_name,"_acmdln") ? x86_acmdln_data(ctx) : 0u)
+                : legacy_crt
                 ? (sym_eq(sym_name, "_iob") ? x86_crt_standard_iob(ctx) : 0u)
                 : x86_resolve_msvcp_data_export(ctx, mod_name, sym_name);
             if (data_va != 0) {
@@ -6329,6 +6388,8 @@ static int special_import(x86_context* ctx, const char* module, const char* symb
     if (x86_pe32_runtime(ctx, module, symbol, args, out)) return 1;
     if (x86_special_msvcp140(ctx, module, symbol, args, out)) return 1;
     if (x86_special_crt_cpp_and_seh(ctx, module, symbol, args, out)) return 1;
+    if (x86_vcomp_serial(ctx,module,symbol,args,out)) return 1;
+    if (x86_legacy_extra(ctx, module, symbol, args, out)) return 1;
     if (x86_special_crt_fileio(ctx, module, symbol, args, out)) return 1;
     if (x86_special_shlwapi_and_cef(ctx, module, symbol, args, out)) return 1;
     if ((sym_eq(symbol, "GetLastError") || sym_eq(symbol, "SetLastError")) &&

@@ -109,6 +109,7 @@ static void TRT_GUEST_ABI capture_tex(float x, float y, float z, float w) {
 static void TRT_GUEST_ABI capture_vertex(double x, double y, double z, double w) {
   vertex4[0]=x; vertex4[1]=y; vertex4[2]=z; vertex4[3]=w;
 }
+#include "legacy_dispatch.inc"
 static void test_pe32_graphics_wide_arguments() {
   x86_context ctx{};
   x86_cpu_init(&ctx);
@@ -12930,6 +12931,7 @@ int main(int argc, char** argv) {
     }
   }
   test_pe32_graphics_wide_arguments();
+  test_legacy_dispatch();
   test_pe32_wgl_proc_address();
   test_net_bridges();
   test_run82_icu_imm32();

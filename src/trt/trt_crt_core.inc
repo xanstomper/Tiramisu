@@ -747,6 +747,7 @@ extern "C" i32 trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_s
     if (conv == 'n') {
       if (!suppress) {
         void* p = rd->next_out_ptr(rd->user, sizeof(int), nullptr, false);
+        if (!p) return assigned;
         if (p) *(int*)p = (int)(s - str);
       }
       continue;
@@ -756,6 +757,7 @@ extern "C" i32 trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_s
       u64 cap = (u64)cnt;
       char* dst = nullptr;
       if (!suppress) dst = (char*)rd->next_out_ptr(rd->user, 1, &cap, secure_sizes);
+      if (!suppress && (!dst || (u64)cnt>cap)) return assigned;
       for (int i = 0; i < cnt; ++i) {
         if (!*s) return assigned ? assigned : -1;
         if (dst && (u64)i < cap) dst[i] = *s;
@@ -770,13 +772,14 @@ extern "C" i32 trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_s
       u64 cap = 65536u;
       char* dst = nullptr;
       if (!suppress) dst = (char*)rd->next_out_ptr(rd->user, 1, &cap, secure_sizes);
-      if (cap == 0) return assigned;
+      if (cap == 0 || (!suppress && !dst)) return assigned;
       u64 n = 0;
       while (*s && !isspace((u8)*s) && (!width || (int)n < width)) {
         if (dst && n + 1 < cap) dst[n] = *s;
         ++n; ++s;
       }
       if (n == 0) return assigned;
+      if (secure_sizes && dst && n>=cap) { dst[0]=0; return assigned; }
       if (dst) dst[n < cap ? n : cap - 1] = 0;
       if (!suppress) ++assigned;
     } else if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
@@ -805,6 +808,7 @@ extern "C" i32 trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_s
         if (!suppress) {
           const size_t sz = (len_mod == 2) ? 8 : (len_mod == 4) ? 2 : (len_mod == 5) ? 1 : 4;
           void* p = rd->next_out_ptr(rd->user, sz, nullptr, false);
+          if (!p) return assigned;
           if (len_mod == 2) *(i64*)p = (i64)v;
           else if (len_mod == 4) *(i16*)p = (i16)v;
           else if (len_mod == 5) *(signed char*)p = (signed char)v;
@@ -818,6 +822,7 @@ extern "C" i32 trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_s
         if (!suppress) {
           const size_t sz = (len_mod == 2) ? 8 : (len_mod == 4) ? 2 : (len_mod == 5) ? 1 : 4;
           void* p = rd->next_out_ptr(rd->user, sz, nullptr, false);
+          if (!p) return assigned;
           if (len_mod == 2) *(u64*)p = (u64)v;
           else if (len_mod == 4) *(u16*)p = (u16)v;
           else if (len_mod == 5) *(u8*)p = (u8)v;
@@ -838,6 +843,7 @@ extern "C" i32 trt_crt_sscanf_va(const char* str, const char* fmt, bool secure_s
       if (!suppress) {
         const size_t sz = (len_mod == 1) ? 8 : 4;
         void* p = rd->next_out_ptr(rd->user, sz, nullptr, false);
+        if (!p) return assigned;
         if (len_mod == 1) *(double*)p = d;
         else *(float*)p = (float)d;
         ++assigned;
