@@ -225,8 +225,8 @@ static const char g_fx[] =
     "}\n"
     "technique Fallback { pass Only { ZWriteEnable = false; } }\n";
 
-static const char g_path[] = "/tmp/tiramisu_d3dx9_effect_test.fx";
-static const u16 g_path_w[] = {'/', 't', 'm', 'p', '/', 't', 'i', 'r', 'a', 'm',
+static const char g_path[] = "Q:/tiramisu_d3dx9_effect_test.fx";
+static const u16 g_path_w[] = {'Q', ':', '/', 't', 'i', 'r', 'a', 'm',
                                'i', 's', 'u', '_', 'd', '3', 'd', 'x', '9', '_',
                                'e', 'f', 'f', 'e', 'c', 't', '_', 't', 'e', 's',
                                't', '.', 'f', 'x', 0};
@@ -570,7 +570,7 @@ u32 GSTD guest_d3dx9_effect_main(u64 a, u64 b, u64 c) {
       D3DXGetShaderConstantTableEx(0, 0, &bad) == HR_INVALIDCALL &&
       D3DXGetShaderConstantTableEx(no_ctab, 0, &bad) == HR_INVALIDDATA &&
       D3DXCreateEffectEx(dev, binary_fx, 8, 0, 0, 0, 0, 0, &bad, 0) == HR_NOTIMPL &&
-      D3DXCreateEffectFromFileA(dev, "/tmp/tiramisu_no_such_effect.fx", 0, 0, 0,
+      D3DXCreateEffectFromFileA(dev, "Q:/tiramisu_no_such_effect.fx", 0, 0, 0,
                                 0, &bad, 0) == HR_INVALIDDATA)
     bits |= 1u << 12;
 

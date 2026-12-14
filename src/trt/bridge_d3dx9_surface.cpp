@@ -72,7 +72,8 @@ float* TRT_GUEST_ABI dx_SHEvalDirection(float* out, u32 order,
 float* TRT_GUEST_ABI dx_SHScale(float* out, u32 order, const float* a,
                                 const float scale);
 
-// ---- file reads (bridge_d3dx.cpp) ----
+// ---- guest files (bridge_d3dx.cpp) ----
+int trt_d3dx_write_file(const char*, const u16*, const u8*, u32);
 u8* read_guest_file_utf8(const char* path, u32* size);
 u8* read_guest_file_utf16(const u16* path, u32* size);
 
@@ -1644,54 +1645,6 @@ int resource_to_memory(void* module, const void* name, bool wide, u8** out,
   }
   return k_d3dxerr_invaliddata;
 }
-int write_guest_file(const char* path, const u8* data, u32 bytes) {
-  FILE* f = fopen(path, "wb");
-  if (!f) return (int)0x80070002u;  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
-  const size_t put = fwrite(data, 1, bytes, f);
-  fclose(f);
-  return put == bytes ? k_ok : k_e_fail;
-}
-void narrow_path(const u16* wide, char* out, size_t cap) {
-  size_t i = 0;
-  while (i + 1 < cap && wide[i]) {
-    // UTF-16 -> UTF-8, the same paths read_guest_file_utf16 resolves
-    // for ASCII/ANSI names, plus real encoding above ASCII.
-    u32 cp = wide[i];
-    if (cp >= 0xd800 && cp <= 0xdbff && wide[i + 1] >= 0xdc00 &&
-        wide[i + 1] <= 0xdfff) {
-      cp = 0x10000 + ((cp - 0xd800) << 10) + (wide[i + 1] - 0xdc00);
-      ++i;
-    }
-    ++i;
-    char enc[4];
-    u32 n = 0;
-    if (cp < 0x80) {
-      enc[n++] = (char)cp;
-    } else if (cp < 0x800) {
-      enc[n++] = (char)(0xc0 | (cp >> 6));
-      enc[n++] = (char)(0x80 | (cp & 0x3f));
-    } else if (cp < 0x10000) {
-      enc[n++] = (char)(0xe0 | (cp >> 12));
-      enc[n++] = (char)(0x80 | ((cp >> 6) & 0x3f));
-      enc[n++] = (char)(0x80 | (cp & 0x3f));
-    } else {
-      enc[n++] = (char)(0xf0 | (cp >> 18));
-      enc[n++] = (char)(0x80 | ((cp >> 12) & 0x3f));
-      enc[n++] = (char)(0x80 | ((cp >> 6) & 0x3f));
-      enc[n++] = (char)(0x80 | (cp & 0x3f));
-    }
-    const size_t len = strlen(out);
-    if (len + n + 1 > cap) break;
-    memcpy(out + len, enc, n);
-    out[len + n] = 0;
-  }
-}
-int write_guest_file_w(const u16* path, const u8* data, u32 bytes) {
-  char narrow[1024] = {};
-  narrow_path(path, narrow, sizeof(narrow));
-  return write_guest_file(narrow, data, bytes);
-}
-
 // ---------------------------------------------------------------------------
 // Encoders.  Wine's save path rejects HDR/PFM/PPM and encodes
 // BMP/DIB/JPG/TGA/PNG/DDS (JPG through WIC, which the console host
@@ -3687,6 +3640,17 @@ int save_volume_bytes(void* src_volume, u32 file_format,
 }
 }  // namespace
 
+int TRT_GUEST_ABI dx_SaveSurfaceToFileA(const char* dst_filename,
+                                        u32 file_format, void* src_surface,
+                                        const void* src_palette,
+                                        const void* src_rect) {
+  if (!dst_filename) return k_d3derr_invalidcall;
+  std::vector<u8> bytes;
+  const int hr = save_surface_bytes(src_surface, file_format, src_palette,
+                                    src_rect, &bytes);
+  if (hr != k_ok) return hr;
+  return trt_d3dx_write_file(dst_filename, nullptr, bytes.data(), (u32)bytes.size());
+}
 int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* dst_filename,
                                         u32 file_format, void* src_surface,
                                         const void* src_palette,
@@ -3696,7 +3660,7 @@ int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* dst_filename,
   const int hr = save_surface_bytes(src_surface, file_format, src_palette,
                                     src_rect, &bytes);
   if (hr != k_ok) return hr;
-  return write_guest_file_w(dst_filename, bytes.data(), (u32)bytes.size());
+  return trt_d3dx_write_file(nullptr, dst_filename, bytes.data(), (u32)bytes.size());
 }
 int TRT_GUEST_ABI dx_SaveVolumeToFileInMemory(void** dst_buffer,
                                               u32 file_format, void* src_volume,
@@ -3719,7 +3683,7 @@ int TRT_GUEST_ABI dx_SaveVolumeToFileA(const char* dst_filename,
   const int hr =
       save_volume_bytes(src_volume, file_format, src_palette, src_box, &bytes);
   if (hr != k_ok) return hr;
-  return write_guest_file(dst_filename, bytes.data(), (u32)bytes.size());
+  return trt_d3dx_write_file(dst_filename, nullptr, bytes.data(), (u32)bytes.size());
 }
 int TRT_GUEST_ABI dx_SaveVolumeToFileW(const u16* dst_filename,
                                        u32 file_format, void* src_volume,
@@ -3730,7 +3694,7 @@ int TRT_GUEST_ABI dx_SaveVolumeToFileW(const u16* dst_filename,
   const int hr =
       save_volume_bytes(src_volume, file_format, src_palette, src_box, &bytes);
   if (hr != k_ok) return hr;
-  return write_guest_file_w(dst_filename, bytes.data(), (u32)bytes.size());
+  return trt_d3dx_write_file(nullptr, dst_filename, bytes.data(), (u32)bytes.size());
 }
 
 // ===========================================================================

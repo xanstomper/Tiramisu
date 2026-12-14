@@ -117,6 +117,9 @@ __attribute__((dllimport)) i32 GSTD D3DXLoadVolumeFromFileW(
 __attribute__((dllimport)) i32 GSTD D3DXLoadVolumeFromVolume(
     void* dst, const void* dst_pal, const void* dst_box, void* src,
     const void* src_pal, const void* src_box, u32 filter, u32 key);
+__attribute__((dllimport)) i32 GSTD D3DXSaveSurfaceToFileA(
+    const char* path, u32 format, void* surface, const void* palette,
+    const void* rect);
 __attribute__((dllimport)) i32 GSTD D3DXSaveSurfaceToFileW(
     const u16* path, u32 format, void* surface, const void* palette,
     const void* rect);
@@ -637,8 +640,8 @@ u32 GSTD guest_d3dx9_surface_main(u64 a, u64 b, u64 c) {
 
   // ---- 0x1000 file round trips ----
   {
-    static const char* bmp_path = "/tmp/tiramisu-d3dx9-surface-test.bmp";
-    static const char* dds_path = "/tmp/tiramisu-d3dx9-surface-test.dds";
+    static const char* bmp_path = "Q:/tiramisu-d3dx9-surface-test.bmp";
+    static const char* dds_path = "Q:/tiramisu-d3dx9-surface-test.dds";
     u16 bmp_w[64], dds_w[64];
     widen(bmp_w, bmp_path);
     widen(dds_w, dds_path);
@@ -646,7 +649,9 @@ u32 GSTD guest_d3dx9_surface_main(u64 a, u64 b, u64 c) {
     int ok = 0;
     if (s && D3DXLoadSurfaceFromFileInMemory(s, 0, 0, g_bmp, sizeof(g_bmp), 0,
                                              FILTER_NONE, 0, 0) == 0 &&
-        D3DXSaveSurfaceToFileW(bmp_w, 0 /*BMP*/, s, 0, 0) == 0) {
+        D3DXSaveSurfaceToFileW(bmp_w, 0 /*BMP*/, s, 0, 0) == 0 &&
+        D3DXSaveSurfaceToFileA("Q:/ansi.bmp", 0, s, 0, 0) == 0 &&
+        D3DXSaveSurfaceToFileA("Y:/absent.bmp", 0, s, 0, 0) != 0) {
       void* sa = make_surface(dev, 4, 4, FMT_A8R8G8B8);
       void* sw = make_surface(dev, 4, 4, FMT_A8R8G8B8);
       ok = sa && sw &&

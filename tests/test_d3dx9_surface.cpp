@@ -7,6 +7,7 @@
 // because the d3d9 bridge shares one CPU copy across faces.
 // Must FAIL on the old bridge and PASS on the new one.
 #include "../src/trt/trt.h"
+#include "d3dx_fixture.h"
 #include "../src/trt/bridge_d3dx9.h"
 #include "../src/trt/bridge_d3d9.h"
 
@@ -114,6 +115,7 @@ int failures = 0;
 }  // namespace
 
 int main(int argc, char** argv) {
+  D3dxFixture fixture;
   if (argc < 2) {
     printf("usage: test_d3dx9_surface <guest.exe>\n");
     return 2;
@@ -125,6 +127,7 @@ int main(int argc, char** argv) {
   trt_backend be{&linux_alloc, &linux_protect, &linux_release, &linux_log,
                  nullptr};
   trt_bridge_boot(&be);
+  fixture.mount();
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
   trt_bridge_register_res();
@@ -178,6 +181,10 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x0200u, "SHProjectCubeMap constant cube");
   CHECK(ret & 0x0400u, "LoadVolumeFromMemory + FromVolume");
   CHECK(ret & 0x0800u, "SaveVolume DDS round trip + PNG");
+  CHECK(std::filesystem::is_regular_file(fixture.file("ansi.bmp")) &&
+        std::filesystem::is_regular_file(fixture.file("tiramisu-d3dx9-surface-test.bmp")) &&
+        std::filesystem::is_regular_file(fixture.file("tiramisu-d3dx9-surface-test.dds")),
+        "BMP A/W and DDS created on the mounted drive");
   CHECK(ret & 0x1000u, "file round trips surface/volume");
   CHECK(ret & 0x2000u, "cube/volume FromFile + FromFileEx");
   CHECK(ret & 0x4000u, "invalid arguments fail cleanly");

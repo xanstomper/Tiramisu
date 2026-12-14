@@ -280,37 +280,67 @@ int create_from_memory(void* device, const void* data, u32 bytes,
   return 0;
 }
 
-// file reading through the VFS (guest paths like C:\game\ui.png resolve)
-u8* read_guest_file_utf8(const char* path, u32* size) {
-  FILE* os = fopen(path, "rb");
-  if (!os) {
-    char line[1152];
-    snprintf(line, sizeof(line), "d3dx: file open failed: %s", path);
-    log_line(line);
-    return nullptr;
+}  // namespace
+
+// D3DX9/10/11 must see the same mounted files as CreateFile, including
+// redirected writes and disc paths. Never pass a guest path to host fopen.
+void* TRT_STDCALL trt_CreateFileA(const char*, u32, u32, void*, u32, u32, void*);
+void* TRT_STDCALL trt_CreateFileW(const u16*, u32, u32, void*, u32, u32, void*);
+int TRT_STDCALL trt_CloseHandle(void*);
+int TRT_STDCALL trt_FlushFileBuffers(void*);
+int TRT_STDCALL trt_ReadFile(void*, void*, u32, u32*, void*);
+int TRT_STDCALL trt_WriteFile(void*, const void*, u32, u32*, void*);
+u32 TRT_STDCALL trt_GetFileSize(void*, u32*);
+
+static void* d3dx_open(const char* a, const u16* w, bool writing) {
+  const u32 mode = writing ? 0x40000000u : 0x80000000u;
+  const u32 creation = writing ? 2u : 3u;  // CREATE_ALWAYS / OPEN_EXISTING
+  if (w && *w) {
+    size_t i = 0;
+    while (i < 1024 && w[i]) ++i;
+    if (i == 1024) return nullptr;
+    return trt_CreateFileW(w, mode, 1, nullptr, creation, 0, nullptr);
   }
-  fseek(os, 0, SEEK_END);
-  const long n = ftell(os);
-  fseek(os, 0, SEEK_SET);
-  u8* buf = (u8*)malloc((size_t)(n > 0 ? n : 1));
-  const size_t got = fread(buf, 1, (size_t)n, os);
-  fclose(os);
-  *size = (u32)got;
-  return buf;
+  if (!a || !*a || strnlen(a, 1024) == 1024)
+    return nullptr;
+  return trt_CreateFileA(a, mode, 1, nullptr, creation, 0, nullptr);
+}
+
+static u8* d3dx_read(void* file, u32* size) {
+  if (!file || file == (void*)(uintptr_t)-1) return nullptr;
+  u32 hi = 0, got = 0;
+  const u32 bytes = trt_GetFileSize(file, &hi);
+  u8* data = !hi && bytes != 0xffffffffu ? (u8*)malloc(bytes ? bytes : 1) : nullptr;
+  const bool ok = data && (!bytes || (trt_ReadFile(file, data, bytes, &got, nullptr) &&
+                                      got == bytes));
+  trt_CloseHandle(file);
+  if (!ok) { free(data); return nullptr; }
+  *size = bytes;
+  return data;
+}
+
+u8* read_guest_file_utf8(const char* path, u32* size) {
+  if (!size) return nullptr;
+  *size = 0;
+  return d3dx_read(d3dx_open(path, nullptr, false), size);
 }
 
 u8* read_guest_file_utf16(const u16* path, u32* size) {
-  char utf8[1024];
-  size_t i = 0;
-  while (i + 1 < sizeof(utf8) && path[i]) {
-    utf8[i] = (char)(path[i] & 0xFF);  // narrow: game paths are ASCII/ANSI
-    ++i;
-  }
-  utf8[i] = 0;
-  return read_guest_file_utf8(utf8, size);
+  if (!size) return nullptr;
+  *size = 0;
+  return d3dx_read(d3dx_open(nullptr, path, false), size);
 }
 
-}  // namespace
+int trt_d3dx_write_file(const char* a, const u16* w, const u8* data, u32 bytes) {
+  if (!data || !bytes) return k_e_invalidarg;
+  void* file = d3dx_open(a, w, true);
+  if (!file || file == (void*)(uintptr_t)-1) return (int)0x80070002u;
+  u32 put = 0;
+  const bool ok = trt_WriteFile(file, data, bytes, &put, nullptr) && put == bytes &&
+                  trt_FlushFileBuffers(file);
+  const bool closed = trt_CloseHandle(file);
+  return ok && closed ? 0 : k_e_fail;
+}
 
 // ---------------------------------------------------------------------------
 // exports — d3dx11 first (the current generation), d3dx10 aliases it

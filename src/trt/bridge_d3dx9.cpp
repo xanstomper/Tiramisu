@@ -1381,11 +1381,11 @@ static int TRT_GUEST_ABI dx_FilterTexture(void* tex, const void* palette,
 static int TRT_GUEST_ABI dx_LoadSurfaceFromSurface(
     void* dst, const void* dst_palette, const void* dst_rect, void* src,
     const void* src_palette, const void* src_rect, u32 filter, u32 color_key);
-static int TRT_GUEST_ABI dx_SaveSurfaceToFileA(const char* file, u32 format,
+int TRT_GUEST_ABI dx_SaveSurfaceToFileA(const char* file, u32 format,
                                                void* surface,
                                                const void* palette,
                                                const void* rect);
-static int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* file, u32 format,
+int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* file, u32 format,
                                                void* surface,
                                                const void* palette,
                                                const void* rect);
@@ -2079,79 +2079,30 @@ static int TRT_GUEST_ABI dx_LoadSurfaceFromSurface(
   return 0;
 }
 
-namespace {
-// Write encoded bytes to a guest path through the VFS resolver.
-int dx_write_guest_file(const u16* path, const void* data, u32 bytes) {
-  char host_path[1024];
-  if (trt_vfs_resolve_utf16_rw(path, 1, host_path, sizeof(host_path)) != 0)
-    return (int)0x80070057u;
-  FILE* f = fopen(host_path, "wb");
-  if (!f) return (int)0x80004005u;  // E_FAIL
-  const size_t wrote = fwrite(data, 1, bytes, f);
-  fclose(f);
-  return wrote == bytes ? 0 : (int)0x80004005u;
-}
-int dx_save_surface_file(const u16* file, u32 format, void* surface,
-                         const void* palette, const void* rect) {
-  void* buf = nullptr;
-  const int rc =
-      dx_SaveSurfaceToFileInMemory(&buf, format, surface, palette, rect);
-  if (rc != 0) return rc;
-  void** vt = *(void***)buf;
-  auto get_ptr = reinterpret_cast<void*(TRT_GUEST_ABI*)(void*)>(vt[3]);
-  auto get_size = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[4]);
-  auto rel = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(vt[2]);
-  const int wrc = dx_write_guest_file(file, get_ptr(buf), get_size(buf));
-  rel(buf);
-  return wrc;
-}
-}  // namespace
-
-static int TRT_GUEST_ABI dx_SaveSurfaceToFileW(const u16* file, u32 format,
-                                               void* surface,
-                                               const void* palette,
-                                               const void* rect) {
-  if (!file || !surface) return (int)0x80070057u;
-  return dx_save_surface_file(file, format, surface, palette, rect);
-}
-static int TRT_GUEST_ABI dx_SaveSurfaceToFileA(const char* file, u32 format,
-                                               void* surface,
-                                               const void* palette,
-                                               const void* rect) {
-  if (!file || !surface) return (int)0x80070057u;
-  u16 wide[512];
-  size_t i = 0;
-  for (; file[i] && i < 511; ++i) wide[i] = (u8)file[i];
-  wide[i] = 0;
-  return dx_save_surface_file(wide, format, surface, palette, rect);
-}
-static int TRT_GUEST_ABI dx_SaveTextureToFileW(const u16* file, u32 format,
-                                               void* tex,
-                                               const void* palette) {
-  if (!file || !tex || (uintptr_t)tex < 65536u) return E_NOTIMPL_DX;
+// A texture save delegates to the same surface encoder as the public
+// A/W surface exports. Release the level even when encoding or writing fails.
+static int dx_save_texture_file(const char* a, const u16* w, u32 format,
+                                void* tex, const void* palette) {
+  if ((!a && !w) || (uintptr_t)tex < 65536u) return E_NOTIMPL_DX;
   void** vt = *(void***)tex;
-  if (!vt || (const void**)vt != g_tex9_vtbl) return (int)0x80070057u;
-  auto get_level =
-      reinterpret_cast<int(TRT_GUEST_ABI*)(void*, u32, void**)>(vt[18]);
+  if ((const void*)vt != (const void*)g_tex9_vtbl) return (int)0x80070057u;
+  auto get_level = reinterpret_cast<int(TRT_GUEST_ABI*)(void*, u32, void**)>(vt[18]);
   void* surf = nullptr;
   if (get_level(tex, 0, &surf) != 0 || !surf) return E_NOTIMPL_DX;
-  const int rc = dx_save_surface_file(file, format, surf, palette, nullptr);
-  void** svt = *(void***)surf;
-  auto rel = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>(svt[2]);
+  const int rc = w ? dx_SaveSurfaceToFileW(w, format, surf, palette, nullptr)
+                   : dx_SaveSurfaceToFileA(a, format, surf, palette, nullptr);
+  auto rel = reinterpret_cast<u32(TRT_GUEST_ABI*)(void*)>((*(void***)surf)[2]);
   rel(surf);
   return rc;
 }
-static int TRT_GUEST_ABI dx_SaveTextureToFileA(const char* file, u32 format,
-                                               void* tex,
-                                               const void* palette) {
-  if (!file || !tex) return (int)0x80070057u;
-  u16 wide[512];
-  size_t i = 0;
-  for (; file[i] && i < 511; ++i) wide[i] = (u8)file[i];
-  wide[i] = 0;
-  return dx_SaveTextureToFileW(wide, format, tex, palette);
+static int TRT_GUEST_ABI dx_SaveTextureToFileW(const u16* file, u32 format,
+                                               void* tex, const void* palette) {
+  return dx_save_texture_file(nullptr, file, format, tex, palette);
 }
-
+static int TRT_GUEST_ABI dx_SaveTextureToFileA(const char* file, u32 format,
+                                               void* tex, const void* palette) {
+  return dx_save_texture_file(file, nullptr, format, tex, palette);
+}
 
 extern "C" {
 
@@ -2605,10 +2556,6 @@ int TRT_GUEST_ABI dx_CreateFontA_real(void* dev, int height, u32 width, u32 weig
       {"D3DXSaveSurfaceToFileInMemory", (void*)&dx_SaveSurfaceToFileInMemory},
       {"D3DXCreateTextureFromFileExA", (void*)&dx_CreateTextureFromFileExA},
       {"D3DXSaveTextureToFileInMemory", (void*)&dx_SaveTextureToFileInMemory},
-      // D3DXSaveTextureToFileW: no guest-FS write plumbing in the D3DX
-      // bridge yet (sibling D3DXSaveTextureToFileA is the same stub);
-      // D3DXCreateEffect needs a DXBC CTAB parser (see the stub comment
-      // above). Both resolve the import and report E_NOTIMPL honestly.
       {"D3DXSaveTextureToFileW", (void*)&dx_SaveTextureToFileW},
       {"D3DXCreateEffect", (void*)&dx_CreateEffect_real},
       {"D3DXGetShaderConstantTable", (void*)&dx_GetShaderConstantTable_real},

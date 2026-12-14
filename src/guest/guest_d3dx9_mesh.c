@@ -648,7 +648,7 @@ u64 GSTD guest_d3dx9_mesh_main(u64 a, u64 b, u64 c) {
   }
 
   {  // files written by the host test + hierarchy files
-    static const char path[] = "/tmp/tiramisu_d3dx9_mesh_test.x";
+    static const char path[] = "Q:/tiramisu_d3dx9_mesh_test.x";
     u16 wide[64];
     usize i = 0;
     while (path[i]) { wide[i] = (u16)path[i]; i++; }

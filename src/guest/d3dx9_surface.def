@@ -30,6 +30,7 @@ EXPORTS
     D3DXLoadVolumeFromFileA
     D3DXLoadVolumeFromFileW
     D3DXLoadVolumeFromVolume
+    D3DXSaveSurfaceToFileA
     D3DXSaveSurfaceToFileW
     D3DXSaveVolumeToFileA
     D3DXSaveVolumeToFileW

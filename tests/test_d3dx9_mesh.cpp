@@ -5,6 +5,7 @@
 // The host also writes the .x file the guest loads by name (A and W forms)
 // and checks trt_d3dx9_mesh_from_data directly.
 #include "../src/trt/trt.h"
+#include "d3dx_fixture.h"
 #include "../src/trt/bridge_d3dx9.h"
 #include "../src/trt/bridge_d3d9.h"
 #include "../src/trt/bridge_d3dx9_mesh.h"
@@ -120,6 +121,7 @@ int failures = 0;
 }  // namespace
 
 int main(int argc, char** argv) {
+  D3dxFixture fixture;
   if (argc < 2) {
     printf("usage: test_d3dx9_mesh <guest.exe>\n");
     return 2;
@@ -129,7 +131,7 @@ int main(int argc, char** argv) {
   if (!file) { printf("cannot read %s\n", argv[1]); return 2; }
 
   // the guest loads this by name through the A and W file forms
-  if (FILE* f = fopen("/tmp/tiramisu_d3dx9_mesh_test.x", "wb")) {
+  if (FILE* f = fopen(fixture.file("tiramisu_d3dx9_mesh_test.x").c_str(), "wb")) {
     fwrite(kXFile, 1, strlen(kXFile), f);
     fclose(f);
   }
@@ -137,6 +139,7 @@ int main(int argc, char** argv) {
   trt_backend be{&linux_alloc, &linux_protect, &linux_release, &linux_log,
                  nullptr};
   trt_bridge_boot(&be);
+  fixture.mount();
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
   trt_bridge_register_d3dx9();

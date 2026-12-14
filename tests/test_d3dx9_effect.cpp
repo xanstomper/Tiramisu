@@ -6,6 +6,7 @@
 // effect file this test writes, and parses/uploads a byte-exact CTAB.
 // Returns a bitmask. Must FAIL on the old bridge and PASS on the new one.
 #include "../src/trt/trt.h"
+#include "d3dx_fixture.h"
 #include "../src/trt/bridge_d3dx9.h"
 #include "../src/trt/bridge_d3d9.h"
 
@@ -105,12 +106,13 @@ int failures = 0;
 }  // namespace
 
 int main(int argc, char** argv) {
+  D3dxFixture fixture;
   if (argc < 2) {
     printf("usage: test_d3dx9_effect <guest.exe>\n");
     return 2;
   }
   // The effect the guest's FromFile forms read.
-  FILE* fx = fopen("/tmp/tiramisu_d3dx9_effect_test.fx", "wb");
+  FILE* fx = fopen(fixture.file("tiramisu_d3dx9_effect_test.fx").c_str(), "wb");
   if (!fx) { printf("cannot write the effect test file\n"); return 2; }
   fputs("float g_gain = 1.5;\n"
         "float4 PS() : COLOR { return g_gain; }\n"
@@ -126,6 +128,7 @@ int main(int argc, char** argv) {
   trt_backend be{&linux_alloc, &linux_protect, &linux_release, &linux_log,
                  nullptr};
   trt_bridge_boot(&be);
+  fixture.mount();
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
   trt_bridge_register_d3dx9();

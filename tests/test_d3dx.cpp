@@ -4,6 +4,7 @@
 // device's own vtable — this test installs a fake device whose vtable
 // records the calls and verifies desc + pixels + SRV desc + info structs.
 #include "../src/trt/trt.h"
+#include "d3dx_fixture.h"
 #include "../src/trt/bridge_d3dx.h"
 #include "../src/trt/thunk.h"
 
@@ -187,15 +188,18 @@ int main(int, char**) {
   CHECK(g_last_desc.width == 4 && g_last_desc.height == 4, "DDS dims 4x4");
 
   // ==================== file variants through the VFS ====================
-  const char* tmp = "/tmp/opencode/test_d3dx_img.png";
-  FILE* os = fopen(tmp, "wb");
+  D3dxFixture fixture;
+  fixture.mount();
+  const char* tmp = "Q:/test_d3dx_img.png";
+  FILE* os = fopen(fixture.file("test_d3dx_img.png").c_str(), "wb");
+  if (!os) { perror("D3DX PNG"); return 2; }
   fwrite(png, 1, png_len, os);
   fclose(os);
   g_tex_calls = 0;
   hr = dx11_CreateTextureFromFileA(&g_dev_obj, tmp, nullptr, &tex, &hr);
   CHECK(hr == 0 && g_tex_calls == 1, "texture from FILE (A) works");
   // missing file fails named
-  hr = dx11_CreateTextureFromFileA(&g_dev_obj, "/tmp/opencode/no_such.png",
+  hr = dx11_CreateTextureFromFileA(&g_dev_obj, "Q:/no_such.png",
                                    nullptr, &tex, &hr);
   CHECK(hr == 0x80070002, "missing file = HRESULT_FILE_NOT_FOUND");
 
