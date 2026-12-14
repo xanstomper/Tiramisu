@@ -386,6 +386,50 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
             return reg_key32<char>(ctx,fn,symbol,args);
     }
     if (mod_eq(module, "opengl32")) {
+        if (sym_eq(symbol,"glSelectBuffer") || sym_eq(symbol,"glFeedbackBuffer")) {
+            const bool fb=sym_eq(symbol,"glFeedbackBuffer");
+            const u32 count=args[0], va=args[fb ? 2 : 1];
+            void* dest=(count<=0x3fffffff && !(va&3) && x86_nt_span(ctx,va,count*4))
+                      ? ctx->mem.base+va : nullptr;
+            if (fb) ((void(TRT_BRIDGE_ABI*)(i32,u32,float*))fn)(i32(count),args[1],(float*)dest);
+            else ((void(TRT_BRIDGE_ABI*)(i32,u32*))fn)(i32(count),(u32*)dest);
+            return 0;
+        }
+        if (sym_eq(symbol,"glPolygonStipple") || sym_eq(symbol,"glGetPolygonStipple")) {
+            if (x86_nt_span(ctx,args[0],128))
+                ((void(TRT_BRIDGE_ABI*)(void*))fn)(ctx->mem.base+args[0]);
+            return 0;
+        }
+        if (sym_eq(symbol,"glClipPlane") || sym_eq(symbol,"glGetClipPlane")) {
+            if (x86_nt_span(ctx,args[1],32)) {
+                double values[4];
+                memcpy(values,ctx->mem.base+args[1],32);
+                ((void(TRT_BRIDGE_ABI*)(u32,double*))fn)(args[0],values);
+                if (sym_eq(symbol,"glGetClipPlane")) memcpy(ctx->mem.base+args[1],values,32);
+            }
+            return 0;
+        }
+        if (sym_eq(symbol,"glTexGendv")) {
+            u32 n=args[1]==0x2500 ? 8 : 32;
+            if (x86_nt_span(ctx,args[2],n)) {
+                double values[4]{};
+                memcpy(values,ctx->mem.base+args[2],n);
+                ((void(TRT_BRIDGE_ABI*)(u32,u32,const double*))fn)(args[0],args[1],values);
+            }
+            return 0;
+        }
+        if (sym_eq(symbol,"glTexGend")) {
+            double value;
+            memcpy(&value,args+2,8);
+            ((void(TRT_BRIDGE_ABI*)(u32,u32,double))fn)(args[0],args[1],value);
+            return 0;
+        }
+        if (sym_eq(symbol,"glTexGenf")) {
+            float value;
+            memcpy(&value,args+2,4);
+            ((void(TRT_BRIDGE_ABI*)(u32,u32,float))fn)(args[0],args[1],value);
+            return 0;
+        }
         if (sym_eq(symbol,"glAreTexturesResident")) {
             using Query = u32(TRT_BRIDGE_ABI*)(u32,const u32*,u8*);
             if (!args[0] || args[0]>0x3fffffffu ||
@@ -407,7 +451,8 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
             return 0;
         }
         // Immediate commands take unpromoted IEEE floats, never host GPRs.
-        if (sym_eq(symbol, "glTexCoord1f") || sym_eq(symbol, "glTexCoord2f") ||
+        if (sym_eq(symbol,"glClearAccum") || sym_eq(symbol,"glClearIndex") ||
+            sym_eq(symbol,"glPassThrough") || sym_eq(symbol, "glTexCoord1f") || sym_eq(symbol, "glTexCoord2f") ||
             sym_eq(symbol, "glTexCoord3f") || sym_eq(symbol, "glTexCoord4f") ||
             sym_eq(symbol, "glVertex2f") || sym_eq(symbol, "glVertex3f") ||
             sym_eq(symbol, "glVertex4f") || sym_eq(symbol, "glRasterPos2f") ||

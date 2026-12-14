@@ -314,6 +314,47 @@ int main(int argc, char** argv) {
     CHECK(strstr(ext_arb((void*)1), "WGL_ARB_create_context") != nullptr,
           "WGL extensions list WGL_ARB_create_context");
 
+    {
+      auto render=(i32(TRT_GUEST_ABI*)(u32))gpa("glRenderMode");
+      auto select=(void(TRT_GUEST_ABI*)(i32,u32*))gpa("glSelectBuffer");
+      auto feedback=(void(TRT_GUEST_ABI*)(i32,u32,float*))gpa("glFeedbackBuffer");
+      auto pass=(void(TRT_GUEST_ABI*)(float))gpa("glPassThrough");
+      auto init=(void(TRT_GUEST_ABI*)())gpa("glInitNames");
+      auto push=(void(TRT_GUEST_ABI*)(u32))gpa("glPushName");
+      auto load=(void(TRT_GUEST_ABI*)(u32))gpa("glLoadName");
+      auto pop=(void(TRT_GUEST_ABI*)())gpa("glPopName");
+      auto begin=(void(TRT_GUEST_ABI*)(u32))gpa("glBegin");
+      auto end=(void(TRT_GUEST_ABI*)())gpa("glEnd");
+      auto point=(void(TRT_GUEST_ABI*)(float,float,float))gpa("glVertex3f");
+      auto error=(u32(TRT_GUEST_ABI*)())gpa("glGetError");
+      const bool ok=render&&select&&feedback&&pass&&init&&push&&load&&pop&&begin&&end&&point&&error;
+      CHECK(ok,"legacy feedback and selection procedures");
+      if (ok) {
+        u32 hits[9]={}; hits[8]=0xabcdef;
+        select(8,hits);
+        render(0x1c02); init(); push(57);
+        begin(0); point(0,0,-1); point(0,0,1); end();
+        load(99); begin(0); point(2,0,0); end(); pop();
+        CHECK(render(0x1c00)==1 && hits[0]==1 && !hits[1] && hits[2]==UINT32_MAX &&
+              hits[3]==57 && hits[8]==0xabcdef,"clipped point excluded, name and depth range retained");
+        select(3,hits); render(0x1c02); push(77);
+        begin(0); point(0,0,0); end();
+        CHECK(render(0x1c00)==-1 && hits[3]==57,"short selection buffer signals overflow");
+        float buf[6]={};
+        feedback(5,0x600,buf); render(0x1c01);
+        pass(4.5f); begin(0); point(-1,-1,0); end();
+        CHECK(render(0x1c00)==5 && buf[0]==0x700 && buf[1]==4.5f &&
+              buf[2]==0x701 && !buf[3] && !buf[4] && !buf[5],"feedback emits token and window coordinates");
+        feedback(0,0x600,nullptr); select(0,nullptr);
+        render(0x1c02);
+        CHECK(error()==0x502 && !error(),"selection requires a buffer and error clears on read");
+        auto set=(void(TRT_GUEST_ABI*)(u32,const double*))gpa("glClipPlane");
+        auto get=(void(TRT_GUEST_ABI*)(u32,double*))gpa("glGetClipPlane");
+        double eq[]={0,1,0,-2},back[4]{};
+        if (set && get) { set(0x3000,eq); get(0x3000,back); }
+        CHECK(!memcmp(eq,back,sizeof(eq)),"eye plane round trip under identity");
+      }
+    }
     constexpr u32 texture_2d = 0x0DE1, texture_cube = 0x8513;
     constexpr u32 min_filter = 0x2801, wrap_s = 0x2802;
     constexpr int nearest = 0x2600, default_min = 0x2702;

@@ -654,6 +654,28 @@ struct wgl_ctx {
   ubo_bind ubo_binds[16] = {};
   ubo_bind ssbo_binds[16] = {};
 
+  // OpenGL 1.1 state lives on the current context, not its share group.
+  struct Legacy {
+    u32 mode=0x1c00, type=0x600;
+    u32 *selection=nullptr, select_cap=0, feedback_cap=0, used=0, records=0;
+    float* feedback=nullptr;
+    std::vector<u32> names;
+    bool hit=false,overflow=false;
+    u32 near_z=0,far_z=0;
+    float accum[4]{},index=0;
+    u32 mask=~0u;
+    int repeat=1;
+    u16 pattern=0xffff;
+    u8 stipple[128]{};
+    double clip[6][4]{},object[4][4]{},eye[4][4]{};
+    bool plane[6]{},line=false,polygon=false;
+    i32 light[8][5]{},shine[2]{};
+    Legacy() {
+        memset(stipple,0xff,sizeof(stipple));
+        for (auto& l:light) { l[1]=180; l[2]=1; }
+        for (int i=0;i<2;++i) object[i][i]=eye[i][i]=1;
+    }
+  } legacy;
   // Render state
   float clear_color[4] = {0, 0, 0, 0};
   float clear_depth = 1.0f;
@@ -1397,9 +1419,12 @@ static void convert_indexed_prim(u32 mode, const u8* idx_ptr, u32 idx_type,
   out_prim = TRT_GL_PRIM_TRIANGLES;
 }
 
+#include "gl_legacy.inc"
+
 static void emit_immediate_verts(wgl_ctx* c, u32 mode,
                                  const std::vector<gl_ff_vert>& verts) {
   if (verts.empty()) return;
+  if (c->legacy.mode!=render_mode) return gl_legacy_draw(c,mode,verts);
   gl_prog_obj* prog = nullptr;
   u32 prog_id = c->cur_prog;
   if (prog_id) {
@@ -1457,6 +1482,7 @@ static void emit_array_draw(wgl_ctx* c, u32 mode, u8 indexed, u32 count,
                             u32 first, u32 idx_type, const void* idx_ptr_or_off,
                             u32 instance_count, int base_vertex) {
   if (!count || !instance_count) return;
+  if (c->legacy.mode!=render_mode) return set_gl_err(c,GL_INVALID_OPERATION_V);
   gl_prog_obj* prog = nullptr;
   u32 prog_id = c->cur_prog;
   if (prog_id) {
@@ -2007,6 +2033,18 @@ template<typename T> static void gl_query_state(u32 pname, T* data) {
         data[i] = gl_query_convert<T>(values[i]);
     };
     switch (pname) {
+      case 0x0c40: *data=T(c->legacy.mode); return;
+      case 0x0d70: *data=T(c->legacy.names.size()); return;
+      case 0x0d37: *data=T(64); return;
+      case 0x0d32: *data=T(6); return;
+      case 0x0b80: copy(c->legacy.accum); return;
+      case 0x0c20: *data=T(c->legacy.index); return;
+      case 0x0c21: *data=T(c->legacy.mask); return;
+      case 0x0b25: *data=T(c->legacy.pattern); return;
+      case 0x0b26: *data=T(c->legacy.repeat); return;
+      case 0x0df1: *data=T(c->legacy.feedback_cap); return;
+      case 0x0df2: *data=T(c->legacy.type); return;
+      case 0x0df4: *data=T(c->legacy.select_cap); return;
       case GL_FOG_COLOR_V: copy(c->fog_color); return;
       case GL_LIGHT_MODEL_AMBIENT_V: copy(c->light_ambient); return;
       case GL_FOG_START_V: *data=gl_query_convert<T>(c->fog_start); return;
@@ -2040,6 +2078,9 @@ void TRT_GUEST_ABI trt_glGetFloatv(u32 pname, float* data) { gl_query_state(pnam
 void TRT_GUEST_ABI trt_glGetDoublev(u32 pname, double* data) { gl_query_state(pname, data); }
 
 static void set_cap(wgl_ctx* c, u32 cap, bool en) {
+  if (cap-0x3000u<6) { c->legacy.plane[cap-0x3000]=en; return; }
+  if (cap==0x0b24) { c->legacy.line=en; return; }
+  if (cap==0x0b42) { c->legacy.polygon=en; return; }
   switch (cap) {
     case GL_BLEND_V: c->rs.blend_en = en ? 1 : 0; break;
     case GL_DEPTH_TEST_V: c->rs.depth_test = en ? 1 : 0; break;
@@ -2081,6 +2122,9 @@ u8 TRT_GUEST_ABI trt_glIsEnabled(u32 cap) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c) return 0;
+  if (cap-0x3000u<6) return c->legacy.plane[cap-0x3000];
+  if (cap==0x0b24) return c->legacy.line;
+  if (cap==0x0b42) return c->legacy.polygon;
   switch (cap) {
     case GL_BLEND_V: return c->rs.blend_en;
     case GL_DEPTH_TEST_V: return c->rs.depth_test;
@@ -4792,6 +4836,27 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glDepthRange", (void*)&trt_glDepthRange},
     {"glDepthRangef", (void*)&trt_glDepthRangef},
     {"glClearColor", (void*)&trt_glClearColor},
+    {"glClearAccum", (void*)&trt_glClearAccum},
+    {"glClearIndex", (void*)&trt_glClearIndex},
+    {"glClipPlane", (void*)&trt_glClipPlane},
+    {"glFeedbackBuffer", (void*)&trt_glFeedbackBuffer},
+    {"glIndexMask", (void*)&trt_glIndexMask},
+    {"glInitNames", (void*)&trt_glInitNames},
+    {"glLighti", (void*)&trt_glLighti},
+    {"glLineStipple", (void*)&trt_glLineStipple},
+    {"glLoadName", (void*)&trt_glLoadName},
+    {"glMateriali", (void*)&trt_glMateriali},
+    {"glPassThrough", (void*)&trt_glPassThrough},
+    {"glPolygonStipple", (void*)&trt_glPolygonStipple},
+    {"glPopName", (void*)&trt_glPopName},
+    {"glPushName", (void*)&trt_glPushName},
+    {"glRenderMode", (void*)&trt_glRenderMode},
+    {"glSelectBuffer", (void*)&trt_glSelectBuffer},
+    {"glTexGend", (void*)&trt_glTexGend},
+    {"glTexGendv", (void*)&trt_glTexGendv},
+    {"glTexGenf", (void*)&trt_glTexGenf},
+    {"glGetPolygonStipple", (void*)&trt_glGetPolygonStipple},
+    {"glGetClipPlane", (void*)&trt_glGetClipPlane},
     {"glClearDepth", (void*)&trt_glClearDepth},
     {"glClearDepthf", (void*)&trt_glClearDepthf},
     {"glClearStencil", (void*)&trt_glClearStencil},
