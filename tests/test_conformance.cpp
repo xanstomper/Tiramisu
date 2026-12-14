@@ -133,11 +133,11 @@ static bool check_release_imports(bool detail) {
       valid=saw_alias && !trap;
     }
     if (!seen.emplace(mod,name).second || !valid) {
-      fprintf(stderr,"FAIL import routing %s!%s (%s)\\n",m,s,route.c_str());
+      fprintf(stderr,"FAIL import routing %s!%s (%s)\n",m,s,route.c_str());
       ++errors;
     }
     ++counts[route];
-    if (detail) printf("%s\\t%s\\t%s\\t%s\\n",m,s,route.c_str(),valid?"expected":"MISMATCH");
+    if (detail) printf("%s\t%s\t%s\t%s\n",m,s,route.c_str(),valid?"expected":"MISMATCH");
   }
   if (!detail) {
     printf("IMPORT ROUTES: %zu distinct",seen.size());
