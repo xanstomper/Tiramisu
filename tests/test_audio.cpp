@@ -244,6 +244,59 @@ void check_xaudio2_format_parse() {
         "extensible float voice reaches the mixer as 4 bytes/sample float");
 }
 
+struct matrix_result {
+  u32 bytes=0, channels=0;
+  i16 samples[4]={};
+};
+int matrix_capture(u64, const void* src,u32 bytes,u32,u32 channels,u32 bps,u32, float, void* user) {
+  auto& result=*static_cast<matrix_result*>(user);
+  result.channels=channels;
+  result.bytes=bytes;
+  if (bps==2 && bytes<=sizeof(result.samples)) memcpy(result.samples,src,bytes);
+  return 1;
+}
+
+void check_output_mix() {
+  using Create = int(TRT_GUEST_ABI*)(void**,u32,u32);
+  auto create=(Create)trt_resolve_module(nullptr,"xaudio2_9.dll","XAudio2Create",0);
+  void* engine=nullptr;
+  CHECK(create && !create(&engine,0,1) && engine,"matrix test uses built-in XAudio2");
+  if (!engine) return;
+  using Voice = int(TRT_GUEST_ABI*)(void*,void**,const void*,u32,float,void*,const void*,const void*);
+  auto voice=(Voice)(*(void***)engine)[5];
+  const u16 fmt[]={1,2,48000,0,60928,2,4,16,0};
+  void* v=nullptr;
+  CHECK(!voice(engine,&v,fmt,0,1.0f,nullptr,nullptr,nullptr) && v,"create matrix source");
+  if (!v) return;
+  auto vt=*(void***)v;
+  using Matrix=int(TRT_GUEST_ABI*)(void*,void*,u32,u32,const float*,u32);
+  using Chain=int(TRT_GUEST_ABI*)(void*,const void*);
+  auto set=(Matrix)vt[16];
+  const u32 nonempty=1;
+  CHECK(((Chain)vt[2])(v,&nonempty)<0 && ((Chain)vt[2])(v,nullptr)==0,
+        "unhosted XAPO cannot silently succeed");
+  const float matrix[]={0.0f,0.5f,-1.0f,0.0f};
+  CHECK(set(v,nullptr,1,2,matrix,0)<0 && set(v,nullptr,2,0,matrix,0)<0,
+        "reject wrong or empty matrix dimensions");
+  using Start=int(TRT_GUEST_ABI*)(void*,u32,u32);
+  using Submit=int(TRT_GUEST_ABI*)(void*,const void*,const void*);
+  const i16 pcm[]={8000,-4000,1000,2000};
+  struct buffer { u32 flags,bytes;const void* data;u32 play,len,begin,loop,count;void* context; };
+  const buffer buf={0,sizeof(pcm),pcm,0,0,0,0,0,nullptr};
+  matrix_result capture;
+  trt_audio_set_voice_hook(&matrix_capture,&capture);
+  CHECK(!set(v,nullptr,2,2,matrix,0) && !((Start)vt[19])(v,0,0) &&
+        !((Submit)vt[21])(v,&buf,nullptr) && capture.bytes==8 && capture.channels==2 &&
+        capture.samples[0]==-2000 && capture.samples[1]==-8000 &&
+        capture.samples[2]==1000 && capture.samples[3]==-1000,
+        "asymmetric stereo uses destination rows");
+  const float mono[]={0.5f,0.5f};
+  CHECK(!set(v,nullptr,2,1,mono,0) && !((Submit)vt[21])(v,&buf,nullptr) &&
+        capture.bytes==4 && capture.channels==1 && capture.samples[0]==2000 &&
+        capture.samples[1]==1500 && pcm[0]==8000,"stereo downmix changes samples and sink format");
+  trt_audio_set_voice_hook(nullptr,nullptr);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -384,6 +437,7 @@ int main(int argc, char** argv) {
           "x3daudio1_7.dll + xapofx1_5.dll attenuation and CreateFX succeed");
   }
 
+  check_output_mix();
   printf("\nRESULT: %s\n", failures ? "FAILURES" : "ALL PASS");
   return failures ? 1 : 0;
 }

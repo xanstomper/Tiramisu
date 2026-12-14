@@ -43,8 +43,8 @@ u32 GSTD audio_boot(u64 a, u64 b, u64 c) {
   // 2. the mastering voice (defaults: 2ch 48kHz)
   void* master = 0;
   if (((i32 GSTD (*)(void*, void**, u32, u32, u32, const u16*, const void*,
-                     u8, u8))vmethod(engine, 7))(engine, &master, 2, 48000, 0,
-                                                 0, 0, 0, 0) == 0 &&
+                     u32))vmethod(engine, 7))(engine, &master, 2, 48000, 0,
+                                                 0, 0, 0) == 0 &&
       master)
     bits |= 0x4u;
 
