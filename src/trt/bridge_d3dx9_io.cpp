@@ -8,7 +8,7 @@
 //   dlls/d3dx9_36/core.c    (ID3DXBuffer layout)
 // Tiramisu adaptation: file/resource reads go through the bridge's VFS and
 // .rsrc surface; shader compile/assemble/preprocess delegate to the
-// passthrough implementations in bridge_d3dx9.cpp; textures delegate to
+// shader implementations in bridge_d3dx9.cpp; textures delegate to
 // dx_CreateTextureFromFileInMemory / the device COM vtable.
 //
 // The A (ANSI) forms take char* paths/names; the W forms take u16*.
@@ -293,6 +293,8 @@ extern "C" {
 int TRT_GUEST_ABI dx_AssembleShaderFromFileA(const char* path, const void* defs,
                                             const void* inc, u32 flags,
                                             void** shader, void** errors) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
   if (!path) return D3DERR_INVALIDCALL;
   u32 len = 0;
   u8* data = read_guest_file_utf8(path, &len);
@@ -306,6 +308,8 @@ int TRT_GUEST_ABI dx_AssembleShaderFromFileA(const char* path, const void* defs,
 int TRT_GUEST_ABI dx_AssembleShaderFromFileW(const u16* path, const void* defs,
                                             const void* inc, u32 flags,
                                             void** shader, void** errors) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
   if (!path) return D3DERR_INVALIDCALL;
   u32 len = 0;
   u8* data = read_guest_file_utf16(path, &len);
@@ -321,6 +325,8 @@ int TRT_GUEST_ABI dx_AssembleShaderFromResourceA(void* module,
                                                 const void* defs,
                                                 const void* inc, u32 flags,
                                                 void** shader, void** errors) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
   u8* data = nullptr;
   u32 len = 0;
   const int rc = res_to_mem(module, resource, 0, &data, &len);
@@ -336,6 +342,8 @@ int TRT_GUEST_ABI dx_AssembleShaderFromResourceW(void* module,
                                                 const void* defs,
                                                 const void* inc, u32 flags,
                                                 void** shader, void** errors) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
   u8* data = nullptr;
   u32 len = 0;
   const int rc = res_to_mem(module, resource, 1, &data, &len);
@@ -351,6 +359,9 @@ int TRT_GUEST_ABI dx_CompileShaderFromFileA(const char* path, const void* defs,
                                            const char* profile, u32 flags,
                                            void** shader, void** errors,
                                            void** ctab) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
+  if (ctab) *ctab = nullptr;
   if (!path) return D3DERR_INVALIDCALL;
   u32 len = 0;
   u8* data = read_guest_file_utf8(path, &len);
@@ -366,6 +377,9 @@ int TRT_GUEST_ABI dx_CompileShaderFromFileW(const u16* path, const void* defs,
                                            const char* profile, u32 flags,
                                            void** shader, void** errors,
                                            void** ctab) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
+  if (ctab) *ctab = nullptr;
   if (!path) return D3DERR_INVALIDCALL;
   u32 len = 0;
   u8* data = read_guest_file_utf16(path, &len);
@@ -384,6 +398,9 @@ int TRT_GUEST_ABI dx_CompileShaderFromResourceA(void* module,
                                                const char* profile, u32 flags,
                                                void** shader, void** errors,
                                                void** ctab) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
+  if (ctab) *ctab = nullptr;
   u8* data = nullptr;
   u32 len = 0;
   const int rc = res_to_mem(module, resource, 0, &data, &len);
@@ -402,6 +419,9 @@ int TRT_GUEST_ABI dx_CompileShaderFromResourceW(void* module,
                                                const char* profile, u32 flags,
                                                void** shader, void** errors,
                                                void** ctab) {
+  if (shader) *shader = nullptr;
+  if (errors) *errors = nullptr;
+  if (ctab) *ctab = nullptr;
   u8* data = nullptr;
   u32 len = 0;
   const int rc = res_to_mem(module, resource, 1, &data, &len);

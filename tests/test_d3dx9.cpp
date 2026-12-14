@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
   CHECK(trt_seal_image(&be, img) == TRT_OK, "image sealed (W^X)");
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
-  printf("  guest returned 0x%llx (want 0x3ff)\n", (unsigned long long)ret);
+  printf("  guest returned 0x%llx (want 0xfff)\n", (unsigned long long)ret);
 
   CHECK(ret & 0x001u, "MatrixIdentity exact");
   CHECK(ret & 0x002u, "MatrixMultiply exact (translate*scale)");
@@ -167,9 +167,11 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x008u, "MatrixInverse exact (rotation -> transpose)");
   CHECK(ret & 0x010u, "MatrixTranspose exact");
   CHECK(ret & 0x020u, "Vec3 Normalize/Cross/Dot exact");
+  CHECK(ret & 0x400u, "SM2 pixel arithmetic encodes masks, swizzles and negation");
+  CHECK(ret & 0x800u, "reject out-of-range registers, bad masks, extra operands and unsupported options");
   CHECK(ret & 0x040u, "D3DXCreateTexture -> handle");
   CHECK(ret & 0x080u, "CreateTextureFromFileInMemory (BMP) -> handle");
-  CHECK(ret & 0x100u, "AssembleShader buffer round-trips");
+  CHECK(ret & 0x100u, "SM2 assembly exact token stream and invalid-input diagnostic");
   CHECK(ret & 0x200u, "CreateSprite + Begin/End");
 
   // host-side: texture hooks actually fired

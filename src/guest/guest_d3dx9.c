@@ -11,7 +11,7 @@
 //   0x020 Vec3Normalize/Cross/Dot exact
 //   0x040 CreateTexture (direct) returned a handle
 //   0x080 CreateTextureFromFileInMemory (BMP) returned a handle
-//   0x100 AssembleShader returned a buffer with the source bytes
+//   0x100 AssembleShader encoded SM 2.0 instructions
 //   0x200 CreateSprite returned an object; Begin/End ran
 typedef unsigned int u32;
 typedef int i32;
@@ -147,20 +147,50 @@ u32 GSTD guest_d3dx9_main(u64 a, u64 b, u64 c) {
   if (D3DXCreateTextureFromFileInMemory(dev, bmp, 86, &tex) == 0 && tex)
     bits |= 0x080u;
 
-  // 9. shader assembly round-trip: buffer carries the source bytes
-  static const char shader[] = "vs_2_0 def c0, 1, 2, 3, 4";
+  // 9. Check all instruction, register, float and END tokens via the IAT.
+  static const char shader[] = "vs_2_0\ndef c0, 1, 2, 3, 4\nmov oPos, c0";
+  static const u32 words[] = {0xfffe0200,0x05000051,0xa00f0000,0x3f800000,
+      0x40000000,0x40400000,0x40800000,0x02000001,0xc00f0000,0xa0e40000,0xffff};
   void* code = 0;
   void* errs = 0;
-  if (D3DXAssembleShader(shader, (u32)sizeof(shader) - 1, 0, 0, 0, &code,
-                         &errs) == 0 &&
-      code) {
-    // ID3DXBuffer: GetBufferPointer slot 3, GetBufferSize slot 4
-    u8** vtbl = *(u8***)code;
-    const char* bp = ((const char* GSTD (*)(void*))vtbl[3])(code);
-    const u32 bs = ((u32 GSTD (*)(void*))vtbl[4])(code);
-    if (bp && bs == sizeof(shader) - 1 && bp[0] == 'v' && bp[1] == 's' &&
-        bp[2] == '_')
+  if (D3DXAssembleShader(shader, (u32)sizeof(shader)-1,0,0,0,&code,&errs)==0 && code && !errs) {
+    u8** table = *(u8***)code;
+    const u32* bp = ((const u32* GSTD (*)(void*))table[3])(code);
+    const u32 bs = ((u32 GSTD (*)(void*))table[4])(code);
+    int good = bp && bs == sizeof(words);
+    for (u32 i=0; good && i<sizeof(words)/4; ++i) good = bp[i] == words[i];
+    ((u32 GSTD (*)(void*))table[2])(code);
+    code=(void*)1;
+    if (good && D3DXAssembleShader("ps_2_0 bad",10,0,0,0,&code,&errs)!=0 && !code && errs) {
+      ((u32 GSTD (*)(void*))(*(u8***)errs)[2])(errs);
       bits |= 0x100u;
+    }
+  }
+
+  {
+    static const char ps[] = "PS_2_0\r\nadd r0.xy, -c1.w, c2.zxyw // blend\nmov oC0, r0";
+    static const u32 expected[] = {0xffff0200,0x03000002,0x80030000,0xa1ff0001,0xa0d20002,
+                                    0x02000001,0x800f0800,0x80e40000,0xffff};
+    if (!D3DXAssembleShader(ps,sizeof(ps),0,0,0,&code,&errs) && code && !errs) {
+      u8** table = *(u8***)code;
+      const u32* p = ((const u32* GSTD (*)(void*))table[3])(code);
+      int ok = p && ((u32 GSTD (*)(void*))table[4])(code)==sizeof(expected);
+      for (u32 i=0;ok && i<sizeof(expected)/4;++i) ok=p[i]==expected[i];
+      ((u32 GSTD (*)(void*))table[2])(code);
+      if (ok) bits |= 0x400u;
+    }
+    static const char* bad[] = {"ps_2_0 mov oC0,c32","vs_2_0 mov r0.xx,c0",
+      "ps_2_0 mov oC0,c0,r1","ps_2_0 mov oC0,c0"};
+    int ok=1;
+    for (u32 i=0;i<4;++i) {
+      u32 n=0;
+      while (bad[i][n]) ++n;
+      code=(void*)1;
+      errs=0;
+      if (!D3DXAssembleShader(bad[i],n,0,0,i==3,&code,&errs) || code || !errs) ok=0;
+      if (errs) ((u32 GSTD (*)(void*))(*(u8***)errs)[2])(errs);
+    }
+    if (ok) bits |= 0x800u;
   }
 
   // 10. sprite lifecycle

@@ -7,8 +7,8 @@
 // names the techniques, file forms read a file the host test wrote,
 // resource forms fail cleanly on a PE with no .rsrc, and a byte-exact CTAB
 // is parsed and uploaded to shader constant registers. Returns a bitmask.
-// Shader compilation itself is the bridge's source passthrough, so the
-// compiler bit checks for source text, not bytecode.
+// No host compiler is installed in this harness. Shader compilation must
+// report the missing compiler and return no bytecode.
 typedef unsigned int u32;
 typedef int i32;
 typedef unsigned char u8;
@@ -473,7 +473,7 @@ u32 GSTD guest_d3dx9_effect_main(u64 a, u64 b, u64 c) {
   }
 
   // 7: effect compiler: same parameter model, literals, effect round-trip,
-  // and shader compile through the bridge passthrough (source text)
+  // and a diagnostic for unavailable shader compilation
   void* compiler = 0;
   if (D3DXCreateEffectCompiler(g_fx, slen(g_fx), 0, 0, 0, &compiler, 0) == 0 &&
       compiler) {
@@ -503,9 +503,12 @@ u32 GSTD guest_d3dx9_effect_main(u64 a, u64 b, u64 c) {
         rd.techniques == 2 &&
         ((FCompileShader)vm(compiler, FXC_COMPILESHADER))(
             compiler, "VS", "vs_2_0", 0, &shader, &shader_errors,
-            &shader_ctab) == 0 &&
-        shader && contains(buffer_text(shader), "g_world"))
+            &shader_ctab) == (i32)0x80004001u &&
+        !shader && !shader_ctab && shader_errors &&
+        contains(buffer_text(shader_errors), "No HLSL compiler") &&
+        contains(buffer_text(compiled), "g_world"))
       bits |= 1u << 7;
+    if (shader_errors) ((u32 GSTD (*)(void*))vm(shader_errors, 2))(shader_errors);
   }
 
   // 8: disassembly names what was parsed

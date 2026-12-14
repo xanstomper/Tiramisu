@@ -16,6 +16,10 @@
 #include "thunk.h"
 
 #include <atomic>
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <string_view>
 #include <vector>
 #include <stdio.h>
 #include <stdlib.h>
@@ -711,11 +715,6 @@ int TRT_GUEST_ABI dx_CreateTexture(void* dev, u32 w, u32 h, u32 levels,
   return 0;
 }
 
-// D3DXAssembleShader(src, len, defines, includes, flags, code, errors):
-// passthrough — the console's real d3dcompiler_47 compiles HLSL; d3dx9
-// only assembled. Return the source text as the "code" buffer (the d3d9
-// bridge's CreateShader accepts HLSL text via the host hook).
-//
 // ID3DXBuffer (Wine's d3dx9core.h, SDK order): QI(0) AR(1) Rel(2)
 // GetBufferPointer(3) GetBufferSize(4). Games only read those two.
 struct dxbuf {
@@ -755,22 +754,134 @@ const void* g_dxbuf_vtbl[5] = {
     (const void*)&dxbuf_GetBufferSize,
 };
 
-int TRT_GUEST_ABI dx_AssembleShader(const char* src, u32 len,
-                                    const void*, const void*, u32,
-                                    void** code_out, void** errors_out) {
-  if (errors_out) *errors_out = nullptr;
-  if (!code_out) return E_NOTIMPL_DX;
-  if (!src || !len) return (int)0x80070057;
-  dxbuf* b = (dxbuf*)malloc(sizeof(dxbuf) + len);
+// SM 2.0 token encoder for register-based arithmetic. A source buffer
+// must never be handed to CreateShader as if it were executable tokens.
+static dxbuf* shader_buffer(const void* data, u32 bytes) {
+  if (!data || !bytes) return nullptr;
+  auto* b = static_cast<dxbuf*>(malloc(sizeof(dxbuf) + bytes));
+  if (!b) return nullptr;
   b->vtbl = g_dxbuf_vtbl;
   b->ref = 1;
-  b->bytes = len;
-  memcpy(b + 1, src, len);
-  *code_out = b;
-  char line[80];
-  snprintf(line, sizeof(line), "d3dx9: AssembleShader %u bytes", len);
-  log_line(line);
-  return 0;
+  b->bytes = bytes;
+  memcpy(b + 1, data, bytes);
+  return b;
+}
+
+static int shader_error(void** errors, const char* why, int hr) {
+  if (errors) *errors = shader_buffer(why, (u32)strlen(why) + 1);
+  return hr;
+}
+
+static bool sm2_register(std::string word, bool vertex, bool dest, bool def, u32* token) {
+  u32 mod = 0;
+  if (!dest && word.starts_with('-')) {
+    word.erase(0, 1);
+    mod = 0x01000000;
+  }
+  const auto stop = word.find('.');
+  u32 mask = dest ? 15 : 0xe4;
+  if (stop != std::string::npos) {
+    const std::string suffix = word.substr(stop + 1);
+    if (def || suffix.empty() || suffix.size() > 4 ||
+        (!dest && suffix.size() != 1 && suffix.size() != 4)) return false;
+    mask = 0;
+    for (size_t i=0; i<suffix.size(); ++i) {
+      const auto n = std::string_view("xyzw").find(suffix[i]);
+      if (n == std::string_view::npos) return false;
+      if (dest) {
+        if (mask >= (1u<<n)) return false;
+        mask |= 1u<<n;
+      } else mask |= suffix.size()==1 ? 0x55u*n : n<<(2*i);
+    }
+    word.resize(stop);
+  }
+  u32 type=0, index=0;
+  if (word == "opos" && vertex && dest && !def) type=4;
+  else {
+    if (word.size() < 2 || word.size() > 4) return false;
+    size_t off=1;
+    if (word[0]=='r' && !def) type=0;
+    else if (word[0]=='v' && !dest) type=1;
+    else if (word[0]=='c' && (!dest || def)) type=2;
+    else if (!vertex && dest && !def && word.starts_with("oc")) { type=8; off=2; }
+    else return false;
+    if (off == word.size()) return false;
+    for (;off<word.size(); ++off) {
+      if (word[off]<'0' || word[off]>'9') return false;
+      index=index*10+(word[off]-'0');
+    }
+    if ((type==0 && index>=12) || (type==1 && index>=(vertex?16u:2u)) ||
+        (type==2 && index>=(vertex?256u:32u)) || (type==8 && index>=4)) return false;
+  }
+  *token=0x80000000u|((type&7)<<28)|((type&24)<<8)|mod|(mask<<16)|index;
+  return true;
+}
+
+static bool sm2_tokens(std::string source, std::vector<u32>& out) {
+  if (!source.empty() && source.back()=='\0') source.pop_back();
+  if (source.find('\0')!=std::string::npos) return false;
+  bool vertex=false;
+  unsigned instructions=0;
+  std::istringstream lines(source);
+  lines.imbue(std::locale::classic());
+  for (std::string line; std::getline(lines,line); ) {
+    auto comment = std::min(line.find("//"),line.find(';'));
+    if (comment!=std::string::npos) line.resize(comment);
+    for (char& ch:line) if (ch>='A' && ch<='Z') ch+='a'-'A';
+    std::istringstream in(line);
+    in.imbue(std::locale::classic());
+    std::string op;
+    if (!(in>>op)) continue;
+    if (out.empty()) {
+      vertex=op=="vs_2_0";
+      if (!vertex && op!="ps_2_0") return false;
+      out.push_back(vertex ? 0xfffe0200u : 0xffff0200u);
+      if (!(in>>op)) continue;
+    }
+    struct instruction { const char* name; u32 opcode, count; };
+    static constexpr instruction ops[]={
+      {"def",81,5},{"mov",1,2},{"add",2,3},{"sub",3,3},{"mad",4,4},
+      {"mul",5,3},{"dp3",8,3},{"dp4",9,3},{"min",10,3},{"max",11,3}};
+    const instruction* spec=nullptr;
+    for (auto& it:ops) if (op==it.name) spec=&it;
+    if (!spec || ++instructions>(vertex?256u:64u)) return false;
+    out.push_back(spec->opcode|(spec->count<<24));
+    for (u32 i=0;i<spec->count;++i) {
+      std::string word;
+      if (!std::getline(in,word,',')) return false;
+      if (i+1==spec->count && !in.eof()) return false;
+      word.erase(0,word.find_first_not_of(" \r\t"));
+      word.erase(word.find_last_not_of(" \r\t")+1);
+      u32 token=0;
+      if (op=="def" && i) {
+        float val=0;
+        std::istringstream number(word);
+        number.imbue(std::locale::classic());
+        if (!(number>>val) || !number.eof() || !std::isfinite(val)) return false;
+        memcpy(&token,&val,sizeof(token));
+      } else if (!sm2_register(word,vertex,!i,op=="def",&token)) return false;
+      out.push_back(token);
+    }
+  }
+  if (!instructions) return false;
+  out.push_back(0xffffu);
+  return true;
+}
+
+int TRT_GUEST_ABI dx_AssembleShader(const char* src, u32 len,
+                                    const void* defs, const void* inc, u32 flags,
+                                    void** code_out, void** errors_out) {
+  if (errors_out) *errors_out=nullptr;
+  if (!code_out) return (int)0x80070057;
+  *code_out=nullptr;
+  if (!src || !len) return (int)0x80070057;
+  if (defs || inc || flags || len>1024*1024)
+    return shader_error(errors_out,"Unsupported assembler options or size.",E_NOTIMPL_DX);
+  std::vector<u32> words;
+  if (!sm2_tokens(std::string(src,len),words))
+    return shader_error(errors_out,"Invalid or unsupported SM 2.0 assembly.",(int)0x88760b59u);
+  *code_out=shader_buffer(words.data(), (u32)words.size()*4);
+  return *code_out ? 0 : (int)0x8007000eu;
 }
 
 // D3DXVec2TransformCoord(out, v, m): row-vector transform with w-divide,
@@ -792,8 +903,7 @@ int TRT_GUEST_ABI dx_DebugMute(int mute) {
   return prev;
 }
 
-// D3DXPreprocessShader(src, len, defines, include, code, errors): same
-// passthrough shape as dx_AssembleShader above — the d3dx9 bridge hands
+// D3DXPreprocessShader(src, len, defines, include, code, errors): source text — the d3dx9 bridge hands
 // HLSL text to the console's real compiler, which applies the
 // #define/#include directives itself, so the preprocessed text is the
 // source unchanged, wrapped in the same ID3DXBuffer.
@@ -802,13 +912,10 @@ int TRT_GUEST_ABI dx_PreprocessShader(const char* src, u32 len,
                                       void** code_out, void** errors_out) {
   if (errors_out) *errors_out = nullptr;
   if (!code_out) return E_NOTIMPL_DX;
+  *code_out = nullptr;
   if (!src || !len) return (int)0x80070057;
-  dxbuf* b = (dxbuf*)malloc(sizeof(dxbuf) + len);
-  b->vtbl = g_dxbuf_vtbl;
-  b->ref = 1;
-  b->bytes = len;
-  memcpy(b + 1, src, len);
-  *code_out = b;
+  *code_out = shader_buffer(src,len);
+  if (!*code_out) return (int)0x8007000e;
   char line[80];
   snprintf(line, sizeof(line), "d3dx9: PreprocessShader %u bytes", len);
   log_line(line);
@@ -991,11 +1098,9 @@ int TRT_GUEST_ABI dx_CompileShader(const char* src, u32 len, const void* defs,
   if (pp_err) *pp_err = nullptr;
   if (!pp_shader) return E_NOTIMPL_DX;
   *pp_shader = nullptr;
-  // Real HLSL compile through the host-bound D3DCompile (console
-  // d3dcompiler): legacy vs_*/ps_* profiles produce DX9 token bytecode
-  // with a CTAB comment, which the effect bridge binds and the constant
-  // table parser reads. Without a bound compiler (Linux harness) fall
-  // back to the source-text passthrough the D3D9 bridge accepts.
+  if (!src || !len || !entry || !*entry || !profile || !*profile)
+    return shader_error(pp_err,"Invalid shader input or profile.",(int)0x80070057u);
+  // Use the compiler installed by the swap chain. Report absence explicitly.
   extern void* trt_d3dx_get_compiler(void);
   using d3dcompile_t = int(TRT_GUEST_ABI*)(const void*, size_t, const void*,
                                            const void*, const void*,
@@ -1022,8 +1127,24 @@ int TRT_GUEST_ABI dx_CompileShader(const char* src, u32 len, const void* defs,
       void** vt = *(void***)b;
       ((u32(TRT_GUEST_ABI*)(void*))vt[2])(b);
     };
-    if (hr == 0 && blob) {
+    if (hr >= 0 && blob) {
       const u32 bytes = blob_size(blob);
+      const void* raw = blob_ptr(blob);
+      u32 version = 0, end = 0;
+      if (raw && bytes >= 8 && !(bytes % 4)) {
+        memcpy(&version,raw,4);
+        memcpy(&end,(const u8*)raw + bytes - 4,4);
+      }
+      // Never hand source, DXBC containers or mismatched stages to a
+      // DX9 token reader. The host compiler owns instruction validation.
+      const u32 stage = version >> 16;
+      if (end != 0xffffu || (stage != 0xfffe && stage != 0xffff) ||
+          ((profile[0]=='v' || profile[0]=='V') && stage!=0xfffe) ||
+          ((profile[0]=='p' || profile[0]=='P') && stage!=0xffff)) {
+        blob_release(blob);
+        blob_release(err_blob);
+        return shader_error(pp_err,"Compiler produced invalid bytecode.",(int)0x80004005u);
+      }
       dxbuf* b = (dxbuf*)malloc(sizeof(dxbuf) + bytes);
       if (!b) {
         blob_release(blob);
@@ -1066,9 +1187,13 @@ int TRT_GUEST_ABI dx_CompileShader(const char* src, u32 len, const void* defs,
     snprintf(line, sizeof(line), "d3dx9: CompileShader %s %s hr=0x%x", entry,
              profile, hr);
     log_line(line);
+    if (hr >= 0) {
+      if (pp_err && *pp_err) return (int)0x80004005u;
+      return shader_error(pp_err,"Compiler returned no bytecode.",(int)0x80004005u);
+    }
     return hr;
   }
-  return dx_AssembleShader(src, len, defs, inc, flags, pp_shader, pp_err);
+  return shader_error(pp_err,"No HLSL compiler is bound.",E_NOTIMPL_DX);
 }
 
 // ID3DXMatrixStack (18 COM slots matching d3dx9math.h order)

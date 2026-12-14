@@ -9,9 +9,8 @@
 // This bridge implements the functions games actually import (by import-
 // count in the wild): the D3DXMatrix* family, D3DXVector math,
 // D3DXCreateTexture*/D3DXLoadSurfaceFromMemory (via the d3d9 hooks),
-// D3DXSprite (ID3DXSprite, SDK-exact vtable), D3DXAssembleShader/
-// D3DXCompileShader (passthrough of source text; the console's real
-// d3dcompiler_47 handles HLSL — d3dx9 only assembled it).
+// D3DXSprite, D3DXAssembleShader (SM 2.0 register arithmetic subset)
+// and D3DXCompileShader (requires the host D3DCompile binding).
 //
 // Math functions are pure computation and exact. Texture/sprite functions
 // are the marshalling layer. Everything else fails visibly (named stub).

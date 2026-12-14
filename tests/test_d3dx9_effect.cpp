@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
   CHECK(ret & (1u << 4), "technique/pass/function descs, validation, parameter use");
   CHECK(ret & (1u << 5), "Begin/BeginPass apply render/sampler/texture state");
   CHECK(ret & (1u << 6), "effect pool shares a shared parameter");
-  CHECK(ret & (1u << 7), "effect compiler: literals, effect round-trip, shader passthrough");
+  CHECK(ret & (1u << 7), "effect compiler: literals, effect round-trip, no fake bytecode without the host compiler");
   CHECK(ret & (1u << 8), "DisassembleEffect names techniques, passes, parameters");
   CHECK(ret & (1u << 9), "CreateEffectFromFile A/W and ExA/ExW");
   CHECK(ret & (1u << 10), "CreateEffectCompilerFromFile A/W");

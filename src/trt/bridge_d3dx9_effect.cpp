@@ -8,24 +8,10 @@
 //   dlls/d3dx9_36/shader.c   (CTAB constant-table parsing and setters)
 //   dlls/d3dx9_36/preshader.c, d3dx9_private.h
 //   include/d3dx9effect.h, include/d3dx9shader.h (SDK vtables and descs)
-// Tiramisu adaptation, and the important honesty note: this bridge has no
-// HLSL compiler. dx_CompileShader in bridge_d3dx9.cpp is a source-text
-// passthrough wrapped in an ID3DXBuffer (it does not call the console's
-// d3dcompiler_47, and the D3D9 bridge's CreateVertex/PixelShader only
-// accepts DX9 bytecode), so no code path here can turn .fx HLSL into a
-// bindable shader. What is real and data-driven here is everything around
-// that gap: a .fx text parser (preprocessor, parameters with types,
-// semantics, defaults, arrays, structs and annotations, functions,
-// techniques, passes, render/sampler/texture state assignments), the full
-// ID3DXBaseEffect parameter store, shared-parameter pools, the effect
-// compiler object, effect disassembly text, fixed-function pass state
-// application through the device vtable, and byte-exact CTAB parsing with
-// register uploads. A pass whose shader compiled to text rather than
-// bytecode has its states applied and its shader binding skipped, matching
-// the existing passthrough bridge rather than failing the effect; a shader
-// buffer that really is DX9 bytecode is created and bound. Microsoft
-// binary .fxo effects are rejected with E_NOTIMPL and an error buffer
-// instead of being misparsed, and CompileEffect returns the preprocessed
+// Effect state and CTAB parsing are independent of shader compilation.
+// Shaders require a bound compiler. Pass state can still apply if shader
+// compilation fails. Microsoft binary .fxo effects are rejected with an
+// error buffer and CompileEffect returns the preprocessed
 // effect text (which our own CreateEffect round-trips), not .fxo bytes.
 // Wine itself leaves its effect compiler methods, D3DXDisassembleEffect,
 // GetFunctionDesc, SetArrayRange and OnResetDevice as stubs; those are
@@ -2189,11 +2175,8 @@ void bind_texture_param(FxObject* o, u32 stage, FxValue* v) {
                         v->sampler_states[i].second);
 }
 
-// Compile one pass shader through the bridge's own compiler entry point and
-// bind it when the result really is DX9 bytecode. Today dx_CompileShader
-// returns source text, so this is where the missing compiler shows: the
-// states still apply, the shader does not bind, and nothing pretends the
-// text is bytecode.
+// A missing compiler leaves the shader unbound. Allow another attempt
+// after the swap chain binds a compiler.
 void bind_pass_shader(FxObject* o, bool vertex, string profile, string entry) {
   if (entry.empty() || !o->device) return;
   FxValue* param = find_value(&o->data, entry.c_str());
@@ -2229,6 +2212,7 @@ void bind_pass_shader(FxObject* o, bool vertex, string profile, string entry) {
     com_release(code);
     com_release(errors);
     com_release(ctab);
+    if (!cached) key.clear();
   }
   if (cached) {
     void* fn = vtable_slot(o->device, vertex ? DEV_SET_VS : DEV_SET_PS);
