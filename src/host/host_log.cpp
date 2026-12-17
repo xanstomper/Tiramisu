@@ -113,17 +113,25 @@ void log_line(const char* line) {
   if (g_bytes_written >= k_log_max_bytes) rotate_locked();
 }
 
-void log_get_recent(char* out, size_t cap) {
+void log_get_recent(char* out, size_t cap, size_t max_lines) {
   if (!out || !cap) return;
-  out[0] = 0;
   std::lock_guard<std::mutex> lk(g_ring_mu);
+  size_t first = g_ring.size();
   size_t used = 0;
-  for (const auto& s : g_ring) {
-    const size_t need = s.size() + 1;
-    if (used + need >= cap) break;
-    memcpy(out + used, s.c_str(), need);
-    used += need;
+  while (first > 0 && (!max_lines || g_ring.size() - first < max_lines)) {
+    const size_t bytes = g_ring[first - 1].size() + 1;
+    if (bytes >= cap - used) break;
+    used += bytes;
+    --first;
   }
+  char* cursor = out;
+  for (size_t i = first; i < g_ring.size(); ++i) {
+    const auto& line = g_ring[i];
+    memcpy(cursor, line.data(), line.size());
+    cursor += line.size();
+    *cursor++ = '\n';
+  }
+  *cursor = '\0';
 }
 
 unsigned log_recent_count() {

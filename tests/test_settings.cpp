@@ -4,6 +4,7 @@
 // The trt bridge hooks (trt_GetVersionExW etc.) declare these weak, so the
 // real implementations here must be picked up when linked together.
 #include "../src/host/settings.h"
+#include "../src/host/dashboard_settings_rows.h"
 #include "../src/trt/quality_policy.h"
 
 #include <cstdio>
@@ -296,6 +297,30 @@ int main() {
           "changing the tier reaches the bridge getter");
     sq.texture_quality = 2;
     longan::settings_store(sq, root);
+  }
+
+  {
+    auto ui_settings = longan::settings_get_global();
+    CHECK(longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_theme, 1) &&
+              longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_quick_key, 1) &&
+              longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_exit_key, 1) &&
+              longan::settings_store(ui_settings, root),
+          "dashboard edits write persisted theme and shortcut choices");
+    longan::settings_load(root);
+    const auto shortcuts = longan::settings_shortcuts();
+    longan::ui_setting rows[longan::dashboard_row_count];
+    longan::fill_dashboard_settings_rows(longan::settings_get_global(), rows);
+    CHECK(longan::settings_dashboard_theme() == 1 &&
+              std::wstring(rows[longan::dashboard_row_theme].value) == L"Midnight" &&
+              longan::quick_menu_shortcut_down(shortcuts.quick_menu_binding,
+                  [](int key) { return key == 0x11 || key == 0x09; }) &&
+              longan::exit_game_shortcut_down(shortcuts.exit_game_binding,
+                  [](int key) { return key == 0x11 || key == 0x79; }),
+          "reloaded theme is rendered as the chosen label and shortcut chords activate");
+    CHECK(!longan::quick_menu_shortcut_down(shortcuts.quick_menu_binding,
+              [](int key) { return key == 0x10 || key == 0x09; }) &&
+              !longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_privacy, 1),
+          "old shortcut does not fire after a change and privacy uses the explicit consent action");
   }
 
   // ---- 13. built-in title preset database & profile layering ------------

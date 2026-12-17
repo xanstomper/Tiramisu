@@ -35,6 +35,7 @@ extern "C" int TRT_STDCALL trt_SetWindowPos(void* hwnd, void* after, i32 x, i32 
                                              i32 width, i32 height, u32 flags);
 extern "C" void** trt_enter_native_tls(void);
 extern "C" void trt_leave_native_tls(void** saved_guest);
+extern "C" void trt_telemetry_gfx_error(const char* err) __attribute__((weak));
 extern "C" {
 const void* volatile g_trt_inflight_shader_ptr = nullptr;
 size_t volatile g_trt_inflight_shader_len = 0;
@@ -243,8 +244,18 @@ void describe_guest_backbuffer(u32* dimensions, u32* format, u32* count,
   *effect = g_d3d11_swap_effect.load();
 }
 
+void record_gfx_hr(const char* prefix, u32 hr) {
+  if (!trt_telemetry_gfx_error) return;
+  char buf[64];
+  snprintf(buf, sizeof(buf), "%s=0x%08X", prefix, static_cast<unsigned>(hr));
+  trt_telemetry_gfx_error(buf);
+}
+
 void record_present(u32 flags, int hr) {
   if (flags & 1u /* DXGI_PRESENT_TEST */) return;
+  if (static_cast<u32>(hr) == 0x887A0005u /* DXGI_ERROR_DEVICE_REMOVED */) {
+    record_gfx_hr("device_removed", static_cast<u32>(hr));
+  }
   if (!g_sc_is_d3d12) {
     g_d3d11_last_present.store(hr, std::memory_order_relaxed);
     if (hr == 0) g_d3d11_visible_presents.fetch_add(1, std::memory_order_relaxed);
@@ -1614,7 +1625,14 @@ public:
   HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID a, const IUnknown* b) override { ScopedNativeTls tls; return m_real->SetPrivateDataInterface(a, b); }
   D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override { ScopedNativeTls tls; return m_real->GetFeatureLevel(); }
   UINT STDMETHODCALLTYPE GetCreationFlags() override { ScopedNativeTls tls; return m_real->GetCreationFlags(); }
-  HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { ScopedNativeTls tls; return m_real->GetDeviceRemovedReason(); }
+  HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override {
+    ScopedNativeTls tls;
+    const HRESULT hr = m_real->GetDeviceRemovedReason();
+    if (hr != S_OK) {
+      record_gfx_hr("device_removed", static_cast<u32>(hr));
+    }
+    return hr;
+  }
   void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext** a) override { ScopedNativeTls tls; m_real->GetImmediateContext(a); }
   HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT a) override { ScopedNativeTls tls; return m_real->SetExceptionMode(a); }
   UINT STDMETHODCALLTYPE GetExceptionMode() override { ScopedNativeTls tls; return m_real->GetExceptionMode(); }
@@ -1906,12 +1924,16 @@ extern "C" int TRT_GUEST_ABI trt_D3D11CreateDevice(void* adapter, u32 driver_typ
     snprintf(line, sizeof(line),
              "trt: D3D11CreateDevice - no host device (host not ready?)");
     trt_core_log(line);
+    record_gfx_hr("d3d11_createdevice", 0x887A0004u);
     return 0x887A0004;  // DXGI_ERROR_UNSUPPORTED
   }
   u32 negotiated = 0;
   const int hr = trt_apply_fl_contract(feature_levels, feature_level_count,
                                        &negotiated);
-  if (hr != 0) return hr;
+  if (hr != 0) {
+    record_gfx_hr("d3d11_createdevice", static_cast<u32>(hr));
+    return hr;
+  }
 #if defined(_WIN32)
   if (out_device) *out_device = wrap_real_d3d11_device(g_hooks.device);
 #else
@@ -1947,7 +1969,10 @@ extern "C" int TRT_GUEST_ABI trt_D3D11CreateDeviceAndSwapChain(void* adapter, u3
         desc ? desc[1] : 0, desc ? desc[4] : 0, desc ? desc[10] : 0,
         desc ? desc[15] : 3, out_swapchain, desktop_swapchain_window(desc),
         desc ? swapchain_sampling{desc[7], desc[8]} : swapchain_sampling{});
-    if (result < 0) return result;
+    if (result < 0) {
+      record_gfx_hr("d3d11_createdevice", static_cast<u32>(result));
+      return result;
+    }
   }
 
   // Publish references only after both parts have succeeded.

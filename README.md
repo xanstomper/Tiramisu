@@ -480,7 +480,7 @@ so a malformed bank fails named instead of reading out of bounds.
 
 **Steam** is the one place where "your own account" is the whole rule. The
 guest's `steam_api64.dll` surface (277 imports in the corpus, all real)
-answers honestly, and the host carries a native Steam client:
+answers through Tiramisu’s Steam account integration and Steamworks bridge:
 
 - **QR sign-in** to *your* account (`BeginAuthSessionViaQR` →
   `PollAuthSessionStatus`), with persisted credentials and the identity pushed
@@ -595,18 +595,21 @@ The launcher on the TV has five screens — cycle with **RB/LB** (or `Tab`):
 
 - **Shelf** — game list (U/D pick, L/R choose the exe when a game has several),
   A launches, Y opens the Steam QR link, R3/F1 toggles gamepad-as-mouse.
-  The LAN URL + QR for game transfer is always on screen, and each entry shows
+  The LAN URL and transfer QR are available in Tools, and each entry shows
   what the pre-boot scanner found (`[d3d11 OK]`, `[steam-auth]`, 32-bit…).
-- **Steam** — QR sign-in, your account, your library, friends, and depot
-  downloads with progress ("Downloading Steam depot…") straight into the
-  shelf.
-- **Settings** — editable rows: default input mode (`auto`/`controller`/`kbm`/
-  `pad2kbm`), pad-as-mouse + wheel speed, pad vibration on/off, the **Windows
-  version reported to games** (major.minor.build, Win11 personality toggle),
-  write-watch GC on/off, Steam link on/off, QR overlay on/off, log tail size,
-  frame cap, VSync, render scale, texture tier, shader cache, crash reports.
-  Every change persists to `LocalState\settings.ini` and applies to guests
-  immediately.
+- **Steam** — link your account with a Steam Mobile QR code, browse your library,
+  manage supported depot downloads, and launch installed games. Choose **Online**
+  for the official Store, Community, Friends & Chat, Workshop, profile, account,
+  and support pages in the Xbox browser. Browser sign-in uses the browser’s
+  own Steam session.
+- **Settings** — use **Controls** to select input modes and change the quick-menu
+  and exit-game shortcuts. Use **Display** to select Champagne, Midnight,
+  Evergreen, or Plum and adjust graphics preferences. Audio, compatibility,
+  game mods, account linking, and privacy each have their own settings.
+- **Anonymous reports** — on first launch, choose **Opt in** or **No thanks**.
+  The saved choice dismisses the prompt. To change it later, go to
+  **Settings → Console & Privacy → Anonymous crash & launch reports**.
+  Resetting general settings preserves this choice.
 - **Setup** — pairing and the first-run checklist: storage, D3D11, gamepads,
   audio, transfer, shelf, self-test, each one live.
 - **Live log** — the same ring the web dashboard shows, streamed from memory.
