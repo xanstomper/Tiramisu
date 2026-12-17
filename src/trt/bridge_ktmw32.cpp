@@ -69,6 +69,13 @@ void* TRT_STDCALL trt_CreateTransaction(void* attrs, const void* uow,
                                         const u16* description) {
   (void)attrs; (void)uow; (void)create_options; (void)isolation_level;
   (void)isolation_flags; (void)timeout; (void)description;
+#if defined(TIRAMISU_UWP_HOST)
+  // The console VFS does not provide Transactional NTFS. Report this
+  // before a caller stages filesystem operations against a transaction.
+  trt_SetLastError(50);  // ERROR_NOT_SUPPORTED
+  line("ktmw32: CreateTransaction -> ERROR_NOT_SUPPORTED on UWP");
+  return invalid_handle();
+#endif
   const u64 h = trt_CreateEventW(nullptr, true, false, nullptr);
   if (!h || h == (u64)~0ull) {
     line("ktmw32: CreateTransaction -> INVALID_HANDLE_VALUE "

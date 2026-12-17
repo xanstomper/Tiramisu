@@ -1311,8 +1311,9 @@ int TRT_GUEST_ABI trt_CryptReleaseContext(void* hProv, u32 flags) {
 int TRT_GUEST_ABI trt_CryptGenRandom(void* hProv, u32 len, u8* buf) {
   (void)hProv;
   if (!buf && len > 0) { token_set_last_error(87); return 0; }
-  trt_csprng_fill(buf, len);
-  return 1;
+  if (trt_csprng_fill(buf, len)) return 1;
+  token_set_last_error(0x80090020u);  // NTE_FAIL
+  return 0;
 }
 
 int TRT_GUEST_ABI trt_CryptCreateHash(void* hProv, u32 alg_id, void* hKey,
@@ -1410,8 +1411,7 @@ u32 TRT_GUEST_ABI reg_EventActivityIdControl(u32 ctrl, void* guid) {
 
 // advapi32!SystemFunction036 (RtlGenRandom): Win64 guest-ABI CSPRNG fill.
 static int TRT_GUEST_ABI trt_SystemFunction036(void* buf, unsigned long len) {
-  trt_csprng_fill((u8*)buf, (u32)len);
-  return 1;  // TRUE
+  return trt_csprng_fill(static_cast<u8*>(buf), static_cast<u32>(len)) ? 1 : 0;
 }
 
 // exported for the test harness (the dstoragecore IAT-gap bind)

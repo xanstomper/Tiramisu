@@ -44,6 +44,7 @@ struct host_settings {
   bool fsb_decode = false;             // let FMOD Studio decode FSB5 on console
                                        // (off: heap corruption history, Series S)
   bool crash_report = false;            // opt-in crash reporting (default off)
+  bool telemetry_prompt_done = false;   // first-run welcome opt-in prompt shown
   bool show_qr = true;                 // QR overlay on the TV dashboard
   int log_lines = 14;                  // dashboard log tail lines, 4..40
 
@@ -51,6 +52,9 @@ struct host_settings {
   bool show_fps = true;                // FPS counter overlay in-game
   bool show_sysinfo = false;           // CPU/GPU/RAM overlay
   bool quick_menu_enabled = true;      // Shift+Tab opens quick menu
+  int quick_menu_binding = 0;          // 0=Shift+Tab, 1=Ctrl+Tab, 2=F2, 3=F3
+  int exit_game_binding = 0;           // 0=Alt+F4, 1=Ctrl+F10
+  int dashboard_theme = 0;             // 0=Champagne, 1=Midnight, 2=Evergreen, 3=Plum
 
   // ---- performance & tuning ----
   int resolution_scale = 100;          // render resolution %, 50..200
@@ -109,6 +113,14 @@ bool apply_dashboard_settings(std::string_view input, host_settings& settings);
 
 // Persist global defaults and recompute the effective launch settings.
 bool settings_store(const host_settings& s, const std::string& local_state);
+bool settings_set_telemetry_consent(bool opted_in, const std::string& local_state);
+int settings_dashboard_theme();
+struct host_shortcuts {
+  bool quick_menu_enabled;
+  int quick_menu_binding;
+  int exit_game_binding;
+};
+host_shortcuts settings_shortcuts();
 host_settings settings_get_global();
 void settings_clear_profile();
 std::string settings_title_profile_dir(const std::string& local_state,

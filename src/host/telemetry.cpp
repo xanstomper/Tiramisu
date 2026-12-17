@@ -1,0 +1,1278 @@
+// tiramisu/src/host/telemetry.cpp
+// Opt-in anonymous crash and launch telemetry (see telemetry.h).
+#include "telemetry.h"
+
+#if defined(_WIN32)
+#include "host_log.h"
+#endif
+#include "settings.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <mutex>
+#include <random>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#include <bcrypt.h>
+#include <direct.h>
+#include <io.h>
+#include <windows.h>
+#include <winrt/base.h>
+#include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.System.Profile.h>
+#include <winrt/Windows.Web.Http.h>
+#else
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
+extern "C" uint64_t trt_video_app_mem_mb(void);
+
+namespace longan {
+namespace {
+
+#if defined(_WIN32)
+constexpr const char* k_sep = "\\";
+#else
+constexpr const char* k_sep = "/";
+#endif
+
+constexpr const char* k_fallback_app_version = "0.2.6.1";
+
+struct gfx_error_entry {
+  std::string key;
+  bool counted = false;
+  uint32_t count = 0;
+};
+
+std::mutex g_session_mu;
+std::string g_session_game;
+std::string g_session_exe;
+std::string g_session_engine;
+std::chrono::steady_clock::time_point g_session_start;
+bool g_session_started = false;
+std::unordered_map<std::string, uint32_t> g_session_missing_apis;
+std::vector<std::string> g_session_missing_imports;
+std::unordered_set<std::string> g_session_missing_imports_seen;
+std::vector<std::string> g_session_failed_loads;
+std::unordered_set<std::string> g_session_failed_loads_seen;
+std::vector<gfx_error_entry> g_session_gfx_errors;
+std::unordered_map<std::string, size_t> g_session_gfx_errors_idx;
+std::atomic<uint32_t> g_session_launches{0};
+std::atomic<uint64_t> g_queue_seq{0};
+std::mutex g_io_mu;
+std::atomic<bool> g_upload_running{false};
+
+bool make_dirs(const std::string& path) {
+  if (path.empty()) return false;
+  std::string sofar;
+  for (size_t i = 0; i <= path.size(); ++i) {
+    const bool end = (i == path.size());
+    if (!end && path[i] != '/' && path[i] != '\\') continue;
+    sofar = path.substr(0, i);
+    if (sofar.empty()) continue;
+#if defined(_WIN32)
+    if (sofar.size() == 2 && sofar[1] == ':') continue;
+    if (_mkdir(sofar.c_str()) != 0 && errno != EEXIST) return false;
+#else
+    if (mkdir(sofar.c_str(), 0755) != 0 && errno != EEXIST) return false;
+#endif
+  }
+  return true;
+}
+
+bool write_text_atomic(const std::string& path, const std::string& text) {
+  const std::string tmp = path + ".tmp";
+  FILE* f = fopen(tmp.c_str(), "wb");
+  if (!f) return false;
+  const bool ok_w = fwrite(text.data(), 1, text.size(), f) == text.size();
+  const bool ok_c = fclose(f) == 0;
+  if (ok_w && ok_c) {
+#if defined(_WIN32)
+    if (MoveFileExA(tmp.c_str(), path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+      return true;
+    }
+#else
+    if (rename(tmp.c_str(), path.c_str()) == 0) return true;
+#endif
+  }
+  remove(tmp.c_str());
+  return false;
+}
+
+bool read_text_file(const std::string& path, size_t max_bytes, std::string* out) {
+  if (!out) return false;
+  out->clear();
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return false;
+  char buf[4096];
+  while (out->size() < max_bytes) {
+    const size_t want = std::min(sizeof(buf), max_bytes - out->size());
+    const size_t n = fread(buf, 1, want, f);
+    if (n == 0) break;
+    out->append(buf, n);
+  }
+  const bool err = ferror(f) != 0;
+  fclose(f);
+  return !err;
+}
+
+bool is_valid_uuid(std::string_view s) {
+  if (s.size() != 36) return false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (s[i] != '-') return false;
+    } else {
+      const unsigned char c = static_cast<unsigned char>(s[i]);
+      if (!std::isxdigit(c)) return false;
+    }
+  }
+  return true;
+}
+
+std::string trim_ascii(std::string s) {
+  while (!s.empty() && static_cast<unsigned char>(s.back()) <= ' ') s.pop_back();
+  size_t a = 0;
+  while (a < s.size() && static_cast<unsigned char>(s[a]) <= ' ') ++a;
+  return a ? s.substr(a) : s;
+}
+
+bool fill_random_bytes(uint8_t* dst, size_t len) {
+#if defined(_WIN32)
+  if (BCryptGenRandom(nullptr, dst, static_cast<ULONG>(len),
+                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0) {
+    return true;
+  }
+#else
+  FILE* f = fopen("/dev/urandom", "rb");
+  if (f) {
+    const size_t got = fread(dst, 1, len, f);
+    fclose(f);
+    if (got == len) return true;
+  }
+#endif
+  try {
+    std::random_device rd;
+    std::mt19937_64 rng((static_cast<uint64_t>(rd()) << 32) ^
+                        static_cast<uint64_t>(rd()) ^
+                        static_cast<uint64_t>(std::time(nullptr)));
+    size_t i = 0;
+    while (i < len) {
+      const uint64_t v = rng();
+      const size_t chunk = std::min(sizeof(v), len - i);
+      memcpy(dst + i, &v, chunk);
+      i += chunk;
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+std::string generate_uuid_v4() {
+  uint8_t b[16]{};
+  if (!fill_random_bytes(b, sizeof(b))) return {};
+  b[6] = static_cast<uint8_t>((b[6] & 0x0Fu) | 0x40u);
+  b[8] = static_cast<uint8_t>((b[8] & 0x3Fu) | 0x80u);
+  char out[40];
+  snprintf(out, sizeof(out),
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+           b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+  return out;
+}
+
+std::string json_escape(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"':  out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char esc[8];
+          snprintf(esc, sizeof(esc), "\\u%04x", static_cast<unsigned>(c));
+          out += esc;
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+bool ends_with_json(std::string_view name) {
+  return name.size() > 5 && name.substr(name.size() - 5) == ".json";
+}
+
+std::vector<std::string> list_queue_names_locked(const std::string& dir) {
+  std::vector<std::string> names;
+  if (dir.empty()) return names;
+#if defined(_WIN32)
+  const std::string pattern = dir + k_sep + "*.json";
+  struct _finddata_t fd;
+  intptr_t h = _findfirst(pattern.c_str(), &fd);
+  if (h == -1) return names;
+  do {
+    if (ends_with_json(fd.name)) names.emplace_back(fd.name);
+  } while (_findnext(h, &fd) == 0);
+  _findclose(h);
+#else
+  DIR* d = opendir(dir.c_str());
+  if (!d) return names;
+  while (struct dirent* e = readdir(d)) {
+    if (ends_with_json(e->d_name)) names.emplace_back(e->d_name);
+  }
+  closedir(d);
+#endif
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+void trim_queue_locked(const std::string& dir, size_t max_keep) {
+  const std::vector<std::string> names = list_queue_names_locked(dir);
+  if (names.size() <= max_keep) return;
+  const size_t drop = names.size() - max_keep;
+  for (size_t i = 0; i < drop; ++i) {
+    remove((dir + k_sep + names[i]).c_str());
+  }
+}
+
+struct telemetry_record_fields {
+  std::string kind;
+  std::string anon_id;
+  std::string app_version;
+  std::string console;
+  int os_build = 0;
+  std::string game;
+  std::string exe;
+  std::string engine;
+  int64_t session_secs = 0;
+  uint64_t app_mem_mb = 0;
+  std::string settings;
+  std::string fault_code;
+  std::string fault_module;
+  std::string fault_offset;
+  std::string phase;
+  std::string outcome;
+  uint32_t code = 0;
+  std::vector<std::string> missing_apis;
+  std::vector<std::string> missing_imports;
+  std::vector<std::string> failed_loads;
+  std::vector<std::string> gfx_errors;
+  bool include_backtrace = false;
+  std::vector<std::string> backtrace;
+  uint32_t session_launches = 0;
+  int64_t ts = 0;
+};
+
+void append_json_string_array(std::string& json, const char* key,
+                              const std::vector<std::string>& items) {
+  json += ",\"";
+  json += key;
+  json += "\":[";
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i > 0) json += ',';
+    json += '"';
+    json += json_escape(items[i]);
+    json += '"';
+  }
+  json += ']';
+}
+
+std::string clamp_settings_snapshot(std::string_view raw) {
+  std::string out;
+  out.reserve(std::min<size_t>(raw.size(), k_telemetry_max_settings_bytes));
+  for (unsigned char c : raw) {
+    if (c >= 0x20 && c < 0x7F) out.push_back(static_cast<char>(c));
+  }
+  if (out.size() > k_telemetry_max_settings_bytes) {
+    const size_t semi = out.rfind(';', k_telemetry_max_settings_bytes);
+    if (semi != std::string::npos && semi > 0) {
+      out.resize(semi);
+    } else {
+      out.resize(k_telemetry_max_settings_bytes);
+    }
+  }
+  return out;
+}
+
+std::string sanitize_short_field(std::string_view raw, size_t max_len) {
+  while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= ' ') {
+    raw.remove_prefix(1);
+  }
+  while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= ' ') {
+    raw.remove_suffix(1);
+  }
+  std::string out;
+  out.reserve(std::min(raw.size(), max_len));
+  for (size_t i = 0; i < raw.size() && out.size() < max_len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c >= 0x20 && c < 0x7F) out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+std::string serialize_record_raw(const telemetry_record_fields& r) {
+  std::string json;
+  json.reserve(768 + (r.missing_apis.size() + r.missing_imports.size() +
+                      r.failed_loads.size() + r.gfx_errors.size() +
+                      r.backtrace.size()) * 32);
+  json += "{\"v\":3";
+  json += ",\"kind\":\"";         json += json_escape(r.kind);         json += '"';
+  json += ",\"anon_id\":\"";      json += json_escape(r.anon_id);      json += '"';
+  json += ",\"app_version\":\"";  json += json_escape(r.app_version);  json += '"';
+  json += ",\"console\":\"";      json += json_escape(r.console);      json += '"';
+  json += ",\"os_build\":";       json += std::to_string(r.os_build);
+  json += ",\"game\":\"";         json += json_escape(r.game);         json += '"';
+  json += ",\"exe\":\"";          json += json_escape(r.exe);          json += '"';
+  json += ",\"engine\":\"";       json += json_escape(r.engine);       json += '"';
+  json += ",\"session_secs\":";   json += std::to_string(r.session_secs);
+  json += ",\"app_mem_mb\":";     json += std::to_string(r.app_mem_mb);
+  json += ",\"settings\":\"";     json += json_escape(r.settings);     json += '"';
+  json += ",\"fault_code\":\"";   json += json_escape(r.fault_code);   json += '"';
+  json += ",\"fault_module\":\""; json += json_escape(r.fault_module); json += '"';
+  json += ",\"fault_offset\":\""; json += json_escape(r.fault_offset); json += '"';
+  json += ",\"phase\":\"";        json += json_escape(r.phase);        json += '"';
+  json += ",\"outcome\":\"";      json += json_escape(r.outcome);      json += '"';
+  json += ",\"code\":";           json += std::to_string(r.code);
+  append_json_string_array(json, "missing_apis", r.missing_apis);
+  append_json_string_array(json, "missing_imports", r.missing_imports);
+  append_json_string_array(json, "failed_loads", r.failed_loads);
+  append_json_string_array(json, "gfx_errors", r.gfx_errors);
+  if (r.include_backtrace) {
+    append_json_string_array(json, "backtrace", r.backtrace);
+  }
+  json += ",\"session_launches\":"; json += std::to_string(r.session_launches);
+  json += ",\"ts\":";               json += std::to_string(r.ts);
+  json += '}';
+  return json;
+}
+
+std::string serialize_record_capped(telemetry_record_fields r) {
+  if (r.missing_apis.size() > k_telemetry_max_missing_apis) {
+    r.missing_apis.resize(k_telemetry_max_missing_apis);
+  }
+  if (r.missing_imports.size() > k_telemetry_max_missing_imports) {
+    r.missing_imports.resize(k_telemetry_max_missing_imports);
+  }
+  if (r.failed_loads.size() > k_telemetry_max_failed_loads) {
+    r.failed_loads.resize(k_telemetry_max_failed_loads);
+  }
+  if (r.gfx_errors.size() > k_telemetry_max_gfx_errors) {
+    r.gfx_errors.resize(k_telemetry_max_gfx_errors);
+  }
+  if (r.backtrace.size() > k_telemetry_max_backtrace) {
+    r.backtrace.resize(k_telemetry_max_backtrace);
+  }
+  r.settings = clamp_settings_snapshot(r.settings);
+  std::string json = serialize_record_raw(r);
+  while (json.size() > k_telemetry_max_record_bytes && !r.missing_apis.empty()) {
+    r.missing_apis.pop_back();
+    json = serialize_record_raw(r);
+  }
+  while (json.size() > k_telemetry_max_record_bytes && !r.failed_loads.empty()) {
+    r.failed_loads.pop_back();
+    json = serialize_record_raw(r);
+  }
+  while (json.size() > k_telemetry_max_record_bytes && !r.backtrace.empty()) {
+    r.backtrace.pop_back();
+    json = serialize_record_raw(r);
+  }
+  if (json.size() > k_telemetry_max_record_bytes) {
+    if (r.game.size() > 256) r.game.resize(256);
+    if (r.exe.size() > 256) r.exe.resize(256);
+    if (r.fault_module.size() > 256) r.fault_module.resize(256);
+    if (r.engine.size() > 64) r.engine.resize(64);
+    json = serialize_record_raw(r);
+  }
+  while (json.size() > k_telemetry_max_record_bytes && !r.missing_imports.empty()) {
+    r.missing_imports.pop_back();
+    json = serialize_record_raw(r);
+  }
+  while (json.size() > k_telemetry_max_record_bytes && !r.gfx_errors.empty()) {
+    r.gfx_errors.pop_back();
+    json = serialize_record_raw(r);
+  }
+  return json;
+}
+
+bool enqueue_record_json(const std::string& local_state, bool opted_in,
+                         const std::string& json) {
+  if (!opted_in) {
+    telemetry_purge_queue(local_state);
+    return false;
+  }
+  if (local_state.empty() || json.empty() ||
+      json.size() > k_telemetry_max_record_bytes) {
+    return false;
+  }
+  const std::string qdir = telemetry_queue_dir(local_state);
+  if (qdir.empty()) return false;
+
+  std::lock_guard<std::mutex> lk(g_io_mu);
+  if (!make_dirs(qdir)) return false;
+  trim_queue_locked(qdir, k_telemetry_max_queue_files - 1);
+
+  const uint64_t now_s = static_cast<uint64_t>(std::time(nullptr));
+  const uint64_t seq = ++g_queue_seq;
+  char fname[64];
+  snprintf(fname, sizeof(fname), "%012llu-%08llu.json",
+           static_cast<unsigned long long>(now_s),
+           static_cast<unsigned long long>(seq));
+  const std::string full_path = qdir + k_sep + fname;
+  if (!write_text_atomic(full_path, json)) return false;
+  trim_queue_locked(qdir, k_telemetry_max_queue_files);
+  return true;
+}
+
+bool default_http_post(const std::string& url, const std::string& json_body) {
+#if defined(_WIN32)
+  try {
+    using namespace winrt::Windows::Web::Http;
+    using namespace winrt::Windows::Storage::Streams;
+    HttpClient http;
+    HttpStringContent content(winrt::to_hstring(json_body), UnicodeEncoding::Utf8,
+                              L"application/json");
+    auto resp = http.PostAsync(winrt::Windows::Foundation::Uri(winrt::to_hstring(url)),
+                               content)
+                    .get();
+    return resp.IsSuccessStatusCode();
+  } catch (...) {
+    return false;
+  }
+#else
+  (void)url;
+  (void)json_body;
+  return false;
+#endif
+}
+
+std::string sanitize_api_name(std::string_view raw) {
+  while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= ' ') {
+    raw.remove_prefix(1);
+  }
+  while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= ' ') {
+    raw.remove_suffix(1);
+  }
+  std::string out;
+  out.reserve(std::min<size_t>(raw.size(), 160));
+  for (size_t i = 0; i < raw.size() && out.size() < 160; ++i) {
+    const unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c >= 0x20 && c < 0x7F) out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+}  // namespace
+
+std::string telemetry_endpoint_url() {
+  static const char k_scheme[] = "https://";
+  static const char k_host[] = "zynema.org";
+  static const char k_path_a[] = "/x/aabdeae313fed4";
+  static const char k_path_b[] = "ad73c64cbd";
+  std::string url;
+  url.reserve(sizeof(k_scheme) + sizeof(k_host) + sizeof(k_path_a) +
+              sizeof(k_path_b));
+  url += k_scheme;
+  url += k_host;
+  url += k_path_a;
+  url += k_path_b;
+  return url;
+}
+
+std::string telemetry_dir(const std::string& local_state) {
+  if (local_state.empty()) return {};
+  return local_state + k_sep + "telemetry";
+}
+
+std::string telemetry_queue_dir(const std::string& local_state) {
+  const std::string base = telemetry_dir(local_state);
+  if (base.empty()) return {};
+  return base + k_sep + "queue";
+}
+
+std::string telemetry_anon_id_path(const std::string& local_state) {
+  const std::string base = telemetry_dir(local_state);
+  if (base.empty()) return {};
+  return base + k_sep + "anon_id.txt";
+}
+
+const char* telemetry_console_family(xbox_console_generation gen) {
+  switch (gen) {
+    case xbox_console_generation::xbox_one:
+      return "one";
+    case xbox_console_generation::xbox_one_s:
+      return "one_s";
+    case xbox_console_generation::xbox_one_x:
+      return "one_x";
+    case xbox_console_generation::xbox_series_s:
+      return "series_s";
+    case xbox_console_generation::xbox_series_x:
+      return "series_x";
+    case xbox_console_generation::pc_desktop:
+    case xbox_console_generation::unknown:
+    default:
+      return "unknown";
+  }
+}
+
+const char* telemetry_phase_name(launch_phase phase) {
+  switch (phase) {
+    case launch_phase::none:            return "none";
+    case launch_phase::preparing:       return "preparing";
+    case launch_phase::mounted:         return "mounted";
+    case launch_phase::native_tls:      return "native_tls";
+    case launch_phase::native_entry:    return "native_entry";
+    case launch_phase::x86_execution:   return "x86_execution";
+    case launch_phase::managed_runtime: return "managed_runtime";
+    case launch_phase::native_mapping:  return "native_mapping";
+    case launch_phase::native_sealing:  return "native_sealing";
+    default:                            return "unknown";
+  }
+}
+
+const char* telemetry_outcome_name(launch_outcome outcome) {
+  switch (outcome) {
+    case launch_outcome::none:        return "none";
+    case launch_outcome::running:     return "running";
+    case launch_outcome::returned:    return "returned";
+    case launch_outcome::guest_exit:  return "guest_exit";
+    case launch_outcome::guest_fault: return "guest_fault";
+    case launch_outcome::host_fault:  return "host_fault";
+    case launch_outcome::host_abort:  return "host_abort";
+    case launch_outcome::host_exit:   return "host_exit";
+    default:                          return "unknown";
+  }
+}
+
+std::string telemetry_app_version() {
+#if defined(_WIN32)
+  try {
+    const auto v = winrt::Windows::ApplicationModel::Package::Current().Id().Version();
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
+             static_cast<unsigned>(v.Major), static_cast<unsigned>(v.Minor),
+             static_cast<unsigned>(v.Build), static_cast<unsigned>(v.Revision));
+    return buf;
+  } catch (...) {
+  }
+#endif
+  return k_fallback_app_version;
+}
+
+int telemetry_os_build() {
+#if defined(_WIN32)
+  try {
+    using namespace winrt::Windows::System::Profile;
+    const auto ver_h = AnalyticsInfo::VersionInfo().DeviceFamilyVersion();
+    const std::string ver_s = winrt::to_string(ver_h);
+    const uint64_t packed = strtoull(ver_s.c_str(), nullptr, 10);
+    if (packed != 0) {
+      return static_cast<int>((packed >> 16) & 0xFFFFu);
+    }
+  } catch (...) {
+  }
+#endif
+  return 0;
+}
+
+std::string telemetry_leaf_name(const std::string& path) {
+  if (path.empty()) return {};
+  const size_t sl = path.find_last_of("\\/");
+  return sl == std::string::npos ? path : path.substr(sl + 1);
+}
+
+void telemetry_begin_session(const std::string& game, const std::string& exe) {
+  g_session_launches.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  g_session_game = telemetry_leaf_name(game);
+  g_session_exe = telemetry_leaf_name(exe);
+  g_session_engine.clear();
+  g_session_start = std::chrono::steady_clock::now();
+  g_session_started = true;
+  g_session_missing_apis.clear();
+  g_session_missing_imports.clear();
+  g_session_missing_imports_seen.clear();
+  g_session_failed_loads.clear();
+  g_session_failed_loads_seen.clear();
+  g_session_gfx_errors.clear();
+  g_session_gfx_errors_idx.clear();
+}
+
+void telemetry_set_session_exe(const std::string& exe) {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  g_session_exe = telemetry_leaf_name(exe);
+}
+
+void telemetry_set_session_engine(const std::string& engine) {
+  const std::string clean = sanitize_short_field(engine, 64);
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  g_session_engine = clean;
+}
+
+std::string telemetry_session_game() {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  return g_session_game;
+}
+
+std::string telemetry_session_exe() {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  return g_session_exe;
+}
+
+std::string telemetry_session_engine() {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  return g_session_engine;
+}
+
+int64_t telemetry_session_elapsed_secs() {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  if (!g_session_started) return 0;
+  const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::steady_clock::now() - g_session_start)
+                           .count();
+  return elapsed > 0 ? elapsed : 0;
+}
+
+uint32_t telemetry_session_launches() {
+  return g_session_launches.load(std::memory_order_relaxed);
+}
+
+std::string telemetry_settings_snapshot(const host_settings& s) {
+  // Engine-relevant configuration only (graphics, input, compat, memory/tuning).
+  // Excluded: paths/names/free-form strings (network_games_root, mod_path,
+  // mod_profile, launch_args, required_services) and UI/telemetry meta-toggles
+  // (crash_report, telemetry_prompt_done, show_qr, log_lines, show_fps,
+  // show_sysinfo, quick_menu_enabled).
+  const std::string_view input_mode =
+      (s.default_input == "auto" || s.default_input == "controller" ||
+       s.default_input == "kbm" || s.default_input == "pad2kbm")
+          ? std::string_view(s.default_input)
+          : std::string_view("unknown");
+
+  std::string out;
+  out.reserve(384);
+  auto add_str = [&](const char* k, std::string_view v) {
+    const size_t need = (out.empty() ? 0 : 1) + std::strlen(k) + 1 + v.size();
+    if (out.size() + need > k_telemetry_max_settings_bytes) return;
+    if (!out.empty()) out.push_back(';');
+    out += k;
+    out.push_back('=');
+    out.append(v.data(), v.size());
+  };
+  auto add_int = [&](const char* k, int v) {
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%d", v);
+    add_str(k, buf);
+  };
+  auto add_bool = [&](const char* k, bool v) {
+    add_str(k, v ? "1" : "0");
+  };
+
+  add_str("default_input", input_mode);
+  add_int("mouse_speed", s.mouse_speed);
+  add_int("wheel_speed", s.wheel_speed);
+  add_bool("pad_vibration", s.pad_vibration);
+  add_int("input_deadzone", s.input_deadzone);
+  add_int("os_major", s.os_major);
+  add_int("os_minor", s.os_minor);
+  add_int("os_build", s.os_build);
+  add_bool("win11_personality", s.win11_personality);
+  add_bool("write_watch", s.write_watch);
+  add_bool("steam_auth", s.steam_auth);
+  add_bool("fsb_decode", s.fsb_decode);
+  add_bool("mods_enabled", s.mods_enabled);
+  add_int("resolution_scale", s.resolution_scale);
+  add_int("frame_rate_cap", s.frame_rate_cap);
+  add_int("memory_budget_mb", s.memory_budget_mb);
+  add_int("deferred_vmem_threshold_mb", s.deferred_vmem_threshold_mb);
+  add_bool("vsync", s.vsync);
+  add_bool("shader_cache", s.shader_cache);
+  add_int("audio_buffer_ms", s.audio_buffer_ms);
+  add_int("texture_quality", s.texture_quality);
+  return out;
+}
+
+void telemetry_record_missing_api(const std::string& name) {
+  const std::string clean = sanitize_api_name(name);
+  if (clean.empty()) return;
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  if (g_session_missing_apis.size() >= 1024 &&
+      g_session_missing_apis.find(clean) == g_session_missing_apis.end()) {
+    return;
+  }
+  ++g_session_missing_apis[clean];
+}
+
+void telemetry_record_missing_import(const std::string& name) {
+  const std::string clean = sanitize_api_name(name);
+  if (clean.empty()) return;
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  if (g_session_missing_imports.size() >= 256 ||
+      !g_session_missing_imports_seen.insert(clean).second) {
+    return;
+  }
+  g_session_missing_imports.push_back(clean);
+}
+
+void telemetry_record_failed_load(const std::string& module_name) {
+  const std::string clean = sanitize_api_name(telemetry_leaf_name(module_name));
+  if (clean.empty()) return;
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  if (g_session_failed_loads.size() >= 128 ||
+      !g_session_failed_loads_seen.insert(clean).second) {
+    return;
+  }
+  g_session_failed_loads.push_back(clean);
+}
+
+void telemetry_record_gfx_error(const std::string& error) {
+  const std::string clean = sanitize_api_name(error);
+  if (clean.empty()) return;
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  if (g_session_gfx_errors_idx.find(clean) != g_session_gfx_errors_idx.end()) {
+    return;
+  }
+  if (g_session_gfx_errors.size() >= 256) return;
+  g_session_gfx_errors_idx.emplace(clean, g_session_gfx_errors.size());
+  g_session_gfx_errors.push_back({clean, false, 1});
+}
+
+void telemetry_record_gfx_counted_error(const std::string& key) {
+  const std::string clean = sanitize_api_name(key);
+  if (clean.empty()) return;
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  auto it = g_session_gfx_errors_idx.find(clean);
+  if (it != g_session_gfx_errors_idx.end()) {
+    auto& e = g_session_gfx_errors[it->second];
+    e.counted = true;
+    ++e.count;
+    return;
+  }
+  if (g_session_gfx_errors.size() >= 256) return;
+  g_session_gfx_errors_idx.emplace(clean, g_session_gfx_errors.size());
+  g_session_gfx_errors.push_back({clean, true, 1});
+}
+
+void telemetry_observe_log(const char* line) {
+  if (!line) return;
+
+  std::string_view sv(line);
+  if (!sv.empty() && sv.front() == '[') {
+    const size_t rb = sv.find(']');
+    if (rb != std::string_view::npos) {
+      sv.remove_prefix(rb + 1);
+      while (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);
+    }
+  }
+
+  // ---- A. Unimplemented API census ----
+  if (sv.find("(unimplemented)") != std::string_view::npos) {
+    // 1) "trt: STUB mod!sym called (unimplemented) -> ret=..."
+    if (sv.starts_with("trt: ")) {
+      sv.remove_prefix(5);
+      const size_t sp = sv.find(' ');
+      if (sp != std::string_view::npos) {
+        sv.remove_prefix(sp + 1);
+        const size_t end = sv.find(" called (unimplemented)");
+        if (end != std::string_view::npos) {
+          telemetry_record_missing_api(std::string(sv.substr(0, end)));
+          return;
+        }
+      }
+    }
+
+    // 2) "d3d8: device slot N (Name) called (unimplemented)"
+    //    "d3d9: device slot N (Name) called (unimplemented)"
+    if (sv.starts_with("d3d8: device slot ") || sv.starts_with("d3d9: device slot ")) {
+      const std::string_view prefix = sv.substr(0, 4);
+      const size_t lp = sv.find('(');
+      const size_t rp = sv.find(") called (unimplemented)");
+      if (lp != std::string_view::npos && rp != std::string_view::npos && rp > lp + 1) {
+        std::string name(prefix);
+        name += ':';
+        name += sv.substr(lp + 1, rp - (lp + 1));
+        telemetry_record_missing_api(name);
+        return;
+      }
+    }
+
+    // 3) "d3d12: Name -> E_NOTIMPL (unimplemented)"
+    if (sv.starts_with("d3d12: ")) {
+      sv.remove_prefix(7);
+      const size_t arrow = sv.find(" -> E_NOTIMPL (unimplemented)");
+      if (arrow != std::string_view::npos) {
+        telemetry_record_missing_api(std::string(sv.substr(0, arrow)));
+        return;
+      }
+    }
+
+    // 4) "<bridge>: Name called (unimplemented)" or "<bridge>: Name (unimplemented)"
+    const size_t colon = sv.find(": ");
+    size_t tag = sv.find(" called (unimplemented)");
+    if (tag == std::string_view::npos) tag = sv.find(" (unimplemented)");
+    if (colon != std::string_view::npos && tag != std::string_view::npos &&
+        tag > colon + 2) {
+      std::string name(sv.substr(0, colon));
+      name += ':';
+      name += sv.substr(colon + 2, tag - (colon + 2));
+      telemetry_record_missing_api(name);
+    }
+    return;
+  }
+
+  // ---- B. Loader / runtime import gaps -> missing_imports ----
+  // 1) "trt: PE32 import mod!sym is a NAMED GAP (...)"
+  //    "trt: PE32 DELAY import mod!sym is a NAMED GAP (...)"
+  if (sv.starts_with("trt: PE32 import ") || sv.starts_with("trt: PE32 DELAY import ")) {
+    const size_t pfx = sv.starts_with("trt: PE32 DELAY import ") ? 23 : 17;
+    const size_t end = sv.find(" is a NAMED GAP", pfx);
+    if (end != std::string_view::npos && end > pfx) {
+      const std::string_view imp = sv.substr(pfx, end - pfx);
+      if (imp.find('!') != std::string_view::npos) {
+        telemetry_record_missing_import(std::string(imp));
+      }
+    }
+    return;
+  }
+
+  // 2) "x86: GetProcAddress(mod!sym) -> 0 (NAMED GAP: ...)"
+  if (sv.starts_with("x86: GetProcAddress(")) {
+    const size_t end = sv.find(") -> 0 (NAMED GAP", 20);
+    if (end != std::string_view::npos && end > 20) {
+      const std::string_view imp = sv.substr(20, end - 20);
+      if (imp.find('!') != std::string_view::npos) {
+        telemetry_record_missing_import(std::string(imp));
+      }
+    }
+    return;
+  }
+
+  // 3) "trt: FAIL IMPORT (unresolvable symbol): mod!sym"
+  if (sv.starts_with("trt: FAIL IMPORT (unresolvable symbol): ")) {
+    const std::string_view imp = sv.substr(40);
+    if (imp.find('!') != std::string_view::npos) {
+      telemetry_record_missing_import(std::string(imp));
+    }
+    return;
+  }
+
+  // 4) "trt: [AUTONOMOUS SYNTHESIS] synthesized dynamic API mod!sym (inferred ret=...)"
+  if (sv.starts_with("trt: [AUTONOMOUS SYNTHESIS] synthesized dynamic API ")) {
+    const std::string_view rest = sv.substr(52);
+    const size_t sp = rest.find(" (");
+    const std::string_view imp = (sp != std::string_view::npos) ? rest.substr(0, sp) : rest;
+    if (imp.find('!') != std::string_view::npos) {
+      telemetry_record_missing_import(std::string(imp));
+    }
+    return;
+  }
+
+  // 5) "trt: DELAY mod!sym -> fail-visible thunk (...)"
+  if (sv.starts_with("trt: DELAY ")) {
+    const size_t end = sv.find(" -> fail-visible thunk", 11);
+    if (end != std::string_view::npos && end > 11) {
+      const std::string_view imp = sv.substr(11, end - 11);
+      if (imp.find('!') != std::string_view::npos) {
+        telemetry_record_missing_import(std::string(imp));
+      }
+    }
+    return;
+  }
+
+  // 6) "trt: unresolved cyclic DLL import: mod!sym"
+  if (sv.starts_with("trt: unresolved cyclic DLL import: ")) {
+    const std::string_view imp = sv.substr(35);
+    if (imp.find('!') != std::string_view::npos) {
+      telemetry_record_missing_import(std::string(imp));
+    }
+    return;
+  }
+
+  // 7) "kernel32: GetProcAddress(mod!sym) -> NULL"
+  if (sv.starts_with("kernel32: GetProcAddress(")) {
+    const size_t end = sv.find(") -> NULL", 25);
+    if (end != std::string_view::npos && end > 25) {
+      const std::string_view imp = sv.substr(25, end - 25);
+      if (imp.find('!') != std::string_view::npos) {
+        telemetry_record_missing_import(std::string(imp));
+      }
+    }
+    return;
+  }
+
+  // ---- C. Failed DLL loads -> failed_loads ----
+  // 1) "trt: cannot read <path>"
+  if (sv.starts_with("trt: cannot read ")) {
+    telemetry_record_failed_load(std::string(sv.substr(17)));
+    return;
+  }
+
+  // 2) "trt: guest image <name> failed to map (<reason>)"
+  if (sv.starts_with("trt: guest image ")) {
+    const size_t end = sv.find(" failed to map", 17);
+    if (end != std::string_view::npos && end > 17) {
+      telemetry_record_failed_load(std::string(sv.substr(17, end - 17)));
+    }
+    return;
+  }
+
+  // 3) "modtrace: LoadLibraryW -> \"name\" handle=NULL"
+  //    "modtrace: LoadLibraryExW -> \"name\" flags=... handle=NULL"
+  if (sv.starts_with("modtrace: LoadLibrary") &&
+      sv.find("handle=NULL") != std::string_view::npos) {
+    const size_t q1 = sv.find('"');
+    const size_t q2 = (q1 != std::string_view::npos) ? sv.find('"', q1 + 1)
+                                                     : std::string_view::npos;
+    if (q2 != std::string_view::npos && q2 > q1 + 1) {
+      const std::string_view mod = sv.substr(q1 + 1, q2 - (q1 + 1));
+      if (mod != "(null)" && mod != "(unconvertible)") {
+        telemetry_record_failed_load(std::string(mod));
+      }
+    }
+    return;
+  }
+
+  // 4) "x86: LoadLibrary(\"name\") -> handle 0x00000000 ..."
+  if (sv.starts_with("x86: LoadLibrary(\"") &&
+      sv.find(") -> handle 0x00000000") != std::string_view::npos) {
+    const size_t q2 = sv.find("\") -> handle 0x00000000", 18);
+    if (q2 != std::string_view::npos && q2 > 18) {
+      const std::string_view mod = sv.substr(18, q2 - 18);
+      if (mod != "?") telemetry_record_failed_load(std::string(mod));
+    }
+  }
+}
+
+std::vector<missing_api_hit> telemetry_session_missing_apis(size_t max_items) {
+  std::vector<missing_api_hit> out;
+  {
+    std::lock_guard<std::mutex> lk(g_session_mu);
+    out.reserve(g_session_missing_apis.size());
+    for (const auto& kv : g_session_missing_apis) {
+      out.push_back({kv.first, kv.second});
+    }
+  }
+  std::sort(out.begin(), out.end(),
+            [](const missing_api_hit& a, const missing_api_hit& b) {
+              if (a.count != b.count) return a.count > b.count;
+              return a.name < b.name;
+            });
+  if (out.size() > max_items) out.resize(max_items);
+  return out;
+}
+
+std::vector<std::string> telemetry_session_missing_imports(size_t max_items) {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  const size_t n = std::min(max_items, g_session_missing_imports.size());
+  return std::vector<std::string>(g_session_missing_imports.begin(),
+                                  g_session_missing_imports.begin() + n);
+}
+
+std::vector<std::string> telemetry_session_failed_loads(size_t max_items) {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  const size_t n = std::min(max_items, g_session_failed_loads.size());
+  return std::vector<std::string>(g_session_failed_loads.begin(),
+                                  g_session_failed_loads.begin() + n);
+}
+
+std::vector<std::string> telemetry_session_gfx_errors(size_t max_items) {
+  std::lock_guard<std::mutex> lk(g_session_mu);
+  std::vector<std::string> out;
+  const size_t n = std::min(max_items, g_session_gfx_errors.size());
+  out.reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    const auto& e = g_session_gfx_errors[i];
+    if (e.counted) {
+      out.push_back(e.key + " x" + std::to_string(e.count));
+    } else {
+      out.push_back(e.key);
+    }
+  }
+  return out;
+}
+
+std::string telemetry_get_or_create_anon_id(const std::string& local_state,
+                                            bool opted_in) {
+  if (!opted_in || local_state.empty()) return {};
+  const std::string dir = telemetry_dir(local_state);
+  const std::string path = telemetry_anon_id_path(local_state);
+  std::lock_guard<std::mutex> lk(g_io_mu);
+  std::string existing;
+  if (read_text_file(path, 128, &existing)) {
+    existing = trim_ascii(existing);
+    if (is_valid_uuid(existing)) return existing;
+  }
+  if (!make_dirs(dir)) return {};
+  const std::string uuid = generate_uuid_v4();
+  if (uuid.empty()) return {};
+  if (!write_text_atomic(path, uuid + "\n")) return {};
+  return uuid;
+}
+
+int telemetry_purge_queue(const std::string& local_state) {
+  const std::string qdir = telemetry_queue_dir(local_state);
+  if (qdir.empty()) return 0;
+  std::lock_guard<std::mutex> lk(g_io_mu);
+  const std::vector<std::string> names = list_queue_names_locked(qdir);
+  int removed = 0;
+  for (const auto& name : names) {
+    if (remove((qdir + k_sep + name).c_str()) == 0) ++removed;
+  }
+  return removed;
+}
+
+int telemetry_queue_count(const std::string& local_state) {
+  const std::string qdir = telemetry_queue_dir(local_state);
+  if (qdir.empty()) return 0;
+  std::lock_guard<std::mutex> lk(g_io_mu);
+  return static_cast<int>(list_queue_names_locked(qdir).size());
+}
+
+std::vector<std::string> telemetry_queue_files(const std::string& local_state) {
+  const std::string qdir = telemetry_queue_dir(local_state);
+  std::vector<std::string> out;
+  if (qdir.empty()) return out;
+  std::lock_guard<std::mutex> lk(g_io_mu);
+  for (const auto& name : list_queue_names_locked(qdir)) {
+    out.push_back(qdir + k_sep + name);
+  }
+  return out;
+}
+
+bool telemetry_record_crash(const std::string& local_state, bool opted_in,
+                            const telemetry_crash_input& in) {
+  try {
+    if (!opted_in) {
+      telemetry_purge_queue(local_state);
+      return false;
+    }
+    const std::string anon_id = telemetry_get_or_create_anon_id(local_state, true);
+    if (anon_id.empty()) return false;
+
+    telemetry_record_fields r;
+    r.kind = "crash";
+    r.anon_id = anon_id;
+    r.app_version = in.app_version.empty() ? telemetry_app_version() : in.app_version;
+    r.console = in.console_family.empty()
+                    ? telemetry_console_family(detect_console_generation())
+                    : in.console_family;
+    r.os_build = in.os_build ? in.os_build : telemetry_os_build();
+    r.game = in.game.empty() ? telemetry_session_game() : telemetry_leaf_name(in.game);
+    r.exe = in.exe.empty() ? telemetry_session_exe() : telemetry_leaf_name(in.exe);
+    r.engine = sanitize_short_field(
+        in.engine.empty() ? telemetry_session_engine() : in.engine, 64);
+    if (r.engine.empty()) r.engine = "unknown";
+    r.session_secs =
+        in.session_secs >= 0 ? in.session_secs : telemetry_session_elapsed_secs();
+    r.app_mem_mb = in.app_mem_mb >= 0 ? static_cast<uint64_t>(in.app_mem_mb)
+                                      : trt_video_app_mem_mb();
+    r.settings = in.settings.empty() ? telemetry_settings_snapshot(settings_get())
+                                   : clamp_settings_snapshot(in.settings);
+
+    char fcode[16];
+    snprintf(fcode, sizeof(fcode), "0x%08x", static_cast<unsigned>(in.fault_code));
+    r.fault_code = fcode;
+    r.fault_module = in.fault_module;
+    r.fault_offset = in.fault_offset;
+    r.phase = telemetry_phase_name(launch_phase::none);
+    r.outcome = telemetry_outcome_name(launch_outcome::guest_fault);
+    r.code = in.fault_code;
+
+    const auto hits = telemetry_session_missing_apis(k_telemetry_max_missing_apis);
+    r.missing_apis.reserve(hits.size());
+    for (const auto& h : hits) r.missing_apis.push_back(h.name);
+    r.missing_imports = telemetry_session_missing_imports(k_telemetry_max_missing_imports);
+    r.failed_loads = telemetry_session_failed_loads(k_telemetry_max_failed_loads);
+    r.gfx_errors = telemetry_session_gfx_errors(k_telemetry_max_gfx_errors);
+    r.include_backtrace = true;
+    r.backtrace.reserve(std::min(in.backtrace.size(), k_telemetry_max_backtrace));
+    for (const auto& raw_frame : in.backtrace) {
+      if (r.backtrace.size() >= k_telemetry_max_backtrace) break;
+      const std::string clean = sanitize_api_name(telemetry_leaf_name(raw_frame));
+      if (!clean.empty()) r.backtrace.push_back(clean);
+    }
+    r.session_launches = telemetry_session_launches();
+    r.ts = in.ts ? in.ts : static_cast<int64_t>(std::time(nullptr));
+
+    return enqueue_record_json(local_state, true, serialize_record_capped(std::move(r)));
+  } catch (...) {
+    return false;
+  }
+}
+
+bool telemetry_record_launch(const std::string& local_state, bool opted_in,
+                             const telemetry_launch_input& in) {
+  try {
+    if (!opted_in) {
+      telemetry_purge_queue(local_state);
+      return false;
+    }
+    if (in.outcome == launch_outcome::none || in.outcome == launch_outcome::running) {
+      return false;
+    }
+    const std::string anon_id = telemetry_get_or_create_anon_id(local_state, true);
+    if (anon_id.empty()) return false;
+
+    telemetry_record_fields r;
+    r.kind = "launch";
+    r.anon_id = anon_id;
+    r.app_version = in.app_version.empty() ? telemetry_app_version() : in.app_version;
+    r.console = in.console_family.empty()
+                    ? telemetry_console_family(detect_console_generation())
+                    : in.console_family;
+    r.os_build = in.os_build ? in.os_build : telemetry_os_build();
+    r.game = in.game.empty() ? telemetry_session_game() : telemetry_leaf_name(in.game);
+    r.exe = in.exe.empty() ? telemetry_session_exe() : telemetry_leaf_name(in.exe);
+    r.engine = sanitize_short_field(
+        in.engine.empty() ? telemetry_session_engine() : in.engine, 64);
+    if (r.engine.empty()) r.engine = "unknown";
+    r.session_secs =
+        in.session_secs >= 0 ? in.session_secs : telemetry_session_elapsed_secs();
+    r.app_mem_mb = in.app_mem_mb >= 0 ? static_cast<uint64_t>(in.app_mem_mb)
+                                      : trt_video_app_mem_mb();
+    r.settings = in.settings.empty() ? telemetry_settings_snapshot(settings_get())
+                                   : clamp_settings_snapshot(in.settings);
+    r.phase = telemetry_phase_name(in.phase);
+    r.outcome = telemetry_outcome_name(in.outcome);
+    r.code = in.code;
+
+    const auto hits = telemetry_session_missing_apis(k_telemetry_max_missing_apis);
+    r.missing_apis.reserve(hits.size());
+    for (const auto& h : hits) r.missing_apis.push_back(h.name);
+    r.missing_imports = telemetry_session_missing_imports(k_telemetry_max_missing_imports);
+    r.failed_loads = telemetry_session_failed_loads(k_telemetry_max_failed_loads);
+    r.gfx_errors = telemetry_session_gfx_errors(k_telemetry_max_gfx_errors);
+    r.session_launches = telemetry_session_launches();
+    r.ts = in.ts ? in.ts : static_cast<int64_t>(std::time(nullptr));
+
+    return enqueue_record_json(local_state, true, serialize_record_capped(std::move(r)));
+  } catch (...) {
+    return false;
+  }
+}
+
+int telemetry_flush_queue(const std::string& local_state, bool opted_in,
+                          int max_uploads, const telemetry_post_fn& post_fn) {
+  if (!opted_in) {
+    telemetry_purge_queue(local_state);
+    return 0;
+  }
+  if (local_state.empty() || max_uploads <= 0) return 0;
+
+  const std::string qdir = telemetry_queue_dir(local_state);
+  std::vector<std::string> files;
+  {
+    std::lock_guard<std::mutex> lk(g_io_mu);
+    files = list_queue_names_locked(qdir);
+  }
+  if (files.empty()) return 0;
+
+  const std::string url = telemetry_endpoint_url();
+  const telemetry_post_fn sender = post_fn ? post_fn : telemetry_post_fn(default_http_post);
+  int uploaded = 0;
+  for (const auto& fname : files) {
+    if (uploaded >= max_uploads) break;
+    const std::string path = qdir + k_sep + fname;
+    std::string body;
+    {
+      std::lock_guard<std::mutex> lk(g_io_mu);
+      if (!read_text_file(path, k_telemetry_max_record_bytes + 1, &body) ||
+          body.empty() || body.size() > k_telemetry_max_record_bytes) {
+        // Corrupt or oversized file; drop it rather than wedging the queue.
+        remove(path.c_str());
+        continue;
+      }
+    }
+    if (!sender(url, body)) {
+      break;
+    }
+    {
+      std::lock_guard<std::mutex> lk(g_io_mu);
+      remove(path.c_str());
+    }
+    ++uploaded;
+  }
+  return uploaded;
+}
+
+void telemetry_start_upload_async(const std::string& local_state) {
+  if (local_state.empty()) return;
+  if (!trt_settings_crash_report()) {
+    telemetry_purge_queue(local_state);
+    return;
+  }
+  if (g_upload_running.exchange(true)) return;
+  std::thread([local_state]() {
+    struct clear_running {
+      ~clear_running() { g_upload_running.store(false); }
+    } guard;
+#if defined(_WIN32)
+    try {
+      winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    } catch (...) {
+    }
+#endif
+    if (!trt_settings_crash_report()) {
+      telemetry_purge_queue(local_state);
+      return;
+    }
+    const int n = telemetry_flush_queue(
+        local_state, true, k_telemetry_max_uploads_per_startup,
+        [](const std::string& url, const std::string& json_body) -> bool {
+          if (!trt_settings_crash_report()) return false;
+          return default_http_post(url, json_body);
+        });
+    if (!trt_settings_crash_report()) {
+      telemetry_purge_queue(local_state);
+      return;
+    }
+    if (n > 0) {
+#if defined(_WIN32)
+      char msg[96];
+      snprintf(msg, sizeof(msg), "telemetry: uploaded %d queued report(s)", n);
+      log_line(msg);
+#else
+      (void)n;
+#endif
+    }
+  }).detach();
+}
+
+}  // namespace longan
+
+extern "C" {
+void trt_telemetry_gfx_error(const char* err) {
+  if (err) longan::telemetry_record_gfx_error(err);
+}
+
+void trt_telemetry_gfx_shader_fail(void) {
+  longan::telemetry_record_gfx_counted_error("shader_fail");
+}
+}

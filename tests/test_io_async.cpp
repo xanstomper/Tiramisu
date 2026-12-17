@@ -32,6 +32,7 @@ void* TRT_STDCALL trt_CreateFileW(const u16* path, u32 access, u32 share,
                                   void* security, u32 disposition, u32 flags,
                                   void* template_handle);
 int TRT_STDCALL trt_CloseHandle(void* h);
+int TRT_STDCALL trt_SetFilePointerEx(void* h, i64 distance, i64* new_position, u32 method);
 int TRT_STDCALL trt_ReadFile(void* h, void* buf, u32 bytes, u32* read,
                              void* overlapped);
 u64 TRT_STDCALL trt_CreateIoCompletionPort(void* file_handle, u64 existing,
@@ -43,6 +44,10 @@ int TRT_STDCALL trt_SetFileCompletionNotificationModes(void* file_handle,
 int TRT_STDCALL trt_WriteFile(void* h, const void* buf, u32 bytes, u32* written,
                               void* overlapped);
 u32 TRT_STDCALL trt_GetLastError(void);
+void TRT_STDCALL trt_SetLastError(u32);
+u32 TRT_STDCALL trt_GetTempFileNameW(const u16*, const u16*, u32, u16*);
+u32 TRT_STDCALL trt_GetTempFileNameA(const char*, const char*, u32, char*);
+u32 TRT_STDCALL trt_GetFileAttributesW(const u16*);
 // kernel32 event surface (OVERLAPPED.hEvent is a real event handle)
 u64 TRT_STDCALL trt_CreateEventW(void* attrs, u32 manual, u32 initial,
                                  const u16* name);
@@ -122,6 +127,60 @@ int main() {
   if (!mkdtemp(tmpdir)) { printf("cannot mkdtemp\n"); return 2; }
   boot_runtime(true);
   trt_vfs_mount("c:", tmpdir);
+
+  u16 named[260]{};
+  const auto* root = reinterpret_cast<const u16*>(u"C:\\");
+  const u32 no_prefix = trt_GetTempFileNameW(root, nullptr, 0, named);
+  CHECK(no_prefix && trt_GetFileAttributesW(named) != 0xffffffffu && named[7] == '.',
+        "GetTempFileNameW accepts a missing prefix and creates the file");
+  char text_name[260]{};
+  CHECK(trt_GetTempFileNameA("C:\\", nullptr, 0, text_name) &&
+            strlen(text_name) == 11 && text_name[7] == '.',
+        "GetTempFileNameA accepts a missing prefix");
+  if (no_prefix) {
+    char name[260];
+    for (size_t i = 0; i < 9; ++i) name[i] = static_cast<char>(named[3 + i]);
+    unlink((std::string(tmpdir) + "/" + name).c_str());
+  }
+  if (text_name[0]) unlink((std::string(tmpdir) + "/" + (text_name + 3)).c_str());
+
+  const u16* manifest = reinterpret_cast<const u16*>(u"c:\\manifest.bin");
+  auto open_manifest = [&](u32 disposition, u32 expected_error) {
+    trt_SetLastError(5);
+    void* handle = trt_CreateFileW(manifest, 0x40000000u, 0, nullptr, disposition, 0x80, nullptr);
+    const u32 error = trt_GetLastError();
+    const bool opened = handle && handle != (void*)(uintptr_t)-1;
+    if (opened) trt_CloseHandle(handle);
+    return opened && error == expected_error;
+  };
+  CHECK(open_manifest(2, 0), "CREATE_ALWAYS clears stale error on new file");
+  CHECK(open_manifest(2, 183), "CREATE_ALWAYS reports an existing file");
+  CHECK(open_manifest(4, 183), "OPEN_ALWAYS reports an existing file");
+  unlink((std::string(tmpdir) + "/manifest.bin").c_str());
+  CHECK(open_manifest(4, 0), "OPEN_ALWAYS clears stale error on new file");
+  unlink((std::string(tmpdir) + "/manifest.bin").c_str());
+
+  const auto* seek_path = reinterpret_cast<const u16*>(u"c:\\seek.bin");
+  void* seek_file = trt_CreateFileW(seek_path, 0xc0000000u, 0, nullptr, 2, 0x80, nullptr);
+  CHECK(seek_file && seek_file != (void*)(uintptr_t)-1, "empty update stream created");
+  i64 actual = 123;
+  trt_SetLastError(0);
+  CHECK(trt_SetFilePointerEx(seek_file, -1, &actual, 2) == 0 &&
+            trt_GetLastError() == 131 && actual == 123,
+        "seeking from an empty file end reports ERROR_NEGATIVE_SEEK");
+  CHECK(trt_SetFilePointerEx(seek_file, 0, &actual, 1) == 1 && actual == 0,
+        "a failed negative seek leaves the file position unchanged");
+  const char two[] = "ab";
+  u32 seek_written = 0;
+  CHECK(trt_WriteFile(seek_file, two, 2, &seek_written, nullptr) == 1 && seek_written == 2,
+        "an update stream accepts bytes after its empty-file probe");
+  CHECK(trt_SetFilePointerEx(seek_file, -1, &actual, 2) == 1 && actual == 1,
+        "a valid negative offset from end succeeds");
+  CHECK(trt_SetFilePointerEx(seek_file, 0, &actual, 3) == 0 &&
+            trt_GetLastError() == 87 && actual == 1,
+        "an unknown seek origin reports ERROR_INVALID_PARAMETER");
+  if (seek_file && seek_file != (void*)(uintptr_t)-1) trt_CloseHandle(seek_file);
+  unlink((std::string(tmpdir) + "/seek.bin").c_str());
 
   // Seed a file with known bytes: 64 KiB, byte i = (i*7)&0xFF.
   u16 fname[64];

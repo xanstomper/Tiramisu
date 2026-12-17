@@ -16,6 +16,7 @@
 
 #if defined(_WIN32)
 #  include <direct.h>
+#  include <windows.h>
 #  define mkdir_portable(p) _mkdir(p)
 #  define rmdir_portable(p) _rmdir(p)
 #else
@@ -26,6 +27,7 @@
 #endif
 
 #include <errno.h>
+#include <limits.h>
 #include <atomic>
 
 namespace {
@@ -357,32 +359,81 @@ int TRT_STDCALL trt_MultiByteToWideChar(u32 codepage, u32 flags,
   return n;
 }
 
-// WideCharToMultiByte(codepage, flags, src, srclen, dst, dstlen, def, used)
+// Negative-one inputs include the terminator in both conversion and sizing.
 int TRT_STDCALL trt_WideCharToMultiByte(u32 codepage, u32 flags,
                                           const u16* src, int srclen, char* dst,
                                           int dstlen, const char* def,
                                           void* used) {
-  (void)codepage; (void)flags; (void)def; (void)used;
-  if (!src) return 0;
-  const int len = srclen < 0 ? (int)wcslen_(src) : srclen;
-  if (!dst || dstlen <= 0) return len;
-  int n = 0;
-  for (int i = 0; i < len && n < dstlen; ++i) {
-    const u16 c = src[i];
-    if (c < 0x80) {
-      dst[n++] = (char)c;
-    } else if (c < 0x800) {
-      if (n + 1 >= dstlen) break;
-      dst[n++] = (char)(0xC0 | (c >> 6));
-      dst[n++] = (char)(0x80 | (c & 0x3F));
-    } else {
-      if (n + 2 >= dstlen) break;
-      dst[n++] = (char)(0xE0 | (c >> 12));
-      dst[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
-      dst[n++] = (char)(0x80 | (c & 0x3F));
-    }
+#if defined(_WIN32)
+  // Resolve default code pages to the values reported to the guest.
+  if (codepage == CP_ACP || codepage == CP_THREAD_ACP) codepage = trt_GetACP();
+  if (codepage == CP_OEMCP) codepage = trt_GetOEMCP();
+  const int converted = ::WideCharToMultiByte(
+      codepage, flags, reinterpret_cast<const wchar_t*>(src), srclen, dst,
+      dstlen, def, static_cast<BOOL*>(used));
+  if (!converted) trt_SetLastError(::GetLastError());
+  return converted;
+#else
+  constexpr u32 k_utf8 = 65001;
+  constexpr u32 k_fail_invalid = 0x80;
+  const bool utf8 = codepage == k_utf8;
+  if (!src || srclen == 0 || srclen < -1 || dstlen < 0 ||
+      (dstlen && !dst) || (dst && static_cast<const void*>(dst) == src) ||
+      (utf8 && ((flags & ~k_fail_invalid) || def || used))) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
   }
-  return n;
+  const size_t len = srclen == -1 ? wcslen_(src) + 1 : static_cast<size_t>(srclen);
+  bool substituted = false;
+  auto convert = [&](char* output) -> size_t {
+    size_t count = 0;
+    for (size_t i = 0; i < len; ++i) {
+      u32 cp = src[i];
+      if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len &&
+          src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF) {
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (src[++i] - 0xDC00);
+      } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+        if (utf8 && (flags & k_fail_invalid)) return 0;
+        cp = 0xFFFD;
+      }
+      if (!utf8) {
+        u8 byte = static_cast<u8>(cp);
+        if (cp > 0xFF || cp1252_to_u16(byte) != cp) {
+          byte = 0x80;
+          while (byte < 0xA0 && cp1252_to_u16(byte) != cp) ++byte;
+          if (byte == 0xA0) {
+            byte = def ? static_cast<u8>(*def) : '?';
+            substituted = true;
+          }
+        }
+        if (output) output[count] = static_cast<char>(byte);
+        ++count;
+        continue;
+      }
+      const unsigned width = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (output) {
+        static constexpr u8 lead[] = {0, 0, 0xC0, 0xE0, 0xF0};
+        output[count] = static_cast<char>(lead[width] | (cp >> (6 * (width - 1))));
+        for (unsigned j = 1; j < width; ++j)
+          output[count + j] = static_cast<char>(0x80 | ((cp >> (6 * (width - j - 1))) & 0x3F));
+      }
+      count += width;
+    }
+    return count;
+  };
+  const size_t required = convert(nullptr);
+  if (!required) {
+    trt_SetLastError(1113);  // ERROR_NO_UNICODE_TRANSLATION
+    return 0;
+  }
+  if (required > INT_MAX || (dstlen && required > static_cast<size_t>(dstlen))) {
+    trt_SetLastError(122);  // ERROR_INSUFFICIENT_BUFFER
+    return 0;
+  }
+  if (dstlen) convert(dst);
+  if (used) *static_cast<int*>(used) = substituted;
+  return static_cast<int>(required);
+#endif
 }
 
 // ---- files and directories ----
@@ -406,7 +457,7 @@ u32 TRT_STDCALL trt_GetTempPathW(u32 size, u16* buf) {
 
 u32 TRT_STDCALL trt_GetTempFileNameW(const u16* dir, const u16* prefix,
                                        u32 unique, u16* buf) {
-  if (!dir || !*dir || !prefix || !buf) {
+  if (!dir || !*dir || !buf) {
     trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
     return 0;
   }
@@ -429,7 +480,7 @@ u32 TRT_STDCALL trt_GetTempFileNameW(const u16* dir, const u16* prefix,
   memcpy(name, dir, length * sizeof(u16));
   if (name[length - 1] != '\\' && name[length - 1] != '/')
     name[length++] = '\\';
-  for (size_t i = 0; i < 3 && prefix[i]; ++i) {
+  for (size_t i = 0; prefix && i < 3 && prefix[i]; ++i) {
     const u16 c = prefix[i];
     if (c < 32 || c == '\\' || c == '/' || c == ':') {
       trt_SetLastError(123);  // ERROR_INVALID_NAME

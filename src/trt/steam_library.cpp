@@ -465,6 +465,12 @@ bool trt_steam_validate_depot_layout(const trt_steam_depot_layout& layout,
                                     std::string* conflict) {
   for (const auto& entry : layout) {
     const auto& key = entry.first;
+    // The downloader owns this root directory, including the pending marker
+    // and launch metadata. A depot cannot supply or overwrite those files.
+    if (key == ".tiramisu" || key.rfind(".tiramisu\\", 0) == 0) {
+      if (conflict) *conflict = key;
+      return false;
+    }
     for (auto slash = key.find('\\'); slash != std::string::npos;
          slash = key.find('\\', slash + 1)) {
       const auto parent = layout.find(key.substr(0, slash));

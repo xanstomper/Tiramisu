@@ -7,11 +7,8 @@
 // cross-process file-mapping permissions can be restricted, so a view is never
 // shared with another process. Two backing strategies, chosen per view:
 //
-//   file (default, read-only): the view IS the file's clean page cache —
-//     mmap(PROT_READ, MAP_PRIVATE) over the host descriptor. The SSD and RAM
-//     overlap: the window costs address space instead of committed RAM, the
-//     kernel drops its pages under pressure for free and the next touch
-//     re-faults them from the SSD. Read-only has no divergent state to lose.
+//   file (default, read-only): map the host file as clean page cache. The
+//     kernel can reclaim resident pages and read them again on demand.
 //   copy (write/COW views, views past EOF, TRT_MAP_MODE=copy): a private
 //     allocation populated for [offset, offset+len) via 64-bit positional I/O,
 //     released on UnmapViewOfFile (write-back when the view is dirty).
@@ -29,6 +26,9 @@
 #ifdef __linux__
 #include <sys/mman.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#include <io.h>
+#include <windows.h>
 #endif
 
 extern "C" void TRT_STDCALL trt_SetLastError(u32 e);
@@ -47,6 +47,7 @@ extern "C" int trt_mem_budget_charge_file_view(u64 bytes);
 extern "C" void trt_mem_budget_discharge_file_view(u64 bytes);
 // host descriptor + size behind a guest file handle (bridge_kernel32.cpp)
 extern "C" int trt_file_host_fd(void* handle, u64* size_out);
+extern "C" FILE* trt_file_os(void* handle);
 extern "C" const char* trt_file_vpath(void* h);
 
 namespace {
@@ -346,6 +347,8 @@ void release_view_backing_locked(const mapped_view& mv) {
   if (mv.file_backed) {
 #ifdef __linux__
     if (mv.map_base && mv.map_span) munmap(mv.map_base, mv.map_span);
+#elif defined(_WIN32)
+    if (mv.map_base) UnmapViewOfFile(mv.map_base);
 #endif
     return;
   }
@@ -686,6 +689,39 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
         }
       }
     }
+#elif defined(_WIN32)
+    u64 fsz = 0;
+    FILE* file = trt_file_os(core->file_handle);
+    const int fd = file ? _fileno(file) : -1;
+    const intptr_t os_file = fd >= 0 ? _get_osfhandle(fd) : -1;
+    if (os_file != -1 &&
+        GetFileType(reinterpret_cast<HANDLE>(os_file)) == FILE_TYPE_DISK &&
+        trt_file_stat_size(core->file_handle, &fsz) &&
+        offset < fsz && req_len <= fsz - offset) {
+      SYSTEM_INFO info{};
+      GetSystemInfo(&info);
+      const u64 base_off = offset - offset % info.dwAllocationGranularity;
+      const size_t delta = static_cast<size_t>(offset - base_off);
+      const size_t span = delta + static_cast<size_t>(req_len);
+      if (trt_mem_budget_charge_file_view(span) == 0) {
+        const HANDLE mapping = CreateFileMappingFromApp(
+            reinterpret_cast<HANDLE>(os_file), nullptr, PAGE_READONLY, 0, nullptr);
+        void* view = mapping
+            ? MapViewOfFileFromApp(mapping, FILE_MAP_READ, base_off, span)
+            : nullptr;
+        if (mapping) CloseHandle(mapping);
+        if (view) {
+          view_ptr = static_cast<u8*>(view) + delta;
+          file_backed = true;
+          map_base = view;
+          map_span = span;
+          charge_span = span;
+          log_file_view_once();
+        } else {
+          trt_mem_budget_discharge_file_view(span);
+        }
+      }
+    }
 #endif
   }
 
@@ -701,23 +737,6 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
       trt_mem_budget_discharge_map((u64)req_len);
       trt_SetLastError(8 /*ERROR_NOT_ENOUGH_MEMORY*/);
       return nullptr;
-    }
-
-    // The backend may hand back the SAME address an evicted view used to have
-    // (the pages were released). Any evicted-range record overlapping this
-    // live view is stale from this instant — purge it, or every later
-    // unmap/flush of this live view would be falsely named use-after-evict and
-    // refused.
-    for (size_t i = 0; i < g_evicted.size();) {
-      const uintptr_t s = g_evicted[i].ptr;
-      const uintptr_t e = s + g_evicted[i].bytes;
-      const uintptr_t vs = (uintptr_t)view_ptr;
-      const uintptr_t ve = vs + (size_t)req_len;
-      if (s < ve && vs < e) {
-        g_evicted.erase(g_evicted.begin() + (ptrdiff_t)i);
-      } else {
-        ++i;
-      }
     }
 
     if (core->file_handle) {
@@ -776,6 +795,18 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
     if (be && be->protect && prot_bits != (PROT_READ_ | PROT_WRITE_)) {
       be->protect(view_ptr, (size_t)req_len, prot_bits_to_trt(prot_bits));
     }
+  }
+
+  // Both backends can reuse the address of an evicted view. Its eviction
+  // record is stale as soon as the replacement view is ready to publish.
+  const uintptr_t view_begin = reinterpret_cast<uintptr_t>(view_ptr);
+  const uintptr_t view_end = view_begin + static_cast<size_t>(req_len);
+  for (size_t i = 0; i < g_evicted.size();) {
+    const auto& evicted = g_evicted[i];
+    if (evicted.ptr < view_end && view_begin < evicted.ptr + evicted.bytes)
+      g_evicted.erase(g_evicted.begin() + static_cast<ptrdiff_t>(i));
+    else
+      ++i;
   }
 
   mapped_view mv{};

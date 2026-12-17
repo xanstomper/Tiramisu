@@ -20,8 +20,9 @@ void log_close();
 
 // In-memory ring of recent log lines (the UI dashboard uses it; web
 // /api/logs reads the on-disk file, not the ring).
-// Lines longer than 220 chars are truncated; oldest fall off at the cap.
-void log_get_recent(char* out, size_t cap);
+// Writes newline-separated recent entries in chronological order.
+// A zero max_lines means all entries that fit.
+void log_get_recent(char* out, size_t cap, size_t max_lines = 0);
 unsigned log_recent_count();
 
 } // namespace longan

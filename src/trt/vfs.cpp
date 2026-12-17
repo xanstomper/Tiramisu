@@ -493,6 +493,9 @@ void trt_vfs_mount(const char* drive_prefix, const char* host_path) {
     strncpy(g_cwd_drive, m.prefix, sizeof(g_cwd_drive) - 1);
 }
 
+static const vfs_mount* find_mount(const char* drv);
+static vfs_image* image_find_locked(const char* drv);
+
 int trt_vfs_host_to_guest(const char* host_path, char* out, size_t out_cap) {
   if (!host_path || !out || !out_cap) return -1;
   const auto separator = [](char c) { return c == '/' || c == '\\'; };
@@ -527,6 +530,25 @@ int trt_vfs_host_to_guest(const char* host_path, char* out, size_t out_cap) {
   const char* rest = host_path + best;
   while (separator(*rest)) ++rest;
   const char* prefix = g_mounts[slot].prefix;
+  if (strcmp(prefix, "c:") == 0) {
+    // Files written through Z: or D: keep their logical path. Returning
+    // C:\_z_write here gives DLLs the wrong root for sibling executables.
+    struct overlay_path { const char* directory; const char* drive; };
+    constexpr overlay_path aliases[] = {{"_z_write", "z:"}, {"_d_write", "d:"}};
+    for (const auto& alias : aliases) {
+      const size_t directory_length = strlen(alias.directory);
+      size_t matched = 0;
+      while (matched < directory_length &&
+             lower_of(rest[matched]) == alias.directory[matched]) ++matched;
+      if (matched != directory_length ||
+          (rest[matched] && !separator(rest[matched])) ||
+          (!find_mount(alias.drive) && !image_find_locked(alias.drive))) continue;
+      prefix = alias.drive;
+      rest += directory_length;
+      while (separator(*rest)) ++rest;
+      break;
+    }
+  }
   if (strlen(prefix) + 1 + strlen(rest) >= out_cap) return -1;
   snprintf(out, out_cap, "%s\\%s", prefix, rest);
   out[0] = upper_of(out[0]);

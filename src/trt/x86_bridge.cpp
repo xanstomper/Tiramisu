@@ -800,6 +800,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"ntdll","RtlLookupFunctionEntry",3},{"ntdll","RtlVirtualUnwind",8},
         {"ntdll","RtlPcToFileHeader",2},{"ntdll","RtlNtStatusToDosError",1},
         {"ntdll","RtlInitUnicodeString",2},{"ntdll","RtlInitAnsiString",2},
+        {"ntdll","RtlFormatCurrentUserKeyPath",1},
         {"ntdll","RtlFreeUnicodeString",1},{"ntdll","RtlFreeAnsiString",1},
         {"ntdll","RtlFreeOemString",1},{"ntdll","RtlAnsiStringToUnicodeString",3},
         {"ntdll","RtlUnicodeStringToAnsiString",3},{"ntdll","RtlCompareUnicodeString",3},

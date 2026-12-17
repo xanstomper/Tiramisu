@@ -703,13 +703,12 @@ u64 trt_vfs_remote_tell(const struct trt_remote_file* f) {
 i64 trt_vfs_remote_seek(struct trt_remote_file* f, i64 dist, int whence) {
   if (!f) return -1;
   std::lock_guard<std::mutex> lk(f->pos_mu);
-  i64 base = 0;
-  if (whence == 0) base = 0;
-  else if (whence == 1) base = (i64)f->pos;
-  else if (whence == 2) base = (i64)f->size;
-  else return -1;
+  if (whence < 0 || whence > 2) return -1;
+  const u64 anchor = whence == 1 ? f->pos : whence == 2 ? f->size : 0;
+  if (anchor > INT64_MAX) return -1;
+  const i64 base = static_cast<i64>(anchor);
+  if (dist < -base || dist > INT64_MAX - base) return -1;
   const i64 next = base + dist;
-  if (next < 0) return -1;
   f->pos = (u64)next;
   return next;
 }

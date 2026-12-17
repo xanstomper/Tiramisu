@@ -40,6 +40,8 @@
 #include <string.h>
 #include <vector>
 
+extern "C" void trt_telemetry_gfx_shader_fail(void) __attribute__((weak));
+
 namespace {
 
 constexpr int D3D_OK_ = 0;
@@ -876,6 +878,10 @@ int TRT_GUEST_ABI dev_CreateShaderCommon(u32 is_ps, const u32* code, void** out)
     hnd = g_hooks.create_shader(is_ps, (u32)pd->major_ver, (u32)pd->minor_ver,
                                 pd->output, (u32)pd->output_len, pd,
                                 g_hooks.user);
+  }
+  if (!pd || pd->error_count != 0 || !pd->output ||
+      (g_hooks.create_shader && hnd == 0)) {
+    if (trt_telemetry_gfx_shader_fail) trt_telemetry_gfx_shader_fail();
   }
   d9_obj* o = obj_alloc(is_ps ? g_ps9_vtbl : g_vs9_vtbl, hnd, is_ps ? 6u : 5u);
   if (!o) {

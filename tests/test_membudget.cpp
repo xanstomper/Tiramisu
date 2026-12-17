@@ -268,6 +268,22 @@ int run_small_budget_probe() {
           "default VA budget is at least 1 TB (accommodates 64GB pointer compression cages)");
   }
 
+  // A backend may ignore preferred bases for image loading. The guest
+  // VirtualAlloc contract must still reject a different address.
+  {
+    const u64 va_before = trt_mem_budget_reserved();
+    const u64 commit_before = trt_mem_budget_committed();
+    constexpr uintptr_t requested = 0x200010123ULL;
+    for (u32 flags : {0x2000u, 0x3000u}) {
+      void* p = trt_VirtualAlloc(reinterpret_cast<void*>(requested), 4096, flags, 0x04);
+      const u32 error = trt_GetLastError();
+      CHECK(!p && error == 487u, "a fixed-address VirtualAlloc refuses an unrelated allocation");
+      if (p) trt_VirtualFree(p, 0, 0x8000);
+    }
+    CHECK(trt_mem_budget_reserved() == va_before && trt_mem_budget_committed() == commit_before,
+          "rejected fixed-address allocations leave both memory ledgers unchanged");
+  }
+
   // --- mapped views join the same ledger ---
   u64 mf = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0,
                                   (u32)(16ULL * MB), nullptr);

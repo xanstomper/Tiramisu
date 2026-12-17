@@ -25,6 +25,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <wincrypt.h>
+#include <winhttp.h>
 #include <mutex>
 #endif
 
@@ -2352,6 +2354,54 @@ int trt_bridge_register_winrt(void) {
   trt_module_register("winhttp.dll", TRT_ROUTE_BUILTIN, k_winhttp,
                       (int)(sizeof(k_winhttp) / sizeof(k_winhttp[0])));
   return 0;
+}
+
+void trt_bridge_use_native_https(void) {
+#if defined(_WIN32)
+  static const HMODULE http =
+      LoadLibraryExW(L"winhttp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  using open_http = HINTERNET (WINAPI*)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
+  using close_http = BOOL (WINAPI*)(HINTERNET);
+  const auto open = http ? reinterpret_cast<open_http>(GetProcAddress(http, "WinHttpOpen")) : nullptr;
+  const auto close = http ? reinterpret_cast<close_http>(GetProcAddress(http, "WinHttpCloseHandle")) : nullptr;
+  const char* const http_exports[] = {"WinHttpConnect", "WinHttpOpenRequest",
+      "WinHttpSendRequest", "WinHttpReceiveResponse", "WinHttpReadData",
+      "WinHttpQueryDataAvailable", "WinHttpQueryHeaders", "WinHttpSetStatusCallback"};
+  bool native_http = open && close;
+  for (const char* name : http_exports)
+    native_http = native_http && GetProcAddress(http, name) != nullptr;
+  HINTERNET session = native_http
+      ? open(L"Tiramisu", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)
+      : nullptr;
+  if (session) {
+    close(session);
+    trt_module_register("winhttp.dll", TRT_ROUTE_SYSTEM, nullptr, 0);
+    log_line("https: native WinHTTP session available");
+  } else {
+    log_line("https: native WinHTTP session unavailable");
+  }
+
+  static const HMODULE crypt =
+      LoadLibraryExW(L"crypt32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  using open_cert = HCERTSTORE (WINAPI*)(LPCSTR, DWORD, HCRYPTPROV_LEGACY, DWORD, const void*);
+  using close_cert = BOOL (WINAPI*)(HCERTSTORE, DWORD);
+  const auto open_store = crypt ? reinterpret_cast<open_cert>(GetProcAddress(crypt, "CertOpenStore")) : nullptr;
+  const auto close_store = crypt ? reinterpret_cast<close_cert>(GetProcAddress(crypt, "CertCloseStore")) : nullptr;
+  const char* const cert_exports[] = {"CertAddEncodedCertificateToStore", "CertGetCertificateChain",
+      "CertVerifyCertificateChainPolicy", "CertFreeCertificateContext", "CertFreeCertificateChain",
+      "CertDuplicateCertificateContext", "CertEnumCertificatesInStore", "CertFindCertificateInStore"};
+  bool native_cert = open_store && close_store;
+  for (const char* name : cert_exports)
+    native_cert = native_cert && GetProcAddress(crypt, name) != nullptr;
+  HCERTSTORE memory = native_cert ? open_store(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr) : nullptr;
+  if (memory) {
+    close_store(memory, 0);
+    trt_module_register("crypt32.dll", TRT_ROUTE_SYSTEM, nullptr, 0);
+    log_line("https: native certificate store available");
+  } else {
+    log_line("https: native certificate store unavailable");
+  }
+#endif
 }
 
 }  // extern "C"

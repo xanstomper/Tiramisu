@@ -144,6 +144,15 @@ int main(int argc, char** argv) {
   trt_bridge_register_kernel32();
   trt_bridge_register_ntdll();
 
+  using format_key_path = u32 (TRT_GUEST_ABI *)(void*);
+  const auto current_user_path = reinterpret_cast<format_key_path>(
+      trt_resolve_module(nullptr, "ntdll.dll", "RtlFormatCurrentUserKeyPath", 0));
+  alignas(u64) u8 key_path[16]{};
+  CHECK(current_user_path && current_user_path(key_path) == 0xC0000002u,
+        "native current-user key path reports unsupported without a result");
+  CHECK(current_user_path && current_user_path(nullptr) == 0xC000000Du,
+        "native current-user key path checks the output pointer");
+
   // VFS: C:\ -> scratch drive_c, Z:\ -> the test's own dir
   char drive_c[] = "/tmp/tiramisu-ntdll.XXXXXX";
   mkdtemp(drive_c);

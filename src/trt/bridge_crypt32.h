@@ -41,7 +41,7 @@ struct trt_hash_ctx {
   u32 buf_len;
 };
 
-void trt_csprng_fill(u8* out, u32 len);
+bool trt_csprng_fill(u8* out, u32 len);
 u32 trt_hash_digest_len(u32 alg);
 void trt_hash_init(trt_hash_ctx* ctx, u32 alg);
 void trt_hash_update(trt_hash_ctx* ctx, const u8* data, u32 len);

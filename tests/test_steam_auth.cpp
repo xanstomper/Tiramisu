@@ -233,6 +233,18 @@ int main() {
     CHECK(!trt_steam_validate_depot_layout(layout, &conflict) && conflict == "bin\\game.exe",
           "a merged file cannot also be a parent directory");
 
+    for (const auto* reserved : {".Tiramisu", ".TIRAMISU\\steam-install-pending"}) {
+      trt_steam_depot_layout metadata_layout;
+      trt_steam_add_depot_path(metadata_layout, reserved, {0, 0, false});
+      CHECK(!trt_steam_validate_depot_layout(metadata_layout, &conflict) &&
+                conflict == trt_steam_depot_path_key(reserved),
+            "a Steam depot cannot claim root Tiramisu install metadata");
+    }
+    trt_steam_depot_layout nested_layout;
+    trt_steam_add_depot_path(nested_layout, "Content\\.tiramisu\\data.bin", {0, 0, false});
+    CHECK(trt_steam_validate_depot_layout(nested_layout, nullptr),
+          "the reservation is limited to the root install metadata directory");
+
     std::string path;
     CHECK(trt_steam_normalize_content_path("./Bin/Game.exe", &path) && path == "Bin\\Game.exe" &&
               !trt_steam_normalize_content_path("Bin/../Game.exe", &path) &&

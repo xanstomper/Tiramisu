@@ -213,6 +213,32 @@ int main() {
       CHECK(absent("intro.mp4"), "Tombstoned intro.mp4 is absent from enumeration");
       CHECK(absent("intro.mp4.shim-removed"), ".shim-removed tombstone files hidden from guest");
 
+      auto make_opaque = u16_lit("Z:\\recreated");
+      auto search_child = u16_lit(R"(\\?\Z:\recreated\nested\*)");
+      auto w_child = u16_lit("Z:\\recreated\\nested");
+      char overlay_path[1024] = {}, base_path[1024] = {};
+      CHECK(trt_vfs_resolve_z_pair_utf16(w_child.data(), overlay_path, sizeof(overlay_path),
+                                    base_path, sizeof(base_path), nullptr, 0) == 0,
+            "resolve the writable and inherited roots of a nested directory");
+      make_test_file(std::string(overlay_path) + "/new.bin", "updated");
+      make_test_file(std::string(base_path) + "/hidden.bin", "old");
+      trt_vfs_mark_z_deleted_utf16(make_opaque.data(), 0, 1);
+      void* writable = pFind1W(search_child.data(), wfd);
+      std::vector<std::string> names;
+      if (writable != (void*)(intptr_t)-1) {
+        do {
+          names.push_back(u16_to_str((const u16*)(wfd + 44)));
+        } while (pFindNW(writable, wfd));
+        pFindClose(writable);
+      }
+      CHECK(names.size() == 1 && names[0] == "new.bin",
+            "extended-length search enumerates recreated overlay directories under an opaque parent");
+      using SetCwdW = int(TRT_STDCALL*)(const u16*);
+      auto set_cwd = (SetCwdW)trt_resolve_module(nullptr, "kernel32.dll", "SetCurrentDirectoryW", 0);
+      CHECK(set_cwd && set_cwd(w_child.data()),
+            "working directory can enter a recreated overlay child");
+      if (set_cwd) set_cwd(u16_lit("Z:\\").data());
+
       // Verify subfolder enumeration with overlay overriding pak
       auto w_subpat = u16_lit("Z:\\paks\\*");
       std::vector<std::string> sub_found;

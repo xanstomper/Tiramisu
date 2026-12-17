@@ -16,6 +16,8 @@
 #include <setjmp.h>
 #if defined(_WIN32)
 #  include <intrin.h>
+#  include <io.h>
+#  include <windows.h>
 #endif
 
 // Escaped-guest-exception landing pad (Linux harness only): the innermost
@@ -29,6 +31,8 @@ thread_local eh_escape_state g_eh_escape = {0, {}};
 // created them returns (a record can only be consumed by walks running inside
 // that same guest call).
 thread_local unsigned g_guest_call_depth = 0;
+
+extern "C" FILE* trt_vfs_fopen_retry(const char* host, const char* mode);
 
 namespace {
 
@@ -115,19 +119,66 @@ const char* base_name(const char* path) {
   return base;
 }
 
-u8* read_whole_file(const char* path, size_t* size) {
-  FILE* f = fopen(path, "rb");
-  if (!f) return nullptr;
-  fseek(f, 0, SEEK_END);
-  const long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  if (n <= 0) { fclose(f); return nullptr; }
-  u8* buf = (u8*)malloc((size_t)n);
-  const size_t got = fread(buf, 1, (size_t)n, f);
-  fclose(f);
-  *size = got;
-  return buf;
-}
+struct dll_file {
+  const u8* data = nullptr;
+  size_t size = 0;
+  u8* owned_buffer = nullptr;
+
+  dll_file() = default;
+  dll_file(const dll_file&) = delete;
+  dll_file& operator=(const dll_file&) = delete;
+
+  ~dll_file() {
+#if defined(_WIN32)
+    if (data && !owned_buffer) ::UnmapViewOfFile(data);
+#endif
+    free(owned_buffer);
+  }
+
+  bool open(const char* path) {
+    FILE* source = trt_vfs_fopen_retry(path, "rb");
+    if (!source) return false;
+#if defined(_WIN32)
+    const auto length = _fseeki64(source, 0, SEEK_END) == 0 ? _ftelli64(source) : -1;
+#else
+    const auto length = fseeko(source, 0, SEEK_END) == 0 ? ftello(source) : -1;
+#endif
+    if (length <= 0 || static_cast<u64>(length) > SIZE_MAX) {
+      fclose(source);
+      return false;
+    }
+    size = static_cast<size_t>(length);
+
+#if defined(_WIN32)
+    // The file-backed view avoids committing a second image-sized buffer
+    // while the PE mapper copies sections and resolves dependent libraries.
+    constexpr size_t mapped_file_minimum = 4u * 1024u * 1024u;
+    if (size >= mapped_file_minimum) {
+      const auto native_file = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(source)));
+      if (native_file != INVALID_HANDLE_VALUE) {
+        const HANDLE mapping = ::CreateFileMappingFromApp(native_file, nullptr, PAGE_READONLY, 0, nullptr);
+        if (mapping) {
+          data = static_cast<const u8*>(::MapViewOfFileFromApp(mapping, FILE_MAP_READ, 0, size));
+          ::CloseHandle(mapping);
+        }
+      }
+      if (data) {
+        fclose(source);
+        return true;
+      }
+    }
+#endif
+    if (fseek(source, 0, SEEK_SET) != 0) {
+      fclose(source);
+      return false;
+    }
+    owned_buffer = static_cast<u8*>(malloc(size));
+    const bool complete = owned_buffer && fread(owned_buffer, 1, size, source) == size;
+    fclose(source);
+    if (complete) data = owned_buffer;
+    return complete;
+  }
+};
 
 bool has_dot_in_base(const char* s) {
   const char* b = base_name(s);
@@ -651,9 +702,8 @@ static trt_image* stage_dll(dll_load_graph& graph, const char* path,
     return nullptr;
   }
 
-  size_t size = 0;
-  u8* file = read_whole_file(path, &size);
-  if (!file) {
+  dll_file file;
+  if (!file.open(path)) {
     char line[320];
     snprintf(line, sizeof(line), "trt: cannot read %s", path);
     trt_core_log(line);
@@ -667,10 +717,9 @@ static trt_image* stage_dll(dll_load_graph& graph, const char* path,
   auto& pending = graph.dlls.emplace_back(staged_dll{name, path, run_entry});
   LoadDirGuard dir_guard(path);
   ++g_load_depth;
-  const int rc = trt_map_pe_for_dll(g_be, &g_rs, file, size, &pending.image,
+  const int rc = trt_map_pe_for_dll(g_be, &g_rs, file.data, file.size, &pending.image,
                                    &pending.exports);
   --g_load_depth;
-  free(file);
   if (rc != TRT_OK || !pending.image || graph.failed_cycle) {
     discard_staged_dlls(graph, slot, order_start);
     char line[320];

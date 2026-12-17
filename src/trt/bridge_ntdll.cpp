@@ -744,6 +744,14 @@ void TRT_GUEST_ABI nt_RtlInitUnicodeString(nt_unicode_str* dst, const u16* src) 
   dst->buffer = (u16*)src;
 }
 
+u32 TRT_GUEST_ABI nt_RtlFormatCurrentUserKeyPath(nt_unicode_str* path) {
+  if (!path) return k_status_invalid_parameter;
+  // The guest has an HKCU hive, but its native registry namespace has
+  // no current-user key. Callers may read Buffer only after NT_SUCCESS.
+  trt_core_log("ntdll: RtlFormatCurrentUserKeyPath -> STATUS_NOT_IMPLEMENTED");
+  return k_status_not_implemented;
+}
+
 u32 TRT_GUEST_ABI nt_RtlAnsiStringToUnicodeString(nt_unicode_str* dst,
                                                  const nt_ansi_str* src,
                                                  u8 allocate) {
@@ -1209,6 +1217,7 @@ int trt_bridge_register_ntdll(void) {
       {"RtlGetDeviceFamilyInfoEnum", (void*)&nt_RtlGetDeviceFamilyInfoEnum},
       {"RtlInitAnsiString", (void*)&nt_RtlInitAnsiString},
       {"RtlInitUnicodeString", (void*)&nt_RtlInitUnicodeString},
+      {"RtlFormatCurrentUserKeyPath", (void*)&nt_RtlFormatCurrentUserKeyPath},
       {"RtlAnsiStringToUnicodeString", (void*)&nt_RtlAnsiStringToUnicodeString},
       {"RtlUnicodeStringToAnsiString", (void*)&nt_RtlUnicodeStringToAnsiString},
       {"RtlFreeUnicodeString", (void*)&nt_RtlFreeUnicodeString},

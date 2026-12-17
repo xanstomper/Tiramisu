@@ -78,6 +78,7 @@ int TRT_STDCALL trt_PeekMessageW(void* out, void* hwnd, u32 min, u32 max,
                                  u32 remove);
 i64 TRT_STDCALL trt_DispatchMessageW(const void* m);
 u32 TRT_STDCALL trt_GetCurrentPackageFullName(u32* len, u16* full_name);
+u32 TRT_STDCALL trt_GetEnvironmentVariableA(const char*, char*, u32);
 int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline,
                                      void* proc_attr, void* thread_attr,
                                      int inherit, u32 flags, void* env,
@@ -574,12 +575,20 @@ int main() {
     if (hproc) trt_CloseHandle((void*)(uintptr_t)hproc);
     if (*(u64*)(pi + 8)) trt_CloseHandle((void*)(uintptr_t)*(u64*)(pi + 8));
 
-    memset(pi, 0, sizeof(pi));
+    memset(pi, 0xA5, sizeof(pi));
     trt_SetLastError(0);
+    const char child_only_name[] = "TRT_TEST_DENIED_CHILD_ONLY";
+    char child_environment[] = "TRT_TEST_DENIED_CHILD_ONLY=child-value\0";
     const int unk_ok = trt_CreateProcessW(
-        unknown_exe, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, si, pi);
-    CHECK(unk_ok == 0 && trt_GetLastError() == 5u && *(u64*)pi == 0,
+        unknown_exe, nullptr, nullptr, nullptr, 0, 0, child_environment,
+        nullptr, si, pi);
+    const u8 empty_pi[sizeof(pi)] = {};
+    CHECK(unk_ok == 0 && trt_GetLastError() == 5u &&
+              memcmp(pi, empty_pi, sizeof(pi)) == 0,
           "CreateProcessW fails unknown exe fail-visibly (ERROR_ACCESS_DENIED)");
+    char parent_value[32] = {};
+    CHECK(!trt_GetEnvironmentVariableA(child_only_name, parent_value, sizeof(parent_value)),
+          "denied CreateProcessW leaves the parent environment unchanged");
   }
 
   // ---- Wave 1B.6: WaitOnAddress exact hash-collision wakeup ----

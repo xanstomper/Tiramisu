@@ -29,39 +29,25 @@ static void line(const char* s) { trt_core_log(s); }
 
 extern "C" {
 
-// Enumerate the loaded guest images' module handles (the 0x4D-tagged
-// registry handles — the same ones LoadLibraryW/GetModuleHandleW return).
-int TRT_GUEST_ABI psapi_K32EnumProcessModules(void* /*proc*/, void** lphandle,
-                                              u32 cb, u32* needed) {
-  char line[160];
-  if (!lphandle) {
-    snprintf(line, sizeof(line),
-             "psapi: K32EnumProcessModules -> FALSE (null lphandle)");
-    log_line(line);
+u32 TRT_STDCALL trt_GetModuleFileNameW(void* mod, u16* out, u32 cap);
+u32 TRT_STDCALL trt_GetModuleFileNameA(void* mod, char* out, u32 cap);
+void TRT_STDCALL trt_SetLastError(u32 error);
+
+// A caller can size its buffer from the full count even when only a prefix fits.
+int TRT_GUEST_ABI psapi_K32EnumProcessModules(void* /*proc*/, void** modules,
+                                               u32 capacity, u32* needed) {
+  if (!modules && capacity) {
+    trt_SetLastError(k_err_invalid_parameter);
     return 0;
   }
   const int n = trt_images_count();
-  // cb is in bytes; each entry is a HANDLE (8 bytes on x64).
-  // STAGE 7: handles are the real image bases (HMODULE == base).
-  const u32 fit = cb / 8;
-  const u32 count = (n < 0 || (u32)n < fit) ? (u32)(n < 0 ? 0 : n) : fit;
-  for (u32 i = 0; i < count; ++i) {
-    trt_image* im = trt_images_nth((int)i);
-    lphandle[i] = im ? im->base : nullptr;
+  const u32 count = n > 0 ? static_cast<u32>(n) : 0;
+  const u32 fit = capacity / sizeof(void*);
+  for (u32 i = 0; i < count && i < fit; ++i) {
+    const trt_image* image = trt_images_nth(static_cast<int>(i));
+    modules[i] = image ? image->base : nullptr;
   }
-  if (needed) *needed = (u32)(n < 0 ? 0 : n) * 8u;
-  // real semantics: if the buffer was too small, fail with the needed size
-  if ((u32)(n < 0 ? 0 : n) > fit) {
-    snprintf(line, sizeof(line),
-             "psapi: K32EnumProcessModules -> FALSE (cb=%u < %u bytes for %d "
-             "guest modules)", cb, (u32)(n < 0 ? 0 : n) * 8u, n);
-    log_line(line);
-    return 0;
-  }
-  snprintf(line, sizeof(line),
-           "psapi: K32EnumProcessModules -> %u guest module handles (real "
-           "image table)", count);
-  log_line(line);
+  if (needed) *needed = count * sizeof(void*);
   return 1;
 }
 
@@ -92,57 +78,32 @@ static int resolve_image_index(void* mod) {
 
 int TRT_GUEST_ABI psapi_K32GetModuleFileNameExW(void* /*proc*/, void* mod,
                                                 u16* out, u32 cap) {
-  char line[256];
-  char host8[512];
-  int found = resolve_image_index(mod);
-  if (found < 0 || !out || cap == 0) {
-    snprintf(line, sizeof(line),
-             "psapi: K32GetModuleFileNameExW -> 0 (unknown module handle)");
-    log_line(line);
+  if (!out || !cap) {
+    trt_SetLastError(k_err_invalid_parameter);
     return 0;
   }
-  const char* path = trt_images_nth_path(found);
-  const char* name = trt_images_nth_name(found);
-  if (!path) {
-    snprintf(line, sizeof(line),
-             "psapi: K32GetModuleFileNameExW -> 0 (module %d vanished)", found);
-    log_line(line);
+  const int index = mod ? resolve_image_index(mod) : -1;
+  const trt_image* image = mod ? trt_images_nth(index) : trt_images_first();
+  if (!image) {
+    trt_SetLastError(k_err_invalid_handle);
     return 0;
   }
-  // the guest sees the guest path: the file name is the honest part we have
-  u32 o = 0;
-  const char* base = strrchr(path, '/');
-  const char* leaf = base ? base + 1 : (name ? name : path);
-  for (; leaf[o] && o + 1 < cap; ++o) out[o] = (u16)(u8)leaf[o];
-  out[o] = 0;
-  snprintf(host8, sizeof(host8), "%s", path);
-  snprintf(line, sizeof(line),
-           "psapi: K32GetModuleFileNameExW -> %s (host: %s)", leaf, host8);
-  log_line(line);
-  return (int)o;
+  return static_cast<int>(trt_GetModuleFileNameW(image->base, out, cap));
 }
 
 int TRT_GUEST_ABI psapi_K32GetModuleFileNameExA(void* /*proc*/, void* mod,
                                                 char* out, u32 cap) {
-  char line[256];
-  int found = resolve_image_index(mod);
-  if (found < 0 || !out || cap == 0) {
-    snprintf(line, sizeof(line),
-             "psapi: K32GetModuleFileNameExA -> 0 (unknown module handle)");
-    log_line(line);
+  if (!out || !cap) {
+    trt_SetLastError(k_err_invalid_parameter);
     return 0;
   }
-  const char* path = trt_images_nth_path(found);
-  const char* name = trt_images_nth_name(found);
-  const char* base = path ? strrchr(path, '/') : nullptr;
-  const char* leaf = base ? base + 1 : (name ? name : "?");
-  u32 o = 0;
-  for (; leaf[o] && o + 1 < cap; ++o) out[o] = leaf[o];
-  out[o] = 0;
-  snprintf(line, sizeof(line),
-           "psapi: K32GetModuleFileNameExA -> %s", leaf);
-  log_line(line);
-  return (int)o;
+  const int index = mod ? resolve_image_index(mod) : -1;
+  const trt_image* image = mod ? trt_images_nth(index) : trt_images_first();
+  if (!image) {
+    trt_SetLastError(k_err_invalid_handle);
+    return 0;
+  }
+  return static_cast<int>(trt_GetModuleFileNameA(image->base, out, cap));
 }
 
 // EnumProcesses: one guest process (this runtime), pid 1

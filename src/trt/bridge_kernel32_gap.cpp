@@ -1564,12 +1564,12 @@ u32 TRT_STDCALL trt_GetTempPathA(u32 len, char* buf) {
 
 u32 TRT_STDCALL trt_GetTempFileNameA(const char* path, const char* prefix,
                                      u32 uniq, char* out) {
-  if (!path || !prefix || !out) { trt_SetLastError(87); return 0; }
+  if (!path || !out) { trt_SetLastError(87); return 0; }
   if (strlen(path) >= 260) { trt_SetLastError(206); return 0; }
   u16 wide_path[260], wide_prefix[4], wide_result[260];
   gap_ascii_to_u16(path, wide_path, 260);
-  gap_ascii_to_u16(prefix, wide_prefix, 4);
-  const u32 id = trt_GetTempFileNameW(wide_path, wide_prefix, uniq, wide_result);
+  if (prefix) gap_ascii_to_u16(prefix, wide_prefix, 4);
+  const u32 id = trt_GetTempFileNameW(wide_path, prefix ? wide_prefix : nullptr, uniq, wide_result);
   if (id) {
     size_t i = 0;
     while (wide_result[i]) {

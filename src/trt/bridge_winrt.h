@@ -12,6 +12,10 @@ extern "C" {
 
 int trt_bridge_register_winrt(void);
 
+// During PE64 host provisioning, prefer the console's complete handle
+// families when the AppContainer can open them. Offline routes stay intact.
+void trt_bridge_use_native_https(void);
+
 #ifdef __cplusplus
 }
 #endif

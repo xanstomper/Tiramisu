@@ -1037,11 +1037,24 @@ void* TRT_STDCALL trt_VirtualAlloc(void* addr, u64 bytes, u32 type, u32 prot) {
     return (void*)page;
   }
 
-  if (bytes > SIZE_MAX - 4095ULL) {
+  // A supplied reservation base is exact after rounding down to the
+  // Windows allocation granularity. Retain the complete requested span.
+  const u64 supplied = reinterpret_cast<uintptr_t>(addr);
+  const u64 base = supplied & ~0xffffULL;
+  const u64 displacement = supplied - base;
+  const u64 span = bytes ? bytes : 4096u;
+  if (span > SIZE_MAX - displacement - 4095u ||
+      span > UINTPTR_MAX - supplied) {
     set_err_for_current_thread(8);
     return nullptr;
   }
-  const size_t sz = (size_t)(bytes ? ((bytes + 4095ULL) & ~4095ULL) : 4096ULL);
+  const size_t sz = (size_t)((span + displacement + 4095ULL) & ~4095ULL);
+  const auto accept_exact = [base, sz, addr](void* allocation) -> void* {
+    if (!addr || !allocation || reinterpret_cast<uintptr_t>(allocation) == base)
+      return allocation;
+    g_be.release(allocation, sz);
+    return nullptr;
+  };
   const bool want_commit = (type & 0x1000u) != 0;
   bool defer_data = g_va_defer_data.load() && want_commit && !addr && !write_watch &&
       prot == 0x04u && (type & ~0x00103000u) == 0 && sz >= g_va_defer_threshold.load();
@@ -1057,14 +1070,10 @@ void* TRT_STDCALL trt_VirtualAlloc(void* addr, u64 bytes, u32 type, u32 prot) {
     // ledger (a reservation that never commits still exhausts address
     // space, and the old code charged nothing at all here)
     if (trt_mem_budget_charge_va((u64)sz) != 0) return nullptr;  // 8 set
-    void* p = rfn ? rfn(sz, (u64)(uintptr_t)addr)
-                  : g_be.alloc(sz, (u64)(uintptr_t)addr);
-    if (!p && addr) {
-      p = rfn ? rfn(sz, 0) : g_be.alloc(sz, 0);
-    }
+    void* p = accept_exact(rfn ? rfn(sz, base) : g_be.alloc(sz, base));
     if (!p) {
       trt_mem_budget_discharge_va((u64)sz);
-      set_err_for_current_thread(8);  // NOT_ENOUGH_MEMORY
+      set_err_for_current_thread(addr ? 487u : 8u);  // INVALID_ADDRESS / NOT_ENOUGH_MEMORY
       return nullptr;
     }
     // Keep reserved pages inaccessible on POSIX fallback without exhausting W^X or commit
@@ -1090,15 +1099,11 @@ void* TRT_STDCALL trt_VirtualAlloc(void* addr, u64 bytes, u32 type, u32 prot) {
     trt_mem_budget_discharge_va((u64)sz);
     return nullptr;  // 1455 set
   }
-  void* p = g_be.alloc(sz, (u64)(uintptr_t)addr);
-  if (!p && addr) {
-    // hint address unavailable: retry at any free base
-    p = g_be.alloc(sz, 0);
-  }
+  void* p = accept_exact(g_be.alloc(sz, base));
   if (!p) {
     trt_mem_budget_discharge_commit(sz);
     trt_mem_budget_discharge_va((u64)sz);
-    set_err_for_current_thread(8);  // NOT_ENOUGH_MEMORY
+    set_err_for_current_thread(addr ? 487u : 8u);  // INVALID_ADDRESS / NOT_ENOUGH_MEMORY
     return nullptr;
   }
   u32 eff_prot = pclean;
@@ -2431,11 +2436,14 @@ void* TRT_STDCALL trt_CreateFileW(const u16* name, u32 access, u32 share,
     err_ref_for_current_thread() = 0;
     return handle;
   }
-  if (disp == 1 /*CREATE_NEW*/) {
-    char check[1024];
-    if (trt_vfs_resolve_utf16_rw(name, 0, check, sizeof(check)) == 0 &&
-        trt_vfs_stat(check, nullptr, nullptr) == 0) {
-      err_ref_for_current_thread() = 80; // ERROR_FILE_EXISTS
+  bool existed = false;
+  if (disp == 1 /*CREATE_NEW*/ || disp == 2 /*CREATE_ALWAYS*/ ||
+      disp == 4 /*OPEN_ALWAYS*/) {
+    char visible[1024];
+    existed = trt_vfs_resolve_utf16_rw(name, 0, visible, sizeof(visible)) == 0 &&
+              trt_vfs_stat(visible, nullptr, nullptr) == 0;
+    if (disp == 1 && existed) {
+      err_ref_for_current_thread() = 80;  // ERROR_FILE_EXISTS
       return (void*)(uintptr_t)-1;
     }
   }
@@ -2542,7 +2550,14 @@ void* TRT_STDCALL trt_CreateFileW(const u16* name, u32 access, u32 share,
   char succ_log[1100];
   snprintf(succ_log, sizeof(succ_log), "kernel32: CreateFileW opened '%s' (host: '%s')", vpath, host);
   trt_core_log(succ_log);
-  return file_alloc(os, write ? 'w' : 'r', vpath);
+  void* handle = file_alloc(os, write ? 'w' : 'r', vpath);
+  if (handle == (void*)(uintptr_t)-1) {
+    fclose(os);
+    err_ref_for_current_thread() = 8;  // ERROR_NOT_ENOUGH_MEMORY
+  } else if (disp == 2 || disp == 4) {
+    err_ref_for_current_thread() = existed ? 183u : 0u;  // ERROR_ALREADY_EXISTS
+  }
+  return handle;
 }
 
 static int file_xfer_impl(void* h, void* buf, u32 bytes, int is_write,
@@ -3008,12 +3023,14 @@ int TRT_STDCALL trt_SetCurrentDirectoryW(const u16* name) {
   char ov[1024] = "", ro[1024] = "", rel[512] = "";
   if (trt_vfs_resolve_z_pair_utf16(name, ov, sizeof(ov), ro, sizeof(ro),
                                    rel, sizeof(rel)) == 0) {
-    if (rel[0] && trt_vfs_is_z_deleted_rel(rel, 0)) {
+    int ov_dir = 0, ro_dir = 0;
+    const bool ov_ok = ov[0] && trt_vfs_stat(ov, &ov_dir, nullptr) == 0;
+    // An opaque ancestor masks inherited read-only paths. A directory
+    // explicitly recreated in the writable overlay remains visible.
+    if (rel[0] && trt_vfs_is_z_deleted_rel(rel, ov_ok ? 1 : 0)) {
       err_ref_for_current_thread() = 3;
       return 0;
     }
-    int ov_dir = 0, ro_dir = 0;
-    const bool ov_ok = ov[0] && trt_vfs_stat(ov, &ov_dir, nullptr) == 0;
     const bool opq = rel[0] && trt_vfs_is_z_opaque_rel(rel) != 0;
     const bool ro_ok = ro[0] && !opq && trt_vfs_stat(ro, &ro_dir, nullptr) == 0;
     if ((ov_ok && !ov_dir) || (!ov_ok && ro_ok && !ro_dir)) {
@@ -3742,8 +3759,6 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
   else
     snprintf(utf8, sizeof(utf8), "(null)");
 
-  apply_child_env_block(env, flags);
-
   const std::string target = extract_exe_target(app, cmdline);
   const std::string base = lower_basename(target);
   static std::atomic<u32> g_synth_pid{4100};
@@ -3770,7 +3785,7 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
     char line[320];
     snprintf(line, sizeof(line),
              "kernel32: CreateProcessW('%s') -> diagnostic helper skipped "
-             "(signaled pid=%u)", utf8, pid);
+             "(signaled pid=%u)", base.c_str(), pid);
     console_log(line);
     return 1;
   }
@@ -3779,6 +3794,7 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
   // guest is blocked HERE (PyInstaller's parent waits inline), so the
   // returned handle is born already-signalled
   if (trt_boot_spawn_hook) {
+    apply_child_env_block(env, flags);
     char app8[512] = {};
     if (app) trt_utf16_to_utf8(app, app8, sizeof(app8));
     int pid = -1;
@@ -3802,7 +3818,7 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
       char line[320];
       snprintf(line, sizeof(line),
                "kernel32: CreateProcessW('%s') -> pid=%d (harness-modeled "
-               "child; console would deny)", utf8, pid);
+               "child; console would deny)", base.c_str(), pid);
       console_log(line);
       return 1;  // TRUE
     }
@@ -3825,6 +3841,7 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
       if (trt_vfs_stat(host_path, &is_dir, &fsz) == 0 && !is_dir && fsz > 64) {
         u32 child_rc = 0;
         int ok = 0;
+        apply_child_env_block(env, flags);
         trt_boot_chainload_hook(host_path, utf8, &child_rc, &ok);
         if (ok) {
           extern u64 trt_process_object_alloc(void);
@@ -3852,14 +3869,10 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
   if (info_out) memset(info_out, 0, 24);
   char line[320];
   snprintf(line, sizeof(line),
-           "kernel32: CreateProcessW('%s') -> ERROR_ACCESS_DENIED "
-           "(console blocks child processes; documented)", utf8);
+           "kernel32: CreateProcessW('%.96s') -> ERROR_ACCESS_DENIED "
+           "(no supported guest child process backend)",
+           base.empty() ? "<unspecified>" : base.c_str());
   console_log(line);
-  char diag[384];
-  snprintf(diag, sizeof(diag),
-           "kernel32: CreateProcessW deny diag: hook=%s exepath=%s",
-           trt_boot_spawn_hook ? "SET" : "NULL", g_exepath);
-  console_log(diag);
   set_err_for_current_thread(5); // ACCESS_DENIED
   return 0;  // FALSE
 }
@@ -4492,8 +4505,12 @@ void* find_first_file(const u16* name, void* found) {
                                    zrel, sizeof(zrel)) == 0;
   if (is_z) {
     if (zrel[0] && trt_vfs_is_z_deleted_rel(zrel, 0)) {
-      err_ref_for_current_thread() = 3;
-      return (void*)(uintptr_t)-1;
+      int overlay_dir = 0;
+      if (!ov[0] || trt_vfs_stat(ov, &overlay_dir, nullptr) != 0 || !overlay_dir ||
+          trt_vfs_is_z_deleted_rel(zrel, 1)) {
+        err_ref_for_current_thread() = 3;
+        return (void*)(uintptr_t)-1;
+      }
     }
   } else {
     if (trt_vfs_resolve_utf16(wdir, host, sizeof(host)) != 0)
@@ -4546,7 +4563,7 @@ void* find_first_file(const u16* name, void* found) {
   c.os_dir_mod.clear();
   c.host_path_mod.clear();
   {
-    const int n_overlays = trt_vfs_mod_overlay_count();
+    const int n_overlays = c.opaque_ro ? 0 : trt_vfs_mod_overlay_count();
     for (int i = n_overlays - 1; i >= 0; --i) {
       char pfx[256] = {}, target[512] = {};
       int is_redir = 0;
@@ -4629,7 +4646,7 @@ void* find_first_file(const u16* name, void* found) {
     c.mod_dir_index = 0;
     c.os_dir_mod.clear();
     c.host_path_mod.clear();
-    int n_overlays = trt_vfs_mod_overlay_count();
+    int n_overlays = c.opaque_ro ? 0 : trt_vfs_mod_overlay_count();
     for (int i = n_overlays - 1; i >= 0; --i) {
       char pfx[256] = {}, target[512] = {};
       int is_redir = 0;
@@ -9126,21 +9143,42 @@ int TRT_STDCALL trt_GetFileAttributesExW(const u16* name, u32 level, void* info)
 int TRT_STDCALL trt_SetFilePointerEx(void* h, i64 dist, i64* new_pos, u32 method) {
   std::lock_guard<std::mutex> lk(g_files_mu);
   file_rec* rec = file_at_locked(h);
-  if (!rec) return 0;
-  // .252 FIX: directory handles are not FILE* -- fail (real
-  // Windows: SetFilePointerEx on a directory fails).
-  if (rec->mode == 'd') return 0;
+  if (!rec || rec->mode == 'd') {
+    trt_SetLastError(6);  // ERROR_INVALID_HANDLE
+    return 0;
+  }
+  if (method > 2u) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
   if (rec->mode == 'R') {
-    const i64 pos = trt_vfs_remote_seek((trt_remote_file*)rec->os, dist,
-                                        method == 0 ? 0 : method == 1 ? 1 : 2);
-    if (pos < 0) return 0;
+    auto* remote = static_cast<trt_remote_file*>(rec->os);
+    const i64 pos = trt_vfs_remote_seek(remote, dist, static_cast<int>(method));
+    if (pos < 0) {
+      trt_SetLastError(dist < 0 ? 131u : 87u);
+      return 0;
+    }
     if (new_pos) *new_pos = pos;
     return 1;
   }
-  FILE* os = (FILE*)rec->os;
+  FILE* os = static_cast<FILE*>(rec->os);
   const int whence = method == 0 ? SEEK_SET : method == 1 ? SEEK_CUR : SEEK_END;
-  if (!os_seek64(os, dist, whence)) return 0;
-  if (new_pos) *new_pos = os_tell64(os);
+  if (!os_seek64(os, dist, whence)) {
+    const int failure = errno;
+    // The static Windows CRT probes the last byte of a text update stream.
+    // It treats ERROR_NEGATIVE_SEEK as the normal result for an empty file.
+    trt_SetLastError(failure == EINVAL && dist < 0 ? 131u :
+                    failure == EINVAL || failure == EOVERFLOW ? 87u : 25u);
+    return 0;
+  }
+  if (new_pos) {
+    const i64 pos = os_tell64(os);
+    if (pos < 0) {
+      trt_SetLastError(25);  // ERROR_SEEK
+      return 0;
+    }
+    *new_pos = pos;
+  }
   return 1;
 }
 

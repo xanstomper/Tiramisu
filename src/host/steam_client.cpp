@@ -2400,7 +2400,7 @@ static void start_steam_download(uint32_t app_id, std::function<void()> on_compl
       }
       std::string conflict;
       if (!trt_steam_validate_depot_layout(owners, &conflict))
-        return fail("depot file blocks a directory: " + conflict);
+        return fail("depot content conflicts with the install layout: " + conflict);
 
       uint64_t total_bytes = 0;
       for (const auto& entry : owners) {

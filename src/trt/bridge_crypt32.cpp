@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 namespace {
 [[maybe_unused]] constexpr u32 k_err_invalid_parameter = 87;
@@ -130,6 +129,7 @@ void hash_block(trt_hash_ctx* ctx, const u8 blk[64]) {
 }
 
 constexpr u32 BCRYPT_ALG_RNG = 0xBC010001u;
+constexpr uintptr_t k_bcrypt_rng_pseudo_handle = 0x81u;
 constexpr u32 BCRYPT_ALG_SHA256 = 0xBC010002u;
 constexpr u32 BCRYPT_ALG_SHA1 = 0xBC010003u;
 constexpr u32 BCRYPT_ALG_MD5 = 0xBC010004u;
@@ -192,34 +192,26 @@ void trt_dxbc_checksum(const u8* bytes, u32 size, u8 digest[16]) {
   for (unsigned i = 0; i < 4; ++i) store_le32(digest + 4 * i, state[i]);
 }
 
-void trt_csprng_fill(u8* out, u32 len) {
-  if (!out || !len) return;
+bool trt_csprng_fill(u8* out, u32 len) {
+  if (!len) return true;
+  if (!out) return false;
 #ifdef _WIN32
   u32 pos = 0;
   while (pos < len) {
     unsigned int val = 0;
-    if (rand_s(&val) != 0) val = (unsigned int)clock() ^ 0x9E3779B9u;
+    if (rand_s(&val) != 0) return false;
     const u32 n = (len - pos < 4) ? (len - pos) : 4;
     memcpy(out + pos, &val, n);
     pos += n;
   }
 #else
   FILE* f = fopen("/dev/urandom", "rb");
-  u32 got = 0;
-  if (f) {
-    got = (u32)fread(out, 1, len, f);
-    fclose(f);
-  }
-  if (got < len) {
-    struct timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    u64 st = (u64)ts.tv_nsec ^ ((u64)ts.tv_sec << 32) ^ 0xA5A55A5Au;
-    for (u32 i = got; i < len; ++i) {
-      st = st * 6364136223846793005ull + 1442695040888963407ull;
-      out[i] = (u8)(st >> 56);
-    }
-  }
+  if (!f) return false;
+  const size_t got = fread(out, 1, len, f);
+  fclose(f);
+  if (got != len) return false;
 #endif
+  return true;
 }
 
 u32 trt_hash_digest_len(u32 alg) {
@@ -333,11 +325,11 @@ u32 TRT_GUEST_ABI trt_BCryptCloseAlgorithmProvider(void* alg, u32 flags) {
 }
 
 u32 TRT_GUEST_ABI trt_BCryptGenRandom(void* alg, u8* buf, u32 len, u32 flags) {
-  const u32 h = (u32)(uintptr_t)alg;
+  const auto handle = reinterpret_cast<uintptr_t>(alg);
   if (!buf && len > 0) return 0xC000000Du;
-  if (alg && h != BCRYPT_ALG_RNG && !(flags & 0x2u)) return 0xC0000008u;
-  trt_csprng_fill(buf, len);
-  return 0;
+  if (alg && handle != BCRYPT_ALG_RNG && handle != k_bcrypt_rng_pseudo_handle &&
+      !(flags & 0x2u)) return 0xC0000008u;
+  return trt_csprng_fill(buf, len) ? 0u : 0xC0000001u;
 }
 
 u32 TRT_GUEST_ABI trt_BCryptGetProperty(void* obj, const u16* prop, u8* out,

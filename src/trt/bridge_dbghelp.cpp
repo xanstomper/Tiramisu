@@ -28,6 +28,24 @@
 namespace {
 [[maybe_unused]] constexpr int k_s_ok = 0;
 
+// DbgHelp's public minidump structs use four-byte packing in the SDK.
+#pragma pack(push, 4)
+struct guest_minidump_exception {
+  u32 thread_id;
+  u64 exception_pointers;
+  u32 client_pointers;
+};
+#pragma pack(pop)
+static_assert(sizeof(guest_minidump_exception) == 16);
+
+struct guest_exception_record_header {
+  u32 code;
+  u32 flags;
+  u64 nested_record;
+  u64 address;
+};
+static_assert(sizeof(guest_exception_record_header) == 24);
+
 namespace dbglog {
 static void line(const char* s) { trt_core_log(s); }
 }
@@ -229,22 +247,32 @@ void* TRT_GUEST_ABI dbg_ImageDirectoryEntryToDataEx(void* base, int image,
 // Writes through the VFS into the game dir (C:\crash-<time>.txt): exception
 // address, thread id, and the loaded guest module list from the image
 // registry. Returns TRUE and names the dump path in the log.
-int TRT_GUEST_ABI dbg_MiniDumpWriteDump(void* /*proc*/, u32 pid, void* file_h,
+int TRT_GUEST_ABI dbg_MiniDumpWriteDump(void* proc, u32 pid, void* file_h,
                                         u32 type, void* exc, void* user,
                                         void* cb) {
   (void)pid; (void)file_h; (void)type; (void)user; (void)cb;
   char line[256];
 
-  // exception address if the caller passed an exception struct (the first
-  // 8 bytes of EXCEPTION_POINTERS is the ExceptionRecord*, whose [0] is
-  // ExceptionCode and [8] ExceptionAddress — dereferenced guarded)
   u64 exc_addr = 0;
   u32 exc_code = 0;
+  unsigned long exc_thread = TRT_GETPID();
   if (exc) {
-    const void* rec = *(void* const*)exc;
-    if (rec) {
-      exc_code = *(const u32*)rec;
-      exc_addr = *(const u64*)((const u8*)rec + 8);
+    guest_minidump_exception info;
+    memcpy(&info, exc, sizeof(info));
+    exc_thread = info.thread_id;
+    // ClientPointers addresses another process unless the dump targets the
+    // current process pseudo-handle. The bridge only reads local records.
+    if (info.exception_pointers &&
+        (!info.client_pointers || reinterpret_cast<uintptr_t>(proc) == UINTPTR_MAX)) {
+      u64 record_address;
+      memcpy(&record_address, reinterpret_cast<const void*>(info.exception_pointers),
+             sizeof(record_address));
+      if (record_address) {
+        guest_exception_record_header record;
+        memcpy(&record, reinterpret_cast<const void*>(record_address), sizeof(record));
+        exc_code = record.code;
+        exc_addr = record.address;
+      }
     }
   }
 
@@ -273,7 +301,7 @@ int TRT_GUEST_ABI dbg_MiniDumpWriteDump(void* /*proc*/, u32 pid, void* file_h,
   fprintf(f, "  time: %lu\n", (unsigned long)time(nullptr));
   fprintf(f, "  exception code: 0x%08x\n", exc_code);
   fprintf(f, "  exception address: 0x%llx\n", (unsigned long long)exc_addr);
-  fprintf(f, "  thread id: %lu\n", TRT_GETPID());
+  fprintf(f, "  thread id: %lu\n", exc_thread);
   fprintf(f, "  modules:\n");
   const int n = trt_images_count();
   for (int m = 0; m < n; ++m) {
