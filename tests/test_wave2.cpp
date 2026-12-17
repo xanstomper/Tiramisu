@@ -1347,11 +1347,11 @@ void test_wave2e_sys_net_d3d9() {
 }
 
 static std::atomic<int> g_tq_hits{0};
-static void* g_tq_last_param = nullptr;
+static std::atomic<void*> g_tq_last_param{nullptr};
 static void TRT_GUEST_ABI test_tq_cb(void* param, u8 timer_or_wait_fired) {
   if (timer_or_wait_fired) {
-    g_tq_last_param = param;
-    g_tq_hits.fetch_add(1, std::memory_order_relaxed);
+    g_tq_last_param.store(param, std::memory_order_release);
+    g_tq_hits.fetch_add(1, std::memory_order_release);
   }
 }
 
@@ -1371,13 +1371,15 @@ void test_wave2g_proton_compat() {
   CHECK(create_tq && create_tqt && change_tqt && del_tqt && del_tqe,
         "TimerQueue APIs resolve from kernel32");
   if (create_tq && create_tqt && del_tqt && del_tqe) {
+    g_tq_last_param.store(nullptr, std::memory_order_relaxed);
     g_tq_hits.store(0);
     void* q = create_tq();
     void* t = nullptr;
     int sentinel = 42;
     const int ok_create = create_tqt(&t, q, (void*)&test_tq_cb, &sentinel, 5, 10, 0);
-    for (int i = 0; i < 40 && g_tq_hits.load() == 0; ++i) usleep(5000);
-    CHECK(ok_create == 1 && t != nullptr && g_tq_hits.load() >= 1 && g_tq_last_param == &sentinel,
+    for (int i = 0; i < 40 && g_tq_hits.load(std::memory_order_acquire) == 0; ++i) usleep(5000);
+    CHECK(ok_create == 1 && t != nullptr && g_tq_hits.load(std::memory_order_acquire) >= 1 &&
+              g_tq_last_param.load(std::memory_order_acquire) == &sentinel,
           "CreateTimerQueueTimer fires callback with expected parameter");
     CHECK(change_tqt(q, t, 50, 0) == 1, "ChangeTimerQueueTimer succeeds");
     CHECK(del_tqt(q, t, (u64)(intptr_t)-1) == 1, "DeleteTimerQueueTimer sync wait succeeds");

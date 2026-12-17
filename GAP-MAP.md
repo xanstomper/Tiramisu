@@ -869,3 +869,15 @@ No console claim without a TV screenshot + the log pull.
   ARM64. If you drop the JIT, don't claim it here.
   The probe sequence in W3 converts all of them from speculation to measurement
   in one deploy session.
+
+---
+
+### 2026-12-06 — Offline reliability, sanitizer expansion, and PE32/telemetry fixes
+
+Verified on clean worktree (`work/improvements-20261206` over `3176571`, Release `0.2.38.0`):
+- **D3D12 batch submission & list reset (`src/trt/bridge_d3d12.cpp`, `tests/test_d3d12_desc.cpp`):** `queue_exec_lists` submits only the newly executed batch draws via `hooks->submit(&sd)` instead of replaying historical `q->submissions`, caps per-queue history (`4096`), and clears `cl->recorded_draws` inside `cmdlist_clear_recorded_state`. Gated by new Section K (`test_batch_submit`) in `test_d3d12_desc`.
+- **PE64 loader bounds (`src/trt/pe_loader.cpp`, `tests/test_pe_loader.cpp`):** `TRT_RELOC_HIGHLOW` checks 4-byte bounds, and `pe_cstr_in_image` validates NUL-terminated import and delay-import module/symbol strings inside the mapped image (negative test added in `test_pe_loader`).
+- **ACM stream safety (`src/trt/bridge_mmedia.cpp`):** Live `acm_stream*` handles are tracked in `g_acm_streams` under `g_acm_mu`, preventing use-after-free on double-closed handles in `acm_stream_of` / `acm_StreamClose` (verified under ASan + TSan via `test_acm`).
+- **User32 guest UTF-16 string handling (`src/trt/bridge_user32.cpp`, `src/trt/bridge_user32_gap.cpp`):** Guest wide window/class strings and `CREATESTRUCTW` use 2-byte `u16` instead of 4-byte Linux `wchar_t`, fixing out-of-bounds reads past short UTF-16 strings in `test_console_pack` and `test_desktop_paint` (and removing the static buffer in `trt_RegisterClassExA`).
+- **Per-launch cleanup & PE32 fault/telemetry parity (`src/trt/thunk.cpp`, `src/trt/images.cpp`, `src/trt/x86_exec.cpp`, `src/host/telemetry.cpp`, `src/host/main.cpp`):** Added `trt_thunk_reset_launch_counts()` in `trt_images_reset()`, `trt_actctx_reset()` + `trt_esram_reset()` at launch, `x86_copy_last_import_global()` fallback in `telemetry_session_last_api()`, and `longan::launch_fault_detail_write(...)` in the PE32 `launch_seh_call` fault handler.
+- **Sanitizer & corpus gate coverage (`tools/sanitize-gate.sh`, `tools/tsan-gate.sh`, `tools/corpus-smoke.sh`, `tools/corpus-run.sh`, `tests/`):** Expanded `sanitize-gate.sh` and `tsan-gate.sh` to **78** ASan/UBSan-clean suites (`test_guest_eh` intentionally skipped) and **77** TSan-clean suites (`test_guest_eh`, `test_wave1` skipped), fixing `-Wc99-designator` warnings in `tests/test_d3d.cpp`, unaligned/UAF BMP checks in `tests/test_desktop_paint.cpp`, stack frame size in `tests/test_x86_exec.cpp`, unwind slot size in `tests/test_unwind_safety.cpp`, WASAPI teardown in `tests/test_wasapi_pacing.cpp`, atomic test synchronization in `tests/test_console_pack.cpp`/`test_wave1.cpp`/`test_wave2.cpp`, and `find -L corpus-local` traversal in `corpus-smoke.sh`/`corpus-run.sh`. Note: Wwise compressed banks, full D3D12 game shaders/PSO->D3D11, native x86-64 JIT, Bink/MF video frames, and console hardware runs remain out of offline scope.

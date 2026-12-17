@@ -41,6 +41,10 @@ void* trt_thunk_make(const trt_backend* be, const char* kind,
 void* trt_thunk_make_ext(const trt_backend* be, const char* kind,
                          const char* mod, const char* sym, u64 ret_val);
 
+// Clear per-launch call-count throttling so subsequent guest launches still
+// report stub hits on first use instead of growing s_call_counts unboundedly.
+void trt_thunk_reset_launch_counts(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1839,6 +1839,7 @@ int TRT_GUEST_ABI cmd_close(void* self) {
 static void cmdlist_clear_recorded_state(d3d12_cmd_list* cl, void* pso) {
   cl->draws = cl->dispatches = cl->clears = cl->barriers = 0;
   cl->copies = cl->resolves = 0;
+  cl->recorded_draws.clear();
   cl->bound_heaps.clear();
   cl->root_tables.clear();
   cl->root_cbvs.clear();
@@ -2529,16 +2530,28 @@ void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
   auto* q = (d3d12_queue*)self;
   if (!count || !lists) return;
   q->executed_lists += count;
+  std::vector<trt_d3d12_draw_desc> batch_draws;
   {
     std::lock_guard<std::mutex> lk(q->mu);
+    constexpr size_t k_max_queue_history = 4096;
     for (u32 i = 0; i < count; ++i) {
       if (!lists[i]) continue;
+      if (q->recorded_lists.size() >= k_max_queue_history) {
+        q->recorded_lists.erase(q->recorded_lists.begin());
+      }
       q->recorded_lists.push_back(lists[i]);
       // Snapshot the list's recorded draws as a D3D11-equivalent submission.
       d3d12_submission sub;
       auto* cl = (d3d12_cmd_list*)lists[i];
       sub.topology = cl->topology;
       sub.draws = cl->recorded_draws;
+      for (const auto& dr : sub.draws) {
+        batch_draws.push_back({sub.topology, dr.verts, dr.insts, dr.sv, dr.siv,
+                               dr.is_indexed, dr.base_vertex});
+      }
+      if (q->submissions.size() >= k_max_queue_history) {
+        q->submissions.erase(q->submissions.begin());
+      }
       q->submissions.push_back(std::move(sub));
     }
   }
@@ -2549,19 +2562,10 @@ void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
            (unsigned long long)q->executed_lists.load());
   trt_core_log(line);
 
-  // Hand the replay payload to the host GPU path when one is installed.
+  // Hand only this call's newly submitted draws to the host GPU path.
   const trt_d3d12_hooks* hooks = trt_d3d12_hooks_get();
   if (hooks && hooks->submit) {
-    std::vector<trt_d3d12_draw_desc> draws;
-    {
-      std::lock_guard<std::mutex> lk2(q->mu);
-      for (const auto& sub : q->submissions) {
-        for (const auto& dr : sub.draws) {
-          draws.push_back({sub.topology, dr.verts, dr.insts, dr.sv, dr.siv, dr.is_indexed, dr.base_vertex});
-        }
-      }
-    }
-    trt_d3d12_submit_desc sd{(u32)draws.size(), draws.data()};
+    trt_d3d12_submit_desc sd{(u32)batch_draws.size(), batch_draws.data()};
     const int hr = hooks->submit(&sd);
     snprintf(line, sizeof(line),
              "d3d12: host submit of %u draw(s) hr=0x%08x", sd.count,

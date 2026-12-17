@@ -353,6 +353,14 @@ int main() {
     }
   }
 
+  ((i32(TRT_GUEST_ABI*)(void*))cvt[11])(client);  // Stop
+  if (render) {
+    ((u32(TRT_GUEST_ABI*)(void*))(*(void***)render)[2])(render);
+  }
+  ((u32(TRT_GUEST_ABI*)(void*))cvt[2])(client);
+  ((u32(TRT_GUEST_ABI*)(void*))(*(void***)dev)[2])(dev);
+  ((u32(TRT_GUEST_ABI*)(void*))enum_vt[2])(enumerator);
+
   printf("\nRESULT: %s\n", failures ? "FAILURES" : "ALL PASS");
   return failures ? 1 : 0;
 }

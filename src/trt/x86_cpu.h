@@ -341,6 +341,7 @@ int x86_step(x86_context* ctx);
 // Run until halt or insn_limit
 int x86_run(x86_context* ctx);
 const char* x86_last_import_name();
+extern "C" void x86_copy_last_import_global(char* out, size_t cap);
 
 // ---- Helpers ----
 // Get register by index (0=EAX,1=ECX,2=EDX,3=EBX,4=ESP,5=EBP,6=ESI,7=EDI)

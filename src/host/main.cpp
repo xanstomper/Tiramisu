@@ -58,6 +58,7 @@
 #include "../trt/spirv_hlsl.h"
 #include "console_detect.h"
 #include "../trt/bridge_esram.h"
+#include "../trt/bridge_actctx.h"
 
 #include <winrt/base.h>
 #include <winrt/Windows.ApplicationModel.Core.h>
@@ -1710,6 +1711,8 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   trt_sync_reset_launch_stats();
   longan::swapchain_reset_guest_draw_probe();
   trt_images_reset();
+  trt_actctx_reset();
+  trt_esram_reset();
   trt_backend be{&uwp_alloc,     &uwp_protect,        &uwp_release,
                  &uwp_log,       &uwp_register_unwind, &uwp_unregister_unwind};
   trt_set_vmem_hooks(&uwp_reserve, &uwp_commit, &uwp_decommit);
@@ -2392,6 +2395,10 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
       longan::log_line(errline);
       checkpoint_outcome(longan::launch_outcome::host_fault, run_seh_code, run_seh_addr,
                          static_cast<uint32_t>(GetCurrentThreadId()), "worker");
+      longan::launch_fault_detail_write(
+          g_local_state,
+          {run_seh_code, static_cast<uint64_t>(run_seh_addr),
+           static_cast<uint32_t>(GetCurrentThreadId())});
       rc = X86_EXEC_GUEST_ERROR;
     } else {
       rc = ra.rc;

@@ -15,7 +15,7 @@
 
 extern "C" {
 u16 TRT_STDCALL trt_RegisterClassExW(const void*);
-void* TRT_STDCALL trt_CreateWindowExW(u32, const wchar_t*, const wchar_t*, u32,
+void* TRT_STDCALL trt_CreateWindowExW(u32, const u16*, const u16*, u32,
                                      int, int, int, int, void*, void*, void*, void*);
 void* TRT_STDCALL trt_SetFocus(void*);
 void* TRT_STDCALL trt_GetFocus(void);
@@ -643,12 +643,12 @@ int main() {
       void* icon;
       void* cursor;
       void* background;
-      const wchar_t* menu;
-      const wchar_t* name;
+      const u16* menu;
+      const u16* name;
       void* small_icon;
     } cls{};
     cls.size = sizeof(cls);
-    cls.name = L"TiramisuFocusTest";
+    cls.name = reinterpret_cast<const u16*>(u"TiramisuFocusTest");
     cls.proc = reinterpret_cast<void*>(&focus_window_proc);
     CHECK(trt_RegisterClassExW(&cls) != 0, "registered a window procedure for focus tests");
     constexpr u32 visible = 0x10000000u;

@@ -36,7 +36,7 @@ void* TRT_STDCALL trt_GetProcAddress(void* handle, const char* name);
 u32 TRT_STDCALL trt_GetLastError();
 u32 TRT_STDCALL trt_MsgWaitForMultipleObjects(u32 count, const u64* handles, int wait_all, u32 ms, u32 mask);
 u32 TRT_STDCALL trt_MsgWaitForMultipleObjectsEx(u32 count, const u64* handles, u32 ms, u32 mask, u32 flags);
-void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls, const wchar_t* title, u32 style, int x, int y, int w, int h, void* parent, void* menu, void* inst, void* param);
+void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls, const u16* title, u32 style, int x, int y, int w, int h, void* parent, void* menu, void* inst, void* param);
 }
 
 namespace {
@@ -1353,7 +1353,9 @@ int main() {
     CHECK(m.message == 0x0400, "drained message matches posted opcode");
 
     // 3. HWND_MESSAGE offscreen message-only window creation
-    void* msg_wnd = trt_CreateWindowExW(0, L"STATIC", L"MsgOnlyWnd", 0, 0, 0, 0, 0,
+    void* msg_wnd = trt_CreateWindowExW(0, reinterpret_cast<const u16*>(u"STATIC"),
+                                        reinterpret_cast<const u16*>(u"MsgOnlyWnd"),
+                                        0, 0, 0, 0, 0,
                                        (void*)(uintptr_t)-3, nullptr, nullptr, nullptr);
     CHECK(msg_wnd != nullptr, "CreateWindowExW succeeds for HWND_MESSAGE parent");
 

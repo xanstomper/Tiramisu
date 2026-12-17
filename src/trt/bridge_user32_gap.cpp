@@ -36,7 +36,7 @@ namespace {
 extern "C" void TRT_STDCALL trt_SetLastError(u32 e);
 extern "C" u16 TRT_STDCALL trt_RegisterClassExW(const void* wcx);
 extern "C" void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle,
-    const wchar_t* cls, const wchar_t* title, u32 style, int x, int y,
+    const u16* cls, const u16* title, u32 style, int x, int y,
     int w, int h, void* parent, void* menu, void* inst, void* param);
 extern "C" i64 TRT_STDCALL trt_DefWindowProcW(void* hwnd, u32 msg, u64 wp, i64 lp);
 extern "C" void* TRT_STDCALL trt_GetActiveWindow(void);
@@ -98,10 +98,10 @@ extern "C" {
 u16 TRT_STDCALL trt_RegisterClassW(const void* wcx) {
   struct wcxw { u32 cbSize; u32 style; void* proc; i32 cls_x; i32 win_x;
                 void* inst; void* icon; void* cursor; void* brush;
-                const wchar_t* menu; const wchar_t* name; };
+                const u16* menu; const u16* name; };
   struct wcw { u32 style; void* proc; i32 cls_x; i32 win_x; void* inst;
-               void* icon; void* cursor; void* brush; const wchar_t* menu;
-               const wchar_t* name; };
+               void* icon; void* cursor; void* brush; const u16* menu;
+               const u16* name; };
   if (!wcx) { trt_SetLastError(87); return 0; }
   const wcw* c = (const wcw*)wcx;
   wcxw ex{};
@@ -119,13 +119,12 @@ u16 TRT_STDCALL trt_RegisterClassExA(const void* wcx) {
                 const char* menu; const char* name; void* icon_sm; };
   struct wcxw { u32 cbSize; u32 style; void* proc; i32 cls_x; i32 win_x;
                 void* inst; void* icon; void* cursor; void* brush;
-                const wchar_t* menu; const wchar_t* name; };
+                const u16* menu; const u16* name; };
   if (!wcx) return 0;
   const wcxa* ca = (const wcxa*)wcx;
-  static wchar_t wname[64];
-  memset(wname, 0, sizeof(wname));
+  u16 wname[64] = {};
   if (ca->name && ((uintptr_t)ca->name >> 16) != 0) {
-    for (int i = 0; i < 63 && ca->name[i]; ++i) wname[i] = (wchar_t)(u8)ca->name[i];
+    for (int i = 0; i < 63 && ca->name[i]; ++i) wname[i] = (u16)(u8)ca->name[i];
   } else {
     wname[0] = 'A'; wname[1] = 0;
   }
@@ -235,12 +234,22 @@ void* TRT_STDCALL trt_CreateWindowExA(u32 exstyle, const char* cls,
                                       int x, int y, int w, int h,
                                       void* parent, void* menu, void* inst,
                                       void* param) {
-  wchar_t wcls[64] = {}, wtitle[64] = {};
-  if (cls && ((uintptr_t)cls >> 16) != 0)
-    for (int i = 0; i < 63 && cls[i]; ++i) wcls[i] = (wchar_t)(u8)cls[i];
-  if (title)
-    for (int i = 0; i < 63 && title[i]; ++i) wtitle[i] = (wchar_t)(u8)title[i];
-  return trt_CreateWindowExW(exstyle, wcls, wtitle, style, x, y, w, h,
+  u16 wcls[64] = {}, wtitle[64] = {};
+  const u16* cls_arg = nullptr;
+  if (cls) {
+    if (((uintptr_t)cls >> 16) == 0) {
+      cls_arg = reinterpret_cast<const u16*>(cls);  // ATOM cast in low 16 bits
+    } else {
+      for (int i = 0; i < 63 && cls[i]; ++i) wcls[i] = (u16)(u8)cls[i];
+      cls_arg = wcls;
+    }
+  }
+  const u16* title_arg = nullptr;
+  if (title) {
+    for (int i = 0; i < 63 && title[i]; ++i) wtitle[i] = (u16)(u8)title[i];
+    title_arg = wtitle;
+  }
+  return trt_CreateWindowExW(exstyle, cls_arg, title_arg, style, x, y, w, h,
                              parent, menu, inst, param);
 }
 
@@ -2447,7 +2456,8 @@ void* TRT_STDCALL trt_CreateDialogParamW(void* hInst, const u16* tmpl,
                                          void* parent, void* dlgProc,
                                          i64 initParam) {
   (void)tmpl;
-  return trt_CreateWindowExW(0, nullptr, (const wchar_t*)L"Dialog",
+  static const u16 k_dialog[] = {'D', 'i', 'a', 'l', 'o', 'g', 0};
+  return trt_CreateWindowExW(0, nullptr, k_dialog,
                              0x00CF0000u /*WS_OVERLAPPEDWINDOW*/, 0, 0, 320, 200,
                              parent, nullptr, hInst,
                              (void*)(uintptr_t)initParam ? (void*)(uintptr_t)initParam : dlgProc);

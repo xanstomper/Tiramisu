@@ -51,7 +51,7 @@ clang++ -std=c++17 -O2 -Wall -no-pie -Ithird_party/mono/usr/include/mono-2.0 \
 # sits at depth 4. A depth-2 walk silently skipped 7 real PEs (Wwise,
 # sqlite3, TapTap, Burst, steam_api64), so the scan is unbounded.
 CORPUS_DIR="corpus-local"
-mapfile -t PES < <(find "$CORPUS_DIR" -type f 2>/dev/null | \
+mapfile -t PES < <(find -L "$CORPUS_DIR" -type f 2>/dev/null | \
   grep -iE '\.(exe|dll)$' | sort)
 
 if [[ ${#PES[@]} -eq 0 ]]; then

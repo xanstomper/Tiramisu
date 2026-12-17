@@ -29,7 +29,7 @@ extern "C" {
 int TRT_STDCALL trt_GetClientRect(void* hwnd, void* rect);
 int trt_bridge_register_kernel32(void);
 int trt_bridge_register_user32(void);
-void* TRT_STDCALL trt_CreateWindowExW(u32, const wchar_t*, const wchar_t*, u32,
+void* TRT_STDCALL trt_CreateWindowExW(u32, const u16*, const u16*, u32,
                                       int, int, int, int, void*, void*, void*, void*);
 int TRT_STDCALL trt_SetWindowPos(void*, void*, i32, i32, i32, i32, u32);
 int TRT_GUEST_ABI trt_D3D11CreateDevice(void* adapter, u32 driver_type, void* software,
@@ -200,49 +200,49 @@ extern "C" TRT_GUEST_ABI int fake_dev_GetImmediateContext(void* self, void** out
 
 // ID3D11Device: 3 (IUnknown) + 40 own methods = 43 slots
 const void* g_dev_vtbl[43] = {
-    [0] = (const void*)&fake_generic_hr,   // QueryInterface
-    [1] = (const void*)&fake_AddRef,   // AddRef
-    [2] = (const void*)&fake_generic_hr,   // Release
-    [3] = (const void*)&fake_generic_hr,   // CreateBuffer
-    [4] = (const void*)&fake_generic_hr,   // CreateTexture1D
-    [5] = (const void*)&fake_generic_hr,   // CreateTexture2D
-    [6] = (const void*)&fake_generic_hr,   // CreateTexture3D
-    [7] = (const void*)&fake_generic_hr,   // CreateShaderResourceView
-    [8] = (const void*)&fake_generic_hr,   // CreateUnorderedAccessView
-    [9] = (const void*)&fake_dev_CreateRenderTargetView,
-    [10] = (const void*)&fake_generic_hr,  // CreateDepthStencilView
-    [11] = (const void*)&fake_generic_hr,  // CreateInputLayout
-    [12] = (const void*)&fake_generic_hr,  // CreateVertexShader
-    [13] = (const void*)&fake_generic_hr,  // CreateGeometryShader
-    [14] = (const void*)&fake_generic_hr,  // CreateGeometryShaderWithStreamOutput
-    [15] = (const void*)&fake_generic_hr,  // CreatePixelShader
-    [16] = (const void*)&fake_generic_hr,  // CreateHullShader
-    [17] = (const void*)&fake_generic_hr,  // CreateDomainShader
-    [18] = (const void*)&fake_generic_hr,  // CreateComputeShader
-    [19] = (const void*)&fake_generic_hr,  // CreateClassLinkage
-    [20] = (const void*)&fake_generic_hr,  // CreateBlendState
-    [21] = (const void*)&fake_generic_hr,  // CreateDepthStencilState
-    [22] = (const void*)&fake_generic_hr,  // CreateRasterizerState
-    [23] = (const void*)&fake_generic_hr,  // CreateSamplerState
-    [24] = (const void*)&fake_generic_hr,  // CreateQuery
-    [25] = (const void*)&fake_generic_hr,  // CreatePredicate
-    [26] = (const void*)&fake_generic_hr,  // CreateCounter
-    [27] = (const void*)&fake_generic_hr,  // CreateDeferredContext
-    [28] = (const void*)&fake_generic_hr,  // OpenSharedResource
-    [29] = (const void*)&fake_generic_hr,  // CheckFormatSupport
-    [30] = (const void*)&fake_generic_hr,  // CheckMultisampleQualityLevels
-    [31] = (const void*)&fake_generic_hr,  // CheckCounterInfo
-    [32] = (const void*)&fake_generic_hr,  // CheckCounter
-    [33] = (const void*)&fake_generic_hr,  // CheckFeatureSupport
-    [34] = (const void*)&fake_generic_hr,  // GetPrivateData
-    [35] = (const void*)&fake_generic_hr,  // SetPrivateData
-    [36] = (const void*)&fake_generic_hr,  // SetPrivateDataInterface
-    [37] = (const void*)&fake_generic_hr,  // GetFeatureLevel
-    [38] = (const void*)&fake_generic_hr,  // GetCreationFlags
-    [39] = (const void*)&fake_generic_hr,  // GetDeviceRemovedReason
-    [40] = (const void*)&fake_dev_GetImmediateContext,
-    [41] = (const void*)&fake_generic_hr,  // SetExceptionMode
-    [42] = (const void*)&fake_generic_hr,  // GetExceptionMode
+    (const void*)&fake_generic_hr,   // 0 QueryInterface
+    (const void*)&fake_AddRef,       // 1 AddRef
+    (const void*)&fake_generic_hr,   // 2 Release
+    (const void*)&fake_generic_hr,   // 3 CreateBuffer
+    (const void*)&fake_generic_hr,   // 4 CreateTexture1D
+    (const void*)&fake_generic_hr,   // 5 CreateTexture2D
+    (const void*)&fake_generic_hr,   // 6 CreateTexture3D
+    (const void*)&fake_generic_hr,   // 7 CreateShaderResourceView
+    (const void*)&fake_generic_hr,   // 8 CreateUnorderedAccessView
+    (const void*)&fake_dev_CreateRenderTargetView, // 9 CreateRenderTargetView
+    (const void*)&fake_generic_hr,   // 10 CreateDepthStencilView
+    (const void*)&fake_generic_hr,   // 11 CreateInputLayout
+    (const void*)&fake_generic_hr,   // 12 CreateVertexShader
+    (const void*)&fake_generic_hr,   // 13 CreateGeometryShader
+    (const void*)&fake_generic_hr,   // 14 CreateGeometryShaderWithStreamOutput
+    (const void*)&fake_generic_hr,   // 15 CreatePixelShader
+    (const void*)&fake_generic_hr,   // 16 CreateHullShader
+    (const void*)&fake_generic_hr,   // 17 CreateDomainShader
+    (const void*)&fake_generic_hr,   // 18 CreateComputeShader
+    (const void*)&fake_generic_hr,   // 19 CreateClassLinkage
+    (const void*)&fake_generic_hr,   // 20 CreateBlendState
+    (const void*)&fake_generic_hr,   // 21 CreateDepthStencilState
+    (const void*)&fake_generic_hr,   // 22 CreateRasterizerState
+    (const void*)&fake_generic_hr,   // 23 CreateSamplerState
+    (const void*)&fake_generic_hr,   // 24 CreateQuery
+    (const void*)&fake_generic_hr,   // 25 CreatePredicate
+    (const void*)&fake_generic_hr,   // 26 CreateCounter
+    (const void*)&fake_generic_hr,   // 27 CreateDeferredContext
+    (const void*)&fake_generic_hr,   // 28 OpenSharedResource
+    (const void*)&fake_generic_hr,   // 29 CheckFormatSupport
+    (const void*)&fake_generic_hr,   // 30 CheckMultisampleQualityLevels
+    (const void*)&fake_generic_hr,   // 31 CheckCounterInfo
+    (const void*)&fake_generic_hr,   // 32 CheckCounter
+    (const void*)&fake_generic_hr,   // 33 CheckFeatureSupport
+    (const void*)&fake_generic_hr,   // 34 GetPrivateData
+    (const void*)&fake_generic_hr,   // 35 SetPrivateData
+    (const void*)&fake_generic_hr,   // 36 SetPrivateDataInterface
+    (const void*)&fake_generic_hr,   // 37 GetFeatureLevel
+    (const void*)&fake_generic_hr,   // 38 GetCreationFlags
+    (const void*)&fake_generic_hr,   // 39 GetDeviceRemovedReason
+    (const void*)&fake_dev_GetImmediateContext, // 40 GetImmediateContext
+    (const void*)&fake_generic_hr,   // 41 SetExceptionMode
+    (const void*)&fake_generic_hr,   // 42 GetExceptionMode
 };
 
 // --- device context ---
@@ -256,17 +256,7 @@ extern "C" TRT_GUEST_ABI void fake_ctx_PSSetShader(void*, void*, void**, u32) {}
 extern "C" TRT_GUEST_ABI void fake_ctx_IASetPrimitiveTopology(void*, u32) {}
 
 // ID3D11DeviceContext: 3 + 112 = 115 slots
-const void* g_ctx_vtbl[115] = {
-    [0] = (const void*)&fake_generic_hr,
-    [1] = (const void*)&fake_AddRef,
-    [2] = (const void*)&fake_generic_hr,
-    [9] = (const void*)&fake_ctx_PSSetShader,           // PSSetShader
-    [11] = (const void*)&fake_ctx_VSSetShader,          // VSSetShader
-    [13] = (const void*)&fake_ctx_Draw,                 // Draw
-    [24] = (const void*)&fake_ctx_IASetPrimitiveTopology,
-    [33] = (const void*)&fake_ctx_OMSetRenderTargets,   // OMSetRenderTargets
-    [50] = (const void*)&fake_ctx_ClearRenderTargetView,
-};
+const void* g_ctx_vtbl[115] = {};
 
 // --- swapchain ---
 extern "C" TRT_GUEST_ABI int fake_sc_GetBuffer(void* self, u32 index, const void* iid,
@@ -294,15 +284,7 @@ int TRT_GUEST_ABI mock_native_resize1(void*, u32, u32, u32, u32, u32,
   return g_native_resize_status;
 }
 
-const void* g_sc_vtbl[41] = {
-    [0] = (const void*)&fake_generic_hr,
-    [1] = (const void*)&fake_AddRef,
-    [2] = (const void*)&fake_generic_hr,
-    [8] = (const void*)&fake_sc_Present,   // Present
-    [9] = (const void*)&fake_sc_GetBuffer, // GetBuffer
-    [13] = (const void*)&mock_native_resize,
-    [39] = (const void*)&mock_native_resize1,
-};
+const void* g_sc_vtbl[41] = {};
 
 // --- the console's real factory (the one the shim forwards to) ---
 extern "C" TRT_GUEST_ABI int fake_real_EnumAdapters1(void* self, u32 index, void** adapter) {
@@ -318,13 +300,35 @@ extern "C" TRT_GUEST_ABI int fake_real_EnumAdapters(void* self, u32 index, void*
   return 0;
 }
 // IDXGIFactory2: 3 + 22 = 25 slots
-const void* g_real_factory_vtbl[25] = {
-    [0] = (const void*)&fake_generic_hr,
-    [1] = (const void*)&fake_generic_hr,
-    [2] = (const void*)&fake_generic_hr,
-    [7] = (const void*)&fake_real_EnumAdapters,
-    [12] = (const void*)&fake_real_EnumAdapters1,
-};
+const void* g_real_factory_vtbl[25] = {};
+
+struct d3d_test_vtbl_init {
+  d3d_test_vtbl_init() {
+    g_ctx_vtbl[0] = (const void*)&fake_generic_hr;
+    g_ctx_vtbl[1] = (const void*)&fake_AddRef;
+    g_ctx_vtbl[2] = (const void*)&fake_generic_hr;
+    g_ctx_vtbl[9] = (const void*)&fake_ctx_PSSetShader;           // PSSetShader
+    g_ctx_vtbl[11] = (const void*)&fake_ctx_VSSetShader;          // VSSetShader
+    g_ctx_vtbl[13] = (const void*)&fake_ctx_Draw;                 // Draw
+    g_ctx_vtbl[24] = (const void*)&fake_ctx_IASetPrimitiveTopology;
+    g_ctx_vtbl[33] = (const void*)&fake_ctx_OMSetRenderTargets;   // OMSetRenderTargets
+    g_ctx_vtbl[50] = (const void*)&fake_ctx_ClearRenderTargetView;
+
+    g_sc_vtbl[0] = (const void*)&fake_generic_hr;
+    g_sc_vtbl[1] = (const void*)&fake_AddRef;
+    g_sc_vtbl[2] = (const void*)&fake_generic_hr;
+    g_sc_vtbl[8] = (const void*)&fake_sc_Present;   // Present
+    g_sc_vtbl[9] = (const void*)&fake_sc_GetBuffer; // GetBuffer
+    g_sc_vtbl[13] = (const void*)&mock_native_resize;
+    g_sc_vtbl[39] = (const void*)&mock_native_resize1;
+
+    g_real_factory_vtbl[0] = (const void*)&fake_generic_hr;
+    g_real_factory_vtbl[1] = (const void*)&fake_generic_hr;
+    g_real_factory_vtbl[2] = (const void*)&fake_generic_hr;
+    g_real_factory_vtbl[7] = (const void*)&fake_real_EnumAdapters;
+    g_real_factory_vtbl[12] = (const void*)&fake_real_EnumAdapters1;
+  }
+} g_d3d_test_vtbl_init;
 
 u8* read_file(const char* path, size_t* size) {
   FILE* f = fopen(path, "rb");

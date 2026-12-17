@@ -123,17 +123,18 @@ int main() {
                       0x00, 0x00, 0x00, 0x00}; // pad past struct end
   // rsp slot holds a return address; PUSH_NONVOL rbp pops [rsp] into rbp.
   // ctx_gpr layout: gpr N at 0x78 + N*8 → rsp(4)=0x98, rbp(5)=0xA0.
-  u64 rsp2_slot = 0x180009999ull;
-  *(u64*)(g_ctx + 0x98) = (u64)(uintptr_t)&rsp2_slot;
+  u64 rsp2_slot[2] = {0x180009999ull, 0x140001234ull};
+  *(u64*)(g_ctx + 0x98) = (u64)(uintptr_t)&rsp2_slot[0];
   *(u64*)(g_ctx + 0xA0) = 0x11111111ull;
   establisher = 0;
   rc = trt_RtlVirtualUnwind(0, base, base + 0x800, rf, g_ctx, nullptr,
                             &establisher, nullptr);
   CHECK(rc == 0, "valid minimal unwind: no handler flag -> 0");
-  CHECK(*(u64*)(g_ctx + 0xA0) == rsp2_slot, "PUSH_NONVOL rbp restored from [rsp]");
+  CHECK(*(u64*)(g_ctx + 0xA0) == rsp2_slot[0],
+        "PUSH_NONVOL rbp restored from [rsp]");
   // After the push-undo (rsp +8) the epilogue emulation pops RIP from the
   // advanced rsp (another +8): total +16 from the faulting rsp.
-  CHECK(*(u64*)(g_ctx + 0x98) == (u64)(uintptr_t)&rsp2_slot + 16,
+  CHECK(*(u64*)(g_ctx + 0x98) == (u64)(uintptr_t)&rsp2_slot[0] + 16,
         "rsp advanced by 16 (push-undo + RIP pop)");
 
   // ---- test 5: unmapped address inside the wide host range -> rejected by

@@ -47,6 +47,7 @@
 extern "C" uint64_t trt_video_app_mem_mb(void);
 extern "C" uint64_t trt_telemetry_presents(void);
 extern "C" const char* trt_telemetry_last_api(void);
+extern "C" void x86_copy_last_import_global(char* out, size_t cap);
 extern "C" int trt_telemetry_loaded_modules(char* buf, int cap);
 
 namespace longan {
@@ -872,7 +873,10 @@ std::string telemetry_session_guard_hit() {
 
 std::string telemetry_session_last_api() {
   const char* name = trt_telemetry_last_api();
-  return name ? sanitize_api_name(name) : std::string();
+  if (name && *name) return sanitize_api_name(name);
+  char x86_buf[112] = {};
+  x86_copy_last_import_global(x86_buf, sizeof(x86_buf));
+  return x86_buf[0] ? sanitize_api_name(x86_buf) : std::string();
 }
 
 std::vector<std::string> telemetry_session_loaded_modules() {

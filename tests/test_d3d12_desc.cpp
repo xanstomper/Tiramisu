@@ -42,6 +42,14 @@ extern "C" int trt_bridge_register_d3d12(void);
 namespace {
 
 int g_checks = 0, g_failures = 0;
+u32 g_batch_counts[4] = {};
+u32 g_batch_calls = 0;
+
+int TRT_GUEST_ABI test_batch_submit(const trt_d3d12_submit_desc* sd) {
+  if (g_batch_calls < 4) g_batch_counts[g_batch_calls] = sd ? sd->count : 0;
+  ++g_batch_calls;
+  return 0;
+}
 
 #define CHECK(cond, msg)                                                     \
   do {                                                                       \
@@ -823,6 +831,40 @@ int main() {
   CHECK(trt_d3d12_cmdlist_topology(cl) == 0 && trt_d3d12_cmdlist_pso(cl) == nullptr &&
             trt_d3d12_cmdlist_gfx_rootsig(cl) == nullptr && trt_d3d12_cmdlist_rtv_count(cl) == 0,
         "cl ClearState clears all recorded state");
+
+  // ---- K. ExecuteCommandLists submits only the new batch (no replay bloat) --
+  {
+    g_batch_calls = 0;
+    trt_d3d12_hooks hooks{};
+    hooks.submit = &test_batch_submit;
+    trt_d3d12_set_hooks(&hooks);
+
+    typedef int(TRT_GUEST_ABI * close_fn)(void*);
+    typedef int(TRT_GUEST_ABI * reset_cl_fn)(void*, void*, void*);
+    typedef void(TRT_GUEST_ABI * draw_inst_fn)(void*, u32, u32, u32, u32);
+    typedef void(TRT_GUEST_ABI * exec_lists_fn)(void*, u32, void* const*);
+
+    const void** qvt = vtbl_of(q1);
+    ((reset_cl_fn)clvt[10])(cl, alloc, nullptr);
+    ((set_topo_fn)clvt[20])(cl, 4);
+    ((draw_inst_fn)clvt[12])(cl, 3, 1, 0, 0);
+    ((close_fn)clvt[9])(cl);
+    void* lists1[1] = {cl};
+    ((exec_lists_fn)qvt[8])(q1, 1, lists1);
+
+    ((reset_cl_fn)clvt[10])(cl, alloc, nullptr);
+    ((set_topo_fn)clvt[20])(cl, 4);
+    ((draw_inst_fn)clvt[12])(cl, 6, 1, 0, 0);
+    ((draw_inst_fn)clvt[12])(cl, 12, 1, 0, 0);
+    ((close_fn)clvt[9])(cl);
+    ((exec_lists_fn)qvt[8])(q1, 1, lists1);
+
+    trt_d3d12_hooks empty_hooks{};
+    trt_d3d12_set_hooks(&empty_hooks);
+
+    CHECK(g_batch_calls == 2 && g_batch_counts[0] == 1 && g_batch_counts[1] == 2,
+          "ExecuteCommandLists submits only the newly executed batch draws (1, then 2)");
+  }
 
   printf("checks=%d failures=%d\n", g_checks, g_failures);
   if (g_failures == 0) {

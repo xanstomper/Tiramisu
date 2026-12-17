@@ -319,6 +319,61 @@ int main(int argc, char** argv) {
           "plain PE32 failure keeps the size detail");
   }
 
+  // negative: unterminated import DLL name at end-of-image must fail named without OOB read
+  {
+    std::vector<u8> bad(0x3000, 0);
+    bad[0] = 'M'; bad[1] = 'Z';
+    const u32 pe_off = 0x80u;
+    memcpy(bad.data() + 0x3c, &pe_off, 4);
+    memcpy(bad.data() + 0x80, "PE\0\0", 4);
+    const u16 mach64 = 0x8664u, nsec = 1, opt_sz = 240u, ch = 0x0022u;
+    memcpy(bad.data() + 0x84, &mach64, 2);
+    memcpy(bad.data() + 0x86, &nsec, 2);
+    memcpy(bad.data() + 0x94, &opt_sz, 2);
+    memcpy(bad.data() + 0x96, &ch, 2);
+    const u16 magic64 = 0x020bu;
+    memcpy(bad.data() + 0x98, &magic64, 2);
+    const u32 sec_align = 0x1000u, file_align = 0x200u, sz_img = 0x3000u, sz_hdr = 0x400u;
+    const u64 img_base = 0x140000000ULL;
+    const u32 entry_rva = 0x1000u, n_rva = 16u;
+    const u16 dll_ch = 0x0040u;  // IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE
+    memcpy(bad.data() + 0x98 + 16, &entry_rva, 4);
+    memcpy(bad.data() + 0x98 + 24, &img_base, 8);
+    memcpy(bad.data() + 0x98 + 32, &sec_align, 4);
+    memcpy(bad.data() + 0x98 + 36, &file_align, 4);
+    memcpy(bad.data() + 0x98 + 56, &sz_img, 4);
+    memcpy(bad.data() + 0x98 + 60, &sz_hdr, 4);
+    memcpy(bad.data() + 0x98 + 70, &dll_ch, 2);
+    memcpy(bad.data() + 0x98 + 108, &n_rva, 4);
+    const u32 imp_va = 0x2000u, imp_sz = 40u;
+    memcpy(bad.data() + 0x98 + 112 + 8, &imp_va, 4);
+    memcpy(bad.data() + 0x98 + 112 + 12, &imp_sz, 4);
+    // Single section covering 0x1000..0x3000 from file offset 0x400..0x2400
+    const size_t sh_off = 0x98 + 240;
+    memcpy(bad.data() + sh_off, ".rdata\0", 8);
+    const u32 vsize = 0x2000u, vaddr = 0x1000u, rsize = 0x2000u, roff = 0x400u, sch = 0x40000040u;
+    memcpy(bad.data() + sh_off + 8, &vsize, 4);
+    memcpy(bad.data() + sh_off + 12, &vaddr, 4);
+    memcpy(bad.data() + sh_off + 16, &rsize, 4);
+    memcpy(bad.data() + sh_off + 20, &roff, 4);
+    memcpy(bad.data() + sh_off + 36, &sch, 4);
+    // Import descriptor at RVA 0x2000 (file off 0x1400): Name at 0x2FF8 (non-zero tail), FirstThunk at 0x2030
+    const u32 desc_file = 0x400u + 0x1000u;
+    const u32 name_rva = 0x2FF8u, ft_rva = 0x2030u;
+    memcpy(bad.data() + desc_file + 12, &name_rva, 4);
+    memcpy(bad.data() + desc_file + 16, &ft_rva, 4);
+    memset(bad.data() + 0x400u + 0x1FF8u, 'A', 8);  // unterminated up to SizeOfImage
+    g_cap_log[0] = 0;
+    trt_backend be = {&linux_alloc, &linux_protect, &linux_release, &capture_log, nullptr};
+    trt_resolver rs = {nullptr, &test_resolve};
+    trt_image* img = nullptr;
+    const int rc = trt_map_pe(&be, &rs, bad.data(), bad.size(), &img);
+    CHECK(rc == TRT_ERR_IMPORT && img == nullptr,
+          "unterminated import DLL name at end-of-image fails with TRT_ERR_IMPORT");
+    CHECK(strstr(g_cap_log, "not terminated") != nullptr,
+          "unterminated import DLL name failure is named in log");
+  }
+
   free(file2);
   free(file);
   printf(failures ? "\nRESULT: %d FAILURES\n" : "\nRESULT: ALL PASS\n",

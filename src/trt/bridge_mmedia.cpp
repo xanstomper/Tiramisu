@@ -6,9 +6,11 @@
 #include "trt.h"
 #include "thunk.h"
 
+#include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unordered_set>
 
 namespace {
 
@@ -50,10 +52,27 @@ constexpr u32 kAcmStatusInQueue = 0x00040000;
 constexpr u32 kAcmOpenQuery = 0x00000001;     // ACM_STREAMOPENF_QUERY
 constexpr u32 kAcmSizeFromDest = 0x20000000;  // ACM_STREAMSIZEF_DESTINATION
 
+std::mutex g_acm_mu;
+std::unordered_set<acm_stream*> g_acm_streams;
+
 acm_stream* acm_stream_of(void* h) {
   if (!h) return nullptr;
-  auto* s = (acm_stream*)h;
+  auto* s = static_cast<acm_stream*>(h);
+  std::lock_guard<std::mutex> lk(g_acm_mu);
+  if (g_acm_streams.find(s) == g_acm_streams.end()) return nullptr;
   return s->magic == kAcmStreamMagic ? s : nullptr;
+}
+
+bool acm_stream_fmts(void* h, trt_acm_fmt* src_out, trt_acm_fmt* dst_out) {
+  if (!h) return false;
+  auto* s = static_cast<acm_stream*>(h);
+  std::lock_guard<std::mutex> lk(g_acm_mu);
+  if (g_acm_streams.find(s) == g_acm_streams.end() ||
+      s->magic != kAcmStreamMagic)
+    return false;
+  if (src_out) *src_out = s->src;
+  if (dst_out) *dst_out = s->dst;
+  return true;
 }
 
 u32* acm_hdr_u32(void* hdr, u32 off) { return (u32*)((u8*)hdr + off); }
@@ -98,6 +117,10 @@ u32 TRT_GUEST_ABI acm_StreamOpen(void** has_h, void* had, const void* wfx_src,
   auto* s = new acm_stream();
   s->src = src;
   s->dst = dst;
+  {
+    std::lock_guard<std::mutex> lk(g_acm_mu);
+    g_acm_streams.insert(s);
+  }
   *has_h = (void*)s;
   return MMSYSERR_NOERROR_;
 }
@@ -122,8 +145,8 @@ u32 TRT_GUEST_ABI acm_StreamUnprepareHeader(void* h, void* hdr, u32 cb) {
   return MMSYSERR_NOERROR_;
 }
 u32 TRT_GUEST_ABI acm_StreamConvert(void* h, void* hdr, u32 cb) {
-  acm_stream* s = acm_stream_of(h);
-  if (!s) return MMSYSERR_INVALHANDLE_;
+  trt_acm_fmt src{}, dst{};
+  if (!acm_stream_fmts(h, &src, &dst)) return MMSYSERR_INVALHANDLE_;
   if (!acm_hdr_ok(hdr, cb)) return MMSYSERR_INVALPARAM_;
   const u32 status = *acm_hdr_u32(hdr, 4);
   if (!(status & kAcmStatusPrepared)) return (u32)ACMERR_UNPREPARED_;
@@ -132,9 +155,9 @@ u32 TRT_GUEST_ABI acm_StreamConvert(void* h, void* hdr, u32 cb) {
   const u32 src_len = *acm_hdr_u32(hdr, 24);
   const u32 dst_len = *acm_hdr_u32(hdr, 48);
   u32 used_in = 0, used_out = 0;
-  if (trt_acm_convert(s->src, s->dst, src_p, src_len, dst_p, dst_len, &used_in,
+  if (trt_acm_convert(src, dst, src_p, src_len, dst_p, dst_len, &used_in,
                       &used_out) != 0) {
-    acm_log_refused("StreamConvert", s->src, s->dst);
+    acm_log_refused("StreamConvert", src, dst);
     return (u32)ACMERR_NOTPOSSIBLE_;
   }
   *acm_hdr_u32(hdr, 28) = used_in;
@@ -147,20 +170,29 @@ u32 TRT_GUEST_ABI acm_StreamReset(void* h, u64 flags) {
   return acm_stream_of(h) ? MMSYSERR_NOERROR_ : MMSYSERR_INVALHANDLE_;
 }
 u32 TRT_GUEST_ABI acm_StreamClose(void* h, u32) {
-  acm_stream* s = acm_stream_of(h);
-  if (!s) return MMSYSERR_INVALHANDLE_;  // double close is refused, not ignored
-  s->magic = kAcmStreamDead;
+  acm_stream* s = nullptr;
+  {
+    if (!h) return MMSYSERR_INVALHANDLE_;
+    auto* cand = static_cast<acm_stream*>(h);
+    std::lock_guard<std::mutex> lk(g_acm_mu);
+    auto it = g_acm_streams.find(cand);
+    if (it == g_acm_streams.end()) return MMSYSERR_INVALHANDLE_;  // double close is refused, not ignored
+    s = *it;
+    g_acm_streams.erase(it);
+    if (s->magic != kAcmStreamMagic) s = nullptr;
+    else s->magic = kAcmStreamDead;
+  }
   delete s;
   return MMSYSERR_NOERROR_;
 }
 u32 TRT_GUEST_ABI acm_StreamSize(void* h, u32 in_bytes, u32* out_bytes,
                                 u32 flags) {
-  acm_stream* s = acm_stream_of(h);
-  if (!s) return MMSYSERR_INVALHANDLE_;
+  trt_acm_fmt src{}, dst{};
+  if (!acm_stream_fmts(h, &src, &dst)) return MMSYSERR_INVALHANDLE_;
   if (!out_bytes) return MMSYSERR_INVALPARAM_;
   *out_bytes = (flags & kAcmSizeFromDest)
-                   ? trt_acm_in_size(s->src, s->dst, in_bytes)
-                   : trt_acm_out_size(s->src, s->dst, in_bytes);
+                   ? trt_acm_in_size(src, dst, in_bytes)
+                   : trt_acm_out_size(src, dst, in_bytes);
   return *out_bytes ? MMSYSERR_NOERROR_ : (u32)ACMERR_NOTPOSSIBLE_;
 }
 u32 TRT_GUEST_ABI acm_FormatSuggest(void* had, const void* src, void* dst,

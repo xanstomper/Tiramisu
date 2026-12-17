@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <mutex>
 
 // Guest object width, defined in bridge_thread.cpp: 32 makes the sync bridges
 // initialize the 24-byte i386 CRITICAL_SECTION instead of Win64's 40 bytes.
@@ -508,6 +509,8 @@ thread_local hotloop_state g_hot;
 // Set by x86_trap_dispatch: the bridge that ran last, so a stalled loop can
 // say whether it ever called back into the host.
 thread_local char g_x86_last_import[112] = {0};
+std::mutex g_x86_last_import_mu;
+char g_x86_last_import_global[112] = {0};
 
 // Test/harness seam. Kept in this translation unit (not x86_cpu.h) so a
 // probe-only change never forces every object that includes the CPU header to
@@ -656,6 +659,18 @@ static void eip_profile_report(x86_context* ctx) {
 
 const char* x86_last_import_name() { return g_x86_last_import; }
 
+extern "C" void x86_copy_last_import_global(char* out, size_t cap) {
+    if (!out || cap == 0) return;
+    std::lock_guard<std::mutex> lk(g_x86_last_import_mu);
+    snprintf(out, cap, "%s", g_x86_last_import_global);
+}
+
+static void x86_set_last_import_global(const char* name) {
+    std::lock_guard<std::mutex> lk(g_x86_last_import_mu);
+    snprintf(g_x86_last_import_global, sizeof(g_x86_last_import_global), "%s",
+             name ? name : "");
+}
+
 // Override the hot-loop threshold for the next x86_run() calls (0 disables).
 // Used by tests and by a harness that wants the diagnostic earlier than 20M.
 extern "C" void x86_set_hotloop_limit(uint64_t limit) {
@@ -680,6 +695,7 @@ static int x86_trap_dispatch(x86_context* ctx) {
     if (!sym[0] && ord) snprintf(sym, sizeof(sym), "#%u", (unsigned)ord);
     snprintf(g_x86_last_import, sizeof(g_x86_last_import), "%s!%s", mod,
              sym[0] ? sym : "#ordinal");
+    x86_set_last_import_global(g_x86_last_import);
     ctx->insn_count++;
     int nargs = 0, cdecl_call = 0;
     uint32_t result = x86_dispatch_import(ctx, index, mod, sym, &nargs, &cdecl_call);
@@ -3944,6 +3960,7 @@ int x86_run_pe32(x86_context* ctx, void* image_base, size_t image_size,
                  uint32_t guest_base, uint32_t entry_rva, uint32_t stack_base,
                  size_t stack_size, const trt_image* image) {
     g_x86_last_import[0] = 0;
+    x86_set_last_import_global("");
     // The caller normally initializes first (to install the log hook); only
     // initialize when it did not, so a second call never leaks the 4GB
     // reservation.

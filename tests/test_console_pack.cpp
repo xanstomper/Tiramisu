@@ -18,6 +18,7 @@
 #include "../src/trt/bridge_console_pack.h"
 #include "../src/trt/bridge_ole.h"
 
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,7 +62,7 @@ void* resolve_builtin(const char* mod, const char* sym) {
 
 // ---- ThreadPool.RunAsync test helpers (WorkItemHandler duck-type) ----------
 // IWorkItemHandler delegate: vtbl {QI, AddRef, Release, Invoke(asyncAction)}.
-static u32* g_tp_flag = nullptr;
+static std::atomic<u32>* g_tp_flag = nullptr;
 static const void* g_wh_vtbl[4];
 static i32 TRT_GUEST_ABI wh_qi(void*, const void*, void** out) {
   if (out) *out = nullptr;
@@ -70,7 +71,7 @@ static i32 TRT_GUEST_ABI wh_qi(void*, const void*, void** out) {
 static u32 TRT_GUEST_ABI wh_addref(void*) { return 2; }
 static u32 TRT_GUEST_ABI wh_release(void*) { return 1; }
 static i32 TRT_GUEST_ABI wh_invoke(void*, void*) {
-  if (g_tp_flag) ++*g_tp_flag;
+  if (g_tp_flag) g_tp_flag->fetch_add(1, std::memory_order_release);
   return 0;
 }
 struct wh_init {
@@ -455,7 +456,7 @@ int main() {
     void* tp_stat = nullptr;
     void* tp_action = nullptr;
     u32 tp_status = 0xDEADu;
-    u32 tp_ran = 0;
+    std::atomic<u32> tp_ran{0};
     if (pRoFac && hs_tp && pRoFac(hs_tp, nullptr, &tp_stat) == 0 && tp_stat) {
       void** tvt = *(void***)tp_stat;
       g_tp_flag = &tp_ran;
@@ -467,14 +468,14 @@ int main() {
         ((i32(TRT_GUEST_ABI*)(void*, u32*))avt[7])(tp_action, &tp_status);
       }
       // The work item runs on a detached host thread — bounded wait.
-      for (int i = 0; i < 2000 && !tp_ran; ++i) {
+      for (int i = 0; i < 2000 && !tp_ran.load(std::memory_order_acquire); ++i) {
         struct timespec ts{0, 1000000};  // 1ms
         nanosleep(&ts, nullptr);
       }
     }
     if (hs_tp && pDelS) pDelS(hs_tp);
     CHECK(tp_stat != nullptr && tp_action != nullptr && tp_status == 1u &&
-              tp_ran == 1u,
+              tp_ran.load(std::memory_order_acquire) == 1u,
           "WinRT ThreadPool.RunAsync -> completed IAsyncAction + handler invoked off-thread");
 
     // Windows.Gaming.Input.Gamepad

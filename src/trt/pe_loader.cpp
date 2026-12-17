@@ -503,6 +503,14 @@ static const char* pe_sym_display(const char* sym_name, u16 ordinal,
   return buf;
 }
 
+static bool pe_cstr_in_image(const u8* base, u64 rva, u64 image_size,
+                             size_t max_len) {
+  if (rva >= image_size) return false;
+  const u64 avail = image_size - rva;
+  const size_t limit = avail < max_len ? (size_t)avail : max_len;
+  return memchr(base + rva, 0, limit) != nullptr;
+}
+
 static std::vector<pe32_trap_binding> g_pe32_traps;
 // Keep this marker in data. A zero-returning function can be identical to a
 // valid bridge after the linker folds identical code in an optimized build.
@@ -878,10 +886,12 @@ static int map_pe_for_dll(const trt_backend* be, const trt_resolver* rs,
         const u32 fo = entry & 0x0FFF;
         if (type == TRT_RELOC_ABSOLUTE) continue;
         const u64 tgt_rva = page_rva + fo;
-        if (tgt_rva + 8 > size_of_image)
+        if (tgt_rva >= size_of_image)
           return fail(&img, be, TRT_ERR_RELOC_BOUNDS, "reloc target out of image");
         u8* p = img.base + tgt_rva;
         if (type == TRT_RELOC_DIR64) {
+          if (tgt_rva + 8 > size_of_image)
+            return fail(&img, be, TRT_ERR_RELOC_BOUNDS, "reloc target out of image");
           u64 v = rd64(p); v += delta; memcpy(p, &v, 8);
         } else if (type == TRT_RELOC_HIGHLOW) {
           if (tgt_rva + 4 > size_of_image)
@@ -921,6 +931,8 @@ static int map_pe_for_dll(const trt_backend* be, const trt_resolver* rs,
       if (!desc->first_thunk && !desc->name) break;  // terminator
       if (desc->name >= size_of_image || desc->first_thunk >= size_of_image)
         return fail(&img, be, TRT_ERR_IMPORT, "import descriptor out of image");
+      if (!pe_cstr_in_image(img.base, desc->name, size_of_image, 256))
+        return fail(&img, be, TRT_ERR_IMPORT, "import module name not terminated");
       const char* mod_name = (const char*)(img.base + desc->name);
       const u64 int_rva = desc->original_first_thunk ? desc->original_first_thunk
                                                      : desc->first_thunk;
@@ -939,9 +951,9 @@ static int map_pe_for_dll(const trt_backend* be, const trt_resolver* rs,
         } else {
           if (thunk + 2 >= size_of_image)
             return fail(&img, be, TRT_ERR_IMPORT, "hint/name out of image");
-          sym_name = (const char*)(img.base + thunk + 2);
-          if (strnlen(sym_name, 256) == 256)
+          if (!pe_cstr_in_image(img.base, thunk + 2, size_of_image, 256))
             return fail(&img, be, TRT_ERR_IMPORT, "symbol name not terminated");
+          sym_name = (const char*)(img.base + thunk + 2);
         }
         void* fn = rs->resolve(rs->user, mod_name, sym_name, ordinal);
         if (!fn && !strict && !trt_runtime_depot_has_source(mod_name)) {
@@ -1153,8 +1165,8 @@ static int map_pe_for_dll(const trt_backend* be, const trt_resolver* rs,
           ordinal = (u16)(thunk & 0xFFFF);
         } else {
           if (thunk + 2 >= size_of_image) break;
+          if (!pe_cstr_in_image(img.base, thunk + 2, size_of_image, 256)) break;
           sym_name = (const char*)(img.base + thunk + 2);
-          if (strnlen(sym_name, 256) == 256) break;
         }
         void* fn = rs->resolve(rs->user, mod_name, sym_name, ordinal);
         if (!fn && !strict) {
@@ -1477,6 +1489,8 @@ extern "C" int trt_map_pe32(const trt_backend* be, const trt_resolver* rs,
       if (!desc->first_thunk && !desc->name) break;  // terminator
       if (desc->name >= size_of_image || desc->first_thunk >= size_of_image)
         return fail_out(TRT_ERR_IMPORT, "import descriptor out of image");
+      if (!pe_cstr_in_image(img.base, desc->name, size_of_image, 256))
+        return fail_out(TRT_ERR_IMPORT, "import module name not terminated");
       const char* mod_name = (const char*)(img.base + desc->name);
       const u64 int_rva = desc->original_first_thunk ? desc->original_first_thunk
                                                      : desc->first_thunk;
@@ -1495,9 +1509,9 @@ extern "C" int trt_map_pe32(const trt_backend* be, const trt_resolver* rs,
         } else {
           if (thunk + 2 >= size_of_image)
             return fail_out(TRT_ERR_IMPORT, "hint/name out of image");
-          sym_name = (const char*)(img.base + thunk + 2);
-          if (strnlen(sym_name, 256) == 256)
+          if (!pe_cstr_in_image(img.base, thunk + 2, size_of_image, 256))
             return fail_out(TRT_ERR_IMPORT, "symbol name not terminated");
+          sym_name = (const char*)(img.base + thunk + 2);
         }
         void* fn = rs->resolve(rs->user, mod_name, sym_name, ordinal);
         if (!fn) {
@@ -1680,8 +1694,8 @@ extern "C" int trt_map_pe32(const trt_backend* be, const trt_resolver* rs,
           ordinal = (u16)(thunk & 0xFFFF);
         } else {
           if (thunk + 2 >= size_of_image) break;
+          if (!pe_cstr_in_image(img.base, thunk + 2, size_of_image, 256)) break;
           sym_name = (const char*)(img.base + thunk + 2);
-          if (strnlen(sym_name, 256) == 256) break;
         }
         void* fn = rs->resolve(rs->user, mod_name, sym_name, ordinal);
         if (!fn) {

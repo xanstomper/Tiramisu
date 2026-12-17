@@ -124,7 +124,7 @@ i64 TRT_STDCALL trt_SendMessageW(void*, u32, u64, i64);
 int TRT_STDCALL trt_WriteFile(void*, const void*, u32, u32*, void*);
 int TRT_STDCALL trt_PeekMessageW(void*, void*, u32, u32, u32);
 void* TRT_STDCALL trt_CreateFileW(const u16*, u32, u32, void*, u32, u32, void*);
-void* TRT_STDCALL trt_CreateWindowExW(u32, const wchar_t*, const wchar_t*,
+void* TRT_STDCALL trt_CreateWindowExW(u32, const u16*, const u16*,
                                       u32, int, int, int, int, void*,
                                       void*, void*, void*);
 }

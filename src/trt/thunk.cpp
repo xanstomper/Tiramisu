@@ -58,6 +58,8 @@ std::vector<unsigned char*> g_thunk_pages;
 std::mutex g_backend_mu;
 trt_backend g_backend;
 bool g_backend_set = false;
+std::unordered_map<u64, int> g_thunk_call_counts;
+std::mutex g_thunk_log_mu;
 
 #ifdef _WIN32
 // Win64 host ABI: first argument register is rcx (volatile - no save needed).
@@ -145,12 +147,10 @@ extern "C" u64 trt_thunk_dispatch(u64 index) {
     }
   }
   if (found) {
-    static std::unordered_map<u64, int> s_call_counts;
-    static std::mutex s_log_mu;
     bool should_log = false;
     {
-      std::lock_guard<std::mutex> lk(s_log_mu);
-      if (++s_call_counts[index] <= 6) should_log = true;
+      std::lock_guard<std::mutex> lk(g_thunk_log_mu);
+      if (++g_thunk_call_counts[index] <= 6) should_log = true;
     }
     if (should_log) {
       char line[512];
@@ -226,6 +226,11 @@ void* trt_thunk_make_ext(const trt_backend* be, const char* kind, const char* mo
 void* trt_thunk_make(const trt_backend* be, const char* kind, const char* mod,
                      const char* sym) {
   return trt_thunk_make_ext(be, kind, mod, sym, 0);
+}
+
+void trt_thunk_reset_launch_counts(void) {
+  std::lock_guard<std::mutex> lk(g_thunk_log_mu);
+  g_thunk_call_counts.clear();
 }
 
 } // extern "C"

@@ -36,62 +36,95 @@ ar rcs "$out/libtrt_san.a" "$objdir"/*.o
 # ---- 2. per-suite guest arguments (mirrored from build-test.sh) -------------
 guest_args() {
   case "$1" in
-    test_audio)          echo "tests/out/guest_audio.exe";;
-    test_comctl)         echo "tests/out/guest_comctl.exe";;
-    test_d3d)            echo "tests/out/guest_d3d.exe";;
-    test_d3d12_triangle) echo "tests/out/guest_triangle.exe";;
-    test_d3d8)           echo "tests/out/guest_d3d8.exe";;
-    test_d3d9)           echo "tests/out/guest_d3d9.exe";;
-    test_d3dx9)          echo "tests/out/guest_d3dx9.exe";;
-    test_ddraw)          echo "tests/out/guest_ddraw.exe";;
-    test_dinput)         echo "tests/out/guest_dinput.exe";;
-    test_dsound)         echo "tests/out/guest_dsound.exe";;
-    test_engine)         echo "tests/out/guest_engine.exe /tmp/tir-san-drive_c tests/out/guest_seh.exe";;
-    test_game_boot)      echo "tests/out/guest_game.exe";;
-    test_gdi)            echo "tests/out/guest_gdi.exe";;
-    test_guest_eh)       echo "SKIP-ASAN-CONFLICT tests/out/guest_eh.exe";;
-    test_kernel32b)      echo "tests/out/guest_kernel32b.exe";;
-    test_libload)        echo "tests/out/guest_libload.exe tests/out";;
-    test_mmedia)         echo "tests/out/guest_mmedia.exe";;
-    test_ntdll)          echo "tests/out/guest_ntdll.exe";;
-    test_ole)            echo "tests/out/guest_ole.exe";;
-    test_openal)         echo "tests/out/guest_openal.exe";;
-    test_opengl)         echo "tests/out/guest_opengl.exe";;
-    test_pe_loader)      echo "tests/out/guest_hello.exe tests/out/guest_hello_reloc.exe";;
-    test_real_load)      echo "tests/out/guest_realload.exe";;
-    test_reg)            echo "tests/out/guest_reg.exe /tmp/tir-san-drive_c";;
-    test_res)            echo "tests/out/guest_res.exe";;
-    test_shell)          echo "tests/out/guest_shell.exe";;
-    test_shlwapi)        echo "tests/out/guest_shlwapi.exe";;
-    test_stage5)         echo "tests/out/guest_wininet.exe 0x3ff";;
-    test_steam)          echo "tests/out/guest_steam.exe";;
-    test_vulkan)         echo "tests/out/guest_vulkan.exe";;
-    test_winmm)          echo "tests/out/guest_winmm.exe";;
-    *)                   echo "";;
+    test_audio)                 echo "tests/out/guest_audio.exe";;
+    test_comctl)                echo "tests/out/guest_comctl.exe";;
+    test_d3d)                   echo "tests/out/guest_d3d.exe";;
+    test_d3d12_triangle)        echo "tests/out/guest_triangle.exe";;
+    test_d3d8)                  echo "tests/out/guest_d3d8.exe";;
+    test_d3d9)                  echo "tests/out/guest_d3d9.exe";;
+    test_d3dx9)                 echo "tests/out/guest_d3dx9.exe";;
+    test_ddraw)                 echo "tests/out/guest_ddraw.exe";;
+    test_desktop_paint)         echo "tests/out/guest_desktop.exe";;
+    test_dinput)                echo "tests/out/guest_dinput.exe";;
+    test_dsound)                echo "tests/out/guest_dsound.exe";;
+    test_engine)                echo "tests/out/guest_engine.exe /tmp/tir-san-drive_c tests/out/guest_seh.exe";;
+    test_game_boot)             echo "tests/out/guest_game.exe";;
+    test_gdi)                   echo "tests/out/guest_gdi.exe";;
+    test_guest_eh)              echo "SKIP-ASAN-CONFLICT tests/out/guest_eh.exe";;
+    test_kernel32b)             echo "tests/out/guest_kernel32b.exe";;
+    test_libload)               echo "tests/out/guest_libload.exe tests/out";;
+    test_mmedia)                echo "tests/out/guest_mmedia.exe";;
+    test_ntdll)                 echo "tests/out/guest_ntdll.exe";;
+    test_ole)                   echo "tests/out/guest_ole.exe";;
+    test_openal)                echo "tests/out/guest_openal.exe";;
+    test_opengl)                echo "tests/out/guest_opengl.exe";;
+    test_pc2xb_translator)      echo "tests/out/guest_hello.exe";;
+    test_pe32)                  echo "tests/out/guest_hello32.exe tests/out/guest_lib32.dll tests/out/guest_libcaller32.exe";;
+    test_pe_loader)             echo "tests/out/guest_hello.exe tests/out/guest_hello_reloc.exe";;
+    test_real_load)             echo "tests/out/guest_realload.exe";;
+    test_reg)                   echo "tests/out/guest_reg.exe /tmp/tir-san-drive_c";;
+    test_res)                   echo "tests/out/guest_res.exe";;
+    test_shell)                 echo "tests/out/guest_shell.exe";;
+    test_shlwapi)               echo "tests/out/guest_shlwapi.exe";;
+    test_stage5)                echo "tests/out/guest_wininet.exe 0x3ff";;
+    test_steam)                 echo "tests/out/guest_steam.exe";;
+    test_universal_guest)       echo "tests/out/guest_hello.exe";;
+    test_universal_profile)     echo "tests/out/guest_hello.exe";;
+    test_vulkan)                echo "tests/out/guest_vulkan.exe";;
+    test_winmm)                 echo "tests/out/guest_winmm.exe";;
+    *)                          echo "";;
   esac
 }
 
-# the suites that exercise the host with REAL guest execution
-suites="test_pe_loader test_input test_game_boot test_real_load test_iso test_libload test_d3d test_dsound test_io_async test_membudget test_fmod test_fuzz_loader test_engine test_reg test_res test_steam test_vulkan test_opengl test_openal test_ole test_shell test_shlwapi test_gdi test_comctl test_winmm test_dinput test_ddraw test_d3d8 test_d3d9 test_d3dx9 test_mmedia test_ntdll test_audio test_guest_eh test_kernel32b test_stage5 test_d3d12_triangle"
+extra_srcs() {
+  case "$1" in
+    test_console_profile)       echo "-Isrc/host src/host/console_detect.cpp src/host/settings.cpp";;
+    test_crash_report)          echo "src/host/crash_report.cpp";;
+    test_dashboard_motion)      echo "";;
+    test_engine_synthesizer)    echo "src/host/steam_install.cpp";;
+    test_settings)              echo "src/host/settings.cpp";;
+    test_settings_linkage)      echo "src/host/settings.cpp";;
+    test_telemetry)             echo "src/host/telemetry.cpp src/host/crash_report.cpp src/host/console_detect.cpp src/host/settings.cpp";;
+    test_update_check)          echo "src/host/update_check.cpp";;
+    *)                          echo "";;
+  esac
+}
+
+needs_libtrt() {
+  case "$1" in
+    test_actctx|test_crash_report|test_dashboard_motion|test_overlay|test_settings|test_settings_linkage|test_update_check)
+      return 1;;
+    *)
+      return 0;;
+  esac
+}
+
+# the suites that exercise the host and bridges offline
+suites="test_pe_loader test_pe32 test_pc2xb_translator test_universal_guest test_universal_profile test_x86_exec test_input test_game_boot test_real_load test_iso test_libload test_formatmessage_alloc test_modulepath_mount test_d3d test_dsound test_io_async test_membudget test_esram test_console_profile test_mem_mapfile test_mem_crash test_fmod test_fsb5_sanity test_fuzz_loader test_engine test_reg test_res test_steam test_steam_auth test_vulkan test_opengl test_openal test_ole test_shell test_shlwapi test_gdi test_desktop_paint test_comctl test_winmm test_winmm_timer test_winmm_midi test_dinput test_ddraw test_d3d8 test_d3d9 test_d3dx9 test_img test_d3dx test_mmedia test_ntdll test_audio test_wasapi_pacing test_unwind_safety test_guest_eh test_kernel32b test_stage5 test_console_pack test_wave1 test_wave2 test_d3d12_triangle test_d3d12_desc test_d3d12_rootsig test_engine_synthesizer test_crash_report test_telemetry test_conformance test_waveout test_acm test_wavein test_mf_steam_impl test_ordinal_binds test_actctx test_middleware_bridges test_telemetry_fixes test_settings test_settings_linkage test_overlay test_update_check test_dashboard_motion"
 
 rc=0
 ran=0
 for t in $suites; do
   [[ -f "tests/$t.cpp" ]] || { echo "SKIP $t (no source)"; continue; }
-  # skip when the suite's guest is missing (build-test.sh must have run)
   g="$(guest_args "$t")"
-  missing=0
-  for gp in $g; do
-    [[ "$gp" == /* || -f "$gp" ]] || { missing=1; break; }
-  done
-  [[ $missing -eq 1 ]] && { echo "SKIP $t (guest missing — run build-test.sh first)"; continue; }
   # guest EH builds synthetic stack frames ASan cannot model (its own
   # CHECK fires while REPORTING the copy — not a host bug); the plain
   # 44-check gate owns EH correctness
   [[ "$g" == SKIP-ASAN-CONFLICT* ]] && { echo "SKIP $t (guest EH synthetic frames are outside ASan's model — plain gate owns EH)"; continue; }
+  # skip when the suite's guest is missing (build-test.sh must have run)
+  missing=0
+  for gp in $g; do
+    [[ "$gp" != tests/* || -e "$gp" ]] || { missing=1; break; }
+  done
+  [[ $missing -eq 1 ]] && { echo "SKIP $t (guest missing — run build-test.sh first)"; continue; }
   echo "=== sanitize: $t ==="
-  "$CLANGXX" -std=c++20 -O1 -g $SANFLAGS -no-pie "tests/$t.cpp" \
-    "$out/libtrt_san.a" -lpthread -o "$out/$t" \
+  extra="$(extra_srcs "$t")"
+  lib_arg=""
+  if needs_libtrt "$t"; then
+    lib_arg="$out/libtrt_san.a"
+  fi
+  "$CLANGXX" -std=c++20 -O1 -g $SANFLAGS -no-pie -Isrc/trt "tests/$t.cpp" \
+    $extra $lib_arg -lpthread -o "$out/$t" \
     || { echo "SANITIZE-GATE: $t BUILD FAILED"; rc=1; continue; }
   # the drive_c-arg suites need the mount point to EXIST (the VFS mount
   # fails otherwise and relative-path resolution falls to the host cwd)
@@ -99,8 +132,11 @@ for t in $suites; do
     rm -rf /tmp/tir-san-drive_c
     mkdir -p /tmp/tir-san-drive_c  # FRESH state: build-test rm -rf its DRIVE_C too
   fi
-  ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+  asan_opts="detect_leaks=0:abort_on_error=1"
+  [[ "$t" == test_mem_crash ]] && asan_opts="$asan_opts:handle_segv=0"
+  ASAN_OPTIONS="$asan_opts" \
   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+  TRT_FUZZ_ITERS="${TRT_FUZZ_ITERS:-600}" \
     timeout 300 "$out/$t" $g > "$out/$t.san.log" 2>&1
   trc=$?
   if [[ $trc -ne 0 ]]; then

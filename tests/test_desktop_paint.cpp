@@ -106,14 +106,26 @@ int failures = 0;
     else { printf("  FAIL %s\n", msg); ++failures; }                 \
   } while (0)
 
+i32 read_i32_unaligned(const u8* p) {
+  i32 v = 0;
+  memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+u32 read_u32_unaligned(const u8* p) {
+  u32 v = 0;
+  memcpy(&v, p, sizeof(v));
+  return v;
+}
+
 // Count pixels in a dumped 24bpp BMP that are not the given grey level.
 long count_nonwhite(const char* path, u32 rgb) {
   size_t size = 0;
   u8* f = read_file(path, &size);
   if (!f || size < 54) { free(f); return -1; }
-  const i32 w = *(i32*)(f + 18);
-  const i32 h = *(i32*)(f + 22);
-  const u32 off = *(u32*)(f + 10);
+  const i32 w = read_i32_unaligned(f + 18);
+  const i32 h = read_i32_unaligned(f + 22);
+  const u32 off = read_u32_unaligned(f + 10);
   const u32 row = ((u32)w * 3u + 3u) & ~3u;
   if (off + row * (u32)h > size) { free(f); return -1; }
   const u8 want_b = (u8)(rgb & 0xFF), want_g = (u8)((rgb >> 8) & 0xFF),
@@ -207,9 +219,9 @@ int main(int argc, char** argv) {
   long magenta = 0, orange = 0, grey = 0, red_left = 0, blue_right = 0;
   long teal = 0, yellow = 0, violet = 0;
   if (bf && bsize > 54) {
-    const i32 w = *(i32*)(bf + 18);
-    const i32 h = *(i32*)(bf + 22);
-    const u32 off = *(u32*)(bf + 10);
+    const i32 w = read_i32_unaligned(bf + 18);
+    const i32 h = read_i32_unaligned(bf + 22);
+    const u32 off = read_u32_unaligned(bf + 10);
     const u32 row = ((u32)w * 3u + 3u) & ~3u;
     for (i32 y = 0; y < h && off + row * (u32)(y + 1) <= bsize; ++y) {
       const u8* p = bf + off + (size_t)y * row;
@@ -240,7 +252,6 @@ int main(int argc, char** argv) {
       }
     }
   }
-  free(bf);
   char gmsg[200];
   snprintf(gmsg, sizeof(gmsg),
            "client area is white (%ld px), text is black (%ld px) and the box "
@@ -277,15 +288,17 @@ int main(int argc, char** argv) {
   // Rounded corners: the corner of the RoundRect is untouched background while
   // its middle is the green brush.
   long corner_green = 0, centre_green = 0;
-  if (bf) {
-    const i32 w = *(i32*)(bf + 18);
-    const i32 h = *(i32*)(bf + 22);
-    const u32 off = *(u32*)(bf + 10);
+  if (bf && bsize > 54) {
+    const i32 w = read_i32_unaligned(bf + 18);
+    const i32 h = read_i32_unaligned(bf + 22);
+    const u32 off = read_u32_unaligned(bf + 10);
     const u32 row = ((u32)w * 3u + 3u) & ~3u;
     auto px_at = [&](i32 x, i32 y, u8* out) {
       const i32 row_y = h - 1 - y;
       if (row_y < 0 || x < 0 || x >= w) return false;
-      const u8* q = bf + off + (size_t)row_y * row + (size_t)x * 3;
+      const size_t px_off = (size_t)off + (size_t)row_y * row + (size_t)x * 3;
+      if (px_off + 3 > bsize) return false;
+      const u8* q = bf + px_off;
       out[0] = q[0];
       out[1] = q[1];
       out[2] = q[2];
@@ -303,15 +316,17 @@ int main(int argc, char** argv) {
   // ScrollWindowEx(hwnd, 0, +20, {24,72,360,168}) must move the green box up
   // by 20 px: y=60 is now green and y=155 (the old bottom) is background.
   long box_moved = 0, box_gone = 0;
-  if (bf) {
-    const i32 w = *(i32*)(bf + 18);
-    const i32 h = *(i32*)(bf + 22);
-    const u32 off = *(u32*)(bf + 10);
+  if (bf && bsize > 54) {
+    const i32 w = read_i32_unaligned(bf + 18);
+    const i32 h = read_i32_unaligned(bf + 22);
+    const u32 off = read_u32_unaligned(bf + 10);
     const u32 row = ((u32)w * 3u + 3u) & ~3u;
     auto px_at = [&](i32 x, i32 y, u8* out) {
       const i32 row_y = h - 1 - y;
       if (row_y < 0 || x < 0 || x >= w) return false;
-      const u8* q = bf + off + (size_t)row_y * row + (size_t)x * 3;
+      const size_t px_off = (size_t)off + (size_t)row_y * row + (size_t)x * 3;
+      if (px_off + 3 > bsize) return false;
+      const u8* q = bf + px_off;
       out[0] = q[0];
       out[1] = q[1];
       out[2] = q[2];
@@ -330,6 +345,7 @@ int main(int argc, char** argv) {
         "ScrollWindowEx moved painted pixels (black bar y=140 -> y=120)");
   printf("  surface dump: %s\n", bmp);
 
+  free(bf);
   trt_unmap(&be, img);
   free(file);
 

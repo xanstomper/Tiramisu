@@ -58,7 +58,7 @@ u32 TRT_STDCALL trt_GetFileAttributesW(const u16*);
 int TRT_STDCALL trt_CreateDirectoryW(const u16*, void*);
 u64 TRT_STDCALL trt_GetTickCount64(void);
 void TRT_STDCALL trt_PostQuitMessage(i32);
-void* TRT_STDCALL trt_CreateWindowExW(u32, const wchar_t*, const wchar_t*, u32,
+void* TRT_STDCALL trt_CreateWindowExW(u32, const u16*, const u16*, u32,
                                      int, int, int, int, void*, void*, void*, void*);
 void* TRT_STDCALL trt_SetFocus(void*);
 void* TRT_STDCALL trt_GetFocus(void);

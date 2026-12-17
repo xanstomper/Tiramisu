@@ -143,12 +143,9 @@ not a guess. Rows are removed only when verified fixed on-device or in the gate.
 - **D3D12 execution beyond the triangle gate.** Device/queue/list/PSO/draw/fence/present
   gate passes (`test_d3d12_triangle`); real game draw paths (descriptor tables,
   compute, barriers) and hardware execution remain unverified.
-- **Video decode** — unimplemented (Bink stubs added; real decode still missing).
+- **Video decode** — unimplemented; built-in Bink/MF paths parse headers cleanly and skip cutscenes without soft-locks, while decoded video frames remain unavailable without a game-shipped native DLL.
 - **VFS case sensitivity** — FIXED: `trt_vfs_resolve_case_insensitive()` walks path components case-insensitively as a fallback when exact path doesn't exist. Fast path (exact match) unchanged for performance.
 - **Universal stub fallback** — NEW: unknown DLLs and missing symbols now auto-register as STUB (fail-visible, returns 0) instead of failing the import table. Games boot instead of crashing on missing exports. Calls are logged as STUB for visibility.
-- **Real Bink video decode** — proprietary RAD Game Tools codec; built-in fallback skips cutscenes cleanly with frame progression (no soft-locks). Cutscene video frames remain unavailable without a game-shipped native DLL.
-- **D3D12 game draw paths** — the triangle/presentation gate passes, but real game draw paths (descriptor tables, compute, barriers) remain untested.
-- **ARM64 / non-x86 guest archs** — not feasible today (same wall as game-stage; x86-32 JIT is in the tree and gated).
 - **Wwise audio** — built-in `.bnk` (`BKHD`/`DIDX`/`DATA`/`HIRC` sounds & containers) + `.wem` PCM/ADPCM/embedded-Ogg Vorbis decode & RTPC volume are gated offline; custom stripped-header Wwise Vorbis codebooks and DSP effects still need native `AkSoundEngine.dll` or further codec work.
 - **Crash reporting network POST** — setting toggle + local crash.log writing implemented. Network POST requires maintainer endpoint setup (see docs/crash-reporting-plan.md). Local payload shape is exercised offline via `tools/crash_report_preview.py`.
 - **MinGW-compiled games** — low API coverage (e.g. botw-native 41.9%) due to GCC CRT function names not in bridge tables.
@@ -160,13 +157,8 @@ not a guess. Rows are removed only when verified fixed on-device or in the gate.
 ## Host / tooling
 
 - **VCLibs dependency path (Windows) unverified** in `console.py install`.
-- **Sanitizer gate coverage** — `tools/sanitize-gate.sh` now builds and runs; 34
-  suites are ASan/UBSan-clean on this tree. `test_libload`, `test_guest_eh` and
-  `test_stage5` are skipped because their guest PEs are not built by the
-  default gate, so those three paths are still only covered by the plain gate.
-- **Four `test_d3d.cpp` fixtures** still use C99 array designators for the fake
-  COM vtables (`-Wc99-designator`). They are vtable slot maps, not runtime
-  behaviour, and are the only remaining warning in the test sources.
+- **Sanitizer gate coverage** — `tools/sanitize-gate.sh` now builds and runs **78** offline suites ASan/UBSan-clean (`test_guest_eh` is skipped under ASan/TSan because its synthetic stack frames sit outside sanitizer unwinding; plain `tools/build-test.sh` owns EH). `tools/tsan-gate.sh` runs **77** offline suites TSan-clean (`test_guest_eh` and `test_wave1` skipped under TSan because `test_wave1` invokes `dispatch_exception_ctx` from a POSIX `SIGSEGV` handler; both run in `sanitize-gate.sh` and `build-test.sh`).
+- **Four `test_d3d.cpp` fixtures (`-Wc99-designator`)** — FIXED: `g_dev_vtbl`, `g_ctx_vtbl`, `g_sc_vtbl`, and `g_real_factory_vtbl` now use positional/constructor initialization with zero `-Wc99-designator` warnings in `tools/build-test.sh`.
 - **Crash reporting** — local crash bundles implemented and gated (`crash_report_write`, dashboard bundle export); network POST is plan-only until a maintainer endpoint is set up (see `docs/crash-reporting-plan.md`).
 
 ## Honesty contract

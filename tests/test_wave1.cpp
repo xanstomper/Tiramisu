@@ -66,8 +66,8 @@ int TRT_STDCALL trt_GetOverlappedResult(void* h, void* ovl, u32* bytes,
 void* TRT_STDCALL trt_AddVectoredExceptionHandler(u32 first, void* handler);
 u32 TRT_STDCALL trt_RemoveVectoredExceptionHandler(void* handle);
 void TRT_STDCALL trt_RaiseException(u32 code, u32 flags, u32 count, u64* args);
-void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const wchar_t* cls,
-                                      const wchar_t* title, u32 style,
+void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls,
+                                      const u16* title, u32 style,
                                       int x, int y, int w, int h,
                                       void* parent, void* menu, void* inst,
                                       void* param);
@@ -493,7 +493,9 @@ int main() {
     void* wins[24] = {};
     bool all_unique = true;
     for (int i = 0; i < 24; ++i) {
-      wins[i] = trt_CreateWindowExW(0, L"STATIC", L"W", 0, 0, 0, 64, 64,
+      wins[i] = trt_CreateWindowExW(0, reinterpret_cast<const u16*>(u"STATIC"),
+                                    reinterpret_cast<const u16*>(u"W"), 0, 0, 0,
+                                    64, 64,
                                     nullptr, nullptr, nullptr, nullptr);
       if (!wins[i]) all_unique = false;
       for (int j = 0; j < i; ++j) {
@@ -606,12 +608,12 @@ int main() {
       std::this_thread::yield();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
-    collide[64] = 2;
+    __atomic_store_n(&collide[64], 2u, __ATOMIC_RELEASE);
     trt_WakeByAddressSingle(&collide[64]);
     tb.join();
     const bool targeted = b_done.load(std::memory_order_acquire) &&
                           !a_done.load(std::memory_order_acquire);
-    collide[0] = 2;
+    __atomic_store_n(&collide[0], 2u, __ATOMIC_RELEASE);
     trt_WakeByAddressAll(&collide[0]);
     ta.join();
     CHECK(targeted && a_done.load(std::memory_order_acquire),

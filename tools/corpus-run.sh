@@ -58,7 +58,7 @@ clang++ -std=c++17 -O2 -Wall -no-pie -Ithird_party/mono/usr/include/mono-2.0 \
 
 # --- smallest-to-largest corpus DLLs (DLLs only: DllMain is the target) ---
 CORPUS_DIR="corpus-local"
-mapfile -t DLLS < <(find "$CORPUS_DIR" -maxdepth 2 -type f -iname '*.dll' 2>/dev/null | \
+mapfile -t DLLS < <(find -L "$CORPUS_DIR" -maxdepth 2 -type f -iname '*.dll' 2>/dev/null | \
   xargs -r ls -la 2>/dev/null | sort -k5 -n | awk '{print $NF}')
 
 if [[ ${#DLLS[@]} -eq 0 ]]; then
