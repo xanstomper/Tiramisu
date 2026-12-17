@@ -73,6 +73,9 @@ constexpr dashboard_setting<int> dashboard_numbers[] = {
     {"input_deadzone", &host_settings::input_deadzone},
     {"audio_buffer_ms", &host_settings::audio_buffer_ms},
     {"texture_quality", &host_settings::texture_quality},
+    {"dashboard_theme", &host_settings::dashboard_theme},
+    {"quick_menu_binding", &host_settings::quick_menu_binding},
+    {"exit_game_binding", &host_settings::exit_game_binding},
 };
 constexpr dashboard_setting<std::string> dashboard_text[] = {
     {"default_input", &host_settings::default_input},
@@ -281,7 +284,10 @@ int make_dir(std::string dir) {
 int rebuild_live_settings() {
   g_live = g_base;
   const int profile_keys = g_live.apply_ini(g_profile_ini);
-  return profile_keys + g_live.apply_ini(g_env_ini);
+  const int env_keys = g_live.apply_ini(g_env_ini);
+  g_live.telemetry_prompt_done = g_base.telemetry_prompt_done;
+  g_live.crash_report = g_base.telemetry_prompt_done && g_base.crash_report;
+  return profile_keys + env_keys;
 }
 
 bool write_ini_atomic(const std::string& path, const std::string& text) {
@@ -324,10 +330,15 @@ std::string host_settings::to_ini() const {
   s += steam_auth ? "steam_auth=1\n" : "steam_auth=0\n";
   s += fsb_decode ? "fsb_decode=1\n" : "fsb_decode=0\n";
   s += crash_report ? "crash_report=1\n" : "crash_report=0\n";
+  s += telemetry_prompt_done ? "telemetry_prompt_done=1\n"
+                             : "telemetry_prompt_done=0\n";
   s += show_qr ? "show_qr=1\n" : "show_qr=0\n";
   s += show_fps ? "show_fps=1\n" : "show_fps=0\n";
   s += show_sysinfo ? "show_sysinfo=1\n" : "show_sysinfo=0\n";
   s += quick_menu_enabled ? "quick_menu_enabled=1\n" : "quick_menu_enabled=0\n";
+  snprintf(buf, sizeof(buf), "dashboard_theme=%d\nquick_menu_binding=%d\nexit_game_binding=%d\n",
+           dashboard_theme, quick_menu_binding, exit_game_binding);
+  s += buf;
   s += "launch_args=";
   s += launch_args;
   s += "\n";
@@ -408,6 +419,14 @@ int host_settings::apply_ini(const std::string& text) {
       fsb_decode = (val == "1" || val == "true");
     } else if (key == "crash_report") {
       crash_report = (val == "1" || val == "true");
+    } else if (key == "telemetry_prompt_done") {
+      telemetry_prompt_done = (val == "1" || val == "true");
+    } else if (key == "dashboard_theme") {
+      dashboard_theme = clampi(atoi(val.c_str()), 0, 3);
+    } else if (key == "quick_menu_binding") {
+      quick_menu_binding = clampi(atoi(val.c_str()), 0, 3);
+    } else if (key == "exit_game_binding") {
+      exit_game_binding = clampi(atoi(val.c_str()), 0, 1);
     } else if (key == "show_qr") {
       show_qr = (val == "1" || val == "true");
     } else if (key == "show_fps") {
@@ -470,7 +489,7 @@ static std::string settings_environment_ini() {
       "mouse_speed",    "wheel_speed",        "pad_vibration",
       "os_major",       "os_minor",           "os_build",
       "win11_personality", "write_watch",     "steam_auth",
-      "fsb_decode",     "crash_report",       "resolution_scale",
+      "fsb_decode",     "resolution_scale",
       "frame_rate_cap", "memory_budget_mb",   "deferred_vmem_threshold_mb", "vsync",
       "shader_cache",   "audio_buffer_ms",    "input_deadzone",
       "texture_quality", "log_lines",
@@ -974,11 +993,37 @@ bool settings_store(const host_settings& s, const std::string& local_state) {
     if (!valid_ini_text(*text)) return false;
   host_settings c;
   c.apply_ini(s.to_ini());
+  c.telemetry_prompt_done = g_base.telemetry_prompt_done;
+  c.crash_report = g_base.crash_report;
+  if (local_state.empty()) return false;
   if (!write_ini_atomic(local_state + k_sep + "settings.ini", c.to_ini()))
     return false;
   g_base = std::move(c);
   rebuild_live_settings();
   return true;
+}
+
+bool settings_set_telemetry_consent(bool opted_in, const std::string& local_state) {
+  if (local_state.empty()) return false;
+  std::lock_guard<std::mutex> lock(g_mu);
+  auto updated = g_base;
+  updated.telemetry_prompt_done = true;
+  updated.crash_report = opted_in;
+  if (!write_ini_atomic(local_state + k_sep + "settings.ini", updated.to_ini()))
+    return false;
+  g_base = std::move(updated);
+  rebuild_live_settings();
+  return true;
+}
+
+int settings_dashboard_theme() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  return g_base.dashboard_theme;
+}
+
+host_shortcuts settings_shortcuts() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  return {g_live.quick_menu_enabled, g_base.quick_menu_binding, g_base.exit_game_binding};
 }
 
 host_settings settings_get() {

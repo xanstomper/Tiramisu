@@ -289,7 +289,7 @@ static const char* k_upload_page =
   "const root=singleDir?dirs[0].name:(dirs.length===1&&out.length?dirs[0].name:'');"
   "await uploadFiles(out,root);}"
   "else if(e.dataTransfer.files.length){const f=e.dataTransfer.files[0];if(/\\.zip$/i.test(f.name))uploadZip(f);else uploadFiles([...e.dataTransfer.files].map(x=>({file:x,rel:x.name,stripFirst:false})),'');}}"
-  "}catch(err){setLog('Drop upload error: '+err.message);uploadBusy=false;}};"
+  "catch(err){setLog('Drop upload error: '+err.message);uploadBusy=false;}};"
   "async function uploadCover(name,inp){const f=inp.files[0];if(!f)return;"
   "setLog('Uploading cover art for '+name+'...');"
   "try{const r=await sendWithRetry('PUT','/api/cover/'+encodeURIComponent(name),f,null);"

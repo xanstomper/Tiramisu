@@ -1100,6 +1100,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_crash_report"
 "$out/test_crash_report"
 
+# --- 49b. Anonymous telemetry: queue, JSON shape, caps, opt-out purge ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_telemetry.cpp src/host/telemetry.cpp src/host/crash_report.cpp \
+  src/host/console_detect.cpp src/host/settings.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_telemetry"
+"$out/test_telemetry"
+
 # --- 50. ABI conformance ratchet: every claimed BUILTIN symbol must answer the
 #         x86 dispatcher's argument-count question. A symbol without an entry
 #         is a silent stack corruption, not a missing feature. The gap set is
