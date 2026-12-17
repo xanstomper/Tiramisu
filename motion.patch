@@ -1,0 +1,2355 @@
+diff --git a/src/host/dashboard_motion.h b/src/host/dashboard_motion.h
+new file mode 100644
+index 0000000..7194ab6
+--- /dev/null
++++ b/src/host/dashboard_motion.h
+@@ -0,0 +1,148 @@
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++
++namespace longan::motion {
++// Values are persistent IDs. Append new entries after the existing effects.
++enum Background {
++  classic,
++  aurora,
++  silk,
++  hyperspeed,
++  threads,
++  orb,
++  lightning,
++  ether,
++  veil,
++  chrome,
++  glitch,
++  particles,
++  pixels,
++  grid,
++  mesh,
++  noise,
++  metal,
++  waves,
++  prism,
++  dither,
++  vortex,
++  background_count
++};
++enum Interaction {
++  magnetic,
++  spotlight,
++  tilt,
++  glare,
++  border,
++  elastic,
++  dock,
++  dissolve,
++  blur,
++  shiny,
++  glitch_text,
++  gradient_text,
++  count_up,
++  fluid_tabs,
++  stagger,
++  morph,
++  scrolling,
++  ripple,
++  focus_glow,
++  glass,
++  interaction_count
++};
++inline constexpr const wchar_t* backgrounds[] = {
++    L"Classic dashboard", L"Aurora Flow",    L"Silk Motion",
++    L"Hyperspeed",        L"Threads",        L"Plasma Orb",
++    L"Lightning",         L"Liquid Ether",   L"Dark Veil",
++    L"Iridescent Chrome", L"Digital Glitch", L"Particle Field",
++    L"Pixelated Flow",    L"Infinite Grid",  L"Gradient Mesh",
++    L"Noise Field",       L"Liquid Metal",   L"Energy Waves",
++    L"Prism Shift",       L"Dither Motion",  L"Vortex"};
++inline constexpr const wchar_t* interactions[] = {
++    L"Magnetic buttons",    L"Spotlight cards",    L"Tilted cards",       L"Glare hover",
++    L"Animated border",     L"Elastic navigation", L"Dock magnification", L"Pixel transition",
++    L"Blur reveal",         L"Shiny text",         L"Glitch text",        L"Gradient text",
++    L"Count-up statistics", L"Fluid tabs",         L"Staggered cards",    L"Morphing panels",
++    L"Physics scrolling",   L"Selection ripple",   L"Focus glow",         L"Dynamic glass"};
++static_assert(std::size(backgrounds) == background_count &&
++              std::size(interactions) == interaction_count);
++inline constexpr const wchar_t* palettes[] = {L"Dashboard tint", L"Moonstone", L"Glacier",
++                                              L"Spectral",       L"Ember",     L"Viridian",
++                                              L"Artist palette"};
++struct Config {
++  int effect = classic, palette = 6, speed = 100, intensity = 85, glow = 45, distortion = 50,
++      frequency = 100, density = 1024, pixel = 7, reverse = 0, reactive = 1, fps = 30, quality = 1,
++      reduced = 0, spring = 12, damping = 85, flags = 0, adaptive = 1, theme = -1, lowTint = 0,
++      highTint = 0;
++  bool operator==(const Config&) const = default;
++};
++struct Field {
++  int Config::* member;
++  int lo, hi, step;
++  const wchar_t* label;
++};
++inline constexpr Field fields[] = {
++    {&Config::effect, 0, background_count - 1, 1, L"Background"},
++    {&Config::palette, 0, 6, 1, L"Palette"},
++    {&Config::speed, 10, 200, 10, L"Speed (%)"},
++    {&Config::intensity, 0, 100, 5, L"Intensity (%)"},
++    {&Config::glow, 0, 100, 5, L"Glow (%)"},
++    {&Config::distortion, 0, 100, 5, L"Distortion (%)"},
++    {&Config::frequency, 40, 200, 10, L"Spatial frequency (%)"},
++    {&Config::density, 128, 4096, 128, L"Particle count"},
++    {&Config::pixel, 2, 24, 1, L"Pixel size"},
++    {&Config::reverse, 0, 1, 1, L"Reverse direction"},
++    {&Config::reactive, 0, 1, 1, L"React to input"},
++    {&Config::fps, 15, 60, 15, L"Background FPS"},
++    {&Config::quality, 0, 2, 1, L"Render quality"},
++    {&Config::reduced, 0, 1, 1, L"Reduce motion"},
++    {&Config::spring, 5, 24, 1, L"Spring frequency"},
++    {&Config::damping, 50, 100, 5, L"Spring damping (%)"},
++    {&Config::flags, 0, (1 << interaction_count) - 1, 1, L"Interactions"},
++    {&Config::adaptive, 0, 1, 1, L"Adaptive quality"},
++    {&Config::theme, -1, 7, 1, L"Dashboard theme"},
++    {&Config::lowTint, 0, 8, 1, L"Shadow color"},
++    {&Config::highTint, 0, 8, 1, L"Highlight color"}};
++inline void validate(Config& c) {
++  for (auto& f : fields) c.*f.member = std::clamp(c.*f.member, f.lo, f.hi);
++}
++struct Session {
++  Config applied, draft;
++  bool editing = false;
++  void begin() {
++    draft = applied;
++    editing = true;
++  }
++  void cancel() { editing = false; }
++  const Config& current() const { return editing ? draft : applied; }
++};
++inline Session session;
++inline int theme_index(int base) {
++  return session.current().theme < 0 ? base : session.current().theme;
++}
++inline bool system_reduced = false;
++inline bool reduced() { return system_reduced || session.current().reduced; }
++inline bool enabled(Interaction id) {
++  const auto& c = session.current();
++  return !reduced() && (c.flags & (1 << id));
++}
++struct Spring {
++  float pos = 0, velocity = 0;
++  void step(float target, float dt, const Config& c) {
++    dt = std::clamp(dt, 0.f, 0.05f);
++    const int steps = std::max(1, int(std::ceil(dt * 120)));
++    const float h = dt / steps, w = float(c.spring);
++    for (int i = 0; i < steps; ++i) {
++      velocity += ((target - pos) * w * w - 2 * w * (float(c.damping) / 100) * velocity) * h;
++      pos += velocity * h;
++    }
++  }
++};
++inline float pointer_x = .5f, pointer_y = .5f, delta = .016f;
++inline bool focused = true;
++inline int gallery_page = -1;
++inline int gallery_start(int selected) { return 1 + 5 * ((std::max(1, selected) - 1) / 5); }
++}  // namespace longan::motion
+diff --git a/src/host/dashboard_motion_drawing.inl b/src/host/dashboard_motion_drawing.inl
+new file mode 100644
+index 0000000..83f0090
+--- /dev/null
++++ b/src/host/dashboard_motion_drawing.inl
+@@ -0,0 +1,140 @@
++// Native dashboard drawing helpers. Included inside ui.cpp's private namespace.
++motion::Spring nav_spring, library_scroll, stat_count, tab_morph;
++float ripple_time = 1.f, ripple_x = .5f, ripple_y = .5f;
++struct motion_transform {
++  D2D1::Matrix3x2F original;
++  motion_transform(const D2D1::Matrix3x2F& transform) {
++    g_ctx->GetTransform(&original);
++    g_ctx->SetTransform(transform * original);
++  }
++  ~motion_transform() { g_ctx->SetTransform(original); }
++};
++void card_light(float x, float y, float w, float h, bool active) {
++  if (!active)
++    return;
++  const auto center = D2D1::Point2F(
++      x + w * (g_controller_active ? .52f : std::clamp((g_ptr_x - x) / w, .08f, .92f)),
++      y + h * (g_controller_active ? .26f : std::clamp((g_ptr_y - y) / h, .08f, .92f)));
++  if (motion::enabled(motion::spotlight) || motion::enabled(motion::glare)) {
++    D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(.86f, .9f, 1.f, .24f)},
++                                  {1, D2D1::ColorF(.55f, .72f, 1.f, 0.f)}};
++    winrt::com_ptr<ID2D1GradientStopCollection> colors;
++    if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 2, colors.put()))) {
++      if (motion::enabled(motion::spotlight)) {
++        winrt::com_ptr<ID2D1RadialGradientBrush> brush;
++        if (SUCCEEDED(g_ctx->CreateRadialGradientBrush(
++                D2D1::RadialGradientBrushProperties(center, {0, 0}, w * .54f, h * .88f),
++                colors.get(), brush.put())))
++          fill_rrect(x, y, w, h, sc(18), brush.get());
++      }
++      if (motion::enabled(motion::glare)) {
++        float a = x + w * (.5f + .43f * std::sin(g_anim_time * .85f));
++        winrt::com_ptr<ID2D1LinearGradientBrush> brush;
++        if (SUCCEEDED(g_ctx->CreateLinearGradientBrush(
++                D2D1::LinearGradientBrushProperties({a, y}, {a + w * .20f, y + h * .15f}),
++                colors.get(), brush.put())))
++          fill_rrect(x, y, w, h, sc(18), brush.get());
++      }
++    }
++  }
++  if (motion::enabled(motion::focus_glow)) {
++    float old = g_br_accent->GetOpacity();
++    g_br_accent->SetOpacity(.24f + .10f * std::sin(g_anim_time * 2));
++    stroke_rrect(x - sc(2), y - sc(2), w + sc(4), h + sc(4), sc(19), g_br_accent, sc(4));
++    g_br_accent->SetOpacity(old);
++  }
++  if (motion::enabled(motion::border)) {
++    float a = .5f + .5f * std::sin(g_anim_time * 1.3f);
++    D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(1, 1, 1, 0)},
++                                  {.5f, D2D1::ColorF(.8f, .9f, 1, .9f)},
++                                  {1, D2D1::ColorF(1, 1, 1, 0)}};
++    winrt::com_ptr<ID2D1GradientStopCollection> colors;
++    winrt::com_ptr<ID2D1LinearGradientBrush> brush;
++    if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 3, colors.put())) &&
++        SUCCEEDED(g_ctx->CreateLinearGradientBrush(
++            D2D1::LinearGradientBrushProperties({x + (a - .35f) * w, y},
++                                                {x + (a + .35f) * w, y + h}),
++            colors.get(), brush.put())))
++      stroke_rrect(x, y, w, h, sc(18), brush.get(), sc(2.2f));
++  }
++}
++D2D1::Matrix3x2F card_tilt(float x, float y, float w, float h, bool active) {
++  if (!active || !motion::enabled(motion::tilt))
++    return D2D1::Matrix3x2F::Identity();
++  float u = g_controller_active ? .55f : std::clamp(2 * (g_ptr_x - x) / w - 1, -1.f, 1.f);
++  float v = g_controller_active ? -.35f : std::clamp(2 * (g_ptr_y - y) / h - 1, -1.f, 1.f);
++  return D2D1::Matrix3x2F::Skew(2.6f * u, 1.5f * v, {x + w * .5f, y + h * .5f}) *
++         D2D1::Matrix3x2F::Scale(1 - .018f * std::abs(u), 1 - .015f * std::abs(v),
++                                 {x + w * .5f, y + h * .5f});
++}
++void motion_heading(float x, float y, float w, float h, const wchar_t* title) {
++  bool shine = motion::enabled(motion::shiny), gradient = motion::enabled(motion::gradient_text);
++  if (motion::enabled(motion::glitch_text) && g_tab_t >= .29f && g_tab_t < .44f) {
++    text_out(g_f_h2, x + sc(2), y, w, h, title, g_br_accent);
++    text_out(g_f_h2, x - sc(2), y + sc(1), w, h, title, g_br_dim);
++  }
++  if (shine || gradient) {
++    D2D1_GRADIENT_STOP stops[] = {{0, gradient ? D2D1::ColorF(.57f, .68f, 1) : g_champ_hi},
++                                  {.5f, D2D1::ColorF(1.f, 1.f, 1.f)},
++                                  {1, gradient ? D2D1::ColorF(.85f, .65f, .97f) : g_champ_lo}};
++    winrt::com_ptr<ID2D1GradientStopCollection> colors;
++    winrt::com_ptr<ID2D1LinearGradientBrush> brush;
++    float left = x + w * (.05f + .49f * std::sin(g_anim_time * (shine ? .85f : .33f)));
++    if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 3, colors.put())) &&
++        SUCCEEDED(g_ctx->CreateLinearGradientBrush(
++            D2D1::LinearGradientBrushProperties({left, y}, {left + w * .65f, y + h}), colors.get(),
++            brush.put()))) {
++      text_out(g_f_h2, x, y, w, h, title, brush.get());
++      return;
++    }
++  }
++  text_out(g_f_h2, x, y, w, h, title, g_br_white);
++}
++void draw_motion_overlay() {
++  if (motion::enabled(motion::dissolve) && g_tab_t < .33f) {
++    const int cols = 32, rows = 18;
++    for (int j = 0; j < rows; j++)
++      for (int i = 0; i < cols; i++) {
++        unsigned n = unsigned(j * cols + i + 1) * 2654435761u;
++        if (float(n >> 24) / 256.f < g_tab_t / .33f)
++          continue;
++        g_ctx->FillRectangle(
++            {i * g_w / cols, j * g_h / rows, (i + 1) * g_w / cols, (j + 1) * g_h / rows}, g_br_ink);
++      }
++  }
++  if (motion::enabled(motion::ripple) && ripple_time < .48f) {
++    float alpha = g_br_accent->GetOpacity();
++    g_br_accent->SetOpacity(.62f * (1 - ripple_time / .48f));
++    float radius = sc(5 + 72 * ripple_time);
++    g_ctx->DrawEllipse({{ripple_x * g_w, ripple_y * g_h}, radius, radius}, g_br_accent, sc(2));
++    g_br_accent->SetOpacity(alpha);
++  }
++}
++// Record the page contents only during its short reveal; input and top-level navigation remain
++// live.
++struct page_blur {
++  winrt::com_ptr<ID2D1Image> old;
++  winrt::com_ptr<ID2D1CommandList> commands;
++  winrt::com_ptr<ID2D1Effect> effect;
++  page_blur() {
++    if (!motion::enabled(motion::blur) || g_tab_t >= .23f)
++      return;
++    constexpr GUID gaussianBlur = {
++        0x1feb6d69, 0x2fe6, 0x4ac9, {0x8c, 0x58, 0x1d, 0x7f, 0x93, 0xe7, 0xa6, 0xa5}};
++    if (FAILED(g_ctx->CreateEffect(gaussianBlur, effect.put())) ||
++        FAILED(g_ctx->CreateCommandList(commands.put())))
++      return;
++    g_ctx->GetTarget(old.put());
++    g_ctx->SetTarget(commands.get());
++  }
++  ~page_blur() {
++    if (!old)
++      return;
++    g_ctx->SetTarget(old.get());
++    if (FAILED(commands->Close()))
++      return;
++    effect->SetInput(0, commands.get());
++    effect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sc(3.8f) * (1 - g_tab_t / .23f));
++    g_ctx->DrawImage(effect.get());
++  }
++};
+diff --git a/src/host/dashboard_motion_editor.h b/src/host/dashboard_motion_editor.h
+new file mode 100644
+index 0000000..86576a8
+--- /dev/null
++++ b/src/host/dashboard_motion_editor.h
+@@ -0,0 +1,196 @@
++#pragma once
++#include "dashboard_motion_store.h"
++#include <vector>
++namespace longan::motion {
++enum class Action { field, toggle, background, cadence, style, save, load, apply, cancel };
++struct Row {
++  Action action;
++  int index;
++  const wchar_t* label;
++};
++struct Editor {
++  int tab = 0, cursor = 0;
++  static constexpr const wchar_t* tabs[] = {L"Backgrounds", L"Interactions", L"Motion", L"Advanced",
++                                            L"Presets"};
++  std::wstring message;
++  void open() {
++    session.begin();
++    tab = 0;
++    cursor = session.draft.effect;
++    message.clear();
++  }
++  std::vector<Row> rows() const {
++    std::vector<Row> result;
++    auto add = [&](int n) { result.push_back({Action::field, n, fields[n].label}); };
++    const int e = session.draft.effect;
++    if (tab == 0)
++      for (int i = 0; i < background_count; i++)
++        result.push_back({Action::background, i, backgrounds[i]});
++    if (tab == 1)
++      for (int i = 0; i < interaction_count; i++)
++        result.push_back({Action::toggle, i, interactions[i]});
++    if (tab == 2) {
++      result.push_back({Action::cadence, 0, L"Gentle spring"});
++      result.push_back({Action::cadence, 1, L"Snappy spring"});
++      if (e != classic) {
++        add(2);
++        add(9);
++      }
++      add(14);
++      add(15);
++      add(13);
++    }
++    if (tab == 3)
++      add(18);
++    if (tab == 3 && e != classic) {
++      add(1);
++      add(19);
++      add(20);
++      add(3);
++      add(4);
++      if (e == aurora || e == silk || e == threads || e == orb || e == lightning || e == ether ||
++          e == veil || e == chrome || e == glitch || e == particles || e == metal || e == waves ||
++          e == prism || e == vortex)
++        add(5);
++      if (e != pixels && e != dither && e != particles && e != vortex)
++        add(6);
++      if (e == particles || e == vortex)
++        add(7);
++      if (e == pixels || e == dither)
++        add(8);
++      if (e != pixels && e != dither)
++        add(10);
++      add(11);
++      add(12);
++      add(17);
++    }
++    if (tab == 4) {
++      result.push_back({Action::style, 0, L"Classic champagne"});
++      result.push_back({Action::style, 1, L"Moonstone silk"});
++      result.push_back({Action::style, 2, L"Aurora glass"});
++      result.push_back({Action::style, 3, L"Iridescent chrome"});
++    }
++    if (tab == 4)
++      for (int i = 1; i <= 3; i++) {
++        result.push_back({Action::save, i, L"Save draft to slot"});
++        result.push_back({Action::load, i, L"Preview saved slot"});
++      }
++    result.push_back({Action::apply, 0, L"Apply changes"});
++    result.push_back({Action::cancel, 0, L"Cancel"});
++    return result;
++  }
++  int first() const { return std::clamp(cursor - 3, 0, std::max(0, int(rows().size()) - 7)); }
++  void select_tab(int n) {
++    tab = (n + 5) % 5;
++    cursor = 0;
++    message.clear();
++  }
++  void move(int dir) {
++    const auto r = rows();
++    cursor = std::clamp(cursor + dir, 0, int(r.size()) - 1);
++    if (r[cursor].action == Action::background)
++      session.draft.effect = r[cursor].index;
++  }
++  std::wstring value(Row row) const {
++    const Config& c = session.draft;
++    switch (row.action) {
++      case Action::background:
++        return row.index == c.effect ? L"Previewing" : L"";
++      case Action::toggle:
++        return c.flags & (1 << row.index) ? L"On" : L"Off";
++      case Action::field: {
++        const auto& f = fields[row.index];
++        int v = c.*f.member;
++        if (row.index == 1)
++          return palettes[v];
++        if (row.index == 18) {
++          constexpr const wchar_t* themes[] = {
++              L"Use dashboard setting", L"Champagne", L"Azure",  L"Crimson", L"Emerald",
++              L"Ultraviolet",           L"Sunset",    L"Sakura", L"Ghost"};
++          return themes[v + 1];
++        }
++        if (row.index == 19 || row.index == 20) {
++          constexpr const wchar_t* tints[] = {L"From palette", L"Pearl",  L"Glacier",
++                                              L"Cobalt",       L"Orchid", L"Rose",
++                                              L"Amber",        L"Jade",   L"Graphite"};
++          return tints[v];
++        }
++        if (row.index == 12) {
++          constexpr const wchar_t* q[] = {L"Low", L"Balanced", L"High"};
++          return q[v];
++        }
++        if (f.hi == 1)
++          return v ? L"On" : L"Off";
++        return std::to_wstring(v);
++      }
++      case Action::save:
++      case Action::load:
++        return std::to_wstring(row.index);
++      default:
++        return L"";
++    }
++  }
++  void activate(int direction, bool explicitPress) {
++    auto r = rows();
++    auto row = r[std::clamp(cursor, 0, int(r.size()) - 1)];
++    auto& c = session.draft;
++    switch (row.action) {
++      case Action::background:
++        c.effect = row.index;
++        break;
++      case Action::toggle:
++        c.flags ^= 1 << row.index;
++        break;
++      case Action::field: {
++        const auto& f = fields[row.index];
++        int& v = c.*f.member;
++        v = f.hi == 1 ? !v : std::clamp(v + direction * f.step, f.lo, f.hi);
++        break;
++      }
++      case Action::cadence:
++        c.spring = row.index ? 19 : 9;
++        c.damping = row.index ? 78 : 97;
++        break;
++      case Action::style: {
++        if (!explicitPress)
++          break;
++        int reduce = c.reduced;
++        c = Config{};
++        c.reduced = reduce;
++        if (row.index) {
++          constexpr int styles[] = {classic, silk, aurora, chrome};
++          c.effect = styles[row.index];
++          c.flags = (1 << elastic) | (1 << border) | (1 << spotlight) | (1 << focus_glow) |
++                    (1 << fluid_tabs) | (1 << glass);
++          c.palette = row.index == 1 ? 1 : row.index == 2 ? 5 : 3;
++          c.spring = row.index == 2 ? 10 : 14;
++        }
++        break;
++      }
++      case Action::save:
++        if (explicitPress)
++          message = write_config(row.index, c) ? L"Preset saved" : L"Could not save this preset";
++        break;
++      case Action::load:
++        if (explicitPress)
++          message = read_config(row.index, c) ? L"Previewing saved preset"
++                                              : L"No readable preset in this slot";
++        break;
++      case Action::apply:
++        if (explicitPress) {
++          if (write_config(0, c)) {
++            session.applied = c;
++            session.cancel();
++          } else
++            message = L"Could not save changes";
++        }
++        break;
++      case Action::cancel:
++        if (explicitPress)
++          session.cancel();
++        break;
++    }
++  }
++};
++inline Editor editor;
++}  // namespace longan::motion
+diff --git a/src/host/dashboard_motion_flow.h b/src/host/dashboard_motion_flow.h
+new file mode 100644
+index 0000000..a1d6757
+--- /dev/null
++++ b/src/host/dashboard_motion_flow.h
+@@ -0,0 +1,68 @@
++#pragma once
++#include "dashboard_motion.h"
++namespace longan::motion {
++// A bounded semi-Lagrangian velocity grid with Jacobi pressure projection.
++// The pixel shader reconstructs the field between cells.
++struct Flow {
++  struct Vec {
++    float x = 0, y = 0;
++  };
++  std::array<Vec, 96> cells{};
++  float lastX = .5f, lastY = .5f;
++  static int index(int x, int y) { return std::clamp(y, 0, 7) * 12 + std::clamp(x, 0, 11); }
++  Vec sample(float x, float y) const {
++    x = std::clamp(x, 0.f, 11.f);
++    y = std::clamp(y, 0.f, 7.f);
++    int i = int(x), j = int(y);
++    float fx = x - i, fy = y - j;
++    Vec r{};
++    for (int b = 0; b < 2; b++)
++      for (int a = 0; a < 2; a++) {
++        float w = (a ? fx : 1 - fx) * (b ? fy : 1 - fy);
++        auto v = cells[index(i + a, j + b)];
++        r.x += v.x * w;
++        r.y += v.y * w;
++      }
++    return r;
++  }
++  void tick(float dt, float t, float px, float py) {
++    auto next = cells;
++    for (int y = 0; y < 8; y++)
++      for (int x = 0; x < 12; x++) {
++        int i = index(x, y);
++        auto v = sample(x - cells[i].x * dt * 8, y - cells[i].y * dt * 8);
++        float dx = float(x) / 11 - px, dy = float(y) / 7 - py,
++              w = std::exp(-20 * (dx * dx + dy * dy));
++        next[i] = {
++            v.x * (1 - .6f * dt) + w * (px - lastX) * 2 + dt * .23f * std::sin(y * .7f + t * .3f),
++            v.y * (1 - .6f * dt) + w * (py - lastY) * 2 + dt * .23f * std::cos(x * .5f - t * .27f)};
++      }
++    cells = next;
++    lastX = px;
++    lastY = py;
++    std::array<float, 96> pressure{}, temp{}, div{};
++    for (int y = 0; y < 8; y++)
++      for (int x = 0; x < 12; x++)
++        div[index(x, y)] = .5f * (cells[index(x + 1, y)].x - cells[index(x - 1, y)].x +
++                                  cells[index(x, y + 1)].y - cells[index(x, y - 1)].y);
++    for (int k = 0; k < 5; k++) {
++      for (int y = 0; y < 8; y++)
++        for (int x = 0; x < 12; x++)
++          temp[index(x, y)] =
++              .25f * (pressure[index(x - 1, y)] + pressure[index(x + 1, y)] +
++                      pressure[index(x, y - 1)] + pressure[index(x, y + 1)] - div[index(x, y)]);
++      pressure.swap(temp);
++    }
++    for (int y = 0; y < 8; y++)
++      for (int x = 0; x < 12; x++) {
++        auto& v = cells[index(x, y)];
++        v.x -= .5f * (pressure[index(x + 1, y)] - pressure[index(x - 1, y)]);
++        v.y -= .5f * (pressure[index(x, y + 1)] - pressure[index(x, y - 1)]);
++        if (x == 0 || x == 11)
++          v.x = 0;
++        if (y == 0 || y == 7)
++          v.y = 0;
++      }
++  }
++};
++}  // namespace longan::motion
+diff --git a/src/host/dashboard_motion_gpu.h b/src/host/dashboard_motion_gpu.h
+new file mode 100644
+index 0000000..ab0a009
+--- /dev/null
++++ b/src/host/dashboard_motion_gpu.h
+@@ -0,0 +1,344 @@
++#pragma once
++#include "dashboard_motion_flow.h"
++#include "dashboard_motion_shaders.h"
++#include <d3d11.h>
++#include <d3dcompiler.h>
++#include <winrt/base.h>
++#ifdef TRT_DASHBOARD_MOTION_BENCH
++#include "../../tests/dashboard_motion_xbox.h"
++#endif
++namespace longan::motion {
++struct Parameters {
++  float timeSize[4], low[4], high[4], surface[4], input[4];
++  std::array<Flow::Vec, 96> flow;
++};
++static_assert(sizeof(Parameters) == 848);
++class Renderer {
++  template <class T>
++  using Ptr = winrt::com_ptr<T>;
++  Ptr<ID3D11Device> owner;
++  Ptr<ID3D11VertexShader> vs, pointVS;
++  Ptr<ID3D11PixelShader> ps, pointPS, copyPS, tilePS;
++  Ptr<ID3D11Buffer> cb;
++  Ptr<ID3D11SamplerState> sampler;
++  Ptr<ID3D11BlendState> additive;
++  Ptr<ID3D11RenderTargetView> target;
++  Ptr<ID3D11ShaderResourceView> image;
++  UINT width = 0, height = 0;
++  bool ready = false, valid = false, wasMoving = false;
++#ifdef TRT_DASHBOARD_MOTION_BENCH
++  FrameTimer timer;
++#endif
++  Config previous;
++  Flow fluid;
++  float drawn = -100, lastTick = -1, clock = 0, scalePenalty = 0, slow = 0, fast = 0;
++  static Ptr<ID3DBlob> compile(const char* entry, const char* profile) {
++    Ptr<ID3DBlob> code, error;
++    if (FAILED(D3DCompile(shader_source, sizeof(shader_source) - 1, nullptr, nullptr, nullptr,
++                          entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(),
++                          error.put()))) {
++      if (error)
++        log_line(static_cast<const char*>(error->GetBufferPointer()));
++      return {};
++    }
++    return code;
++  }
++  bool init(ID3D11Device* d) {
++    owner.copy_from(d);
++    auto vertex = [&](const char* name, Ptr<ID3D11VertexShader>& out) {
++      auto code = compile(name, "vs_5_0");
++      return code && SUCCEEDED(d->CreateVertexShader(code->GetBufferPointer(),
++                                                     code->GetBufferSize(), nullptr, out.put()));
++    };
++    auto pixel = [&](const char* name, Ptr<ID3D11PixelShader>& out) {
++      auto code = compile(name, "ps_5_0");
++      return code && SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
++                                                    nullptr, out.put()));
++    };
++    if (!vertex("screenVertex", vs) || !pixel("scene", ps) || !pixel("composite", copyPS) ||
++        !pixel("tileComposite", tilePS) || !vertex("particle", pointVS) ||
++        !pixel("pointColor", pointPS))
++      return false;
++    D3D11_BUFFER_DESC b{};
++    b.ByteWidth = sizeof(Parameters);
++    b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++    D3D11_SAMPLER_DESC s{};
++    s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
++    s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
++    s.MaxLOD = D3D11_FLOAT32_MAX;
++    s.ComparisonFunc = D3D11_COMPARISON_NEVER;
++    D3D11_BLEND_DESC blend{};
++    auto& rt = blend.RenderTarget[0];
++    rt.BlendEnable = TRUE;
++    rt.SrcBlend = rt.DestBlend = rt.SrcBlendAlpha = D3D11_BLEND_ONE;
++    rt.DestBlendAlpha = D3D11_BLEND_ZERO;
++    rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
++    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
++    return SUCCEEDED(d->CreateBuffer(&b, nullptr, cb.put())) &&
++           SUCCEEDED(d->CreateSamplerState(&s, sampler.put())) &&
++           SUCCEEDED(d->CreateBlendState(&blend, additive.put()));
++  }
++  bool resize(UINT w, UINT h) {
++    if (image && w == width && h == height)
++      return true;
++    Ptr<ID3D11Texture2D> tex;
++    Ptr<ID3D11RenderTargetView> next;
++    Ptr<ID3D11ShaderResourceView> view;
++    D3D11_TEXTURE2D_DESC desc{};
++    desc.Width = w;
++    desc.Height = h;
++    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
++    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++    if (FAILED(owner->CreateTexture2D(&desc, nullptr, tex.put())) ||
++        FAILED(owner->CreateRenderTargetView(tex.get(), nullptr, next.put())) ||
++        FAILED(owner->CreateShaderResourceView(tex.get(), nullptr, view.put())))
++      return false;
++    target = std::move(next);
++    image = std::move(view);
++    width = w;
++    height = h;
++    valid = false;
++    return true;
++  }
++  Parameters params(const Config& c, UINT vw, UINT vh, float phase, const float* theme, float scale,
++                    bool moving) {
++    static constexpr float colors[][6] = {{0, 0, 0, 0, 0, 0},
++                                          {.46f, .53f, .69f, .95f, .93f, .99f},
++                                          {.12f, .45f, .67f, .69f, .94f, 1},
++                                          {.56f, .31f, .83f, .45f, .91f, .99f},
++                                          {.71f, .22f, .1f, 1, .75f, .38f},
++                                          {.11f, .45f, .32f, .65f, .96f, .72f}};
++    Parameters p{};
++    p.timeSize[0] = moving ? phase : 1.75f;
++    p.timeSize[1] = float(vw);
++    p.timeSize[2] = float(vh);
++    p.timeSize[3] = float(c.effect);
++    static constexpr int artist[] = {0, 5, 1, 4, 2, 3, 2, 5, 1, 3, 3, 4, 2, 5, 3, 2, 1, 2, 3, 1, 4};
++    static constexpr float swatches[][3] = {
++        {0, 0, 0},         {.93f, .91f, .98f}, {.23f, .85f, .96f},
++        {.19f, .39f, .9f}, {.7f, .36f, .95f},  {.96f, .38f, .56f},
++        {1.f, .65f, .21f}, {.18f, .83f, .55f}, {.22f, .24f, .3f}};
++    const int palette = c.palette == 6 ? artist[c.effect] : c.palette;
++    for (int i = 0; i < 3; i++) {
++      p.low[i] =
++          c.lowTint ? swatches[c.lowTint][i] : (palette ? colors[palette][i] : theme[i] * .68f);
++      p.high[i] = c.highTint ? swatches[c.highTint][i]
++                             : (palette ? colors[palette][i + 3] : .42f + theme[i] * .57f);
++    }
++    p.surface[0] = c.intensity * .01f;
++    p.surface[1] = c.glow * .01f;
++    p.surface[2] = c.distortion * .01f;
++    p.surface[3] = c.frequency * .01f;
++    p.input[0] = c.reactive && moving ? pointer_x : .5f;
++    p.input[1] = c.reactive && moving ? pointer_y : .5f;
++    p.input[2] = float(c.pixel) * scale;
++    p.input[3] = float(c.density);
++    if (c.effect == ether)
++      p.flow = fluid.cells;
++    return p;
++  }
++  void draw_points(ID3D11DeviceContext* ctx, const Config& c, int quality) {
++    if (c.effect == particles || c.effect == vortex) {
++      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++      ctx->VSSetShader(pointVS.get(), nullptr, 0);
++      auto constants = cb.get();
++      ctx->VSSetConstantBuffers(0, 1, &constants);
++      ctx->PSSetShader(pointPS.get(), nullptr, 0);
++      ctx->OMSetBlendState(additive.get(), nullptr, ~0u);
++      ctx->DrawInstanced(4, std::min(c.density, 1024 << quality), 0, 0);
++      ctx->OMSetBlendState(nullptr, nullptr, ~0u);
++      ctx->VSSetShader(vs.get(), nullptr, 0);
++      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    }
++  }
++  Ptr<ID3D11RenderTargetView> galleryTarget;
++  Ptr<ID3D11ShaderResourceView> galleryView;
++  Config galleryConfig;
++  int galleryStart = -1;
++  float galleryDrawn = -100;
++  bool galleryMoving = false;
++  bool create_gallery() {
++    D3D11_TEXTURE2D_DESC desc{};
++    desc.Width = 150 * 5;
++    desc.Height = 100;
++    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
++    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++    Ptr<ID3D11Texture2D> tex;
++    Ptr<ID3D11RenderTargetView> rt;
++    Ptr<ID3D11ShaderResourceView> srv;
++    if (FAILED(owner->CreateTexture2D(&desc, nullptr, tex.put())) ||
++        FAILED(owner->CreateRenderTargetView(tex.get(), nullptr, rt.put())) ||
++        FAILED(owner->CreateShaderResourceView(tex.get(), nullptr, srv.put())))
++      return false;
++    galleryTarget = std::move(rt);
++    galleryView = std::move(srv);
++    return true;
++  }
++
++ public:
++  void reset() { *this = Renderer{}; }
++  void suspend() {
++    if (owner)
++      reset();
++  }
++  void gallery(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11RenderTargetView* back, UINT w,
++               UINT h, float t, const float* theme, bool animate) {
++    if (gallery_page < 1) {
++      galleryTarget = nullptr;
++      galleryView = nullptr;
++      galleryStart = -1;
++      return;
++    }
++    if (owner.get() != device) {
++      reset();
++      ready = init(device);
++    }
++    if (!ready || (!galleryTarget && !create_gallery()))
++      return;
++    Config c = session.current();
++    const bool moving = animate && !reduced();
++    ctx->OMSetDepthStencilState(nullptr, 0);
++    ctx->OMSetBlendState(nullptr, nullptr, ~0u);
++    ctx->RSSetState(nullptr);
++    ctx->IASetInputLayout(nullptr);
++    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ctx->VSSetShader(vs.get(), nullptr, 0);
++    if (galleryStart != gallery_page || !(galleryConfig == c) || moving != galleryMoving ||
++        (moving && t - galleryDrawn >= 1.f / (focused ? 12 : 3))) {
++      galleryStart = gallery_page;
++      galleryDrawn = t;
++      galleryConfig = c;
++      galleryMoving = moving;
++      auto targetView = galleryTarget.get();
++      ctx->OMSetRenderTargets(1, &targetView, nullptr);
++      auto constants = cb.get();
++      ctx->PSSetConstantBuffers(0, 1, &constants);
++      for (int i = 0; i < 5; i++) {
++        c.effect = gallery_page + i;
++        D3D11_VIEWPORT tile{150.f * i, 0, 150, 100, 0, 1};
++        ctx->RSSetViewports(1, &tile);
++        auto p =
++            params(c, 150, 100, t * c.speed * .01f * (c.reverse ? -1.f : 1.f), theme, .5f, moving);
++        ctx->UpdateSubresource(cb.get(), 0, nullptr, &p, 0, 0);
++        ctx->PSSetShader(ps.get(), nullptr, 0);
++        ctx->Draw(3, 0);
++        c.density = std::min(galleryConfig.density, 256);
++        draw_points(ctx, c, 0);
++      }
++    }
++    ctx->OMSetRenderTargets(1, &back, nullptr);
++    auto srv = galleryView.get();
++    auto smp = sampler.get();
++    ctx->PSSetShaderResources(0, 1, &srv);
++    ctx->PSSetSamplers(0, 1, &smp);
++    ctx->PSSetShader(tilePS.get(), nullptr, 0);
++    for (int i = 0; i < 5; i++) {
++      D3D11_VIEWPORT viewport{
++          (40 + i * 157) * w / 1440.f, 626 * h / 810.f, 145 * w / 1440.f, 100 * h / 810.f, 0, 1};
++      ctx->RSSetViewports(1, &viewport);
++      Parameters p{};
++      p.timeSize[3] = float(i);
++      ctx->UpdateSubresource(cb.get(), 0, nullptr, &p, 0, 0);
++      auto constants = cb.get();
++      ctx->PSSetConstantBuffers(0, 1, &constants);
++      ctx->Draw(3, 0);
++    }
++    srv = nullptr;
++    ctx->PSSetShaderResources(0, 1, &srv);
++    D3D11_VIEWPORT full{0, 0, float(w), float(h), 0, 1};
++    ctx->RSSetViewports(1, &full);
++  }
++  bool draw(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11RenderTargetView* back, UINT w,
++            UINT h, float t, const float* theme, bool animate) {
++    const Config c = session.current();
++    if (c.effect == classic) {
++      suspend();
++      return false;
++    }
++    if (owner.get() != device) {
++      reset();
++      ready = init(device);
++    }
++    if (!ready || !w || !h)
++      return false;
++    float elapsed = lastTick < 0 ? 0 : std::max(0.f, t - lastTick);
++    lastTick = t;
++    if (c.adaptive && focused && elapsed > 0 && elapsed < .15f) {
++      if (elapsed > .039f) {
++        slow += elapsed;
++        fast = 0;
++      } else if (elapsed < .023f) {
++        fast += elapsed;
++        slow = 0;
++      }
++      if (slow > 1) {
++        scalePenalty = std::min(2.f, scalePenalty + 1);
++        slow = 0;
++      }
++      if (fast > 8) {
++        scalePenalty = std::max(0.f, scalePenalty - 1);
++        fast = 0;
++      }
++    }
++    int quality = std::max(0, c.quality - (c.adaptive ? int(scalePenalty) : 0));
++    float scale = quality == 2 ? .8f : quality == 1 ? .55f : .35f;
++    if (!resize(std::max(1u, UINT(w * scale)), std::max(1u, UINT(h * scale))))
++      return false;
++    bool moving = animate && !reduced();
++    if (moving)
++      clock += std::min(elapsed, .1f) * (c.speed * .01f) * (c.reverse ? -1.f : 1.f);
++    bool refresh = !valid || moving != wasMoving || !(c == previous) ||
++                   (moving && t - drawn >= 1.f / (focused ? c.fps : 5) - .001f);
++    auto bind = [&](ID3D11RenderTargetView* rt, UINT vw, UINT vh) {
++      D3D11_VIEWPORT vp{0, 0, float(vw), float(vh), 0, 1};
++      ctx->RSSetViewports(1, &vp);
++      ctx->OMSetRenderTargets(1, &rt, nullptr);
++    };
++    ctx->RSSetState(nullptr);
++    ctx->OMSetDepthStencilState(nullptr, 0);
++    ctx->OMSetBlendState(nullptr, nullptr, ~0u);
++    ctx->IASetInputLayout(nullptr);
++    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ctx->GSSetShader(nullptr, nullptr, 0);
++    ctx->HSSetShader(nullptr, nullptr, 0);
++    ctx->DSSetShader(nullptr, nullptr, 0);
++    ctx->VSSetShader(vs.get(), nullptr, 0);
++    if (refresh) {
++      if (c.effect == ether && moving)
++        fluid.tick(std::clamp(t - drawn, 0.f, .1f), clock, c.reactive ? pointer_x : .5f,
++                   c.reactive ? pointer_y : .5f);
++      auto p = params(c, width, height, clock, theme, scale, moving);
++      ctx->UpdateSubresource(cb.get(), 0, nullptr, &p, 0, 0);
++      auto constants = cb.get();
++      ctx->PSSetConstantBuffers(0, 1, &constants);
++#ifdef TRT_DASHBOARD_MOTION_BENCH
++      timer.begin(device, ctx, c.effect);
++#endif
++      bind(target.get(), width, height);
++      ctx->PSSetShader(ps.get(), nullptr, 0);
++      ctx->Draw(3, 0);
++      draw_points(ctx, c, quality);
++#ifdef TRT_DASHBOARD_MOTION_BENCH
++      timer.finish(ctx);
++#endif
++      previous = c;
++      drawn = t;
++      valid = true;
++      wasMoving = moving;
++    }
++    bind(back, w, h);
++    auto srv = image.get();
++    auto smp = sampler.get();
++    ctx->PSSetShaderResources(0, 1, &srv);
++    ctx->PSSetSamplers(0, 1, &smp);
++    ctx->PSSetShader(copyPS.get(), nullptr, 0);
++    ctx->Draw(3, 0);
++    srv = nullptr;
++    ctx->PSSetShaderResources(0, 1, &srv);
++    return true;
++  }
++};
++inline Renderer gpu;
++}  // namespace longan::motion
+diff --git a/src/host/dashboard_motion_panel.inl b/src/host/dashboard_motion_panel.inl
+new file mode 100644
+index 0000000..b7b7549
+--- /dev/null
++++ b/src/host/dashboard_motion_panel.inl
+@@ -0,0 +1,60 @@
++// Drawing and hit testing share the same design-space geometry.
++constexpr float panel_x = 844, panel_y = 116, panel_w = 550, tab_y = 199, row_y = 259, row_h = 48;
++void draw_motion_panel() {
++  auto& ed = motion::editor;
++  // A live view of the actual Home cards occupies the left side of the preview.
++  {
++    motion_transform xf(D2D1::Matrix3x2F::Scale(.53f, .53f) *
++                        D2D1::Matrix3x2F::Translation(sx(32), sy(176)));
++    draw_home_screen();
++  }
++  if (ed.tab == 0) {
++    int start = motion::gallery_start(motion::session.draft.effect);
++    for (int i = 0; i < 5; i++) {
++      const float x = 40 + i * 157;
++      stroke_rrect(sx(x), sy(626), sx(145), sy(100), sc(3),
++                   start + i == motion::session.draft.effect ? g_br_accent : g_br_border, sc(1.6f));
++      text_out_line(g_f_small, sx(x), sy(731), sx(145), sy(27), motion::backgrounds[start + i],
++                    g_br_sub, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++    }
++  }
++  draw_glass_card(sx(panel_x), sy(panel_y), sx(panel_w), sy(630), 22);
++  text_out(g_f_h2, sx(panel_x + 25), sy(139), sx(450), sy(48), L"Animations", g_br_white);
++  for (int i = 0; i < 5; i++) {
++    float x = panel_x + 15 + i * 104;
++    if (ed.tab == i)
++      draw_champagne_pill(sx(x), sy(tab_y), sx(102), sy(38));
++    text_out_line(g_f_small, sx(x), sy(tab_y), sx(102), sy(38), ed.tabs[i],
++                  ed.tab == i ? g_br_ink : g_br_sub, DWRITE_TEXT_ALIGNMENT_CENTER,
++                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++  }
++  auto rows = ed.rows();
++  int first = ed.first();
++  for (int j = 0; j < 7 && j + first < int(rows.size()); j++) {
++    int i = first + j;
++    float y = row_y + j * row_h;
++    auto r = rows[i];
++    if (i == ed.cursor)
++      fill_rrect(sx(panel_x + 18), sy(y), sx(panel_w - 36), sy(43), sc(11), g_br_glass2);
++    text_out_line(g_f_body, sx(panel_x + 36), sy(y), sx(300), sy(43), r.label, g_br_white,
++                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++    auto val = ed.value(r);
++    text_out_line(g_f_small, sx(panel_x + 325), sy(y), sx(180), sy(43), val.c_str(),
++                  i == ed.cursor ? g_br_accent : g_br_dim, DWRITE_TEXT_ALIGNMENT_TRAILING,
++                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++  }
++  for (int j = 0; j < 2; j++) {
++    float x = panel_x + 22 + j * 250;
++    if (j == 0)
++      draw_champagne_pill(sx(x), sy(636), sx(238), sy(42));
++    else
++      fill_rrect(sx(x), sy(636), sx(238), sy(42), sc(21), g_br_glass2);
++    text_out_line(g_f_nav, sx(x), sy(636), sx(238), sy(42), j ? L"Cancel" : L"Apply",
++                  j ? g_br_white : g_br_ink, DWRITE_TEXT_ALIGNMENT_CENTER,
++                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++  }
++  text_out_line(
++      g_f_small, sx(panel_x + 24), sy(694), sx(panel_w - 48), sy(32),
++      ed.message.empty() ? L"X   Tabs      ← →   Adjust      B / Esc   Cancel" : ed.message.c_str(),
++      g_br_dim);
++}
+diff --git a/src/host/dashboard_motion_shaders.h b/src/host/dashboard_motion_shaders.h
+new file mode 100644
+index 0000000..43b89a5
+--- /dev/null
++++ b/src/host/dashboard_motion_shaders.h
+@@ -0,0 +1,147 @@
++#pragma once
++namespace longan::motion {
++inline constexpr char shader_source[]=R"HLSL(
++cbuffer Motion : register(b0) {
++ float4 clockSize; // time, target width, target height, background ID
++ float4 lowColor, highColor;
++ float4 surface; // luminance, bloom, deformation, spatial frequency
++ float4 inputData; // position, pixel scale, particle count
++ float4 flowGrid[48]; // 12 x 8 velocity samples, packed two per vector
++};
++struct Vertex {float4 position:SV_Position;float2 uv:TEXCOORD0;};
++Vertex screenVertex(uint id:SV_VertexID){
++ Vertex v; v.uv=float2((id<<1)&2,id&2); v.position=float4(v.uv*float2(2,-2)+float2(-1,1),0,1);return v;
++}
++float hash(float2 p){float3 q=frac(float3(p.xyx)*float3(.1031,.11369,.13787));q+=dot(q,q.yzx+19.19);return frac((q.x+q.y)*q.z);}
++float noise(float2 p){
++ float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
++ return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
++}
++float ridge(float d,float width){return 1-smoothstep(width,width+max(.0015,fwidth(d)),abs(d));}
++float halo(float d,float scale){return exp2(-abs(d)*scale);}
++float2 velocity(int2 cell){
++ cell=clamp(cell,int2(0,0),int2(11,7)); int i=cell.y*12+cell.x;
++ return (i&1)!=0?flowGrid[i/2].zw:flowGrid[i/2].xy;
++}
++float2 flow(float2 uv){
++ float2 q=saturate(uv)*float2(11,7);int2 i=(int2)q;float2 f=frac(q);
++ return lerp(lerp(velocity(i),velocity(i+int2(1,0)),f.x),lerp(velocity(i+int2(0,1)),velocity(i+1),f.x),f.y);
++}
++float4 scene(Vertex v):SV_Target{
++ float2 uv=v.uv;
++ float aspect=clockSize.y/max(1.,clockSize.z);
++ float2 p=(uv-.5)*float2(aspect,1)*2;
++ float2 hand=(inputData.xy-.5)*.25;
++ float t=clockSize.x, freq=surface.w, amp=surface.z;
++ int mode=(int)clockSize.w;
++ float3 a=lowColor.rgb,b=highColor.rgb;
++ float3 color=float3(.026,.030,.039)+.018*(1-uv.y);
++ float light=0, bloom=0, hue=.5;
++ p=(p-hand)*freq;
++ if(mode==1){ // Sheets of luminous curtains with irregular vertical striation.
++   [unroll] for(int j=0;j<3;j++){
++     float crest=p.y+.23*j+.32*sin(p.x*1.6+t*.28+j)+amp*.31*noise(float2(p.x*2.7+j,t*.2));
++     float curtain=exp2(-max(0.,crest)*7)*smoothstep(-.09,.03,crest);
++     color+=lerp(a,b,j*.42)*curtain*(.22+.38*noise(float2(p.x*18+j,t*.3)));
++     bloom+=halo(crest,15)*.2;
++   }
++ }else if(mode==2 || mode==9 || mode==16){
++   float2 q=p;
++   q.y+=sin(q.x*(mode==16?2.9:1.7)+t*.31)*(.32+amp*.44);
++   float fold=sin(q.y*5.2+q.x*1.5+sin(q.x*2.3-t*.32)+amp*sin(q.y*3.4+t*.41));
++   float normal=.5+.5*fold;
++   if(mode==2){light=.45*pow(normal,3)+.27*pow(normal,22);hue=.18+.3*normal;bloom=.18*pow(normal,38);}
++   else if(mode==9){
++     color+=(.5+.5*cos(6.28*(normal+q.x*.13+t*.026)+float3(.2,2.3,4.4)))*pow(normal,4)*.46;
++     light=.40*pow(normal,18);bloom=.27*pow(normal,46);
++   }else{
++     float reflection=abs(sin(3*fold+.8*q.x));
++     light=.6*pow(reflection,13)+.18*smoothstep(-.1,.1,fold);hue=.15+.65*normal;bloom=.22*pow(reflection,36);
++   }
++ }else if(mode==3){
++   float r=max(.035,length(p));float polar=atan2(p.y,p.x)*11.46;float lane=floor(polar);
++   float trail=frac(1/r*.47+t*(.4+hash(float2(lane,1)))+lane*.61);
++   light=pow(saturate(1-abs(frac(polar)-.5)*2),12)*smoothstep(.48,.99,trail)*saturate(r*1.4);
++   bloom=light*.8;hue=hash(float2(lane,7));
++ }else if(mode==4 || mode==8 || mode==17){
++   [unroll] for(int j=0;j<8;j++){
++     float layer=j/7.;float y=p.y+(layer-.5)*(mode==4?.48:1.3)
++       +(.10+.29*amp)*sin(p.x*(1.4+layer)+t*.35+layer*2)
++       +.12*sin(p.x*3.1-t*.21+layer*(mode==17?7:2));
++     float strand=mode==8?halo(y,10)*.11:ridge(y,mode==4?.0017:.004)*.51;
++     color+=lerp(a,b,layer)*strand; bloom+=halo(y,mode==8?9:45)*.047;
++   }
++ }else if(mode==5){
++   float2 q=p-float2(.24*sin(t*.22),.05*cos(t*.19));float angle=atan2(q.y,q.x);
++   float d=length(q)-.57-amp*.065*sin(angle*5+t)*sin(angle*3-t*.6);
++   light=.72*halo(d,56)+.1*halo(d,5);bloom=.61*halo(d,13);hue=.5+.5*sin(angle+t*.4);
++ }else if(mode==6){
++   float tick=floor(t*.9), pulse=.16+.65*pow(1-frac(t*.9),3);
++   float path=(noise(float2(p.y*4,tick))-.5)*.78+(noise(float2(p.y*16,tick))-.5)*(.08+.19*amp);
++   float d=p.x-path;float branch=p.x-path-(p.y+.25)*.64;
++   light=pulse*(ridge(d,.003)+step(-.25,p.y)*halo(branch,135)*.55);
++   bloom=pulse*halo(d,18);hue=.7;
++ }else if(mode==7){
++   float2 q=p+flow(uv)*(.3+1.7*amp);
++   float dye=.5+.5*sin(q.x*3.6+q.y*4.2+2.5*noise(q*2+t*.12));
++   light=pow(dye,3)*.47;hue=noise(q+t*.1);bloom=.22*pow(dye,9);
++ }else if(mode==10){
++   float row=floor(p.y*30);float stepTime=floor(t*5);
++   float signal=hash(float2(row,stepTime));
++   float x=p.x+step(.85,signal)*amp*.55;
++   float band=pow(.5+.5*sin(x*4+p.y*8-t*.6),16);
++   color+=float3(band,pow(.5+.5*sin(x*4+p.y*8-t*.6+.30*signal),16),band*.75)*(.09+.33*signal);
++   bloom=band*.17;
++ }else if(mode==11 || mode==20){
++   bloom=.055*exp2(-dot(p,p)*2); // Points are rendered in a separate instanced pass.
++ }else if(mode==12 || mode==19){
++   float2 cell=floor(uv*clockSize.yz/inputData.z);
++   float2 q=cell*inputData.z/clockSize.yz*freq;
++   float n=noise(q*5+float2(t*.16,t*.1));
++   if(mode==12){light=pow(n,3)*.9;hue=n;bloom=.12*n;}
++   else {float threshold=frac(dot(fmod(cell,4),float2(.5,.25))+floor(fmod(cell.x,4)*.5)*.125);
++     light=step(threshold,n)*.35;hue=n;bloom=.09*n;}
++ }else if(mode==13){
++   float h=p.y+.16;if(h>.014){
++     float2 q=float2(p.x/h,(1/h)+t*.65);float2 d=abs(frac(q)-.5);
++     float2 grid=1-smoothstep(float2(.005,.005),.012+min(fwidth(q),.2),d);
++     light=max(grid.x,grid.y)*smoothstep(.04,.26,h)*.59;
++   } bloom=halo(h,16)*.29;
++ }else if(mode==14){
++   float d1=length(p-float2(.5*sin(.32*t),.54*cos(.29*t)));
++   float d2=length(p-float2(.75*cos(.27*t),.42*sin(.33*t)));
++   color+=a*exp2(-d1*d1*3)*.43+b*exp2(-d2*d2*4)*.42; bloom=.06*exp2(-d1*d1);
++ }else if(mode==15){
++   float n=.56*noise(p*2+t*.14)+.29*noise(p*4.1-t*.12)+.15*noise(p*8.3+t*.08);
++   light=smoothstep(.26,.82,n)*.41;bloom=pow(n,5)*.4;hue=n;
++ }else if(mode==18){
++   float slab=p.x*.63+p.y+amp*.21*sin(t*.36+p.y*3);
++   color+=float3(halo(slab-.09,9),halo(slab,10),halo(slab+.09,10))*.48;
++   light=.26*halo(slab+.19,35);bloom=.25*halo(slab,5);
++ }
++ color+=lerp(a,b,saturate(hue))*light + b*bloom*surface.y;
++ float3 base=float3(.023,.027,.035);
++ return float4(saturate(base+(color-base)*surface.x),1);
++}
++struct Speck{float4 position:SV_Position;float2 local:TEXCOORD0;float seed:TEXCOORD1;};
++Speck particle(uint vertex:SV_VertexID,uint instance:SV_InstanceID){
++ float seed=hash(float2(instance,3)),s=hash(float2(instance,5));
++ float t=clockSize.x;float2 center;
++ if(clockSize.w==20){
++   float radius=.98*sqrt(s);float angle=seed*6.283+t*(.12+.24/(radius+.2))+radius*3;
++   center=.5+float2(cos(angle)*clockSize.z/clockSize.y,sin(angle))*radius*.65;
++ }else{center=frac(float2(seed,s)+t*float2(.009,-.012)*(.35+seed));}
++ float2 diff=center-inputData.xy;center+=diff*exp2(-dot(diff,diff)*40)*.19*surface.z;
++ float2 corner=float2(vertex%2,vertex/2)*2-1;
++ Speck o;o.local=corner;o.seed=seed;
++ o.position=float4((center+corner*(1+2.2*seed)/clockSize.yz)*float2(2,-2)+float2(-1,1),0,1);return o;
++}
++float4 pointColor(Speck p):SV_Target{
++ float opacity=saturate(1-dot(p.local,p.local))*(.35+.55*p.seed)*surface.x;
++ return float4(lerp(lowColor.rgb,highColor.rgb,p.seed)*opacity*(.65+surface.y*.35),1);
++}
++Texture2D cached:register(t0);SamplerState linearSampler:register(s0);
++float4 tileComposite(Vertex v):SV_Target{return cached.Sample(linearSampler,float2((clockSize.w+clamp(v.uv.x,.004,.996))/5,v.uv.y));}
++float4 composite(Vertex v):SV_Target{return cached.Sample(linearSampler,v.uv);}
++)HLSL";
++}
+diff --git a/src/host/dashboard_motion_store.h b/src/host/dashboard_motion_store.h
+new file mode 100644
+index 0000000..93c0b33
+--- /dev/null
++++ b/src/host/dashboard_motion_store.h
+@@ -0,0 +1,82 @@
++#pragma once
++#include "dashboard_motion.h"
++#include <charconv>
++#include <filesystem>
++#include <string_view>
++#include <cstdio>
++#include <string>
++#ifdef _WIN32
++#include <windows.h>
++#include <fileapifromapp.h>
++#endif
++namespace longan::motion {
++inline std::string store_root;
++inline std::string slot_path(int slot) {
++  return store_root + "/dashboard-motion-" +
++         (slot == 0 ? std::string("active") : std::to_string(slot)) + ".ini";
++}
++inline bool read_config(int slot, Config& out) {
++  if (store_root.empty() || slot < 0 || slot > 3)
++    return false;
++  FILE* file = fopen(slot_path(slot).c_str(), "rb");
++  if (!file)
++    return false;
++  char data[640]{};
++  auto length = fread(data, 1, sizeof(data) - 1, file);
++  const bool valid = feof(file) && !ferror(file);
++  fclose(file);
++  if (!valid || !length)
++    return false;
++  std::string_view text(data, length);
++  constexpr std::string_view header = "TiramisuMotion 2\n";
++  bool legacy = text.starts_with("TiramisuMotion 1\n");
++  if (!legacy && !text.starts_with(header))
++    return false;
++  text.remove_prefix(header.size());
++  Config value;
++  for (const auto& f : fields) {
++    if (legacy && f.member == &Config::theme)
++      break;
++    int n = 0;
++    auto parsed = std::from_chars(text.data(), text.data() + text.size(), n);
++    if (parsed.ec != std::errc{} || parsed.ptr == text.data() + text.size() ||
++        *parsed.ptr != '\n' || n < f.lo || n > f.hi)
++      return false;
++    text.remove_prefix(parsed.ptr - text.data() + 1);
++    value.*f.member = n;
++  }
++  if (!text.empty())
++    return false;
++  out = value;
++  return true;
++}
++inline bool write_config(int slot, Config c) {
++  if (store_root.empty() || slot < 0 || slot > 3)
++    return false;
++  validate(c);
++  const auto path = slot_path(slot), tmp = path + ".tmp";
++  FILE* file = fopen(tmp.c_str(), "wb");
++  if (!file)
++    return false;
++  bool ok = fputs("TiramisuMotion 2\n", file) >= 0;
++  for (const auto& f : fields) ok = ok && fprintf(file, "%d\n", c.*f.member) > 0;
++  ok = fclose(file) == 0 && ok;
++#ifdef _WIN32
++  if (ok) {
++    auto native = [](const std::string& s) {
++      return std::filesystem::path(std::u8string(s.begin(), s.end()));
++    };
++    auto dest = native(path), temp = native(tmp);
++    ok = ReplaceFileFromAppW(dest.c_str(), temp.c_str(), nullptr, 0, nullptr, nullptr) != 0;
++    if (!ok && GetLastError() == ERROR_FILE_NOT_FOUND)
++      ok = MoveFileFromAppW(temp.c_str(), dest.c_str()) != 0;
++  }
++#else
++  if (ok)
++    ok = rename(tmp.c_str(), path.c_str()) == 0;
++#endif
++  if (!ok)
++    remove(tmp.c_str());
++  return ok;
++}
++}  // namespace longan::motion
+diff --git a/src/host/main.cpp b/src/host/main.cpp
+index 7c249f5..db135e3 100644
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -12,6 +12,7 @@
+ #include "input_policy.h"
+ #include "swapchain.h"
+ #include "ui.h"
++#include "dashboard_motion_editor.h"
+ #include "ui_sfx.h"
+ #include "cover_art.h"
+ #include "game_library.h"
+@@ -2366,6 +2367,10 @@ void sync_settings_rows() {
+   wcscpy(g_set_rows[i].label, L"Background animation");
+   set_bool(g_set_rows[i], s.bg_motion);
+   ++i;
++  wcscpy(g_set_rows[i].label, L"Animations");
++  wcscpy(g_set_rows[i].value, L"Open");
++  g_set_rows[i].is_choice = true;
++  ++i;
+   g_set_count = i;
+ }
+ 
+@@ -2470,6 +2475,10 @@ void request_settings_reset() {
+ // toggle for bools. Returns true when something changed.
+ bool edit_setting_row(int dir) {
+   if (g_set_selected < 0 || g_set_selected >= g_set_count) return false;
++  if (g_set_selected == 26) {
++    longan::motion::editor.open();
++    return false;
++  }
+   longan::ui_setting& r = g_set_rows[g_set_selected];
+   if (r.is_bool) {
+     r.value[0] = (wcscmp(r.value, L"1") == 0) ? L'0' : L'1';
+@@ -3051,6 +3060,11 @@ struct tiramisu_host
+     g_controller_active.store(false);
+     int x, y;
+     trt_mouse_pos(&x, &y);
++    if (longan::motion::session.editing) {
++      longan::ui_motion_click(x, y);
++      return;
++    }
++    longan::ui_motion_confirm(x, y);
+     const auto hit = longan::ui_hit_test(x, y);
+     switch (hit.type) {
+       case longan::ui_click_type::quick_menu_item:
+@@ -3165,7 +3179,7 @@ struct tiramisu_host
+         if (hit.index >= 0 && hit.index < g_set_count) {
+           const bool same = (g_set_selected == hit.index);
+           g_set_selected = hit.index;
+-          if ((g_set_rows[hit.index].is_bool || same) && edit_setting_row(1))
++          if ((g_set_rows[hit.index].is_bool || same || hit.index == 26) && edit_setting_row(1))
+             apply_settings_rows();
+           longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+         }
+@@ -3234,6 +3248,8 @@ struct tiramisu_host
+     // ---- persisted settings (dashboard-editable; consumed by bridges) ----
+     // Load first: apply_console_hardware_profile starts from the stored
+     // settings and must not overwrite them with defaults on every boot.
++    longan::motion::store_root = g_local_state;
++    longan::motion::read_config(0, longan::motion::session.applied);
+     const int applied = longan::settings_load(g_local_state);
+     g_network_games_dir = longan::settings_get().network_games_root;
+     longan::webxfer_set_network_games_dir(g_network_games_dir);
+@@ -3788,7 +3804,9 @@ struct tiramisu_host
+           const i32 wh = trt_mouse_wheel();
+           if (wh != 0) {
+             const int dir = (wh > 0) ? -1 : 1;
+-            if (g_screen == longan::UI_SETTINGS && g_set_count > 0) {
++            if (longan::motion::session.editing)
++              longan::motion::editor.move(dir);
++            else if (g_screen == longan::UI_SETTINGS && g_set_count > 0) {
+               g_set_selected = longan::ui_settings_step(dir);
+               longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+             } else if (g_screen == longan::UI_STEAM) {
+@@ -4036,6 +4054,8 @@ struct tiramisu_host
+         const bool step_lt = nav_pulse(want_lt, d_lt, rep_lt);
+         const bool step_rt = nav_pulse(want_rt, d_rt, rep_rt);
+ 
++        if (want_go && !a_btn && !g_guest_running.load())
++          longan::ui_motion_confirm(-1, -1);
+         if (longan::boot_anim_is_active()) {
+           // Allow skipping the startup boot animation cleanly with any face button / key
+           const bool skip_btn =
+@@ -4207,31 +4227,54 @@ struct tiramisu_host
+             on_screen_enter(longan::UI_SHELF);
+           } else if (!want_back) b_btn = false;
+         } else if (!g_guest_running.load() && g_screen == longan::UI_SETTINGS) {
+-          // settings screen nav: up/down select (auto-repeat), LR edit + persist,
+-          // A toggle, Y reset defaults, B Home
+-          if (step_up || step_dn) {
+-            g_set_selected = longan::ui_settings_step(step_up ? -1 : 1);
+-            longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+-          }
+-          if (want_x && !x_btn) {
+-            g_set_selected = longan::ui_settings_next_section();
+-            longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
++          if (longan::motion::session.editing) {
++            auto& editor = longan::motion::editor;
++            if (step_up || step_dn)
++              editor.move(step_up ? -1 : 1);
++            if (step_lt || step_rt)
++              editor.activate(step_lt ? -1 : 1, false);
++            if (want_x && !x_btn)
++              editor.select_tab(editor.tab + 1);
++            if (want_go && !a_btn)
++              editor.activate(1, true);
++            if (want_back && !b_btn)
++              longan::motion::session.cancel();
++            x_btn = want_x;
++            a_btn = want_go;
++            b_btn = want_back;
++          } else {
++            // settings screen nav: up/down select (auto-repeat), LR edit + persist,
++            // A toggle, Y reset defaults, B Home
++            if (step_up || step_dn) {
++              g_set_selected = longan::ui_settings_step(step_up ? -1 : 1);
++              longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
++            }
++            if (want_x && !x_btn) {
++              g_set_selected = longan::ui_settings_next_section();
++              longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
++            }
++            x_btn = want_x;
++            if (step_lt && edit_setting_row(-1))
++              apply_settings_rows();
++            if (step_rt && edit_setting_row(1))
++              apply_settings_rows();
++            if (want_go && !a_btn) {
++              a_btn = true;
++              if (edit_setting_row(1))
++                apply_settings_rows();
++            } else if (!want_go)
++              a_btn = false;
++            if (want_st && !y_btn) {
++              y_btn = true;
++              request_settings_reset();
++            } else if (!want_st)
++              y_btn = false;
++            if (want_back && !b_btn) {
++              b_btn = true;
++              on_screen_enter(longan::UI_SHELF);
++            } else if (!want_back)
++              b_btn = false;
+           }
+-          x_btn = want_x;
+-          if (step_lt && edit_setting_row(-1)) apply_settings_rows();
+-          if (step_rt && edit_setting_row(1)) apply_settings_rows();
+-          if (want_go && !a_btn) {
+-            a_btn = true;
+-            if (edit_setting_row(1)) apply_settings_rows();
+-          } else if (!want_go) a_btn = false;
+-          if (want_st && !y_btn) {
+-            y_btn = true;
+-            request_settings_reset();
+-          } else if (!want_st) y_btn = false;
+-          if (want_back && !b_btn) {
+-            b_btn = true;
+-            on_screen_enter(longan::UI_SHELF);
+-          } else if (!want_back) b_btn = false;
+         } else if (!g_guest_running.load() && g_screen == longan::UI_STEAM) {
+           // Steam's Room: D-pad/arrows navigate focus zones (sidebar/content/overlay),
+           // A/Enter opens detail or activates, X/R refreshes library, Y generates QR,
+@@ -4579,6 +4622,8 @@ struct tiramisu_host
+       // While a guest owns the host swapchain, do not touch D3D11/DXGI from the UI
+       // loop; keep pumping CoreWindow events, XInput, virtual mouse, and OpenAL.
+       // EXCEPTION: if the quick menu is open, render it on top of the game.
++      if (g_guest_running.load())
++        longan::swapchain_suspend_motion();
+       if (g_guest_running.load() && !g_quick_menu_open) {
+         Sleep(4);
+         continue;
+@@ -4787,6 +4832,20 @@ struct tiramisu_host
+       }
+       const float t_sec =
+           static_cast<float>(GetTickCount64() - g_boot_ms) * 0.001f;
++      static ULONGLONG accessibility_poll = 0;
++      if (GetTickCount64() >= accessibility_poll) {
++        accessibility_poll = GetTickCount64() + 3000;
++        try {
++          longan::motion::system_reduced =
++              !winrt::Windows::UI::ViewManagement::UISettings{}.AnimationsEnabled();
++        } catch (...) {
++        }
++      }
++      longan::motion::gallery_page =
++          longan::motion::session.editing && longan::motion::editor.tab == 0
++              ? longan::motion::gallery_start(longan::motion::session.draft.effect)
++              : -1;
++      longan::motion::focused = g_input_focused;
+       longan::swapchain_render_frame(t_sec);
+       longan::ui_render();
+       longan::swapchain_present();
+diff --git a/src/host/swapchain.cpp b/src/host/swapchain.cpp
+index 2887997..22e7941 100644
+--- a/src/host/swapchain.cpp
++++ b/src/host/swapchain.cpp
+@@ -26,6 +26,7 @@
+ #include <dxgi1_6.h>
+ 
+ #include "settings.h"
++#include "dashboard_motion_gpu.h"
+ #include <atomic>
+ #include <chrono>
+ #include <mutex>
+@@ -1589,8 +1590,21 @@ void swapchain_restore_launcher_format() {
+   if (FAILED(hr)) log_line("d3d: could not restore launcher backbuffers");
+ }
+ 
++void swapchain_suspend_motion() { motion::gpu.suspend(); }
++
+ void swapchain_render_frame(float t) {
+   if (!g_ctx || !g_rtv || g_in_d3d12) return;
++  if (motion::session.current().effect != motion::classic) {
++    const auto& theme = trt_theme_at(motion::theme_index(trt_settings_theme_preset()));
++    if (motion::gpu.draw(g_device.get(), g_ctx.get(), g_rtv.get(), g_w, g_h, t, theme.tint,
++                         trt_settings_bg_motion())) {
++      motion::gpu.gallery(g_device.get(), g_ctx.get(), g_rtv.get(), g_w, g_h, t, theme.tint,
++                          trt_settings_bg_motion());
++      return;
++    }
++  } else if (motion::gallery_page < 1) {
++    motion::gpu.suspend();
++  }
+   static winrt::com_ptr<ID3D11VertexShader> vs;
+   static winrt::com_ptr<ID3D11PixelShader> ps;
+   static winrt::com_ptr<ID3D11Buffer> cb;
+@@ -1623,10 +1637,10 @@ void swapchain_render_frame(float t) {
+   g_ctx->ClearRenderTargetView(g_rtv.get(), clear);
+   if (vs && ps) {
+     if (cb) {
+-      const int preset = trt_settings_theme_preset();
++      const int preset = motion::theme_index(trt_settings_theme_preset());
+       const int style = std::clamp(trt_settings_bg_style(), 0, 7);
+       const int bright = std::clamp(trt_settings_bg_brightness(), 50, 100);
+-      const float anim_t = trt_settings_bg_motion() ? t : 8.0f;
++      const float anim_t = trt_settings_bg_motion() && !motion::reduced() ? t : 8.0f;
+       const trt_theme_def& th = trt_theme_at(preset);
+       float params[12] = {
+           anim_t, (float)g_w, (float)g_h, 0.0f,
+@@ -1649,6 +1663,11 @@ void swapchain_render_frame(float t) {
+     g_ctx->PSSetShader(ps.get(), nullptr, 0);
+     g_ctx->Draw(3, 0);
+   }
++  if (motion::gallery_page >= 1) {
++    auto& theme = trt_theme_at(motion::theme_index(trt_settings_theme_preset()));
++    motion::gpu.gallery(g_device.get(), g_ctx.get(), g_rtv.get(), g_w, g_h, t, theme.tint,
++                        trt_settings_bg_motion());
++  }
+ }
+ 
+ void swapchain_bind_d3d9() {
+@@ -1687,6 +1706,7 @@ void* swapchain_dxgi() { return g_swap.get(); }
+ void* swapchain_d3d() { return g_device.get(); }
+ 
+ void swapchain_shutdown() {
++  motion::gpu.reset();
+   g_blit_pipe = {};
+   d3d9_rt::shutdown();
+   gl_rt::shutdown();
+diff --git a/src/host/swapchain.h b/src/host/swapchain.h
+index c01d4db..86e48e4 100644
+--- a/src/host/swapchain.h
++++ b/src/host/swapchain.h
+@@ -22,6 +22,7 @@ struct swapchain_result {
+ // BGRA: the only composition-friendly model on Xbox (no exclusive fullscreen).
+ swapchain_result swapchain_create(winrt::Windows::UI::Core::CoreWindow const& w);
+ 
++void swapchain_suspend_motion();
+ void swapchain_render_frame(float t);   // t in [0,1) animates the backdrop
+ void* swapchain_dxgi();                 // IDXGISwapChain1* for the UI layer
+ void* swapchain_d3d();                  // ID3D11Device1* for the UI layer
+diff --git a/src/host/ui.cpp b/src/host/ui.cpp
+index ed30397..006fa65 100644
+--- a/src/host/ui.cpp
++++ b/src/host/ui.cpp
+@@ -2,6 +2,9 @@
+ // Native Direct2D / DirectWrite implementation of the Tiramisu Xbox Series X|S
+ // Obsidian & Champagne Glassmorphic Dashboard UI.
+ #include "ui.h"
++#include "dashboard_motion_editor.h"
++#include <d2d1effects.h>
++#include <winrt/base.h>
+ #include "cursor_art.h"
+ #include "boot_anim.h"
+ #include "cover_art.h"
+@@ -88,7 +91,7 @@ D2D1_COLOR_F g_champ_hi = D2D1::ColorF(0.905f, 0.855f, 0.835f, 1.0f);
+ D2D1_COLOR_F g_champ_lo = D2D1::ColorF(0.796f, 0.725f, 0.702f, 1.0f);
+ 
+ void ui_apply_theme_if_dirty() {
+-  const int preset = trt_settings_theme_preset();
++  const int preset = motion::theme_index(trt_settings_theme_preset());
+   const int style = trt_settings_bg_style();
+   const int bright = trt_settings_bg_brightness();
+   if (preset == g_applied_theme && style == g_applied_bg_style &&
+@@ -171,8 +174,10 @@ struct settings_section {
+ };
+ const settings_section k_settings_sections[] = {
+     {L"Input", L"Default controls, cursor speed and controller response.", {0, 1, 2, 3, 15}},
+-    {L"Display", L"Frame pacing, render targets and on-screen indicators.", {12, 13, 18, 19, 9, 10}},
+-    {L"Theme", L"Color themes and background. Changes apply instantly.", {22, 23, 24, 25}},
++    {L"Display",
++     L"Frame pacing, render targets and on-screen indicators.",
++     {12, 13, 18, 19, 9, 10}},
++    {L"Appearance", L"Dashboard colors, backgrounds and animation settings.", {26, 22, 23, 24, 25}},
+     {L"Audio", L"Audio latency and decoding options for compatible games.", {16, 20}},
+     {L"Console", L"Steam, the LAN dashboard and the in-game overlay.", {7, 8, 11, 21}},
+     {L"Compatibility", L"Guest OS, memory budget and engine compatibility.", {4, 5, 6, 14, 17}},
+@@ -187,7 +192,8 @@ int selected_settings_section() {
+ }
+ 
+ constexpr const wchar_t* k_setting_help[] = {
+-    L"Auto exposes connected devices. Controller enables a keyboard gamepad when none is connected.",
++    L"Auto exposes connected devices. Controller enables a keyboard gamepad when none is "
++    L"connected.",
+     L"Controls movement speed when a controller drives the pointer.",
+     L"Controls scroll speed for the controller wheel shortcut.",
+     L"Passes game vibration to a connected controller.",
+@@ -213,6 +219,7 @@ constexpr const wchar_t* k_setting_help[] = {
+     L"Selects the animated background style.",
+     L"Adjusts the background brightness from 50% to 100%.",
+     L"Animates the dashboard background. Turn off for a calm still frame.",
++    L"Preview backgrounds and interactions, edit motion, and save presets.",
+ };
+ 
+ std::vector<std::wstring> g_log_tail;
+@@ -491,7 +498,8 @@ struct anim_scope {
+ 
+   anim_scope(float clock, float delay, float dur, float dx, float dy,
+              float scale_from = 1.0f, float cx = 0.0f, float cy = 0.0f) {
+-    if (clock >= delay + dur) return;
++    if (motion::reduced() || clock >= delay + dur)
++      return;
+     if (clock <= delay) {
+       visible = false;
+       return;
+@@ -650,6 +658,8 @@ void draw_top_specular_rim(float x, float y, float w, float rad, float alpha = 0
+   fill_rrect(x, thumb_y, trk_w, thumb_h, trk_w * 0.5f, g_br_accent);
+ }
+ 
++#include "dashboard_motion_drawing.inl"
++
+ void draw_glass_card(float x, float y, float w, float h, float rad = 24.0f,
+                      bool focused = false) {
+   const float r = sc(rad);
+@@ -657,12 +667,17 @@ void draw_glass_card(float x, float y, float w, float h, float rad = 24.0f,
+   D2D1_GRADIENT_STOP stops[2] = {
+       {0.0f, D2D1::ColorF(0.145f, 0.155f, 0.192f, 0.84f)},
+       {1.0f, D2D1::ColorF(0.082f, 0.088f, 0.112f, 0.90f)}};
++  float sweep = 0;
++  if (motion::enabled(motion::glass)) {
++    sweep = .5f + .5f * std::sin(g_anim_time * .33f);
++    stops[0].color = D2D1::ColorF(.16f + sweep * .04f, .18f, .23f, .72f);
++    stops[1].color = D2D1::ColorF(.07f, .085f, .11f, .88f);
++  }
+   ID2D1GradientStopCollection* gsc = nullptr;
+   if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 2, &gsc))) {
+     ID2D1LinearGradientBrush* lgb = nullptr;
+     if (SUCCEEDED(g_ctx->CreateLinearGradientBrush(
+-            D2D1::LinearGradientBrushProperties({x, y}, {x, y + h}), gsc,
+-            &lgb))) {
++            D2D1::LinearGradientBrushProperties({x + sweep * w, y}, {x, y + h}), gsc, &lgb))) {
+       fill_rrect(x, y, w, h, r, lgb);
+       lgb->Release();
+     }
+@@ -771,9 +786,8 @@ ID2D1Bitmap* get_portrait_bitmap(const std::string& key_utf8) {
+ 
+ // Draw bitmap aspect-filled inside a clipped rounded rectangle using
+ // High-Quality Cubic interpolation for razor-sharp art at any TV resolution.
+-void draw_clipped_cover(ID2D1Bitmap* bmp, float x, float y, float w, float h,
+-                        float rad, float opacity = 1.0f,
+-                        bool bottom_scrim = false) {
++void draw_clipped_cover(ID2D1Bitmap* bmp, float x, float y, float w, float h, float rad,
++                        float opacity = 1.0f, bool bottom_scrim = false, bool tilted = false) {
+   if (!bmp || !g_factory) return;
+   ID2D1RoundedRectangleGeometry* geom = nullptr;
+   D2D1_ROUNDED_RECT rr{{x, y, x + w, y + h}, rad, rad};
+@@ -798,8 +812,16 @@ void draw_clipped_cover(ID2D1Bitmap* bmp, float x, float y, float w, float h,
+     src.bottom = src.top + nh;
+   }
+   D2D1_RECT_F dst{x, y, x + w, y + h};
+-  g_ctx->DrawBitmap(bmp, &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+-                    &src);
++  if (tilted && motion::enabled(motion::tilt)) {
++    float u = g_controller_active ? .5f : std::clamp(2 * (g_ptr_x - x) / w - 1, -1.f, 1.f);
++    float v = g_controller_active ? -.3f : std::clamp(2 * (g_ptr_y - y) / h - 1, -1.f, 1.f);
++    auto perspective = D2D1::Matrix4x4F::Translation(-x - w * .5f, -y - h * .5f, 0) *
++                       D2D1::Matrix4x4F::RotationY(u * 7) * D2D1::Matrix4x4F::RotationX(-v * 5) *
++                       D2D1::Matrix4x4F::PerspectiveProjection(std::max(w, h) * 2) *
++                       D2D1::Matrix4x4F::Translation(x + w * .5f, y + h * .5f, 0);
++    g_ctx->DrawBitmap(bmp, &dst, 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &src, &perspective);
++  } else
++    g_ctx->DrawBitmap(bmp, &dst, 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &src);
+ 
+   if (bottom_scrim) {
+     // Seamless bottom title scrim clipped strictly inside the card's rounded corners
+@@ -988,7 +1010,14 @@ nav_layout get_nav_layout() {
+ void draw_top_navigation() {
+   const nav_layout nl = get_nav_layout();
+   const int target_tab = (g_screen < UI_TAB_COUNT) ? (int)g_screen : 0;
+-  g_nav_pill_pos += ((float)target_tab - g_nav_pill_pos) * 0.25f;
++  if (motion::enabled(motion::elastic) || motion::enabled(motion::fluid_tabs)) {
++    nav_spring.step(float(target_tab), motion::delta, motion::session.current());
++    g_nav_pill_pos = nav_spring.pos;
++  } else {
++    g_nav_pill_pos = motion::reduced() ? float(target_tab)
++                                       : g_nav_pill_pos + (target_tab - g_nav_pill_pos) * .25f;
++    nav_spring = {g_nav_pill_pos, 0};
++  }
+   if (fabsf((float)target_tab - g_nav_pill_pos) < 0.005f) {
+     g_nav_pill_pos = (float)target_tab;
+   }
+@@ -1034,7 +1063,11 @@ void draw_top_navigation() {
+       const float pill_x =
+           nl.nav_x + inset + g_nav_pill_pos * (nl.nav_w - 2.0f * inset) / (float)UI_TAB_COUNT;
+       const float pill_w = (nl.nav_w - 2.0f * inset) / (float)UI_TAB_COUNT;
+-      draw_champagne_pill(pill_x, nl.nav_y + inset, pill_w, nl.nav_h - 2.0f * inset);
++      const float stretch = motion::enabled(motion::fluid_tabs)
++                                ? std::min(sc(17.f), std::abs(nav_spring.velocity) * sc(3))
++                                : 0;
++      draw_champagne_pill(pill_x - stretch * .5f, nl.nav_y + inset, pill_w + stretch,
++                          nl.nav_h - 2.0f * inset);
+ 
+       // 5 Primary Tabs matching TopNavigation.tsx
+       const wchar_t* names[UI_TAB_COUNT] = {
+@@ -1048,6 +1081,12 @@ void draw_top_navigation() {
+                      nl.nav_h - 2.0f * inset, (nl.nav_h - 2.0f * inset) * 0.5f,
+                      g_br_pill_bg);
+         }
++        float mag = motion::enabled(motion::dock)
++                        ? 1 + .095f * std::max(hov ? 1.f : 0.f,
++                                               1 - std::min(1.f, std::abs(g_nav_pill_pos - i)))
++                        : 1.f;
++        motion_transform magnify(
++            D2D1::Matrix3x2F::Scale(mag, mag, {tx + pill_w * .5f, nl.nav_y + nl.nav_h * .5f}));
+         text_out(g_f_nav, tx, nl.nav_y, pill_w, nl.nav_h, names[i],
+                  active ? g_br_ink : (hov ? g_br_white : g_br_sub),
+                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+@@ -1138,6 +1177,34 @@ void draw_controller_footer(const std::vector<std::pair<wchar_t, const wchar_t*>
+ // ============================================================================
+ // SCREEN 1: HOME (Exact App.tsx + IMG_4524 layout with REAL installed games)
+ // ============================================================================
++D2D1_RECT_F last_art{}, leaving_art{}, entering_art{};
++bool morphing_art = false;
++std::string moving_art_key;
++void track_hero_art(const std::string& key, float x, float y, float w, float h) {
++  if (motion::session.editing)
++    return;
++  last_art = {x, y, x + w, y + h};
++  if (morphing_art && key == moving_art_key)
++    entering_art = last_art;
++}
++void draw_shared_art() {
++  if (!morphing_art || !motion::enabled(motion::morph) || entering_art.right <= entering_art.left)
++    return;
++  float u = std::clamp(tab_morph.pos, 0.f, 1.f);
++  if (u > .995f) {
++    morphing_art = false;
++    return;
++  }
++  auto mix = [&](float a, float b) { return a + (b - a) * u; };
++  D2D1_RECT_F r{mix(leaving_art.left, entering_art.left), mix(leaving_art.top, entering_art.top),
++                mix(leaving_art.right, entering_art.right),
++                mix(leaving_art.bottom, entering_art.bottom)};
++  auto* bmp = get_hero_bitmap(moving_art_key);
++  if (!bmp)
++    bmp = get_cover_bitmap(moving_art_key);
++  if (bmp)
++    draw_clipped_cover(bmp, r.left, r.top, r.right - r.left, r.bottom - r.top, sc(22), 1 - u * u);
++}
+ void draw_home_screen() {
+   const float pad_x = sx(44.0f);
+   const float top_y = sy(108.0f);
+@@ -1178,6 +1245,7 @@ void draw_home_screen() {
+         ID2D1Bitmap* hero_bmp = get_hero_bitmap(cur->key_utf8);
+         if (!hero_bmp) hero_bmp = get_cover_bitmap(cur->key_utf8);
+         if (hero_bmp) {
++          track_hero_art(cur->key_utf8, pad_x, top_y, hero_w, hero_h);
+           // Full-brightness 100% HD widescreen artwork with smooth crossfade
+           draw_clipped_cover(hero_bmp, pad_x, top_y, hero_w, hero_h, hero_rad,
+                              xf);
+@@ -1286,19 +1354,27 @@ void draw_home_screen() {
+         anim_scope act_a(anim_clk, 0.22f, 0.42f, 0.0f, sy(18.0f), 0.96f,
+                          hp_x + play_w * 0.5f, act_y + play_h * 0.5f);
+         if (act_a.visible) {
+-          draw_champagne_pill(hp_x, act_y, play_w, play_h);
+-          if (g_controller_active) {
+-            draw_xbox_btn(hp_x + sx(28.0f), act_y + play_h * 0.5f, sc(12.0f), L'A',
+-                          g_br_xbox_a, true);
+-            text_out(g_f_nav, hp_x + sx(46.0f), act_y, play_w - sx(54.0f), play_h,
+-                     has_game ? L"▶  Play" : L"Transfer", g_br_ink,
+-                     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+-          } else {
+-            text_out(g_f_nav, hp_x, act_y, play_w, play_h,
+-                     has_game ? L"▶  Play" : L"Open Transfer", g_br_ink,
+-                     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++          {
++            float mx = 0, my = 0;
++            if (motion::enabled(motion::magnetic) &&
++                (g_controller_active || ptr_in(hp_x, act_y, play_w, play_h))) {
++              mx = g_controller_active ? sx(2.f) : .07f * (g_ptr_x - hp_x - play_w * .5f);
++              my = g_controller_active ? -sy(1.5f) : .09f * (g_ptr_y - act_y - play_h * .5f);
++            }
++            motion_transform magnet(D2D1::Matrix3x2F::Translation(mx, my));
++            draw_champagne_pill(hp_x, act_y, play_w, play_h);
++            if (g_controller_active) {
++              draw_xbox_btn(hp_x + sx(28.0f), act_y + play_h * 0.5f, sc(12.0f), L'A', g_br_xbox_a,
++                            true);
++              text_out(g_f_nav, hp_x + sx(46.0f), act_y, play_w - sx(54.0f), play_h,
++                       has_game ? L"▶  Play" : L"Transfer", g_br_ink, DWRITE_TEXT_ALIGNMENT_CENTER,
++                       DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++            } else {
++              text_out(g_f_nav, hp_x, act_y, play_w, play_h,
++                       has_game ? L"▶  Play" : L"Open Transfer", g_br_ink,
++                       DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++            }
+           }
+-
+           const float cbtn_sz = play_h;
+           const float c1_x = hp_x + play_w + sx(16.0f);
+           fill_rrect(c1_x, act_y, cbtn_sz, cbtn_sz, cbtn_sz * 0.5f, g_br_glass2);
+@@ -1353,7 +1429,12 @@ void draw_home_screen() {
+                sy(28.0f), L"›", g_br_dim, DWRITE_TEXT_ALIGNMENT_TRAILING);
+ 
+       wchar_t cnt_buf[32];
+-      swprintf(cnt_buf, 32, L"%zu", g_games.size());
++      if (motion::enabled(motion::count_up)) {
++        stat_count.step(float(g_games.size()), motion::delta, motion::session.current());
++        swprintf(cnt_buf, 32, L"%d",
++                 std::clamp(int(std::round(stat_count.pos)), 0, int(g_games.size())));
++      } else
++        swprintf(cnt_buf, 32, L"%zu", g_games.size());
+       text_out(g_f_stat, right_x + sx(22.0f), top_y + sy(66.0f), sx(120.0f),
+                sy(56.0f), cnt_buf, g_br_white);
+       text_out(g_f_small, right_x + sx(22.0f), top_y + sy(124.0f), sx(120.0f),
+@@ -1434,8 +1515,7 @@ void draw_home_screen() {
+   {
+     anim_scope hdr_a(anim_clk, 0.25f, 0.40f, -sx(20.0f), sy(8.0f));
+     if (hdr_a.visible) {
+-      text_out(g_f_h2, pad_x + sx(4.0f), row_hdr_y, sx(320.0f), sy(32.0f),
+-               L"🔖  Continue Playing", g_br_white);
++      motion_heading(pad_x + sx(4), row_hdr_y, sx(320), sy(32), L"🔖  Continue Playing");
+ 
+       if (!g_transfer_url.empty()) {
+         std::wstring lan_hint = L"LAN Transfer: " + g_transfer_url;
+@@ -1490,9 +1570,10 @@ void draw_home_screen() {
+       const float rad = sc(20.0f);
+ 
+       // Sequential left-to-right rising cascade for each game icon/card!
+-      anim_scope card_a(anim_clk, 0.28f + slot * 0.09f, 0.46f, 0.0f, sy(46.0f),
+-                        0.91f, cx + card_w * 0.5f, cy + card_h2 * 0.5f);
++      anim_scope card_a(anim_clk, 0.28f + slot * (motion::enabled(motion::stagger) ? .135f : .09f),
++                        0.46f, 0.0f, sy(46.0f), 0.91f, cx + card_w * 0.5f, cy + card_h2 * 0.5f);
+       if (!card_a.visible) continue;
++      motion_transform artTilt(card_tilt(cx, cy, card_w, card_h2, sel || hov));
+ 
+       if (sel) {
+         ID2D1SolidColorBrush* glow = nullptr;
+@@ -1507,7 +1588,7 @@ void draw_home_screen() {
+       draw_glass_card(cx, cy, card_w, card_h2, 20.0f, sel);
+       ID2D1Bitmap* cover = get_cover_bitmap(gm.key_utf8);
+       if (cover) {
+-        draw_clipped_cover(cover, cx, cy, card_w, card_h2, rad, 1.0f, true);
++        draw_clipped_cover(cover, cx, cy, card_w, card_h2, rad, 1.0f, true, sel || hov);
+       } else {
+         std::wstring mono_ch = gm.name.empty() ? L"T" : gm.name.substr(0, 1);
+         text_out_line(g_f_stat, cx, cy + sy(26.0f), card_w, sy(66.0f),
+@@ -1518,6 +1599,7 @@ void draw_home_screen() {
+                     card_w - sx(32.0f), sy(28.0f), gm.name.c_str(), g_br_white,
+                     DWRITE_TEXT_ALIGNMENT_LEADING,
+                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
++      card_light(cx, cy, card_w, card_h2, sel || hov);
+       draw_top_specular_rim(cx, cy, card_w, rad, sel ? 0.45f : 0.22f);
+       stroke_rrect(cx, cy, card_w, card_h2, rad,
+                    sel ? g_br_white : (hov ? g_br_border_hi : g_br_border),
+@@ -1755,6 +1837,7 @@ void draw_library_screen() {
+     ID2D1Bitmap* hero_bmp = get_hero_bitmap(gm.key_utf8);
+     if (!hero_bmp) hero_bmp = get_cover_bitmap(gm.key_utf8);
+     if (hero_bmp) {
++      track_hero_art(gm.key_utf8, right_x, top_y, right_w, insp_h);
+       // Bright HD hero banner art across the Library inspector with smooth crossfade
+       draw_clipped_cover(hero_bmp, right_x, top_y, right_w, insp_h, sc(24.0f),
+                          xf);
+@@ -1900,36 +1983,52 @@ void draw_library_screen() {
+   const float ch = cw / 1.92f;
+   const int vis_rows = std::max(1, (int)((grid_h - 2.0f * gpad + cgap) / (ch + cgap)));
+   const int sel_row = g_selected / cols;
+-  const int start_row = std::max(0, sel_row - vis_rows + 1);
++  const int target_row = std::max(0, sel_row - vis_rows + 1);
++  if (motion::enabled(motion::scrolling))
++    library_scroll.step(float(target_row), motion::delta, motion::session.current());
++  else
++    library_scroll = {float(target_row), 0};
++  const float scroll =
++      std::clamp(library_scroll.pos, 0.f,
++                 float(std::max(0, (int(g_games.size()) + cols - 1) / cols - vis_rows)));
++  const int start_row = int(scroll);
++  g_ctx->PushAxisAlignedClip(
++      {right_x + gpad, grid_y + gpad - sc(4), right_x + right_w - gpad, grid_y + grid_h},
++      D2D1_ANTIALIAS_MODE_ALIASED);
+ 
+   for (int i = start_row * cols; i < (int)g_games.size(); ++i) {
+     const int r = (i / cols) - start_row;
+     const int c = i % cols;
+-    if (r >= vis_rows) break;
++    if (r > vis_rows)
++      break;
+     const float cx = right_x + gpad + c * (cw + cgap);
+-    const float cy = grid_y + gpad + r * (ch + cgap);
++    const float cy = grid_y + gpad + ((i / cols) - scroll) * (ch + cgap);
+     const bool sel = (i == g_selected);
+     const bool hov = !sel && ptr_in(cx, cy, cw, ch);
+     const float rad = sc(16.0f);
+ 
+     const int vis_idx = r * cols + c;
+-    anim_scope lc_a(g_tab_t, 0.06f + vis_idx * 0.055f, 0.38f, 0.0f, sy(28.0f),
+-                    0.93f, cx + cw * 0.5f, cy + ch * 0.5f);
++    anim_scope lc_a(g_tab_t, 0.06f + vis_idx * (motion::enabled(motion::stagger) ? .09f : .055f),
++                    0.38f, 0.0f, sy(28.0f), 0.93f, cx + cw * 0.5f, cy + ch * 0.5f);
+     if (!lc_a.visible) continue;
++    motion_transform artTilt(card_tilt(cx, cy, cw, ch, sel || hov));
+ 
+     draw_glass_card(cx, cy, cw, ch, 16.0f, sel);
+     ID2D1Bitmap* cover = get_cover_bitmap(g_games[i].key_utf8);
+-    if (cover) draw_clipped_cover(cover, cx, cy, cw, ch, rad, 1.0f, true);
++    if (cover)
++      draw_clipped_cover(cover, cx, cy, cw, ch, rad, 1.0f, true, sel || hov);
+     text_out_line(g_f_small, cx + sx(12.0f), cy + ch - sy(30.0f), cw - sx(24.0f),
+                   sy(24.0f), g_games[i].name.c_str(), g_br_white,
+                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
++    card_light(cx, cy, cw, ch, sel || hov);
+     draw_top_specular_rim(cx, cy, cw, rad, sel ? 0.40f : 0.20f);
+     stroke_rrect(cx, cy, cw, ch, rad,
+                  sel ? g_br_white : (hov ? g_br_border_hi : g_br_border),
+                  sel ? sc(2.4f) : sc(1.1f));
+   }
+ 
++  g_ctx->PopAxisAlignedClip();
+   draw_controller_footer({{L'A', L"Play Selected"},
+                           {L'X', L"Switch Exe"},
+                           {L'Y', L"Rescan Library"},
+@@ -3001,7 +3100,13 @@ void draw_tools_screen() {
+ // ============================================================================
+ // SCREEN 5: SETTINGS (2-Column Xbox Console Settings Menu)
+ // ============================================================================
++#include "dashboard_motion_panel.inl"
++
+ void draw_settings_screen() {
++  if (motion::session.editing) {
++    draw_motion_panel();
++    return;
++  }
+   const float pad_x = sx(44.0f);
+   const float top_y = sy(108.0f);
+   const float full_w = g_w - 2.0f * pad_x;
+@@ -4167,7 +4272,56 @@ void ui_set_transfer(std::wstring url, std::wstring status) {
+   g_transfer_url.swap(url);
+   g_transfer_status.swap(status);
+ }
++void ui_motion_confirm(int x, int y) {
++  ripple_time = 0;
++  ripple_x = x < 0 ? motion::pointer_x : std::clamp(x / g_w, 0.f, 1.f);
++  ripple_y = y < 0 ? motion::pointer_y : std::clamp(y / g_h, 0.f, 1.f);
++}
++void ui_motion_click(int x, int y) {
++  auto& ed = motion::editor;
++  float u = x / sx(1), v = y / sy(1);
++  if (ed.tab == 0 && v >= 626 && v <= 756 && u >= 40 && u < 40 + 5 * 157) {
++    int i = int((u - 40) / 157);
++    if (u - 40 - i * 157 <= 145) {
++      ed.cursor = motion::gallery_start(motion::session.draft.effect) + i;
++      ed.activate(1, true);
++    }
++    return;
++  }
++  if (v >= tab_y && v < tab_y + 38 && u >= panel_x + 15 && u < panel_x + 535) {
++    ed.select_tab(int((u - panel_x - 15) / 104));
++    return;
++  }
++  if (v >= 636 && v <= 678) {
++    if (u >= panel_x + 22 && u < panel_x + 260) {
++      ed.cursor = int(ed.rows().size()) - 2;
++      ed.activate(1, true);
++    }
++    if (u >= panel_x + 272 && u <= panel_x + 510)
++      motion::session.cancel();
++    return;
++  }
++  if (u < panel_x + 18 || u > panel_x + panel_w - 18 || v < row_y || v >= row_y + 7 * row_h)
++    return;
++  int i = ed.first() + int((v - row_y) / row_h);
++  if (i < int(ed.rows().size())) {
++    ed.cursor = i;
++    ed.activate(u < panel_x + panel_w * .5f ? -1 : 1, true);
++  }
++}
+ void ui_set_screen(ui_screen s) {
++  if (s != UI_SETTINGS)
++    motion::session.cancel();
++  if (s != g_screen) {
++    bool shared =
++        (g_screen == UI_SHELF && s == UI_LIBRARY) || (g_screen == UI_LIBRARY && s == UI_SHELF);
++    morphing_art = shared && motion::enabled(motion::morph) && last_art.right > last_art.left;
++    moving_art_key = g_hero_cur_key;
++    leaving_art = last_art;
++    entering_art = {};
++    last_art = {};
++    tab_morph = {0, 0};
++  }
+   if (g_screen != s) {
+     g_screen = s;
+     g_tab_t = 0.0f;
+@@ -4378,13 +4532,19 @@ ui_click ui_hit_test(int x, int y) {
+     const float cw = (right_w - 2.0f * gpad - (cols - 1) * cgap) / (float)cols;
+     const float ch = cw / 1.92f;
+     const int vis_rows = std::max(1, (int)((grid_h - 2.0f * gpad + cgap) / (ch + cgap)));
+-    const int start_row = std::max(0, (g_selected / cols) - vis_rows + 1);
++    const float scroll =
++        motion::enabled(motion::scrolling)
++            ? std::clamp(library_scroll.pos, 0.f,
++                         float(std::max(0, (int(g_games.size()) + cols - 1) / cols - vis_rows)))
++            : float(std::max(0, (g_selected / cols) - vis_rows + 1));
++    const int start_row = int(scroll);
+     for (int i = start_row * cols; i < (int)g_games.size(); ++i) {
+       const int r = (i / cols) - start_row, c = i % cols;
+-      if (r >= vis_rows) break;
++      if (r > vis_rows)
++        break;
+       const float cx = right_x + gpad + c * (cw + cgap);
+-      const float cy = grid_y + gpad + r * (ch + cgap);
+-      if (hits(cx, cy, cw, ch)) {
++      const float cy = grid_y + gpad + ((i / cols) - scroll) * (ch + cgap);
++      if (y >= grid_y + gpad - sc(4) && y < grid_y + grid_h && hits(cx, cy, cw, ch)) {
+         return (i == g_selected) ? ui_click{ui_click_type::play, i}
+                                  : ui_click{ui_click_type::select_game, i};
+       }
+@@ -4604,7 +4764,13 @@ ui_click ui_hit_test(int x, int y) {
+   return {ui_click_type::none, 0};
+ }
+ 
++#ifdef TRT_DASHBOARD_MOTION_VISUAL_TEST
++#include "../../tests/dashboard_motion_visual.inl"
++#endif
+ void ui_render() {
++#ifdef TRT_DASHBOARD_MOTION_VISUAL_TEST
++  if(g_ctx && g_swap && !g_quick_menu)compare_dashboard_interactions();
++#endif
+   if (!g_ctx || !g_swap) return;
+   const ULONGLONG now_ms = GetTickCount64();
+   const float dt = (g_last_frame_ms != 0 && now_ms > g_last_frame_ms)
+@@ -4612,6 +4778,19 @@ void ui_render() {
+                                     0.001f, 0.05f)
+                        : 0.016f;
+   g_last_frame_ms = now_ms;
++  motion::delta = dt;
++  ripple_time += dt;
++  if (g_controller_active) {
++    motion::pointer_x = (g_screen == UI_SHELF || g_screen == UI_LIBRARY)
++                            ? (.125f + .25f * (std::max(0, g_selected) % 4))
++                            : (.1f + .2f * std::min(4, int(g_screen)));
++    motion::pointer_y = g_screen == UI_LIBRARY ? .69f : .42f;
++  } else {
++    motion::pointer_x = std::clamp(g_ptr_x / g_w, 0.f, 1.f);
++    motion::pointer_y = std::clamp(g_ptr_y / g_h, 0.f, 1.f);
++  }
++  if (motion::enabled(motion::morph))
++    tab_morph.step(1.f, dt, motion::session.current());
+   g_anim_time += dt;
+   if (g_hero_xfade_t < 1.0f) {
+     g_hero_xfade_t = std::min(1.0f, g_hero_xfade_t + dt / 0.34f);
+@@ -4683,38 +4862,50 @@ void ui_render() {
+           draw_ambient_background();
+         }
+         draw_top_navigation();
+-        switch (g_screen) {
+-          case UI_SHELF:
+-            draw_home_screen();
+-            break;
+-          case UI_LIBRARY: {
+-            anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f,
+-                             g_w * 0.5f, g_h * 0.5f);
+-            if (tab_a.visible) draw_library_screen();
+-            break;
+-          }
+-          case UI_STEAM: {
+-            anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f,
+-                             g_w * 0.5f, g_h * 0.5f);
+-            if (tab_a.visible) draw_steam_screen();
+-            break;
+-          }
+-          case UI_TOOLS: {
+-            anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f,
+-                             g_w * 0.5f, g_h * 0.5f);
+-            if (tab_a.visible) draw_tools_screen();
+-            break;
+-          }
+-          case UI_SETTINGS: {
+-            anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f,
+-                             g_w * 0.5f, g_h * 0.5f);
+-            if (tab_a.visible) draw_settings_screen();
+-            break;
++        {
++          page_blur reveal;
++          float scale = motion::enabled(motion::morph) ? .94f + .06f * tab_morph.pos : 1.f;
++          motion_transform panelMorph(
++              D2D1::Matrix3x2F::Scale(scale, scale, {g_w * .5f, g_h * .5f}));
++          switch (g_screen) {
++            case UI_SHELF:
++              draw_home_screen();
++              break;
++            case UI_LIBRARY: {
++              anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f, g_w * 0.5f,
++                               g_h * 0.5f);
++              if (tab_a.visible)
++                draw_library_screen();
++              break;
++            }
++            case UI_STEAM: {
++              anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f, g_w * 0.5f,
++                               g_h * 0.5f);
++              if (tab_a.visible)
++                draw_steam_screen();
++              break;
++            }
++            case UI_TOOLS: {
++              anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f, g_w * 0.5f,
++                               g_h * 0.5f);
++              if (tab_a.visible)
++                draw_tools_screen();
++              break;
++            }
++            case UI_SETTINGS: {
++              anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f, g_w * 0.5f,
++                               g_h * 0.5f);
++              if (tab_a.visible)
++                draw_settings_screen();
++              break;
++            }
++            default:
++              draw_home_screen();
++              break;
+           }
+-          default:
+-            draw_home_screen();
+-            break;
+         }
++        draw_shared_art();
++        draw_motion_overlay();
+         {
+           anim_scope ov_a(g_intro_t, 0.45f, 0.35f, 0.0f, sy(14.0f));
+           if (ov_a.visible) {
+diff --git a/src/host/ui.h b/src/host/ui.h
+index c976080..00f1937 100644
+--- a/src/host/ui.h
++++ b/src/host/ui.h
+@@ -201,6 +201,8 @@ struct ui_click {
+ ui_click ui_hit_test(int x, int y);
+ ui_click ui_steam_activate();
+ void ui_render();
++void ui_motion_click(int x,int y);
++void ui_motion_confirm(int x,int y);
+ 
+ } // namespace longan
+ 
+diff --git a/tests/dashboard_motion_visual.inl b/tests/dashboard_motion_visual.inl
+new file mode 100644
+index 0000000..3668e5f
+--- /dev/null
++++ b/tests/dashboard_motion_visual.inl
+@@ -0,0 +1,118 @@
++// Compiled only in the private disposable Xbox render-test package. Use a
++// library with at least twelve fixture entries so that focus and scrolling are
++// exercised.
++static void compare_dashboard_interactions() {
++  static int index = 0;
++  if (index >= motion::interaction_count || g_games.size() < 12 ||
++      motion::store_root.empty() || boot_anim_is_active())
++    return;
++  auto id = static_cast<motion::Interaction>(index++);
++  const UINT w = unsigned(g_w), h = unsigned(g_h);
++  auto props =
++      D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
++                              D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
++                                                D2D1_ALPHA_MODE_PREMULTIPLIED));
++  winrt::com_ptr<ID2D1Bitmap1> target, readback;
++  if (FAILED(g_ctx->CreateBitmap({w, h}, nullptr, 0, props, target.put())))
++    return;
++  props.bitmapOptions =
++      D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
++  if (FAILED(g_ctx->CreateBitmap({w, h}, nullptr, 0, props, readback.put())))
++    return;
++  winrt::com_ptr<ID2D1Image> original;
++  g_ctx->GetTarget(original.put());
++  const auto session = motion::session;
++  const auto oldScreen = g_screen;
++  int selected = g_selected;
++  const bool controller = g_controller_active;
++  float oldTab = g_tab_t, oldIntro = g_intro_t, oldClock = g_anim_time,
++        oldPos = g_nav_pill_pos, oldRipple = ripple_time;
++  auto oldNav = nav_spring, oldScroll = library_scroll, oldCount = stat_count;
++  auto oldArt = last_art;
++  std::vector<uint32_t> first(size_t(w) * h);
++  size_t different = 0;
++  HRESULT result = S_OK;
++  double duration[2]{};
++  for (int pass = 0; pass < 2; pass++) {
++    motion::session.editing = false;
++    motion::session.applied = {};
++    if (pass) motion::session.applied.flags = 1 << id;
++    g_screen =
++        (id == motion::scrolling || id == motion::blur || id == motion::morph)
++            ? UI_LIBRARY
++            : UI_SHELF;
++    g_tab_t = id == motion::glitch_text                      ? .38f
++              : id == motion::stagger                        ? .53f
++              : id == motion::dissolve || id == motion::blur ? .12f
++                                                             : 3.f;
++    g_anim_time = 1.7f;
++    g_intro_t = 4;
++    g_nav_pill_pos = 2;
++    nav_spring = {2, 0};
++    library_scroll = {0, 0};
++    stat_count = {0, 0};
++    ripple_time = .12f;
++    g_controller_active = true;
++    g_selected = id == motion::scrolling ? int(g_games.size()) - 1 : 0;
++    LARGE_INTEGER begin, end, frequency;
++    QueryPerformanceFrequency(&frequency);
++    QueryPerformanceCounter(&begin);
++    g_ctx->SetTarget(target.get());
++    g_ctx->BeginDraw();
++    g_ctx->Clear(D2D1::ColorF(.05f, .08f, .12f));
++    draw_top_navigation();
++    {
++      page_blur reveal;
++      float scale = motion::enabled(motion::morph) ? .96f : 1.f;
++      motion_transform transform(
++          D2D1::Matrix3x2F::Scale(scale, scale, {g_w * .5f, g_h * .5f}));
++      if (g_screen == UI_LIBRARY)
++        draw_library_screen();
++      else
++        draw_home_screen();
++    }
++    draw_motion_overlay();
++    result = g_ctx->EndDraw();
++    g_ctx->SetTarget(original.get());
++    if (FAILED(result)) break;
++    result = readback->CopyFromBitmap(nullptr, target.get(), nullptr);
++    if (FAILED(result)) break;
++    D2D1_MAPPED_RECT mapped{};
++    result = readback->Map(D2D1_MAP_OPTIONS_READ, &mapped);
++    if (FAILED(result)) break;
++    QueryPerformanceCounter(&end);
++    duration[pass] =
++        double(end.QuadPart - begin.QuadPart) * 1000 / frequency.QuadPart;
++    for (UINT y = 0; y < h; y++) {
++      auto row =
++          reinterpret_cast<const uint32_t*>(mapped.bits + y * mapped.pitch);
++      auto base = first.data() + size_t(y) * w;
++      if (!pass)
++        std::copy(row, row + w, base);
++      else
++        for (UINT x = 0; x < w; x++) different += row[x] != base[x];
++    }
++    readback->Unmap();
++  }
++  g_ctx->SetTarget(original.get());
++  motion::session = session;
++  g_screen = oldScreen;
++  g_controller_active = controller;
++  g_tab_t = oldTab;
++  g_intro_t = oldIntro;
++  g_anim_time = oldClock;
++  g_selected = selected;
++  g_nav_pill_pos = oldPos;
++  ripple_time = oldRipple;
++  library_scroll = oldScroll;
++  nav_spring = oldNav;
++  stat_count = oldCount;
++  last_art = oldArt;
++  if (FILE* report =
++          fopen((motion::store_root + "/motion-interactions.csv").c_str(),
++                index == 1 ? "wb" : "ab")) {
++    fprintf(report, "%d,%ld,%zu,%.3f,%.3f\n", int(id), long(result), different,
++            duration[0], duration[1]);
++    fclose(report);
++  }
++}
+diff --git a/tests/dashboard_motion_xbox.h b/tests/dashboard_motion_xbox.h
+new file mode 100644
+index 0000000..5a2f9d8
+--- /dev/null
++++ b/tests/dashboard_motion_xbox.h
+@@ -0,0 +1,64 @@
++// Optional Series S/X render benchmark. Enable only in an isolated development
++// package with TRT_DASHBOARD_MOTION_BENCH. Never block the dashboard on a query.
++#pragma once
++#include "../src/host/dashboard_motion_store.h"
++namespace longan::motion {
++struct FrameTimer {
++  using Query = winrt::com_ptr<ID3D11Query>;
++  struct Measurement {
++    Query freq, start, stop;
++    int effect = 0;
++    bool pending = false;
++  };
++  Measurement samples[4];
++  unsigned index = 0;
++  void begin(ID3D11Device* device, ID3D11DeviceContext* ctx, int id) {
++    auto& s = samples[index];
++    if (s.pending) {
++      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
++      UINT64 a = 0, b = 0;
++      if (ctx->GetData(s.freq.get(), &freq, sizeof(freq), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
++          ctx->GetData(s.start.get(), &a, sizeof(a), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
++          ctx->GetData(s.stop.get(), &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
++        return;
++      if (!freq.Disjoint && freq.Frequency && b >= a && s.effect > 0 && recorded[s.effect] < 40) {
++        if (FILE* f = fopen((store_root + "/motion-gpu.csv").c_str(), "ab")) {
++          fprintf(f, "%d,%.6f\n", s.effect, double(b - a) * 1000 / freq.Frequency);
++          fclose(f);
++          ++recorded[s.effect];
++        }
++      }
++      s.pending = false;
++    }
++    if (recorded[id] >= 40)
++      return;
++    if (!s.freq) {
++      D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
++      if (FAILED(device->CreateQuery(&q, s.freq.put())))
++        return;
++      q.Query = D3D11_QUERY_TIMESTAMP;
++      if (FAILED(device->CreateQuery(&q, s.start.put())) ||
++          FAILED(device->CreateQuery(&q, s.stop.put()))) {
++        s = {};
++        return;
++      }
++    }
++    measuring = true;
++    s.effect = id;
++    ctx->Begin(s.freq.get());
++    ctx->End(s.start.get());
++  }
++  void finish(ID3D11DeviceContext* ctx) {
++    auto& s = samples[index];
++    if (measuring) {
++      ctx->End(s.stop.get());
++      ctx->End(s.freq.get());
++      s.pending = true;
++      measuring = false;
++    }
++    index = (index + 1) % 4;
++  }
++  bool measuring = false;
++  int recorded[background_count]{};
++};
++}  // namespace longan::motion
+diff --git a/tests/test_dashboard_motion.cpp b/tests/test_dashboard_motion.cpp
+new file mode 100644
+index 0000000..a00653a
+--- /dev/null
++++ b/tests/test_dashboard_motion.cpp
+@@ -0,0 +1,57 @@
++#include "../src/host/dashboard_motion_editor.h"
++#include "../src/host/dashboard_motion_flow.h"
++#include <cassert>
++#include <filesystem>
++#include <chrono>
++#include <fstream>
++#include <iostream>
++using namespace longan::motion;
++int main() {
++  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
++  auto temp =
++      std::filesystem::temp_directory_path() / ("dashboard-motion-" + std::to_string(stamp));
++  std::filesystem::create_directory(temp);
++  store_root = temp.string();
++  Config source;
++  editor.open();
++  for (int id = 1; id < background_count; id++) {
++    editor.move(1);
++    assert(session.draft.effect == id);
++  }
++  session.cancel();
++  assert(session.current() == source && !std::filesystem::exists(slot_path(0)));
++  editor.open();
++  editor.select_tab(1);
++  for (int id = 0; id < interaction_count; id++) {
++    editor.cursor = id;
++    editor.activate(1, true);
++  }
++  assert(session.draft.flags == (1 << interaction_count) - 1);
++  editor.select_tab(4);
++  editor.cursor = 4;
++  editor.activate(1, true);
++  Config slot;
++  assert(read_config(1, slot) && slot == session.draft);
++  editor.cursor = int(editor.rows().size()) - 2;
++  editor.activate(1, true);
++  assert(!session.editing && read_config(0, slot) && session.applied == slot);
++  auto previous = session.applied;
++  std::ofstream(slot_path(0)) << "TiramisuMotion 1\n999\n";
++  assert(!read_config(0, slot) && slot == previous);
++  editor.open();
++  session.draft.reduced = 1;
++  for (int id = 0; id < interaction_count; id++) assert(!enabled(Interaction(id)));
++  Spring a, b;
++  for (int i = 0; i < 30; i++) a.step(1, 1.f / 30, source);
++  for (int i = 0; i < 120; i++) b.step(1, 1.f / 120, source);
++  assert(std::abs(a.pos - b.pos) < .002f && std::abs(1 - b.pos) < .002f);
++  Flow fluid;
++  for (int i = 0; i < 600; i++) fluid.tick(1.f / 30, i / 30.f, .5f + .4f * std::sin(i * .1f), .5f);
++  assert(std::abs(fluid.cells[40].x) + std::abs(fluid.cells[40].y) > .002f);
++  for (auto cell : fluid.cells)
++    assert(std::isfinite(cell.x) && std::abs(cell.x) < 4 && std::isfinite(cell.y) &&
++           std::abs(cell.y) < 4);
++  std::filesystem::remove_all(temp);
++  std::cout << "20 backgrounds, 20 flags, draft/cancel/apply, preset persistence, invalid file, "
++               "reduced motion, spring, fluid passed\n";
++}
