@@ -16,7 +16,7 @@ Ben's bar: boot + menu + playable. This plan defines each step, the exact inputs
 
 - Base: http://10.0.0.23:9127 (the app server; same host/port as the other /api endpoints).
 - Pair: POST /api/controls/pair, body = the 8-digit code (raw text, no JSON). Response body (200) = a 32-hex-char token. 5 bad codes → 1-min lockout (429).
-- Input: POST /api/controls/input, header `Authorization: <token>` (raw token, NO "Bearer " prefix), body = event lines (plain text, max 2048 bytes, max 128 events/request, max 512 queued).
+- Input: POST /api/controls/input, header `Authorization: Bearer <token>` (WITH the "Bearer " prefix - a raw token returns 401), body = event lines (plain text, max 2048 bytes, max 128 events/request, max 512 queued).
 - Leave: POST /api/controls/leave with the auth header (releases the session, resets all inputs).
 - Event line format: `<kind> <first> <second>` (space-separated, one per line).
   - `k <vk> <down>` — keyboard: vk = Windows virtual-key code (8-254), down = 1 (press) / 0 (release).
@@ -27,7 +27,7 @@ Ben's bar: boot + menu + playable. This plan defines each step, the exact inputs
   - `t <char> <ignored>` — text input: char = Unicode code point (32-65535).
   - `r 0 0` — reset: releases all keys/buttons.
 - **2-second idle reset (CRITICAL):** if no input POST arrives for >2s, the host injects a reset on the next drain — all held keys/buttons are released. Sustained holds (e.g., holding Right to run, holding C to climb) REQUIRE a re-post at least every ~2s. The input helper must re-send the held state (or a no-op event) on a <2s cadence. A key-down followed by 2s of silence = the key is released.
-- **Host-intercepted keys (never reach the guest):** F8 (0x77) always (toggles cursor mode); numpad keys (0x60-0x69, 0x6B, 0x6D, 0x6E) always (host mouse). Arrows (0x25-0x28), Enter (0x0D), Space (0x20), RCtrl (0xA3), Apps (0x5D), PgUp/PgDn (0x21/0x22) are intercepted ONLY if F8 cursor mode is on — it defaults OFF; NEVER press F8 via web controls.
+- **Host-intercepted keys (never reach the guest):** F8 (0x77) always (toggles cursor mode); numpad keys (0x60-0x69, 0x6B, 0x6D, 0x6E) always (host mouse). Arrows (0x25-0x28), Enter (0x0D), Space (0x20), RCtrl (0xA3), Apps (0x5D), PgUp/PgDn (0x21/0x22) are intercepted ONLY if F8 cursor mode is on — it defaults OFF. **F8 procedure (Ben 04:13 EST - overrides the old "never press F8"):** after pairing, press F8 to take control. With cursor mode ON, arrows/Enter/Space/PgUp/PgDn are consumed by the host cursor handler - press F8 again to toggle it OFF before sending game keys. Z is never intercepted in either mode. NOTE (verified 04:18 EST): F8+Z did not advance the Celeste title screen; input provably reaches FNA's event queue but the game doesn't respond (see the lane note - the blocker is downstream of FNA).
 - **No gamepad over the web API.** The web control API has no gamepad event kind. The host polls real Xbox controllers via XInputGetState (4 slots) → trt_input_pad_state_n → FNA GetPadState. Gamepad verification requires a physical controller (Ben). Keyboard is the test agent's path.
 
 ### 1b. Celeste's controls (defaults)
@@ -124,7 +124,7 @@ All of these must hold:
 
 ### Step 6 — Failure modes to watch for
 
-- **Input not registering:** keys sent but nothing happens. Check in order: (1) paired? (re-pair if the token expired — the token clears on /api/controls/leave or app restart); (2) cursor mode on? (F8 was pressed — press F8 again to turn it off; never press F8 during gameplay); (3) 2s reset — was the last POST >2s ago? (re-post the held state); (4) is the guest actually running? (/api/status running_game=celeste); (5) is the app focused? (a CoreWindow deactivation releases all input — relaunch the app).
+- **Input not registering:** keys sent but nothing happens. Check in order: (1) paired? (re-pair if the token expired — the token clears on /api/controls/leave or app restart); (2) cursor mode on? (F8 was pressed — press F8 again to turn it off; with cursor mode ON, arrows/Enter/Space never reach the guest - press F8 again to toggle it off before sending game keys (Ben's procedure: F8 after pairing to take control, then F8 again to toggle off)); (3) 2s reset — was the last POST >2s ago? (re-post the held state); (4) is the guest actually running? (/api/status running_game=celeste); (5) is the app focused? (a CoreWindow deactivation releases all input — relaunch the app).
 - **Rendering glitches:** black screen (game running but nothing drawn — check the log for FNA3D errors), missing sprites, wrong colors, a frozen frame. Screenshot + log tail for the report.
 - **Audio missing:** can't verify remotely — note it for Ben to check by ear.
 - **Crash on level load / screen transition:** app "Not running" in Dev Home, or the log stops. Note the exact transition (which chapter/screen) + the last log lines.

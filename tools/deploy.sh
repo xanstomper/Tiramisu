@@ -62,16 +62,28 @@ case "$cmd" in
     curl_dp "/api/app/packagemanager/package?package=$(basename "$pkg")" \
       -X POST "${args[@]}" -o /tmp/dp-install.$$ -w 'upload HTTP %{http_code}\n'
     head -c 400 /tmp/dp-install.$$ 2>/dev/null; echo; rm -f /tmp/dp-install.$$
-    for i in $(seq 1 60); do
+    # .229: tolerate the empty-204 state (the portal returns
+    # HTTP 204 with an empty body while a deployment is still
+    # running): an empty poll is still-deploying, not a
+    # failure, and the loop runs 6 min so a slow-but-progressing
+    # deployment gets time.
+    empty=0
+    for i in $(seq 1 120); do
       s=$(curl_dp "/api/app/packagemanager/state")
-      echo "state: $s"
+      if [[ -z "$s" ]]; then
+        empty=$((empty+1))
+        echo "state: (empty/204 - deployment still running, empty#$empty)"
+      else
+        echo "state: $s"
+        empty=0
+      fi
       case "$s" in
         *'"Code" : 0'*|*'"Code": 0'*) echo "INSTALL OK"; exit 0 ;;
         *'"Code" : 80'*|*'"Code" : -'*) echo "INSTALL FAILED"; exit 1 ;;
       esac
       sleep 3
     done
-    echo "INSTALL TIMEOUT"; exit 1 ;;
+    echo "INSTALL TIMEOUT (no Code 0 in 6 min; deployment may still be running - check packages before retrying)"; exit 1 ;;
   launch)
     rid="$1"; full="$2"
     curl_dp "/api/taskmanager/app?appid=$(b64 "$rid")&package=$(b64 "$full")" \

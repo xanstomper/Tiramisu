@@ -1,0 +1,53 @@
+# SUPERSEDED -- DO NOT APPLY
+# The contents of this patch (trt_waveOutSetVolume + table entry,
+# acm_FormatSuggest + acm_StreamSize + table entries) are ALREADY in the
+# brown-merge working tree (uncommitted, alongside the .154 MCI patch).
+# Applying this file would fail on the function hunks and DUPLICATE the
+# table entries (they sit at different positions in the tree tables).
+# Kept for the record only. See sekiro-import-audit.md.
+#
+# 12-sekiro-audio-stubs.patch -- winmm + msacm32 gaps (Sekiro import audit)
+#   winmm.dll!waveOutSetVolume (bink2w64.dll) -- no legacy wave device
+#     exists, so answer MMSYSERR_BADDEVICEID (4) like the rest of the
+#     waveOut surface.
+#   msacm32.dll!acmFormatSuggest, acmStreamSize (fmodex64.dll) --
+#     FormatSuggest answers ACMERR_NOTPOSSIBLE (no codec beyond the PCM
+#     identity path); StreamSize answers input size == output size, which
+#     is exact for the bridge's PCM identity streams.
+--- a/src/trt/bridge_winmm.cpp
++++ b/src/trt/bridge_winmm.cpp
+@@ -213,2 +213,6 @@
+ u32 TRT_GUEST_ABI trt_waveOutRestart(u64) { return 4; }
+ u32 TRT_GUEST_ABI trt_waveOutPause(u64) { return 4; }
++// waveOutSetVolume: no legacy wave device exists, so there is no volume
++// to set; answer the API's own named failure like the rest of the
++// waveOut surface (Sekiro audit: bink2w64.dll imports it).
++u32 TRT_GUEST_ABI trt_waveOutSetVolume(u64, u32) { return 4; }
+@@ -270,3 +274,4 @@
+       {"waveOutRestart", (void*)&trt_waveOutRestart},
+       {"waveOutPause", (void*)&trt_waveOutPause},
++      {"waveOutSetVolume", (void*)&trt_waveOutSetVolume},
+       {"waveInMessage", (void*)&trt_waveInMessage},
+--- a/src/trt/bridge_mmedia.cpp
++++ b/src/trt/bridge_mmedia.cpp
+@@ -57,4 +57,14 @@
+ u32 TRT_GUEST_ABI acm_StreamClose(void* h, u32) {
+   (void)h;
+   return MMSYSERR_NOERROR_;
+ }
++u32 TRT_GUEST_ABI acm_FormatSuggest(void*, const void*, void*, u32, u32) {
++  // no codec beyond PCM identity: nothing to suggest a conversion to
++  log_line("msacm32: FormatSuggest -> NOTPOSSIBLE (no codec)");
++  return (u32)ACMERR_NOTPOSSIBLE_;
++}
++u32 TRT_GUEST_ABI acm_StreamSize(void*, u32 in_bytes, u32* out_bytes, u32) {
++  // PCM identity stream: output size == input size
++  if (out_bytes) *out_bytes = in_bytes;
++  return MMSYSERR_NOERROR_;
++}
+@@ -155,3 +168,5 @@
+       {"acmStreamReset", (void*)&acm_StreamReset},
+       {"acmStreamClose", (void*)&acm_StreamClose},
++      {"acmFormatSuggest", (void*)&acm_FormatSuggest},
++      {"acmStreamSize", (void*)&acm_StreamSize},
+       {"acmFormatTagEnumW", (void*)&acm_FormatTagEnum},

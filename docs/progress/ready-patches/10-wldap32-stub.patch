@@ -1,0 +1,28 @@
+# 10-wldap32-stub.patch -- STUB route for wldap32.dll (Sekiro import audit)
+# sekiro.exe imports 16 wldap32 ordinals by number (mapped via the system
+# wldap32 export table):
+#   #22 ldap_err2string, #26 ldap_first_entry, #27 ldap_next_entry,
+#   #30 ldap_get_dn, #32 ldap_first_attribute, #33 ldap_next_attribute,
+#   #35 ldap_get_values_len, #41 ldap_msgfree, #46 ldap_unbind_s,
+#   #50 ldap_search_s, #60 ldap_simple_bind_s, #79 ldap_value_free_len,
+#   #143 ldap_init, #200 ldap_memfree, #211 ldap_set_option, #301 ber_free
+# That is a coherent LDAP query-client set, almost certainly pulled in by a
+# statically linked library (no game calls LDAP at runtime, and no LDAP
+# server exists on a console). wldap32 has no route at all today, so the
+# loader's system-load fallback fails and the launch dies with FAIL IMPORT
+# on the first ordinal. STUB binds all 16 to fail-visible thunks (the
+# established pattern for never-called modules like mscoree/glu32): the
+# load succeeds, and any call names itself in the log.
+--- a/src/trt/module_table.cpp
++++ b/src/trt/module_table.cpp
+@@ -475,5 +475,10 @@
+     {"mpr.dll", TRT_ROUTE_BUILTIN},
+     {"dhcpcsvc.dll", TRT_ROUTE_BUILTIN},
+     {"normaliz.dll", TRT_ROUTE_BUILTIN},
++    // wldap32: sekiro.exe imports 16 LDAP ordinals by number (ldap_init,
++    // ldap_search_s, ldap_simple_bind_s, ldap_first_entry, ...); no LDAP
++    // server exists on a console, so STUB binds them fail-visible instead
++    // of killing the load. Any call names itself in the log.
++    {"wldap32.dll", TRT_ROUTE_STUB},
+ 
+     // ---- crypto / security / services ----
