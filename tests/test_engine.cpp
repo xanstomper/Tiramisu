@@ -8,6 +8,7 @@
 // each of those reached the runtime.
 #include "../src/trt/trt.h"
 #include "../src/trt/images.h"
+#include "../src/trt/thunk.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -313,6 +314,29 @@ int main(int argc, char** argv) {
   CHECK(gap_trace_launch_tail(api_entries, 1, &api_calls) == 1 && api_calls == 43 &&
             api_entries[0].name == second_api && api_entries[0].repeats == 1,
         "launch diagnostics remain ordered after wrap and respect caller capacity");
+
+  auto first_fallback = reinterpret_cast<u64 (TRT_GUEST_ABI *)()>(
+      trt_thunk_make_ext(&be, "SYNTH", "Z:\\plugins\\example.dll", "RequestFeature", 17));
+  auto second_fallback = reinterpret_cast<u64 (TRT_GUEST_ABI *)()>(
+      trt_thunk_make_ext(&be, "DELAY", "optional.dll", "#12", 5));
+  trt_fallback_call first_hit{};
+  CHECK(trt_thunk_launch_calls(&first_hit) == 0, "binding a fallback does not record a call");
+  if (first_fallback && second_fallback) {
+    CHECK(first_fallback() == 17 && second_fallback() == 5,
+          "fallback invocation preserves both return values");
+    CHECK(trt_thunk_launch_calls(&first_hit) == 2 && !strcmp(first_hit.kind, "SYNTH") &&
+              !strcmp(first_hit.module, "example.dll") && !strcmp(first_hit.symbol, "RequestFeature") &&
+              first_hit.return_value == 17 && first_hit.thread_id == trt_GetCurrentThreadId(),
+          "first invoked fallback retains its contract and strips module directories");
+    gap_trace_begin_launch();
+    CHECK(trt_thunk_launch_calls(&first_hit) == 0 && !first_hit.module[0],
+          "a relaunch clears the prior fallback");
+    CHECK(second_fallback() == 5 && trt_thunk_launch_calls(&first_hit) == 1 &&
+              !strcmp(first_hit.kind, "DELAY") && !strcmp(first_hit.symbol, "#12"),
+          "a cached ordinal fallback is attributed to its new launch");
+  } else {
+    CHECK(false, "fallback fixture binds both callables");
+  }
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
   printf("  guest returned 0x%llx (want 0x3f1fff)\n", (unsigned long long)ret);

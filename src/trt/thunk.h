@@ -31,6 +31,16 @@ void trt_core_log(const char* line);
 // Defined in bridge_kernel32.cpp (Win32: ::GetCurrentThreadId()).
 u32 TRT_STDCALL trt_GetCurrentThreadId(void);
 
+// Snapshot of the first fallback invoked during Play, independent of log suppression.
+typedef struct trt_fallback_call {
+  char kind[16], module[128], symbol[192];
+  u64 return_value;
+  u32 thread_id;
+} trt_fallback_call;
+
+void trt_thunk_begin_launch(void);
+u64 trt_thunk_launch_calls(trt_fallback_call* first);
+
 // Build (or reuse) a callable that logs "kind mod!sym called" and returns
 // 0. `be` may be NULL to use the remembered backend.
 void* trt_thunk_make(const trt_backend* be, const char* kind,

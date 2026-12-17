@@ -7617,6 +7617,7 @@ std::atomic<u64> g_gap_main_cv_waits{0};
 }  // namespace
 
 void gap_trace_begin_launch(void) {
+  trt_thunk_begin_launch();
   std::lock_guard<std::mutex> lock(g_gap_mu);
   g_gap_launch_start = g_gap_seq;
 }

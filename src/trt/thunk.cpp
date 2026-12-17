@@ -52,6 +52,8 @@ struct thunk_entry {
 
 std::mutex g_thunk_mu;
 std::deque<thunk_entry> g_thunks;
+trt_fallback_call g_first_launch_call{};
+u64 g_launch_calls = 0;
 std::unordered_map<std::string, size_t> g_thunk_map;
 std::vector<unsigned char*> g_thunk_pages;
 
@@ -128,6 +130,18 @@ void trt_core_log(const char* line) {
   else fprintf(stderr, "  [trt] %s\n", tagged);
 }
 
+void trt_thunk_begin_launch(void) {
+  std::lock_guard<std::mutex> lock(g_thunk_mu);
+  g_first_launch_call = {};
+  g_launch_calls = 0;
+}
+
+u64 trt_thunk_launch_calls(trt_fallback_call* first) {
+  std::lock_guard<std::mutex> lock(g_thunk_mu);
+  if (first) *first = g_first_launch_call;
+  return g_launch_calls;
+}
+
 // the target of every stub: names the symbol, returns ret_val
 extern "C" u64 trt_thunk_dispatch(u64 index) {
   std::string kind, mod, sym;
@@ -142,6 +156,15 @@ extern "C" u64 trt_thunk_dispatch(u64 index) {
       sym = e.sym;
       ret = e.ret_val;
       found = true;
+      if (g_launch_calls++ == 0) {
+        const size_t slash = mod.find_last_of("/\\");
+        const char* basename = slash == std::string::npos ? mod.c_str() : mod.c_str() + slash + 1;
+        snprintf(g_first_launch_call.kind, sizeof(g_first_launch_call.kind), "%s", kind.c_str());
+        snprintf(g_first_launch_call.module, sizeof(g_first_launch_call.module), "%s", basename);
+        snprintf(g_first_launch_call.symbol, sizeof(g_first_launch_call.symbol), "%s", sym.c_str());
+        g_first_launch_call.return_value = ret;
+        g_first_launch_call.thread_id = trt_GetCurrentThreadId();
+      }
     }
   }
   if (found) {
