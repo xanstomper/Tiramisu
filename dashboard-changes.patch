@@ -1,0 +1,4470 @@
+diff --git a/README.md b/README.md
+index fc5bc0d..5c4fc99 100644
+--- a/README.md
++++ b/README.md
+@@ -480,7 +480,7 @@ so a malformed bank fails named instead of reading out of bounds.
+ 
+ **Steam** is the one place where "your own account" is the whole rule. The
+ guest's `steam_api64.dll` surface (277 imports in the corpus, all real)
+-answers honestly, and the host carries a native Steam client:
++answers through Tiramisu’s Steam account integration and Steamworks bridge:
+ 
+ - **QR sign-in** to *your* account (`BeginAuthSessionViaQR` →
+   `PollAuthSessionStatus`), with persisted credentials and the identity pushed
+@@ -595,18 +595,21 @@ The launcher on the TV has five screens — cycle with **RB/LB** (or `Tab`):
+ 
+ - **Shelf** — game list (U/D pick, L/R choose the exe when a game has several),
+   A launches, Y opens the Steam QR link, R3/F1 toggles gamepad-as-mouse.
+-  The LAN URL + QR for game transfer is always on screen, and each entry shows
++  The LAN URL and transfer QR are available in Tools, and each entry shows
+   what the pre-boot scanner found (`[d3d11 OK]`, `[steam-auth]`, 32-bit…).
+-- **Steam** — QR sign-in, your account, your library, friends, and depot
+-  downloads with progress ("Downloading Steam depot…") straight into the
+-  shelf.
+-- **Settings** — editable rows: default input mode (`auto`/`controller`/`kbm`/
+-  `pad2kbm`), pad-as-mouse + wheel speed, pad vibration on/off, the **Windows
+-  version reported to games** (major.minor.build, Win11 personality toggle),
+-  write-watch GC on/off, Steam link on/off, QR overlay on/off, log tail size,
+-  frame cap, VSync, render scale, texture tier, shader cache, crash reports.
+-  Every change persists to `LocalState\settings.ini` and applies to guests
+-  immediately.
++- **Steam** — link your account with a Steam Mobile QR code, browse your library,
++  manage supported depot downloads, and launch installed games. Choose **Online**
++  for the official Store, Community, Friends & Chat, Workshop, profile, account,
++  and support pages in the Xbox browser. Browser sign-in uses the browser’s
++  own Steam session.
++- **Settings** — use **Controls** to select input modes and change the quick-menu
++  and exit-game shortcuts. Use **Display** to select Champagne, Midnight,
++  Evergreen, or Plum and adjust graphics preferences. Audio, compatibility,
++  game mods, account linking, and privacy each have their own settings.
++- **Anonymous reports** — on first launch, choose **Opt in** or **No thanks**.
++  The saved choice dismisses the prompt. To change it later, go to
++  **Settings → Console & Privacy → Anonymous crash & launch reports**.
++  Resetting general settings preserves this choice.
+ - **Setup** — pairing and the first-run checklist: storage, D3D11, gamepads,
+   audio, transfer, shelf, self-test, each one live.
+ - **Live log** — the same ring the web dashboard shows, streamed from memory.
+diff --git a/src/host/dashboard_settings_rows.h b/src/host/dashboard_settings_rows.h
+new file mode 100644
+index 0000000..b6cc0a2
+--- /dev/null
++++ b/src/host/dashboard_settings_rows.h
+@@ -0,0 +1,170 @@
++#pragma once
++
++#include "settings.h"
++#include "ui.h"
++
++#include <algorithm>
++#include <cwchar>
++#include <span>
++
++namespace longan {
++
++enum dashboard_row {
++  dashboard_row_input, dashboard_row_mouse, dashboard_row_wheel, dashboard_row_vibration,
++  dashboard_row_os, dashboard_row_win11, dashboard_row_write_watch, dashboard_row_steam,
++  dashboard_row_qr, dashboard_row_fps, dashboard_row_sysinfo, dashboard_row_quick_menu,
++  dashboard_row_vsync, dashboard_row_frame_cap, dashboard_row_heap, dashboard_row_deadzone,
++  dashboard_row_audio, dashboard_row_shader, dashboard_row_resolution, dashboard_row_texture,
++  dashboard_row_fsb, dashboard_row_privacy, dashboard_row_theme, dashboard_row_quick_key,
++  dashboard_row_exit_key, dashboard_row_logs, dashboard_row_deferred_memory, dashboard_row_mods,
++  dashboard_row_count
++};
++
++struct dashboard_choice {
++  int value;
++  const wchar_t* label;
++};
++
++inline constexpr dashboard_choice input_modes[] = {
++    {0, L"Auto"}, {1, L"Controller"}, {2, L"Keyboard & mouse"}, {3, L"Pad to KBM"}};
++inline constexpr const char* input_mode_keys[] = {"auto", "controller", "kbm", "pad2kbm"};
++inline constexpr dashboard_choice frame_caps[] = {
++    {0, L"Unlimited"}, {30, L"30 FPS"}, {60, L"60 FPS"}, {120, L"120 FPS"}};
++inline constexpr dashboard_choice texture_qualities[] = {
++    {0, L"Low"}, {1, L"Medium"}, {2, L"High"}, {3, L"Ultra"}};
++inline constexpr dashboard_choice dashboard_themes[] = {
++    {0, L"Champagne"}, {1, L"Midnight"}, {2, L"Evergreen"}, {3, L"Plum"}};
++inline constexpr dashboard_choice quick_menu_bindings[] = {
++    {0, L"Shift + Tab"}, {1, L"Ctrl + Tab"}, {2, L"F2"}, {3, L"F3"}};
++inline constexpr dashboard_choice exit_game_bindings[] = {
++    {0, L"Alt + F4"}, {1, L"Ctrl + F10"}};
++
++struct dashboard_control {
++  const wchar_t* label;
++  const wchar_t* help;
++  bool host_settings::*flag = nullptr;
++  int host_settings::*number = nullptr;
++  std::span<const dashboard_choice> choices = {};
++  int low = 0;
++  int high = 0;
++  int step = 1;
++};
++
++inline constexpr dashboard_control dashboard_controls[] = {
++    {L"Default input mode", L"Choose how Tiramisu exposes connected devices to games.", nullptr, nullptr, input_modes},
++    {L"Controller cursor speed", L"Controls pointer movement when using a controller.",
++     nullptr, &host_settings::mouse_speed, {}, 1, 100, 5},
++    {L"Controller scroll speed", L"Controls the controller's wheel shortcut.",
++     nullptr, &host_settings::wheel_speed, {}, 1, 100, 5},
++    {L"Controller vibration", L"Passes guest vibration to a connected controller.", &host_settings::pad_vibration},
++    {L"Reported Windows version", L"The version reported to guest apps. Change Windows 11 mode below."},
++    {L"Windows 11 mode", L"Reports a Windows 11 build to guest apps.", &host_settings::win11_personality},
++    {L"Write-watch tracking", L"Tracks modified pages for guest runtimes that request it.", &host_settings::write_watch},
++    {L"Steam QR sign-in", L"Allows linking your Steam account to this console.", &host_settings::steam_auth},
++    {L"Show transfer QR code", L"Shows the transfer address and QR code on the TV.", &host_settings::show_qr},
++    {L"FPS counter", L"Shows the measured frame rate on screen.", &host_settings::show_fps},
++    {L"System information", L"Shows runtime and console information on screen.", &host_settings::show_sysinfo},
++    {L"In-game quick menu", L"Enables the configured shortcut and Steam overlay requests.", &host_settings::quick_menu_enabled},
++    {L"VSync", L"Synchronizes presentation with the display refresh where supported.", &host_settings::vsync},
++    {L"Frame rate cap", L"Sets the target frame rate.", nullptr, &host_settings::frame_rate_cap, frame_caps},
++    {L"Guest memory budget (MB)", L"Limits guest allocations within the console's memory budget.",
++     nullptr, &host_settings::memory_budget_mb, {}, 1024, 8192, 128},
++    {L"Controller deadzone (%)", L"Ignores small stick movements around the neutral position.",
++     nullptr, &host_settings::input_deadzone, {}, 0, 50, 5},
++    {L"Audio buffer (ms)", L"Controls the requested audio latency for the next game.",
++     nullptr, &host_settings::audio_buffer_ms, {}, 10, 50, 5},
++    {L"Shader cache", L"Reuses compiled shaders in supported rendering paths.", &host_settings::shader_cache},
++    {L"Render scale (%)", L"Changes resolution in compatible rendering paths.",
++     nullptr, &host_settings::resolution_scale, {}, 50, 200, 10},
++    {L"Texture quality", L"Sets the texture preference used by compatible graphics paths.", nullptr, &host_settings::texture_quality, texture_qualities},
++    {L"FMOD FSB5 decoding", L"Enables the optional console decoding path.", &host_settings::fsb_decode},
++    {L"Anonymous crash & launch reports", L"Choose whether Tiramisu sends crash and launch reports.",
++     &host_settings::crash_report},
++    {L"Dashboard theme", L"Changes the dashboard colors immediately.", nullptr, &host_settings::dashboard_theme, dashboard_themes},
++    {L"Quick menu shortcut", L"Keyboard shortcut for the in-game quick menu.", nullptr, &host_settings::quick_menu_binding, quick_menu_bindings},
++    {L"Exit game shortcut", L"Keyboard shortcut for exiting a running game.", nullptr, &host_settings::exit_game_binding, exit_game_bindings},
++    {L"Log lines", L"Controls how many recent runtime log lines are shown.",
++     nullptr, &host_settings::log_lines, {}, 4, 40, 2},
++    {L"Deferred memory threshold (MB)", L"Controls when large guest allocations use deferred commit.",
++     nullptr, &host_settings::deferred_vmem_threshold_mb, {}, 1, 512, 8},
++    {L"Game mods", L"Enables the game mod overlays selected in your Library.", &host_settings::mods_enabled},
++};
++static_assert(std::size(dashboard_controls) == dashboard_row_count);
++
++inline int dashboard_choice_index(std::span<const dashboard_choice> choices, int value) {
++  for (int i = 0; i < static_cast<int>(choices.size()); ++i)
++    if (choices[i].value == value) return i;
++  return 0;
++}
++
++inline int dashboard_input_mode(const host_settings& settings) {
++  for (int i = 0; i < static_cast<int>(std::size(input_mode_keys)); ++i)
++    if (settings.default_input == input_mode_keys[i]) return i;
++  return 0;
++}
++
++inline void fill_dashboard_settings_rows(const host_settings& settings, ui_setting* rows) {
++  for (int i = 0; i < dashboard_row_count; ++i) {
++    const auto& control = dashboard_controls[i];
++    auto& row = rows[i];
++    row = {};
++    std::swprintf(row.label, std::size(row.label), L"%ls", control.label);
++    row.is_bool = control.flag != nullptr;
++    row.is_choice = !control.choices.empty();
++    row.is_int = control.number && !row.is_choice;
++    if (row.is_bool) {
++      const bool enabled = settings.*control.flag &&
++          (i != dashboard_row_privacy || settings.telemetry_prompt_done);
++      row.value[0] = enabled ? L'1' : L'0';
++    } else if (row.is_choice) {
++      const int value = control.number ? settings.*control.number : dashboard_input_mode(settings);
++      const auto& choice = control.choices[dashboard_choice_index(control.choices, value)];
++      std::swprintf(row.value, std::size(row.value), L"%ls", choice.label);
++    } else if (row.is_int) {
++      std::swprintf(row.value, std::size(row.value), L"%d", settings.*control.number);
++    } else if (i == dashboard_row_os) {
++      const int build = settings.win11_personality ? std::max(22000, settings.os_build) : settings.os_build;
++      std::swprintf(row.value, std::size(row.value), L"%d.%d.%d", settings.os_major, settings.os_minor, build);
++    }
++  }
++}
++
++inline bool edit_dashboard_settings_row(host_settings& settings, int row, int direction) {
++  if (row < 0 || row >= dashboard_row_count || row == dashboard_row_privacy) return false;
++  const auto& control = dashboard_controls[row];
++  if (control.flag) {
++    settings.*control.flag = !(settings.*control.flag);
++  } else if (!control.choices.empty()) {
++    const int count = static_cast<int>(control.choices.size());
++    const int value = control.number ? settings.*control.number : dashboard_input_mode(settings);
++    const int next = (dashboard_choice_index(control.choices, value) + (direction < 0 ? -1 : 1) + count) % count;
++    if (control.number) settings.*control.number = control.choices[next].value;
++    else settings.default_input = input_mode_keys[next];
++  } else if (control.number) {
++    auto& value = settings.*control.number;
++    const int next = std::clamp(value + direction * control.step, control.low, control.high);
++    if (value == next) return false;
++    value = next;
++  } else {
++    return false;
++  }
++  return true;
++}
++
++template <typename KeyDown>
++bool quick_menu_shortcut_down(int binding, KeyDown down) {
++  switch (binding) {
++    case 1: return down(0x11) && down(0x09); // Ctrl + Tab
++    case 2: return down(0x71);              // F2
++    case 3: return down(0x72);              // F3
++    default: return down(0x10) && down(0x09); // Shift + Tab
++  }
++}
++
++template <typename KeyDown>
++bool exit_game_shortcut_down(int binding, KeyDown down) {
++  return binding == 1 ? down(0x11) && down(0x79)  // Ctrl + F10
++                      : down(0x12) && down(0x73); // Alt + F4
++}
++
++}  // namespace longan
+diff --git a/src/host/host_log.cpp b/src/host/host_log.cpp
+index 3e85ffc..180ec15 100644
+--- a/src/host/host_log.cpp
++++ b/src/host/host_log.cpp
+@@ -113,17 +113,25 @@ void log_line(const char* line) {
+   if (g_bytes_written >= k_log_max_bytes) rotate_locked();
+ }
+ 
+-void log_get_recent(char* out, size_t cap) {
++void log_get_recent(char* out, size_t cap, size_t max_lines) {
+   if (!out || !cap) return;
+-  out[0] = 0;
+   std::lock_guard<std::mutex> lk(g_ring_mu);
++  size_t first = g_ring.size();
+   size_t used = 0;
+-  for (const auto& s : g_ring) {
+-    const size_t need = s.size() + 1;
+-    if (used + need >= cap) break;
+-    memcpy(out + used, s.c_str(), need);
+-    used += need;
++  while (first > 0 && (!max_lines || g_ring.size() - first < max_lines)) {
++    const size_t bytes = g_ring[first - 1].size() + 1;
++    if (bytes >= cap - used) break;
++    used += bytes;
++    --first;
++  }
++  char* cursor = out;
++  for (size_t i = first; i < g_ring.size(); ++i) {
++    const auto& line = g_ring[i];
++    memcpy(cursor, line.data(), line.size());
++    cursor += line.size();
++    *cursor++ = '\n';
+   }
++  *cursor = '\0';
+ }
+ 
+ unsigned log_recent_count() {
+diff --git a/src/host/host_log.h b/src/host/host_log.h
+index d6a6ac3..f341eb2 100644
+--- a/src/host/host_log.h
++++ b/src/host/host_log.h
+@@ -20,8 +20,9 @@ void log_close();
+ 
+ // In-memory ring of recent log lines (the UI dashboard uses it; web
+ // /api/logs reads the on-disk file, not the ring).
+-// Lines longer than 220 chars are truncated; oldest fall off at the cap.
+-void log_get_recent(char* out, size_t cap);
++// Writes newline-separated recent entries in chronological order.
++// A zero max_lines means all entries that fit.
++void log_get_recent(char* out, size_t cap, size_t max_lines = 0);
+ unsigned log_recent_count();
+ 
+ } // namespace longan
+diff --git a/src/host/main.cpp b/src/host/main.cpp
+index 1931dda..fadbbdf 100644
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -21,7 +21,9 @@
+ #include "webxfer.h"
+ #include "host_autopilot.h"
+ #include "settings.h"
++#include "dashboard_settings_rows.h"
+ #include "crash_report.h"
++#include "telemetry.h"
+ #include "../trt/trt.h"
+ #include "../trt/x86_cpu.h"
+ #include "../trt/mono_host.h"
+@@ -48,6 +50,8 @@
+ #include "../trt/bridge_steam.h"
+ #include "steam_client.h"
+ #include "steam_install.h"
++#include "steam_web.h"
++#include "steam_desktop.h"
+ #include "../trt/spirv_hlsl.h"
+ #include "console_detect.h"
+ #include "../trt/bridge_esram.h"
+@@ -131,6 +135,7 @@ std::string g_network_games_dir;
+ std::mutex g_status_mu;
+ std::string g_guest_status = "idle";
+ std::string g_steam_status = "press Y to link Steam (your own account)";
++bool g_steam_local_library = false;
+ std::string g_steam_qr;  // URL to render as QR (steam or transfer)
+ std::atomic<bool> g_steam_busy{false};
+ std::atomic<bool> g_steam_needs_rescan{false};
+@@ -190,7 +195,7 @@ inline bool delete_dir_recursive_host(const std::string& path) {
+ 
+ // dashboard settings screen state (rows mirror longan::host_settings;
+ // the string/int buffers are edited here, applied via settings_store)
+-longan::ui_setting g_set_rows[24];
++longan::ui_setting g_set_rows[longan::dashboard_row_count];
+ int g_set_count = 0;
+ int g_set_selected = 0;
+ longan::ui_screen g_screen = longan::UI_SHELF;
+@@ -277,7 +282,10 @@ int uwp_unregister_unwind(const void* pdata) {
+              ? 0 : 1;
+ }
+ 
+-void uwp_log(const char* line) { longan::log_line(line); }
++void uwp_log(const char* line) {
++  longan::telemetry_observe_log(line);
++  longan::log_line(line);
++}
+ 
+ std::atomic<bool> g_uwp_raw_mouse{false};
+ std::atomic<bool> g_interceptor_kbd_active{false};
+@@ -288,7 +296,7 @@ extern "C" u32 TRT_STDCALL trt_MapVirtualKeyW(u32 code, u32 type);
+ extern "C" u32 trt_vk_to_char_ex(u32 vk, const u8* ks);
+ 
+ bool launcher_key(u16 vk) {
+-  return trt_key_down(vk) || (trt_key_async(vk) & 1) != 0;
++  return trt_key_down(vk);
+ }
+ 
+ inline u16 normalize_numpad_vk(u16 vk, u16 scan, bool ext) {
+@@ -955,6 +963,17 @@ void checkpoint_outcome(longan::launch_outcome outcome, uint32_t code) {
+   if (phase != longan::launch_phase::none &&
+       g_launch_outcome.compare_exchange_strong(expected, outcome)) {
+     longan::launch_checkpoint_write(g_local_state, {phase, outcome, code});
++    if (longan::trt_settings_crash_report()) {
++      longan::telemetry_launch_input tin;
++      tin.game = longan::telemetry_session_game();
++      tin.exe = longan::telemetry_session_exe();
++      tin.phase = phase;
++      tin.outcome = outcome;
++      tin.code = code;
++      longan::telemetry_record_launch(g_local_state, true, tin);
++    } else {
++      longan::telemetry_purge_queue(g_local_state);
++    }
+   }
+ }
+ std::atomic<bool> g_guest_stop_req{false};
+@@ -1039,23 +1058,36 @@ void host_exit_trap(int code) {
+   trt_ExitThread(static_cast<u32>(code));
+ }
+ 
+-static void describe_fault_pc(uintptr_t pc, char* out, size_t cap) {
++static bool describe_fault_pc_parts(uintptr_t pc, char* mod_out, size_t mod_cap,
++                                    char* off_out, size_t off_cap,
++                                    char* out, size_t cap,
++                                    char* leaf_mod_out = nullptr,
++                                    size_t leaf_mod_cap = 0) {
+   const char* domain = "HOST";
+   const char* module = "unknown";
+   uintptr_t offset = pc;
++  bool resolved = false;
+   char native_name[MAX_PATH]{};
+   MEMORY_BASIC_INFORMATION memory{};
+   if (VirtualQuery(reinterpret_cast<void*>(pc), &memory, sizeof(memory))) {
++    resolved = true;
+     offset = pc - reinterpret_cast<uintptr_t>(memory.AllocationBase);
+     const char* guest = trt_images_name(memory.AllocationBase);
+     if (guest) {
+       domain = "GUEST";
+-      module = guest;
++      const char* sl_b = strrchr(guest, '\\');
++      const char* sl_f = strrchr(guest, '/');
++      const char* leaf = (sl_b && (!sl_f || sl_b > sl_f)) ? sl_b + 1
++                         : (sl_f ? sl_f + 1 : guest);
++      module = leaf;
+     } else if (GetModuleFileNameA(static_cast<HMODULE>(memory.AllocationBase),
+                                   native_name, sizeof(native_name))) {
+       domain = "HOST";
+-      const char* leaf = strrchr(native_name, '\\');
+-      module = leaf ? leaf + 1 : native_name;
++      const char* sl_b = strrchr(native_name, '\\');
++      const char* sl_f = strrchr(native_name, '/');
++      const char* leaf = (sl_b && (!sl_f || sl_b > sl_f)) ? sl_b + 1
++                         : (sl_f ? sl_f + 1 : native_name);
++      module = leaf;
+     } else {
+       const DWORD prot = memory.Protect & 0xFF;
+       if (prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ ||
+@@ -1069,8 +1101,23 @@ static void describe_fault_pc(uintptr_t pc, char* out, size_t cap) {
+     }
+   }
+ 
+-  snprintf(out, cap, "[%s] %s+0x%llx (pc=%p)", domain, module,
+-           static_cast<unsigned long long>(offset), reinterpret_cast<void*>(pc));
++  if (mod_out && mod_cap) snprintf(mod_out, mod_cap, "[%s] %s", domain, module);
++  if (leaf_mod_out && leaf_mod_cap) {
++    snprintf(leaf_mod_out, leaf_mod_cap, "%s", module);
++  }
++  if (off_out && off_cap) {
++    snprintf(off_out, off_cap, "0x%llx",
++             resolved ? static_cast<unsigned long long>(offset) : 0ULL);
++  }
++  if (out && cap) {
++    snprintf(out, cap, "[%s] %s+0x%llx (pc=%p)", domain, module,
++             static_cast<unsigned long long>(offset), reinterpret_cast<void*>(pc));
++  }
++  return resolved;
++}
++
++static void describe_fault_pc(uintptr_t pc, char* out, size_t cap) {
++  describe_fault_pc_parts(pc, nullptr, 0, nullptr, 0, out, cap);
+ }
+ 
+ static int capture_fault_stack(const CONTEXT* initial, DWORD64* frames, int cap) {
+@@ -1160,6 +1207,8 @@ static int guest_seh_filter(EXCEPTION_POINTERS* ep) {
+   // registers, the settings that were in force, what shaders the title had
+   // translated, and the log tail. Runs before the unwind below, because
+   // capture_fault_stack mutates the context we want to record.
++  DWORD64 frames[32];
++  int count = 0;
+   if (longan::trt_settings_crash_report()) {
+     longan::crash_report_input rep;
+     char why[352];
+@@ -1200,9 +1249,33 @@ static int guest_seh_filter(EXCEPTION_POINTERS* ep) {
+     } else {
+       longan::log_line("crash report: write failed (see LocalState\\crash)");
+     }
++    if (ep->ContextRecord) {
++      count = capture_fault_stack(ep->ContextRecord, frames, 32);
++    }
++    char t_mod[160] = "unknown";
++    char t_off[32] = "0x0";
++    describe_fault_pc_parts(reinterpret_cast<uintptr_t>(record.ExceptionAddress),
++                            t_mod, sizeof(t_mod), t_off, sizeof(t_off),
++                            nullptr, 0);
++    longan::telemetry_crash_input tci;
++    tci.game = longan::telemetry_session_game();
++    tci.exe = longan::telemetry_session_exe();
++    tci.fault_code = static_cast<uint32_t>(record.ExceptionCode);
++    tci.fault_module = t_mod;
++    tci.fault_offset = t_off;
++    for (int i = 0; i < count && tci.backtrace.size() < longan::k_telemetry_max_backtrace; ++i) {
++      char f_mod[160] = {};
++      char f_off[32] = {};
++      if (describe_fault_pc_parts(static_cast<uintptr_t>(frames[i]),
++                                  nullptr, 0, f_off, sizeof(f_off),
++                                  nullptr, 0, f_mod, sizeof(f_mod))) {
++        tci.backtrace.push_back(std::string(f_mod) + "+" + f_off);
++      }
++    }
++    longan::telemetry_record_crash(g_local_state, true, tci);
++  } else if (ep->ContextRecord) {
++    count = capture_fault_stack(ep->ContextRecord, frames, 32);
+   }
+-  DWORD64 frames[32];
+-  const int count = capture_fault_stack(ep->ContextRecord, frames, 32);
+   for (int i = 1; i < count; ++i) {
+     describe_fault_pc(static_cast<uintptr_t>(frames[i]), where, sizeof(where));
+     snprintf(line, sizeof(line), "guest fault caller %d: %s", i, where);
+@@ -1454,6 +1527,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
+     }
+   } checkpoint{r};
+   gap_trace_begin_launch();
++  longan::telemetry_begin_session(name, exe);
+   checkpoint_phase(longan::launch_phase::preparing);
+   g_worker_fault_recorded.store(false);
+   longan::launch_worker_fault_write(g_local_state, {});
+@@ -1763,6 +1837,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
+       exe_path = synth_prof.main_exe_abs;
+       std::string target_exe = synth_prof.main_exe_rel;
+       effective_exe = target_exe;
++      longan::telemetry_set_session_exe(effective_exe);
+       guest_exe = "Z:\\" + target_exe;
+       trt_bridge_set_exe_path(guest_exe.c_str());
+       const size_t rel_sl = target_exe.find_last_of("/\\");
+@@ -1793,6 +1868,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
+     }
+   }
+ 
++  longan::telemetry_set_session_engine(trt_engine_type_name(synth_prof.engine_type));
+   char synth_msg[512];
+   snprintf(synth_msg, sizeof(synth_msg),
+            "host: [ENGINE SYNTHESIZER] %s engine=%s arch=%s gfx=%s audio=%s universal_flags=%u",
+@@ -1912,6 +1988,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
+       const size_t got = static_cast<size_t>(f.gcount());
+       if (got >= 64 && trt_pe_is_managed(hdr_buf, got)) {
+         is_managed = true;
++        longan::telemetry_set_session_engine("Managed (.NET / Mono Host)");
+       }
+     }
+   }
+@@ -2052,7 +2129,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
+     longan::log_line(line);
+     x86_context xctx = {};
+     x86_cpu_init(&xctx);
+-    xctx.log = [](const char* s) { longan::log_line(s); };
++    xctx.log = &uwp_log;
+     checkpoint_phase(longan::launch_phase::x86_execution);
+     int rc = x86_run_pe32(&xctx, img->base, img->size_of_image,
+                           img->guest_base, img->entry_rva, 0x00100000, 0x00100000, img);
+@@ -2129,259 +2206,119 @@ void sync_steam_to_ui() {
+   longan::ui_set_steam_achievements(ui_achs);
+ }
+ 
+-void steam_begin() {
++void pump_steam_desktop_input(const XINPUT_GAMEPAD& pad) {
++  longan::steam_desktop_controls input;
++  if (g_input_focused) {
++    for (uint16_t key = 8; key < 224; ++key) input.keys[key] = trt_key_down(key);
++    input.keys[VK_F9] = input.keys[VK_F12] = false;
++    const WORD buttons = pad.wButtons;
++    input.keys[VK_UP] |= (buttons & XINPUT_GAMEPAD_DPAD_UP) || pad.sThumbLY > 15000;
++    input.keys[VK_DOWN] |= (buttons & XINPUT_GAMEPAD_DPAD_DOWN) || pad.sThumbLY < -15000;
++    input.keys[VK_LEFT] |= (buttons & XINPUT_GAMEPAD_DPAD_LEFT) || pad.sThumbLX < -15000;
++    input.keys[VK_RIGHT] |= (buttons & XINPUT_GAMEPAD_DPAD_RIGHT) || pad.sThumbLX > 15000;
++    input.keys[VK_RETURN] |= (buttons & XINPUT_GAMEPAD_A) != 0;
++    input.keys[VK_ESCAPE] |= (buttons & XINPUT_GAMEPAD_B) != 0;
++    input.keys[VK_SPACE] |= (buttons & XINPUT_GAMEPAD_X) != 0;
++    input.keys[VK_TAB] |= (buttons & XINPUT_GAMEPAD_Y) != 0;
++    input.keys[VK_PRIOR] |= (buttons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
++    input.keys[VK_NEXT] |= (buttons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
++    int x, y;
++    trt_mouse_pos(&x, &y);
++    input.pointer_inside = longan::ui_steam_desktop_pointer(x, y, input.x, input.y);
++    for (int i = 0; i < 3; ++i) input.mouse[i] = trt_mouse_button(i);
++    input.wheel = trt_mouse_wheel();
++  }
++  longan::steam_desktop_input(input);
++}
++
++void steam_account_action() {
++  if (longan::steam_client_account().signed_in) {
++    longan::steam_client_sign_out();
++    sync_steam_to_ui();
++    longan::ui_toast(L"Steam account disconnected from Tiramisu", 3.5f);
++    return;
++  }
++  if (!longan::settings_get_global().steam_auth) {
++    longan::ui_toast(L"Enable Steam QR sign-in in Settings first", 3.5f);
++    return;
++  }
+   longan::steam_client_begin_qr([]() { g_steam_needs_rescan.store(true); });
+ }
+ 
+-// ---------------- dashboard: settings rows + screen nav ----------------
+-// Rows mirror the live host_settings; edited in place, applied+persisted on
+-// change. Value buffers are the ui_setting value[] arrays themselves (UTF-16,
+-// what the renderer draws).
+-const wchar_t* k_input_choices[4] = {L"auto", L"controller", L"kbm",
+-                                     L"pad2kbm"};
+-const wchar_t* k_cap_choices[4] = {L"0", L"30", L"60", L"120"};
++winrt::fire_and_forget open_steam_page(int page) {
++  if (page < 0 || page >= static_cast<int>(std::size(longan::steam_web_destinations))) co_return;
++  try {
++    if (co_await winrt::Windows::System::Launcher::LaunchUriAsync(
++            winrt::Windows::Foundation::Uri(longan::steam_web_destinations[page].url)))
++      co_return;
++  } catch (const winrt::hresult_error&) {
++  }
++  longan::ui_toast(L"Could not open Steam in the Xbox browser", 4.0f);
++}
++
+ 
++
++// ---------------- dashboard settings ----------------
+ void sync_settings_rows() {
+-  const auto s = longan::settings_get_global();
+-  auto set_bool = [](longan::ui_setting& r, bool v) {
+-    r.is_bool = true; r.is_choice = false; r.is_int = false;
+-    r.value[0] = v ? L'1' : L'0'; r.value[1] = 0;
+-  };
+-  auto set_cap = [](longan::ui_setting& r, int v) {
+-    r.is_bool = false; r.is_choice = true; r.is_int = false;
+-    const wchar_t* best = k_cap_choices[0];
+-    for (int k = 0; k < 4; ++k)
+-      if (_wtoi(k_cap_choices[k]) == v) best = k_cap_choices[k];
+-    wcscpy(r.value, best);
+-  };
+-  int i = 0;
+-  // 0 default input
+-  wcscpy(g_set_rows[i].label, L"Default input mode");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = true;
+-  g_set_rows[i].is_int = false;
+-  int ci = 0;
+-  for (int k = 0; k < 4; ++k)
+-    if (wcscmp(k_input_choices[k], u82ws(s.default_input).c_str()) == 0) ci = k;
+-  wcscpy(g_set_rows[i].value, k_input_choices[ci]);
+-  g_set_rows[i].value[63] = 0;
+-  ++i;
+-  // 1 mouse speed
+-  wcscpy(g_set_rows[i].label, L"Pad-as-mouse speed (1-100)");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = false;
+-  g_set_rows[i].is_int = true;
+-  swprintf(g_set_rows[i].value, 64, L"%d", s.mouse_speed);
+-  ++i;
+-  // 2 wheel speed
+-  wcscpy(g_set_rows[i].label, L"Pad wheel speed (1-100)");
+-  g_set_rows[i].is_int = true;
+-  swprintf(g_set_rows[i].value, 64, L"%d", s.wheel_speed);
+-  ++i;
+-  // 3 vibration
+-  wcscpy(g_set_rows[i].label, L"Pad vibration (guest rumble)");
+-  set_bool(g_set_rows[i], s.pad_vibration);
+-  ++i;
+-  // 4 OS personality
+-  wcscpy(g_set_rows[i].label, L"OS reported to games (major.minor.build)");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = false;
+-  g_set_rows[i].is_int = false;
+-  swprintf(g_set_rows[i].value, 64, L"%d.%d.%d", s.os_major, s.os_minor,
+-           s.os_build);
+-  ++i;
+-  // 5 Win11 personality
+-  wcscpy(g_set_rows[i].label, L"Win11 personality (build 22000+)");
+-  set_bool(g_set_rows[i], s.win11_personality);
+-  ++i;
+-  // 6 write watch
+-  wcscpy(g_set_rows[i].label, L"Write-watch GC (GetWriteWatch)");
+-  set_bool(g_set_rows[i], s.write_watch);
+-  ++i;
+-  // 7 steam auth
+-  wcscpy(g_set_rows[i].label, L"Steam QR link (own account)");
+-  set_bool(g_set_rows[i], s.steam_auth);
+-  ++i;
+-  // 8 show QR
+-  wcscpy(g_set_rows[i].label, L"Show QR / LAN link on TV");
+-  set_bool(g_set_rows[i], s.show_qr);
+-  ++i;
+-  // 9 FPS overlay
+-  wcscpy(g_set_rows[i].label, L"Show FPS counter");
+-  set_bool(g_set_rows[i], s.show_fps);
+-  ++i;
+-  // 10 sysinfo overlay
+-  wcscpy(g_set_rows[i].label, L"Show system specs overlay");
+-  set_bool(g_set_rows[i], s.show_sysinfo);
+-  ++i;
+-  // 11 quick menu
+-  wcscpy(g_set_rows[i].label, L"Shift+Tab quick menu");
+-  set_bool(g_set_rows[i], s.quick_menu_enabled);
+-  ++i;
+-  // 12 vsync
+-  wcscpy(g_set_rows[i].label, L"VSync");
+-  set_bool(g_set_rows[i], s.vsync);
+-  ++i;
+-  // 13 frame rate cap
+-  wcscpy(g_set_rows[i].label, L"Frame rate cap (0=off)");
+-  set_cap(g_set_rows[i], s.frame_rate_cap);
+-  ++i;
+-  // 14 memory budget
+-  wcscpy(g_set_rows[i].label, L"Memory budget MB (guest heap)");
+-  g_set_rows[i].is_int = true;
+-  swprintf(g_set_rows[i].value, 64, L"%d", s.memory_budget_mb);
+-  ++i;
+-  // 15 input deadzone
+-  wcscpy(g_set_rows[i].label, L"Controller deadzone % (0-50)");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = false;
+-  g_set_rows[i].is_int = true;
+-  swprintf(g_set_rows[i].value, 64, L"%d", s.input_deadzone);
+-  ++i;
+-  // 16 audio buffer
+-  wcscpy(g_set_rows[i].label, L"Audio buffer ms (10-50)");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = false;
+-  g_set_rows[i].is_int = true;
+-  swprintf(g_set_rows[i].value, 64, L"%d", s.audio_buffer_ms);
+-  ++i;
+-  // 17 shader cache
+-  wcscpy(g_set_rows[i].label, L"Shader compile cache");
+-  set_bool(g_set_rows[i], s.shader_cache);
+-  ++i;
+-  // 18 resolution scale
+-  wcscpy(g_set_rows[i].label, L"Resolution scale % (50-200)");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = false;
+-  g_set_rows[i].is_int = true;
+-  swprintf(g_set_rows[i].value, 64, L"%d", s.resolution_scale);
+-  ++i;
+-  // 19 texture quality
+-  static const wchar_t* k_tex_choices[4] = {L"Low", L"Medium", L"High", L"Ultra"};
+-  wcscpy(g_set_rows[i].label, L"Texture quality");
+-  g_set_rows[i].is_bool = false; g_set_rows[i].is_choice = true;
+-  g_set_rows[i].is_int = false;
+-  wcscpy(g_set_rows[i].value, k_tex_choices[std::clamp(s.texture_quality, 0, 3)]);
+-  ++i;
+-  // 20 FMOD FSB5 decode
+-  wcscpy(g_set_rows[i].label, L"FMOD FSB5 audio decode");
+-  set_bool(g_set_rows[i], s.fsb_decode);
+-  ++i;
+-  g_set_count = i;
++  const auto settings = longan::settings_get_global();
++  longan::fill_dashboard_settings_rows(settings, g_set_rows);
++  g_set_count = longan::dashboard_row_count;
+ }
+ 
+-// Apply the current row buffers back into host_settings and persist.
+-void apply_settings_rows() {
+-  longan::host_settings s = longan::settings_get_global();
+-  for (int i = 0; i < g_set_count; ++i) {
+-    const longan::ui_setting& r = g_set_rows[i];
+-    if (i == 0) {
+-      for (int k = 0; k < 4; ++k)
+-        if (wcscmp(r.value, k_input_choices[k]) == 0) {
+-          char buf[16];
+-          size_t n = 0;
+-          for (const wchar_t* p = k_input_choices[k]; *p && n < 15; ++p)
+-            buf[n++] = (char)*p;
+-          buf[n] = 0;
+-          s.default_input = buf;
+-        }
+-    } else if (i == 1) s.mouse_speed = _wtoi(r.value);
+-    else if (i == 2) s.wheel_speed = _wtoi(r.value);
+-    else if (i == 3) s.pad_vibration = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 4) swscanf(r.value, L"%d.%d.%d", &s.os_major, &s.os_minor,
+-                             &s.os_build);
+-    else if (i == 5) s.win11_personality = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 6) s.write_watch = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 7) s.steam_auth = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 8) s.show_qr = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 9) s.show_fps = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 10) s.show_sysinfo = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 11) s.quick_menu_enabled = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 12) s.vsync = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 13) s.frame_rate_cap = _wtoi(r.value);
+-    else if (i == 14) s.memory_budget_mb = _wtoi(r.value);
+-    else if (i == 15) s.input_deadzone = _wtoi(r.value);
+-    else if (i == 16) s.audio_buffer_ms = _wtoi(r.value);
+-    else if (i == 17) s.shader_cache = (wcscmp(r.value, L"1") == 0);
+-    else if (i == 18) s.resolution_scale = _wtoi(r.value);
+-    else if (i == 19) {
+-      if (wcscmp(r.value, L"Low") == 0) s.texture_quality = 0;
+-      else if (wcscmp(r.value, L"Medium") == 0) s.texture_quality = 1;
+-      else if (wcscmp(r.value, L"Ultra") == 0) s.texture_quality = 3;
+-      else s.texture_quality = 2;
+-    } else if (i == 20) s.fsb_decode = (wcscmp(r.value, L"1") == 0);
+-  }
+-  if (!longan::settings_store(s, g_local_state)) {
+-    sync_settings_rows();
+-    longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+-    longan::ui_toast(L"Could not save settings. Check free storage.", 4.0f);
+-    return;
+-  }
+-  apply_bridge_launch_settings();
++void refresh_settings_rows() {
+   sync_settings_rows();
+   longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+-  longan::ui_toast(L"Settings saved", 2.0f);
+-  longan::log_line("settings: saved from the TV dashboard");
+ }
+ 
+-void reset_all_settings() {
+-  longan::host_settings def{};
+-  if (!longan::settings_store(def, g_local_state)) {
+-    sync_settings_rows();
+-    longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
++void apply_telemetry_choice(bool enabled) {
++  if (!longan::settings_set_telemetry_consent(enabled, g_local_state)) {
++    longan::ui_toast(L"Could not save your choice. Please try again.", 4.0f);
++    return;
++  }
++  longan::ui_set_telemetry_modal(false);
++  refresh_settings_rows();
++  longan::ui_sfx_confirm();
++  if (enabled) {
++    longan::telemetry_start_upload_async(g_local_state);
++    longan::ui_toast(L"Opted in. You can change this in Settings.", 4.0f);
++  } else {
++    longan::telemetry_purge_queue(g_local_state);
++    longan::ui_toast(L"Reporting is off. You can change this in Settings.", 4.0f);
++  }
++}
++
++void edit_setting_row(int direction) {
++  auto settings = longan::settings_get_global();
++  if (g_set_selected == longan::dashboard_row_privacy) {
++    apply_telemetry_choice(!settings.crash_report || !settings.telemetry_prompt_done);
++    return;
++  }
++  if (!longan::edit_dashboard_settings_row(settings, g_set_selected, direction)) return;
++  if (!longan::settings_store(settings, g_local_state)) {
+     longan::ui_toast(L"Could not save settings. Check free storage.", 4.0f);
+     return;
+   }
+   apply_bridge_launch_settings();
+-  sync_settings_rows();
+-  longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+-  longan::ui_toast(L"All settings reset to defaults", 2.8f);
+-  longan::log_line("settings: reset to defaults");
++  refresh_settings_rows();
++  longan::ui_toast(L"Settings saved", 2.0f);
+ }
+ 
+ void request_settings_reset() {
+   static ULONGLONG confirm_until = 0;
+   const ULONGLONG now = GetTickCount64();
+-  if (confirm_until && now <= confirm_until) {
+-    confirm_until = 0;
+-    reset_all_settings();
++  if (!confirm_until || now > confirm_until) {
++    confirm_until = now + 5000;
++    longan::ui_toast(L"Select Reset Defaults again to confirm", 4.0f);
+     return;
+   }
+-  confirm_until = now + 5000;
+-  longan::ui_toast(L"Select Reset Defaults again to confirm", 4.0f);
+-}
+-
+-
+-// Cycle/edit the selected row: dir = -1/+1 for LR cycles and int edit,
+-// toggle for bools. Returns true when something changed.
+-bool edit_setting_row(int dir) {
+-  if (g_set_selected < 0 || g_set_selected >= g_set_count) return false;
+-  longan::ui_setting& r = g_set_rows[g_set_selected];
+-  if (r.is_bool) {
+-    r.value[0] = (wcscmp(r.value, L"1") == 0) ? L'0' : L'1';
+-    r.value[1] = 0;
+-    return true;
+-  }
+-  if (r.is_choice) {
+-    static const wchar_t* k_tex_choices[4] = {L"Low", L"Medium", L"High", L"Ultra"};
+-    const wchar_t** list = (g_set_selected == 13) ? k_cap_choices
+-                         : (g_set_selected == 19) ? k_tex_choices
+-                                                  : k_input_choices;
+-    int cur = 0;
+-    for (int k = 0; k < 4; ++k)
+-      if (wcscmp(r.value, list[k]) == 0) cur = k;
+-    cur = (cur + dir + 4) % 4;
+-    wcscpy(r.value, list[cur]);
+-    return true;
+-  }
+-  if (r.is_int) {
+-    int step = 2, lo = 1, hi = 100;
+-    if (g_set_selected == 2) { step = 5; }
+-    else if (g_set_selected == 14) { step = 128; lo = 1024; hi = 8192; }
+-    else if (g_set_selected == 15) { step = 5; lo = 0; hi = 50; }
+-    else if (g_set_selected == 16) { step = 5; lo = 10; hi = 50; }
+-    else if (g_set_selected == 18) { step = 10; lo = 50; hi = 200; }
+-    int v = _wtoi(r.value) + dir * step;
+-    if (v < lo) v = lo;
+-    if (v > hi) v = hi;
+-    swprintf(r.value, 64, L"%d", v);
+-    return true;
++  confirm_until = 0;
++  if (!longan::settings_store({}, g_local_state)) {
++    longan::ui_toast(L"Could not save settings. Check free storage.", 4.0f);
++    return;
+   }
+-  return false;
++  apply_bridge_launch_settings();
++  refresh_settings_rows();
++  longan::ui_toast(L"Settings reset. Your reporting choice is saved.", 3.0f);
+ }
+ 
+ // ---------------- the app ----------------
+@@ -2918,17 +2855,13 @@ struct tiramisu_host
+       case longan::ui_click_type::tab:
+         if (g_setup_active) break;
+         g_screen = static_cast<longan::ui_screen>(hit.index);
++        if (g_screen == longan::UI_STEAM) g_steam_local_library = false;
+         longan::ui_set_screen(g_screen);
+         if (g_screen == longan::UI_SETTINGS) {
+           sync_settings_rows();
+           longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+         } else if (g_screen == longan::UI_TOOLS) {
+           sync_tools_list();
+-        } else if (g_screen == longan::UI_STEAM) {
+-          const auto acct = longan::steam_client_account();
+-          if (!acct.signed_in && !acct.busy && acct.qr_url.empty()) {
+-            steam_begin();
+-          }
+         }
+         break;
+       case longan::ui_click_type::open_transfer:
+@@ -3016,8 +2949,7 @@ struct tiramisu_host
+         if (hit.index >= 0 && hit.index < g_set_count) {
+           const bool same = (g_set_selected == hit.index);
+           g_set_selected = hit.index;
+-          if ((g_set_rows[hit.index].is_bool || same) && edit_setting_row(1))
+-            apply_settings_rows();
++          if (g_set_rows[hit.index].is_bool || same) edit_setting_row(1);
+           longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+         }
+         break;
+@@ -3036,11 +2968,23 @@ struct tiramisu_host
+         trigger_steam_item_action(longan::ui_steam_selected_app());
+         break;
+       case longan::ui_click_type::steam_qr:
+-        steam_begin();
++        steam_account_action();
++        break;
++      case longan::ui_click_type::steam_web:
++        open_steam_page(hit.index);
++        break;
++      case longan::ui_click_type::steam_mode:
++        g_steam_local_library = true;
+         break;
+       case longan::ui_click_type::run_tool:
+         run_console_tool(hit.index);
+         break;
++      case longan::ui_click_type::telemetry_opt_in:
++        apply_telemetry_choice(true);
++        break;
++      case longan::ui_click_type::telemetry_opt_out:
++        apply_telemetry_choice(false);
++        break;
+       case longan::ui_click_type::none:
+         break;
+     }
+@@ -3125,7 +3069,7 @@ struct tiramisu_host
+     const std::string url = longan::webxfer_start(g_local_state, 1920);
+     snprintf(line, sizeof(line), "transfer: %s (QR on TV)", url.c_str());
+     longan::log_line(line);
+-    longan::ui_set_qr(url);
++    longan::ui_set_qr(longan::settings_get_global().show_qr ? url : std::string{});
+     const auto code = longan::webxfer_control_code();
+     if (!url.empty() && !code.empty()) g_control_code_cached = code;
+     refresh_control_hint();
+@@ -3232,6 +3176,14 @@ struct tiramisu_host
+     longan::ui_dismiss_first_run();
+     g_screen = longan::UI_SHELF;
+     longan::ui_set_screen(g_screen);
++    if (!longan::settings_get_global().telemetry_prompt_done) {
++      longan::ui_set_telemetry_modal(true);
++    }
++    if (longan::trt_settings_crash_report()) {
++      longan::telemetry_start_upload_async(g_local_state);
++    } else {
++      longan::telemetry_purge_queue(g_local_state);
++    }
+     if (!install.empty()) {
+       longan::boot_anim_start(install + "\\boot_anim.tanim");
+     }
+@@ -3575,8 +3527,10 @@ struct tiramisu_host
+         longan::ui_set_cursor_visible(draw_pointer && cursor == longan::cursor_owner::launcher);
+         longan::set_guest_cursor_visible(draw_pointer && cursor == longan::cursor_owner::guest);
+ 
+-        // Launcher mouse wheel scrolling across all screens
+-        if (!g_guest_running.load() && !g_setup_active) {
++        const bool steam_desktop = g_screen == longan::UI_STEAM && !g_steam_local_library;
++        // The desktop view consumes wheel input directly.
++        if (!g_guest_running.load() && !g_setup_active && !steam_desktop &&
++            !longan::ui_telemetry_modal_visible()) {
+           const i32 wh = trt_mouse_wheel();
+           if (wh != 0) {
+             const int dir = (wh > 0) ? -1 : 1;
+@@ -3599,17 +3553,13 @@ struct tiramisu_host
+         // on the launcher; keyboard: Tab / Shift+Tab.
+         auto on_screen_enter = [&](longan::ui_screen s) {
+           g_screen = s;
++          if (g_screen == longan::UI_STEAM) g_steam_local_library = false;
+           longan::ui_set_screen(g_screen);
+           if (g_screen == longan::UI_SETTINGS) {
+             sync_settings_rows();
+             longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+           } else if (g_screen == longan::UI_TOOLS) {
+             sync_tools_list();
+-          } else if (g_screen == longan::UI_STEAM) {
+-            const auto acct = longan::steam_client_account();
+-            if (!acct.signed_in && !acct.busy && acct.qr_url.empty()) {
+-              steam_begin();
+-            }
+           }
+         };
+         const bool want_rb = (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ||
+@@ -3618,7 +3568,8 @@ struct tiramisu_host
+         const bool want_lb = (b & XINPUT_GAMEPAD_LEFT_SHOULDER) ||
+                              (trt_key_down(0x10 /*VK_SHIFT*/) &&
+                               launcher_key(0x09 /*VK_TAB*/));
+-        if (!g_guest_running.load() && g_setup_active == false) {
++        if (!g_guest_running.load() && !g_setup_active && !steam_desktop &&
++            !longan::ui_telemetry_modal_visible()) {
+           if (want_rb && !rb_btn) {
+             rb_btn = true;
+             on_screen_enter((longan::ui_screen)(((int)g_screen + 1) % longan::UI_TAB_COUNT));
+@@ -3630,7 +3581,7 @@ struct tiramisu_host
+           } else if (!want_lb) lb_btn = false;
+         }
+         static bool km_was_lmb = false, km_was_rmb = false,
+-                    km_was_mmb = false, alt_f4_was = false;
++                    km_was_mmb = false, exit_shortcut_was = false;
+         static int km_wheel_tick = 0;
+         static ULONGLONG km_last_ms = 0;
+         static float km_rem_x = 0.0f, km_rem_y = 0.0f;
+@@ -3717,14 +3668,14 @@ struct tiramisu_host
+             km_wheel_tick = 0;
+           }
+         }
+-        const bool alt_f4 = g_guest_running.load() &&
+-                            trt_key_down(0x12 /*VK_MENU*/) &&
+-                            trt_key_down(0x73 /*VK_F4*/);
+-        if (alt_f4 && !alt_f4_was) {
+-          alt_f4_was = true;
++        const auto shortcuts = g_guest_running.load() ? longan::settings_shortcuts() : longan::host_shortcuts{};
++        const bool exit_shortcut = g_guest_running.load() &&
++            longan::exit_game_shortcut_down(shortcuts.exit_game_binding, trt_key_down);
++        if (exit_shortcut && !exit_shortcut_was) {
++          exit_shortcut_was = true;
+           request_guest_stop();
+-        } else if (!alt_f4) {
+-          alt_f4_was = false;
++        } else if (!exit_shortcut) {
++          exit_shortcut_was = false;
+         }
+ 
+         const bool km_lock = g_kbd_mouse_mode;
+@@ -3774,11 +3725,12 @@ struct tiramisu_host
+             back_start_was = false;
+           }
+           static bool qm_was = false;
+-          const bool shift_tab =
+-              trt_key_down(0x10 /*VK_SHIFT*/) && trt_key_down(0x09 /*VK_TAB*/);
+-          if (longan::trt_settings_quick_menu_enabled() &&
+-              (shift_tab || trt_steam_overlay_check_and_reset())) {
+-            // Shift+Tab or the Steam API toggles the quick menu. Back+Start is
++          const bool quick_menu_key =
++              longan::quick_menu_shortcut_down(shortcuts.quick_menu_binding, trt_key_down);
++          const bool steam_overlay_requested = trt_steam_overlay_check_and_reset();
++          if (shortcuts.quick_menu_enabled &&
++              (quick_menu_key || steam_overlay_requested)) {
++            // The configured shortcut or Steam API toggles the quick menu. Back+Start is
+             // reserved for exiting the game (above).
+             if (!qm_was) {
+               qm_was = true;
+@@ -3837,6 +3789,20 @@ struct tiramisu_host
+             longan::boot_anim_skip();
+             a_btn = b_btn = true;  // latch so skip press never launches a game
+           }
++        } else if (!g_guest_running.load() && longan::ui_telemetry_modal_visible()) {
++          if (step_lt || step_up) longan::ui_telemetry_modal_select(0);
++          if (step_rt || step_dn) longan::ui_telemetry_modal_select(1);
++          if (want_go && !a_btn) {
++            a_btn = true;
++            apply_telemetry_choice(longan::ui_telemetry_modal_selected() == 0);
++          } else if (!want_go) {
++            a_btn = false;
++          }
++          if (want_back && !b_btn && longan::ui_telemetry_modal_visible())
++            apply_telemetry_choice(false);
++          b_btn = want_back;
++          x_btn = want_x;
++          y_btn = want_st;
+         } else if (!g_guest_running.load() && g_screen == longan::UI_SHELF) {
+           // Home screen: Left/Right (or Up/Down) moves across Continue Playing cards,
+           // A launches (or opens Tools if empty), X cycles exe, Y jumps to Tools/Transfer.
+@@ -3997,11 +3963,13 @@ struct tiramisu_host
+             longan::ui_set_settings(g_set_rows, g_set_count, g_set_selected);
+           }
+           x_btn = want_x;
+-          if (step_lt && edit_setting_row(-1)) apply_settings_rows();
+-          if (step_rt && edit_setting_row(1)) apply_settings_rows();
++          if (g_set_selected != longan::dashboard_row_privacy) {
++            if (step_lt) edit_setting_row(-1);
++            if (step_rt) edit_setting_row(1);
++          }
+           if (want_go && !a_btn) {
+             a_btn = true;
+-            if (edit_setting_row(1)) apply_settings_rows();
++            edit_setting_row(1);
+           } else if (!want_go) a_btn = false;
+           if (want_st && !y_btn) {
+             y_btn = true;
+@@ -4012,6 +3980,16 @@ struct tiramisu_host
+             on_screen_enter(longan::UI_SHELF);
+           } else if (!want_back) b_btn = false;
+         } else if (!g_guest_running.load() && g_screen == longan::UI_STEAM) {
++          static bool steam_mode_was = false;
++          const bool switch_mode = launcher_key(VK_F9) ||
++              ((b & XINPUT_GAMEPAD_BACK) && (b & XINPUT_GAMEPAD_Y));
++          if (switch_mode && !steam_mode_was) g_steam_local_library = !g_steam_local_library;
++          steam_mode_was = switch_mode;
++          if (!g_steam_local_library) {
++            if (pad_vm || launcher_key(VK_F12)) on_screen_enter(longan::UI_SHELF);
++            else if (!switch_mode) pump_steam_desktop_input(xs.Gamepad);
++            else longan::steam_desktop_input({});
++          } else if (!switch_mode) {
+           // on-console Steam screen: up/down select title (auto-repeat), A download/play,
+           // X refresh library, Y QR login, B Home
+           if (step_up) longan::ui_steam_nav_up();
+@@ -4029,17 +4007,19 @@ struct tiramisu_host
+           }
+           if (want_go && !a_btn) {
+             a_btn = true;
+-            trigger_steam_item_action(longan::ui_steam_selected_app());
++            const int steam_page = longan::ui_steam_web_selection();
++            if (steam_page >= 0) open_steam_page(steam_page);
++            else trigger_steam_item_action(longan::ui_steam_selected_app());
+           } else if (!want_go) a_btn = false;
+           if (want_st && !y_btn) {
+             y_btn = true;
+-            steam_begin();
+-            longan::ui_toast(L"Generating Steam Mobile QR code…", 2.5f);
++            if (longan::ui_steam_web_selection() < 0) steam_account_action();
+           } else if (!want_st) y_btn = false;
+           if (want_back && !b_btn) {
+             b_btn = true;
+             on_screen_enter(longan::UI_SHELF);
+           } else if (!want_back) b_btn = false;
++          }
+         } else {
+           a_btn = b_btn = x_btn = y_btn = false;
+         }
+@@ -4220,7 +4200,7 @@ struct tiramisu_host
+             if (_stricmp(ge.name.c_str(), webname.c_str()) == 0) { found = true; break; }
+           if (!found) rescan_games();
+         }
+-        if (!g_pending_launch.name.empty()) {
++        if (!g_pending_launch.name.empty() && !longan::ui_telemetry_modal_visible()) {
+           const auto request = std::move(g_pending_launch);
+           g_pending_launch = {};
+           const auto& want = request.name;
+@@ -4357,6 +4337,12 @@ struct tiramisu_host
+       // While a guest owns the host swapchain, do not touch D3D11/DXGI from the UI
+       // loop; keep pumping CoreWindow events, XInput, virtual mouse, and OpenAL.
+       // EXCEPTION: if the quick menu is open, render it on top of the game.
++      const bool show_steam_desktop = !g_guest_running.load() &&
++          g_screen == longan::UI_STEAM && !g_steam_local_library &&
++          !longan::ui_telemetry_modal_visible() && !longan::boot_anim_is_active();
++      longan::steam_desktop_update(show_steam_desktop, g_local_state);
++      longan::ui_set_steam_desktop(show_steam_desktop);
++
+       if (g_guest_running.load() && !g_quick_menu_open) {
+         Sleep(4);
+         continue;
+@@ -4450,7 +4436,7 @@ struct tiramisu_host
+       if (g_screen == longan::UI_STEAM && g_steam_busy && !g_steam_qr.empty()) {
+         longan::ui_set_qr(g_steam_qr);
+       } else {
+-        longan::ui_set_qr(transfer_url);
++        longan::ui_set_qr(longan::settings_get_global().show_qr ? transfer_url : std::string{});
+       }
+       if (!g_setup_active) {
+         std::vector<std::wstring> usb_vols;
+@@ -4551,10 +4537,11 @@ struct tiramisu_host
+         // live log tail on the Tools/Transfer screen: pull the in-memory ring
+         static char logbuf[16384];
+         logbuf[0] = 0;
+-        longan::log_get_recent(logbuf, sizeof(logbuf));
++        const auto line_cap = static_cast<size_t>(longan::settings_get_global().log_lines);
++        longan::log_get_recent(logbuf, sizeof(logbuf), line_cap);
+         std::vector<std::wstring> tail;
+         const char* p = logbuf;
+-        while (*p && tail.size() < 60) {
++        while (*p && tail.size() < line_cap) {
+           const char* nl = strchr(p, '\n');
+           std::string one = nl ? std::string(p, nl - p) : std::string(p);
+           if (!one.empty()) tail.push_back(u82ws(one));
+diff --git a/src/host/settings.cpp b/src/host/settings.cpp
+index 826cf5d..dea46ab 100644
+--- a/src/host/settings.cpp
++++ b/src/host/settings.cpp
+@@ -73,6 +73,9 @@ constexpr dashboard_setting<int> dashboard_numbers[] = {
+     {"input_deadzone", &host_settings::input_deadzone},
+     {"audio_buffer_ms", &host_settings::audio_buffer_ms},
+     {"texture_quality", &host_settings::texture_quality},
++    {"dashboard_theme", &host_settings::dashboard_theme},
++    {"quick_menu_binding", &host_settings::quick_menu_binding},
++    {"exit_game_binding", &host_settings::exit_game_binding},
+ };
+ constexpr dashboard_setting<std::string> dashboard_text[] = {
+     {"default_input", &host_settings::default_input},
+@@ -281,7 +284,10 @@ int make_dir(std::string dir) {
+ int rebuild_live_settings() {
+   g_live = g_base;
+   const int profile_keys = g_live.apply_ini(g_profile_ini);
+-  return profile_keys + g_live.apply_ini(g_env_ini);
++  const int env_keys = g_live.apply_ini(g_env_ini);
++  g_live.telemetry_prompt_done = g_base.telemetry_prompt_done;
++  g_live.crash_report = g_base.telemetry_prompt_done && g_base.crash_report;
++  return profile_keys + env_keys;
+ }
+ 
+ bool write_ini_atomic(const std::string& path, const std::string& text) {
+@@ -324,10 +330,15 @@ std::string host_settings::to_ini() const {
+   s += steam_auth ? "steam_auth=1\n" : "steam_auth=0\n";
+   s += fsb_decode ? "fsb_decode=1\n" : "fsb_decode=0\n";
+   s += crash_report ? "crash_report=1\n" : "crash_report=0\n";
++  s += telemetry_prompt_done ? "telemetry_prompt_done=1\n"
++                             : "telemetry_prompt_done=0\n";
+   s += show_qr ? "show_qr=1\n" : "show_qr=0\n";
+   s += show_fps ? "show_fps=1\n" : "show_fps=0\n";
+   s += show_sysinfo ? "show_sysinfo=1\n" : "show_sysinfo=0\n";
+   s += quick_menu_enabled ? "quick_menu_enabled=1\n" : "quick_menu_enabled=0\n";
++  snprintf(buf, sizeof(buf), "dashboard_theme=%d\nquick_menu_binding=%d\nexit_game_binding=%d\n",
++           dashboard_theme, quick_menu_binding, exit_game_binding);
++  s += buf;
+   s += "launch_args=";
+   s += launch_args;
+   s += "\n";
+@@ -408,6 +419,14 @@ int host_settings::apply_ini(const std::string& text) {
+       fsb_decode = (val == "1" || val == "true");
+     } else if (key == "crash_report") {
+       crash_report = (val == "1" || val == "true");
++    } else if (key == "telemetry_prompt_done") {
++      telemetry_prompt_done = (val == "1" || val == "true");
++    } else if (key == "dashboard_theme") {
++      dashboard_theme = clampi(atoi(val.c_str()), 0, 3);
++    } else if (key == "quick_menu_binding") {
++      quick_menu_binding = clampi(atoi(val.c_str()), 0, 3);
++    } else if (key == "exit_game_binding") {
++      exit_game_binding = clampi(atoi(val.c_str()), 0, 1);
+     } else if (key == "show_qr") {
+       show_qr = (val == "1" || val == "true");
+     } else if (key == "show_fps") {
+@@ -470,7 +489,7 @@ static std::string settings_environment_ini() {
+       "mouse_speed",    "wheel_speed",        "pad_vibration",
+       "os_major",       "os_minor",           "os_build",
+       "win11_personality", "write_watch",     "steam_auth",
+-      "fsb_decode",     "crash_report",       "resolution_scale",
++      "fsb_decode",     "resolution_scale",
+       "frame_rate_cap", "memory_budget_mb",   "deferred_vmem_threshold_mb", "vsync",
+       "shader_cache",   "audio_buffer_ms",    "input_deadzone",
+       "texture_quality", "log_lines",
+@@ -974,6 +993,9 @@ bool settings_store(const host_settings& s, const std::string& local_state) {
+     if (!valid_ini_text(*text)) return false;
+   host_settings c;
+   c.apply_ini(s.to_ini());
++  c.telemetry_prompt_done = g_base.telemetry_prompt_done;
++  c.crash_report = g_base.crash_report;
++  if (local_state.empty()) return false;
+   if (!write_ini_atomic(local_state + k_sep + "settings.ini", c.to_ini()))
+     return false;
+   g_base = std::move(c);
+@@ -981,6 +1003,29 @@ bool settings_store(const host_settings& s, const std::string& local_state) {
+   return true;
+ }
+ 
++bool settings_set_telemetry_consent(bool opted_in, const std::string& local_state) {
++  if (local_state.empty()) return false;
++  std::lock_guard<std::mutex> lock(g_mu);
++  auto updated = g_base;
++  updated.telemetry_prompt_done = true;
++  updated.crash_report = opted_in;
++  if (!write_ini_atomic(local_state + k_sep + "settings.ini", updated.to_ini()))
++    return false;
++  g_base = std::move(updated);
++  rebuild_live_settings();
++  return true;
++}
++
++int settings_dashboard_theme() {
++  std::lock_guard<std::mutex> lock(g_mu);
++  return g_base.dashboard_theme;
++}
++
++host_shortcuts settings_shortcuts() {
++  std::lock_guard<std::mutex> lock(g_mu);
++  return {g_live.quick_menu_enabled, g_base.quick_menu_binding, g_base.exit_game_binding};
++}
++
+ host_settings settings_get() {
+   std::lock_guard<std::mutex> lk(g_mu);
+   return g_live;  // by value: callers must not race a concurrent settings_store
+diff --git a/src/host/settings.h b/src/host/settings.h
+index 0e80d6e..b6589e4 100644
+--- a/src/host/settings.h
++++ b/src/host/settings.h
+@@ -44,6 +44,7 @@ struct host_settings {
+   bool fsb_decode = false;             // let FMOD Studio decode FSB5 on console
+                                        // (off: heap corruption history, Series S)
+   bool crash_report = false;            // opt-in crash reporting (default off)
++  bool telemetry_prompt_done = false;   // first-run welcome opt-in prompt shown
+   bool show_qr = true;                 // QR overlay on the TV dashboard
+   int log_lines = 14;                  // dashboard log tail lines, 4..40
+ 
+@@ -51,6 +52,9 @@ struct host_settings {
+   bool show_fps = true;                // FPS counter overlay in-game
+   bool show_sysinfo = false;           // CPU/GPU/RAM overlay
+   bool quick_menu_enabled = true;      // Shift+Tab opens quick menu
++  int quick_menu_binding = 0;          // 0=Shift+Tab, 1=Ctrl+Tab, 2=F2, 3=F3
++  int exit_game_binding = 0;           // 0=Alt+F4, 1=Ctrl+F10
++  int dashboard_theme = 0;             // 0=Champagne, 1=Midnight, 2=Evergreen, 3=Plum
+ 
+   // ---- performance & tuning ----
+   int resolution_scale = 100;          // render resolution %, 50..200
+@@ -109,6 +113,14 @@ bool apply_dashboard_settings(std::string_view input, host_settings& settings);
+ 
+ // Persist global defaults and recompute the effective launch settings.
+ bool settings_store(const host_settings& s, const std::string& local_state);
++bool settings_set_telemetry_consent(bool opted_in, const std::string& local_state);
++int settings_dashboard_theme();
++struct host_shortcuts {
++  bool quick_menu_enabled;
++  int quick_menu_binding;
++  int exit_game_binding;
++};
++host_shortcuts settings_shortcuts();
+ host_settings settings_get_global();
+ void settings_clear_profile();
+ std::string settings_title_profile_dir(const std::string& local_state,
+diff --git a/src/host/steam_web.h b/src/host/steam_web.h
+new file mode 100644
+index 0000000..1310a61
+--- /dev/null
++++ b/src/host/steam_web.h
+@@ -0,0 +1,21 @@
++#pragma once
++
++namespace longan {
++
++struct steam_web_destination {
++  const wchar_t* title;
++  const wchar_t* detail;
++  const wchar_t* url;
++};
++
++inline constexpr steam_web_destination steam_web_destinations[] = {
++    {L"Store", L"Browse games, sales and your wishlist.", L"https://store.steampowered.com/"},
++    {L"Community", L"Explore discussions, guides and game hubs.", L"https://steamcommunity.com/"},
++    {L"Friends & Chat", L"Talk to your Steam friends.", L"https://steamcommunity.com/chat/"},
++    {L"Workshop", L"Browse community creations and subscriptions.", L"https://steamcommunity.com/workshop/"},
++    {L"Profile & Games", L"Open your profile and owned games.", L"https://steamcommunity.com/my/"},
++    {L"Account", L"Manage your account, purchases and family settings.", L"https://store.steampowered.com/account/"},
++    {L"Support", L"Get help directly from Valve.", L"https://help.steampowered.com/"},
++};
++
++}  // namespace longan
+diff --git a/src/host/telemetry.cpp b/src/host/telemetry.cpp
+new file mode 100644
+index 0000000..b49510e
+--- /dev/null
++++ b/src/host/telemetry.cpp
+@@ -0,0 +1,1278 @@
++// tiramisu/src/host/telemetry.cpp
++// Opt-in anonymous crash and launch telemetry (see telemetry.h).
++#include "telemetry.h"
++
++#if defined(_WIN32)
++#include "host_log.h"
++#endif
++#include "settings.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cctype>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <mutex>
++#include <random>
++#include <string>
++#include <string_view>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <utility>
++#include <vector>
++
++#if defined(_WIN32)
++#include <bcrypt.h>
++#include <direct.h>
++#include <io.h>
++#include <windows.h>
++#include <winrt/base.h>
++#include <winrt/Windows.ApplicationModel.h>
++#include <winrt/Windows.Foundation.h>
++#include <winrt/Windows.Storage.Streams.h>
++#include <winrt/Windows.System.Profile.h>
++#include <winrt/Windows.Web.Http.h>
++#else
++#include <dirent.h>
++#include <errno.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++#endif
++
++extern "C" uint64_t trt_video_app_mem_mb(void);
++
++namespace longan {
++namespace {
++
++#if defined(_WIN32)
++constexpr const char* k_sep = "\\";
++#else
++constexpr const char* k_sep = "/";
++#endif
++
++constexpr const char* k_fallback_app_version = "0.2.6.1";
++
++struct gfx_error_entry {
++  std::string key;
++  bool counted = false;
++  uint32_t count = 0;
++};
++
++std::mutex g_session_mu;
++std::string g_session_game;
++std::string g_session_exe;
++std::string g_session_engine;
++std::chrono::steady_clock::time_point g_session_start;
++bool g_session_started = false;
++std::unordered_map<std::string, uint32_t> g_session_missing_apis;
++std::vector<std::string> g_session_missing_imports;
++std::unordered_set<std::string> g_session_missing_imports_seen;
++std::vector<std::string> g_session_failed_loads;
++std::unordered_set<std::string> g_session_failed_loads_seen;
++std::vector<gfx_error_entry> g_session_gfx_errors;
++std::unordered_map<std::string, size_t> g_session_gfx_errors_idx;
++std::atomic<uint32_t> g_session_launches{0};
++std::atomic<uint64_t> g_queue_seq{0};
++std::mutex g_io_mu;
++std::atomic<bool> g_upload_running{false};
++
++bool make_dirs(const std::string& path) {
++  if (path.empty()) return false;
++  std::string sofar;
++  for (size_t i = 0; i <= path.size(); ++i) {
++    const bool end = (i == path.size());
++    if (!end && path[i] != '/' && path[i] != '\\') continue;
++    sofar = path.substr(0, i);
++    if (sofar.empty()) continue;
++#if defined(_WIN32)
++    if (sofar.size() == 2 && sofar[1] == ':') continue;
++    if (_mkdir(sofar.c_str()) != 0 && errno != EEXIST) return false;
++#else
++    if (mkdir(sofar.c_str(), 0755) != 0 && errno != EEXIST) return false;
++#endif
++  }
++  return true;
++}
++
++bool write_text_atomic(const std::string& path, const std::string& text) {
++  const std::string tmp = path + ".tmp";
++  FILE* f = fopen(tmp.c_str(), "wb");
++  if (!f) return false;
++  const bool ok_w = fwrite(text.data(), 1, text.size(), f) == text.size();
++  const bool ok_c = fclose(f) == 0;
++  if (ok_w && ok_c) {
++#if defined(_WIN32)
++    if (MoveFileExA(tmp.c_str(), path.c_str(),
++                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
++      return true;
++    }
++#else
++    if (rename(tmp.c_str(), path.c_str()) == 0) return true;
++#endif
++  }
++  remove(tmp.c_str());
++  return false;
++}
++
++bool read_text_file(const std::string& path, size_t max_bytes, std::string* out) {
++  if (!out) return false;
++  out->clear();
++  FILE* f = fopen(path.c_str(), "rb");
++  if (!f) return false;
++  char buf[4096];
++  while (out->size() < max_bytes) {
++    const size_t want = std::min(sizeof(buf), max_bytes - out->size());
++    const size_t n = fread(buf, 1, want, f);
++    if (n == 0) break;
++    out->append(buf, n);
++  }
++  const bool err = ferror(f) != 0;
++  fclose(f);
++  return !err;
++}
++
++bool is_valid_uuid(std::string_view s) {
++  if (s.size() != 36) return false;
++  for (size_t i = 0; i < s.size(); ++i) {
++    if (i == 8 || i == 13 || i == 18 || i == 23) {
++      if (s[i] != '-') return false;
++    } else {
++      const unsigned char c = static_cast<unsigned char>(s[i]);
++      if (!std::isxdigit(c)) return false;
++    }
++  }
++  return true;
++}
++
++std::string trim_ascii(std::string s) {
++  while (!s.empty() && static_cast<unsigned char>(s.back()) <= ' ') s.pop_back();
++  size_t a = 0;
++  while (a < s.size() && static_cast<unsigned char>(s[a]) <= ' ') ++a;
++  return a ? s.substr(a) : s;
++}
++
++bool fill_random_bytes(uint8_t* dst, size_t len) {
++#if defined(_WIN32)
++  if (BCryptGenRandom(nullptr, dst, static_cast<ULONG>(len),
++                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0) {
++    return true;
++  }
++#else
++  FILE* f = fopen("/dev/urandom", "rb");
++  if (f) {
++    const size_t got = fread(dst, 1, len, f);
++    fclose(f);
++    if (got == len) return true;
++  }
++#endif
++  try {
++    std::random_device rd;
++    std::mt19937_64 rng((static_cast<uint64_t>(rd()) << 32) ^
++                        static_cast<uint64_t>(rd()) ^
++                        static_cast<uint64_t>(std::time(nullptr)));
++    size_t i = 0;
++    while (i < len) {
++      const uint64_t v = rng();
++      const size_t chunk = std::min(sizeof(v), len - i);
++      memcpy(dst + i, &v, chunk);
++      i += chunk;
++    }
++    return true;
++  } catch (...) {
++    return false;
++  }
++}
++
++std::string generate_uuid_v4() {
++  uint8_t b[16]{};
++  if (!fill_random_bytes(b, sizeof(b))) return {};
++  b[6] = static_cast<uint8_t>((b[6] & 0x0Fu) | 0x40u);
++  b[8] = static_cast<uint8_t>((b[8] & 0x3Fu) | 0x80u);
++  char out[40];
++  snprintf(out, sizeof(out),
++           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
++           b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
++           b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
++  return out;
++}
++
++std::string json_escape(std::string_view s) {
++  std::string out;
++  out.reserve(s.size() + 8);
++  for (unsigned char c : s) {
++    switch (c) {
++      case '"':  out += "\\\""; break;
++      case '\\': out += "\\\\"; break;
++      case '\b': out += "\\b"; break;
++      case '\f': out += "\\f"; break;
++      case '\n': out += "\\n"; break;
++      case '\r': out += "\\r"; break;
++      case '\t': out += "\\t"; break;
++      default:
++        if (c < 0x20) {
++          char esc[8];
++          snprintf(esc, sizeof(esc), "\\u%04x", static_cast<unsigned>(c));
++          out += esc;
++        } else {
++          out.push_back(static_cast<char>(c));
++        }
++        break;
++    }
++  }
++  return out;
++}
++
++bool ends_with_json(std::string_view name) {
++  return name.size() > 5 && name.substr(name.size() - 5) == ".json";
++}
++
++std::vector<std::string> list_queue_names_locked(const std::string& dir) {
++  std::vector<std::string> names;
++  if (dir.empty()) return names;
++#if defined(_WIN32)
++  const std::string pattern = dir + k_sep + "*.json";
++  struct _finddata_t fd;
++  intptr_t h = _findfirst(pattern.c_str(), &fd);
++  if (h == -1) return names;
++  do {
++    if (ends_with_json(fd.name)) names.emplace_back(fd.name);
++  } while (_findnext(h, &fd) == 0);
++  _findclose(h);
++#else
++  DIR* d = opendir(dir.c_str());
++  if (!d) return names;
++  while (struct dirent* e = readdir(d)) {
++    if (ends_with_json(e->d_name)) names.emplace_back(e->d_name);
++  }
++  closedir(d);
++#endif
++  std::sort(names.begin(), names.end());
++  return names;
++}
++
++void trim_queue_locked(const std::string& dir, size_t max_keep) {
++  const std::vector<std::string> names = list_queue_names_locked(dir);
++  if (names.size() <= max_keep) return;
++  const size_t drop = names.size() - max_keep;
++  for (size_t i = 0; i < drop; ++i) {
++    remove((dir + k_sep + names[i]).c_str());
++  }
++}
++
++struct telemetry_record_fields {
++  std::string kind;
++  std::string anon_id;
++  std::string app_version;
++  std::string console;
++  int os_build = 0;
++  std::string game;
++  std::string exe;
++  std::string engine;
++  int64_t session_secs = 0;
++  uint64_t app_mem_mb = 0;
++  std::string settings;
++  std::string fault_code;
++  std::string fault_module;
++  std::string fault_offset;
++  std::string phase;
++  std::string outcome;
++  uint32_t code = 0;
++  std::vector<std::string> missing_apis;
++  std::vector<std::string> missing_imports;
++  std::vector<std::string> failed_loads;
++  std::vector<std::string> gfx_errors;
++  bool include_backtrace = false;
++  std::vector<std::string> backtrace;
++  uint32_t session_launches = 0;
++  int64_t ts = 0;
++};
++
++void append_json_string_array(std::string& json, const char* key,
++                              const std::vector<std::string>& items) {
++  json += ",\"";
++  json += key;
++  json += "\":[";
++  for (size_t i = 0; i < items.size(); ++i) {
++    if (i > 0) json += ',';
++    json += '"';
++    json += json_escape(items[i]);
++    json += '"';
++  }
++  json += ']';
++}
++
++std::string clamp_settings_snapshot(std::string_view raw) {
++  std::string out;
++  out.reserve(std::min<size_t>(raw.size(), k_telemetry_max_settings_bytes));
++  for (unsigned char c : raw) {
++    if (c >= 0x20 && c < 0x7F) out.push_back(static_cast<char>(c));
++  }
++  if (out.size() > k_telemetry_max_settings_bytes) {
++    const size_t semi = out.rfind(';', k_telemetry_max_settings_bytes);
++    if (semi != std::string::npos && semi > 0) {
++      out.resize(semi);
++    } else {
++      out.resize(k_telemetry_max_settings_bytes);
++    }
++  }
++  return out;
++}
++
++std::string sanitize_short_field(std::string_view raw, size_t max_len) {
++  while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= ' ') {
++    raw.remove_prefix(1);
++  }
++  while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= ' ') {
++    raw.remove_suffix(1);
++  }
++  std::string out;
++  out.reserve(std::min(raw.size(), max_len));
++  for (size_t i = 0; i < raw.size() && out.size() < max_len; ++i) {
++    const unsigned char c = static_cast<unsigned char>(raw[i]);
++    if (c >= 0x20 && c < 0x7F) out.push_back(static_cast<char>(c));
++  }
++  return out;
++}
++
++std::string serialize_record_raw(const telemetry_record_fields& r) {
++  std::string json;
++  json.reserve(768 + (r.missing_apis.size() + r.missing_imports.size() +
++                      r.failed_loads.size() + r.gfx_errors.size() +
++                      r.backtrace.size()) * 32);
++  json += "{\"v\":3";
++  json += ",\"kind\":\"";         json += json_escape(r.kind);         json += '"';
++  json += ",\"anon_id\":\"";      json += json_escape(r.anon_id);      json += '"';
++  json += ",\"app_version\":\"";  json += json_escape(r.app_version);  json += '"';
++  json += ",\"console\":\"";      json += json_escape(r.console);      json += '"';
++  json += ",\"os_build\":";       json += std::to_string(r.os_build);
++  json += ",\"game\":\"";         json += json_escape(r.game);         json += '"';
++  json += ",\"exe\":\"";          json += json_escape(r.exe);          json += '"';
++  json += ",\"engine\":\"";       json += json_escape(r.engine);       json += '"';
++  json += ",\"session_secs\":";   json += std::to_string(r.session_secs);
++  json += ",\"app_mem_mb\":";     json += std::to_string(r.app_mem_mb);
++  json += ",\"settings\":\"";     json += json_escape(r.settings);     json += '"';
++  json += ",\"fault_code\":\"";   json += json_escape(r.fault_code);   json += '"';
++  json += ",\"fault_module\":\""; json += json_escape(r.fault_module); json += '"';
++  json += ",\"fault_offset\":\""; json += json_escape(r.fault_offset); json += '"';
++  json += ",\"phase\":\"";        json += json_escape(r.phase);        json += '"';
++  json += ",\"outcome\":\"";      json += json_escape(r.outcome);      json += '"';
++  json += ",\"code\":";           json += std::to_string(r.code);
++  append_json_string_array(json, "missing_apis", r.missing_apis);
++  append_json_string_array(json, "missing_imports", r.missing_imports);
++  append_json_string_array(json, "failed_loads", r.failed_loads);
++  append_json_string_array(json, "gfx_errors", r.gfx_errors);
++  if (r.include_backtrace) {
++    append_json_string_array(json, "backtrace", r.backtrace);
++  }
++  json += ",\"session_launches\":"; json += std::to_string(r.session_launches);
++  json += ",\"ts\":";               json += std::to_string(r.ts);
++  json += '}';
++  return json;
++}
++
++std::string serialize_record_capped(telemetry_record_fields r) {
++  if (r.missing_apis.size() > k_telemetry_max_missing_apis) {
++    r.missing_apis.resize(k_telemetry_max_missing_apis);
++  }
++  if (r.missing_imports.size() > k_telemetry_max_missing_imports) {
++    r.missing_imports.resize(k_telemetry_max_missing_imports);
++  }
++  if (r.failed_loads.size() > k_telemetry_max_failed_loads) {
++    r.failed_loads.resize(k_telemetry_max_failed_loads);
++  }
++  if (r.gfx_errors.size() > k_telemetry_max_gfx_errors) {
++    r.gfx_errors.resize(k_telemetry_max_gfx_errors);
++  }
++  if (r.backtrace.size() > k_telemetry_max_backtrace) {
++    r.backtrace.resize(k_telemetry_max_backtrace);
++  }
++  r.settings = clamp_settings_snapshot(r.settings);
++  std::string json = serialize_record_raw(r);
++  while (json.size() > k_telemetry_max_record_bytes && !r.missing_apis.empty()) {
++    r.missing_apis.pop_back();
++    json = serialize_record_raw(r);
++  }
++  while (json.size() > k_telemetry_max_record_bytes && !r.failed_loads.empty()) {
++    r.failed_loads.pop_back();
++    json = serialize_record_raw(r);
++  }
++  while (json.size() > k_telemetry_max_record_bytes && !r.backtrace.empty()) {
++    r.backtrace.pop_back();
++    json = serialize_record_raw(r);
++  }
++  if (json.size() > k_telemetry_max_record_bytes) {
++    if (r.game.size() > 256) r.game.resize(256);
++    if (r.exe.size() > 256) r.exe.resize(256);
++    if (r.fault_module.size() > 256) r.fault_module.resize(256);
++    if (r.engine.size() > 64) r.engine.resize(64);
++    json = serialize_record_raw(r);
++  }
++  while (json.size() > k_telemetry_max_record_bytes && !r.missing_imports.empty()) {
++    r.missing_imports.pop_back();
++    json = serialize_record_raw(r);
++  }
++  while (json.size() > k_telemetry_max_record_bytes && !r.gfx_errors.empty()) {
++    r.gfx_errors.pop_back();
++    json = serialize_record_raw(r);
++  }
++  return json;
++}
++
++bool enqueue_record_json(const std::string& local_state, bool opted_in,
++                         const std::string& json) {
++  if (!opted_in) {
++    telemetry_purge_queue(local_state);
++    return false;
++  }
++  if (local_state.empty() || json.empty() ||
++      json.size() > k_telemetry_max_record_bytes) {
++    return false;
++  }
++  const std::string qdir = telemetry_queue_dir(local_state);
++  if (qdir.empty()) return false;
++
++  std::lock_guard<std::mutex> lk(g_io_mu);
++  if (!make_dirs(qdir)) return false;
++  trim_queue_locked(qdir, k_telemetry_max_queue_files - 1);
++
++  const uint64_t now_s = static_cast<uint64_t>(std::time(nullptr));
++  const uint64_t seq = ++g_queue_seq;
++  char fname[64];
++  snprintf(fname, sizeof(fname), "%012llu-%08llu.json",
++           static_cast<unsigned long long>(now_s),
++           static_cast<unsigned long long>(seq));
++  const std::string full_path = qdir + k_sep + fname;
++  if (!write_text_atomic(full_path, json)) return false;
++  trim_queue_locked(qdir, k_telemetry_max_queue_files);
++  return true;
++}
++
++bool default_http_post(const std::string& url, const std::string& json_body) {
++#if defined(_WIN32)
++  try {
++    using namespace winrt::Windows::Web::Http;
++    using namespace winrt::Windows::Storage::Streams;
++    HttpClient http;
++    HttpStringContent content(winrt::to_hstring(json_body), UnicodeEncoding::Utf8,
++                              L"application/json");
++    auto resp = http.PostAsync(winrt::Windows::Foundation::Uri(winrt::to_hstring(url)),
++                               content)
++                    .get();
++    return resp.IsSuccessStatusCode();
++  } catch (...) {
++    return false;
++  }
++#else
++  (void)url;
++  (void)json_body;
++  return false;
++#endif
++}
++
++std::string sanitize_api_name(std::string_view raw) {
++  while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= ' ') {
++    raw.remove_prefix(1);
++  }
++  while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= ' ') {
++    raw.remove_suffix(1);
++  }
++  std::string out;
++  out.reserve(std::min<size_t>(raw.size(), 160));
++  for (size_t i = 0; i < raw.size() && out.size() < 160; ++i) {
++    const unsigned char c = static_cast<unsigned char>(raw[i]);
++    if (c >= 0x20 && c < 0x7F) out.push_back(static_cast<char>(c));
++  }
++  return out;
++}
++
++}  // namespace
++
++std::string telemetry_endpoint_url() {
++  static const char k_scheme[] = "https://";
++  static const char k_host[] = "zynema.org";
++  static const char k_path_a[] = "/x/aabdeae313fed4";
++  static const char k_path_b[] = "ad73c64cbd";
++  std::string url;
++  url.reserve(sizeof(k_scheme) + sizeof(k_host) + sizeof(k_path_a) +
++              sizeof(k_path_b));
++  url += k_scheme;
++  url += k_host;
++  url += k_path_a;
++  url += k_path_b;
++  return url;
++}
++
++std::string telemetry_dir(const std::string& local_state) {
++  if (local_state.empty()) return {};
++  return local_state + k_sep + "telemetry";
++}
++
++std::string telemetry_queue_dir(const std::string& local_state) {
++  const std::string base = telemetry_dir(local_state);
++  if (base.empty()) return {};
++  return base + k_sep + "queue";
++}
++
++std::string telemetry_anon_id_path(const std::string& local_state) {
++  const std::string base = telemetry_dir(local_state);
++  if (base.empty()) return {};
++  return base + k_sep + "anon_id.txt";
++}
++
++const char* telemetry_console_family(xbox_console_generation gen) {
++  switch (gen) {
++    case xbox_console_generation::xbox_one:
++      return "one";
++    case xbox_console_generation::xbox_one_s:
++      return "one_s";
++    case xbox_console_generation::xbox_one_x:
++      return "one_x";
++    case xbox_console_generation::xbox_series_s:
++      return "series_s";
++    case xbox_console_generation::xbox_series_x:
++      return "series_x";
++    case xbox_console_generation::pc_desktop:
++    case xbox_console_generation::unknown:
++    default:
++      return "unknown";
++  }
++}
++
++const char* telemetry_phase_name(launch_phase phase) {
++  switch (phase) {
++    case launch_phase::none:            return "none";
++    case launch_phase::preparing:       return "preparing";
++    case launch_phase::mounted:         return "mounted";
++    case launch_phase::native_tls:      return "native_tls";
++    case launch_phase::native_entry:    return "native_entry";
++    case launch_phase::x86_execution:   return "x86_execution";
++    case launch_phase::managed_runtime: return "managed_runtime";
++    case launch_phase::native_mapping:  return "native_mapping";
++    case launch_phase::native_sealing:  return "native_sealing";
++    default:                            return "unknown";
++  }
++}
++
++const char* telemetry_outcome_name(launch_outcome outcome) {
++  switch (outcome) {
++    case launch_outcome::none:        return "none";
++    case launch_outcome::running:     return "running";
++    case launch_outcome::returned:    return "returned";
++    case launch_outcome::guest_exit:  return "guest_exit";
++    case launch_outcome::guest_fault: return "guest_fault";
++    case launch_outcome::host_fault:  return "host_fault";
++    case launch_outcome::host_abort:  return "host_abort";
++    case launch_outcome::host_exit:   return "host_exit";
++    default:                          return "unknown";
++  }
++}
++
++std::string telemetry_app_version() {
++#if defined(_WIN32)
++  try {
++    const auto v = winrt::Windows::ApplicationModel::Package::Current().Id().Version();
++    char buf[48];
++    snprintf(buf, sizeof(buf), "%u.%u.%u.%u",
++             static_cast<unsigned>(v.Major), static_cast<unsigned>(v.Minor),
++             static_cast<unsigned>(v.Build), static_cast<unsigned>(v.Revision));
++    return buf;
++  } catch (...) {
++  }
++#endif
++  return k_fallback_app_version;
++}
++
++int telemetry_os_build() {
++#if defined(_WIN32)
++  try {
++    using namespace winrt::Windows::System::Profile;
++    const auto ver_h = AnalyticsInfo::VersionInfo().DeviceFamilyVersion();
++    const std::string ver_s = winrt::to_string(ver_h);
++    const uint64_t packed = strtoull(ver_s.c_str(), nullptr, 10);
++    if (packed != 0) {
++      return static_cast<int>((packed >> 16) & 0xFFFFu);
++    }
++  } catch (...) {
++  }
++#endif
++  return 0;
++}
++
++std::string telemetry_leaf_name(const std::string& path) {
++  if (path.empty()) return {};
++  const size_t sl = path.find_last_of("\\/");
++  return sl == std::string::npos ? path : path.substr(sl + 1);
++}
++
++void telemetry_begin_session(const std::string& game, const std::string& exe) {
++  g_session_launches.fetch_add(1, std::memory_order_relaxed);
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  g_session_game = telemetry_leaf_name(game);
++  g_session_exe = telemetry_leaf_name(exe);
++  g_session_engine.clear();
++  g_session_start = std::chrono::steady_clock::now();
++  g_session_started = true;
++  g_session_missing_apis.clear();
++  g_session_missing_imports.clear();
++  g_session_missing_imports_seen.clear();
++  g_session_failed_loads.clear();
++  g_session_failed_loads_seen.clear();
++  g_session_gfx_errors.clear();
++  g_session_gfx_errors_idx.clear();
++}
++
++void telemetry_set_session_exe(const std::string& exe) {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  g_session_exe = telemetry_leaf_name(exe);
++}
++
++void telemetry_set_session_engine(const std::string& engine) {
++  const std::string clean = sanitize_short_field(engine, 64);
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  g_session_engine = clean;
++}
++
++std::string telemetry_session_game() {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  return g_session_game;
++}
++
++std::string telemetry_session_exe() {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  return g_session_exe;
++}
++
++std::string telemetry_session_engine() {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  return g_session_engine;
++}
++
++int64_t telemetry_session_elapsed_secs() {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  if (!g_session_started) return 0;
++  const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
++                           std::chrono::steady_clock::now() - g_session_start)
++                           .count();
++  return elapsed > 0 ? elapsed : 0;
++}
++
++uint32_t telemetry_session_launches() {
++  return g_session_launches.load(std::memory_order_relaxed);
++}
++
++std::string telemetry_settings_snapshot(const host_settings& s) {
++  // Engine-relevant configuration only (graphics, input, compat, memory/tuning).
++  // Excluded: paths/names/free-form strings (network_games_root, mod_path,
++  // mod_profile, launch_args, required_services) and UI/telemetry meta-toggles
++  // (crash_report, telemetry_prompt_done, show_qr, log_lines, show_fps,
++  // show_sysinfo, quick_menu_enabled).
++  const std::string_view input_mode =
++      (s.default_input == "auto" || s.default_input == "controller" ||
++       s.default_input == "kbm" || s.default_input == "pad2kbm")
++          ? std::string_view(s.default_input)
++          : std::string_view("unknown");
++
++  std::string out;
++  out.reserve(384);
++  auto add_str = [&](const char* k, std::string_view v) {
++    const size_t need = (out.empty() ? 0 : 1) + std::strlen(k) + 1 + v.size();
++    if (out.size() + need > k_telemetry_max_settings_bytes) return;
++    if (!out.empty()) out.push_back(';');
++    out += k;
++    out.push_back('=');
++    out.append(v.data(), v.size());
++  };
++  auto add_int = [&](const char* k, int v) {
++    char buf[24];
++    snprintf(buf, sizeof(buf), "%d", v);
++    add_str(k, buf);
++  };
++  auto add_bool = [&](const char* k, bool v) {
++    add_str(k, v ? "1" : "0");
++  };
++
++  add_str("default_input", input_mode);
++  add_int("mouse_speed", s.mouse_speed);
++  add_int("wheel_speed", s.wheel_speed);
++  add_bool("pad_vibration", s.pad_vibration);
++  add_int("input_deadzone", s.input_deadzone);
++  add_int("os_major", s.os_major);
++  add_int("os_minor", s.os_minor);
++  add_int("os_build", s.os_build);
++  add_bool("win11_personality", s.win11_personality);
++  add_bool("write_watch", s.write_watch);
++  add_bool("steam_auth", s.steam_auth);
++  add_bool("fsb_decode", s.fsb_decode);
++  add_bool("mods_enabled", s.mods_enabled);
++  add_int("resolution_scale", s.resolution_scale);
++  add_int("frame_rate_cap", s.frame_rate_cap);
++  add_int("memory_budget_mb", s.memory_budget_mb);
++  add_int("deferred_vmem_threshold_mb", s.deferred_vmem_threshold_mb);
++  add_bool("vsync", s.vsync);
++  add_bool("shader_cache", s.shader_cache);
++  add_int("audio_buffer_ms", s.audio_buffer_ms);
++  add_int("texture_quality", s.texture_quality);
++  return out;
++}
++
++void telemetry_record_missing_api(const std::string& name) {
++  const std::string clean = sanitize_api_name(name);
++  if (clean.empty()) return;
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  if (g_session_missing_apis.size() >= 1024 &&
++      g_session_missing_apis.find(clean) == g_session_missing_apis.end()) {
++    return;
++  }
++  ++g_session_missing_apis[clean];
++}
++
++void telemetry_record_missing_import(const std::string& name) {
++  const std::string clean = sanitize_api_name(name);
++  if (clean.empty()) return;
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  if (g_session_missing_imports.size() >= 256 ||
++      !g_session_missing_imports_seen.insert(clean).second) {
++    return;
++  }
++  g_session_missing_imports.push_back(clean);
++}
++
++void telemetry_record_failed_load(const std::string& module_name) {
++  const std::string clean = sanitize_api_name(telemetry_leaf_name(module_name));
++  if (clean.empty()) return;
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  if (g_session_failed_loads.size() >= 128 ||
++      !g_session_failed_loads_seen.insert(clean).second) {
++    return;
++  }
++  g_session_failed_loads.push_back(clean);
++}
++
++void telemetry_record_gfx_error(const std::string& error) {
++  const std::string clean = sanitize_api_name(error);
++  if (clean.empty()) return;
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  if (g_session_gfx_errors_idx.find(clean) != g_session_gfx_errors_idx.end()) {
++    return;
++  }
++  if (g_session_gfx_errors.size() >= 256) return;
++  g_session_gfx_errors_idx.emplace(clean, g_session_gfx_errors.size());
++  g_session_gfx_errors.push_back({clean, false, 1});
++}
++
++void telemetry_record_gfx_counted_error(const std::string& key) {
++  const std::string clean = sanitize_api_name(key);
++  if (clean.empty()) return;
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  auto it = g_session_gfx_errors_idx.find(clean);
++  if (it != g_session_gfx_errors_idx.end()) {
++    auto& e = g_session_gfx_errors[it->second];
++    e.counted = true;
++    ++e.count;
++    return;
++  }
++  if (g_session_gfx_errors.size() >= 256) return;
++  g_session_gfx_errors_idx.emplace(clean, g_session_gfx_errors.size());
++  g_session_gfx_errors.push_back({clean, true, 1});
++}
++
++void telemetry_observe_log(const char* line) {
++  if (!line) return;
++
++  std::string_view sv(line);
++  if (!sv.empty() && sv.front() == '[') {
++    const size_t rb = sv.find(']');
++    if (rb != std::string_view::npos) {
++      sv.remove_prefix(rb + 1);
++      while (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);
++    }
++  }
++
++  // ---- A. Unimplemented API census ----
++  if (sv.find("(unimplemented)") != std::string_view::npos) {
++    // 1) "trt: STUB mod!sym called (unimplemented) -> ret=..."
++    if (sv.starts_with("trt: ")) {
++      sv.remove_prefix(5);
++      const size_t sp = sv.find(' ');
++      if (sp != std::string_view::npos) {
++        sv.remove_prefix(sp + 1);
++        const size_t end = sv.find(" called (unimplemented)");
++        if (end != std::string_view::npos) {
++          telemetry_record_missing_api(std::string(sv.substr(0, end)));
++          return;
++        }
++      }
++    }
++
++    // 2) "d3d8: device slot N (Name) called (unimplemented)"
++    //    "d3d9: device slot N (Name) called (unimplemented)"
++    if (sv.starts_with("d3d8: device slot ") || sv.starts_with("d3d9: device slot ")) {
++      const std::string_view prefix = sv.substr(0, 4);
++      const size_t lp = sv.find('(');
++      const size_t rp = sv.find(") called (unimplemented)");
++      if (lp != std::string_view::npos && rp != std::string_view::npos && rp > lp + 1) {
++        std::string name(prefix);
++        name += ':';
++        name += sv.substr(lp + 1, rp - (lp + 1));
++        telemetry_record_missing_api(name);
++        return;
++      }
++    }
++
++    // 3) "d3d12: Name -> E_NOTIMPL (unimplemented)"
++    if (sv.starts_with("d3d12: ")) {
++      sv.remove_prefix(7);
++      const size_t arrow = sv.find(" -> E_NOTIMPL (unimplemented)");
++      if (arrow != std::string_view::npos) {
++        telemetry_record_missing_api(std::string(sv.substr(0, arrow)));
++        return;
++      }
++    }
++
++    // 4) "<bridge>: Name called (unimplemented)" or "<bridge>: Name (unimplemented)"
++    const size_t colon = sv.find(": ");
++    size_t tag = sv.find(" called (unimplemented)");
++    if (tag == std::string_view::npos) tag = sv.find(" (unimplemented)");
++    if (colon != std::string_view::npos && tag != std::string_view::npos &&
++        tag > colon + 2) {
++      std::string name(sv.substr(0, colon));
++      name += ':';
++      name += sv.substr(colon + 2, tag - (colon + 2));
++      telemetry_record_missing_api(name);
++    }
++    return;
++  }
++
++  // ---- B. Loader / runtime import gaps -> missing_imports ----
++  // 1) "trt: PE32 import mod!sym is a NAMED GAP (...)"
++  //    "trt: PE32 DELAY import mod!sym is a NAMED GAP (...)"
++  if (sv.starts_with("trt: PE32 import ") || sv.starts_with("trt: PE32 DELAY import ")) {
++    const size_t pfx = sv.starts_with("trt: PE32 DELAY import ") ? 23 : 17;
++    const size_t end = sv.find(" is a NAMED GAP", pfx);
++    if (end != std::string_view::npos && end > pfx) {
++      const std::string_view imp = sv.substr(pfx, end - pfx);
++      if (imp.find('!') != std::string_view::npos) {
++        telemetry_record_missing_import(std::string(imp));
++      }
++    }
++    return;
++  }
++
++  // 2) "x86: GetProcAddress(mod!sym) -> 0 (NAMED GAP: ...)"
++  if (sv.starts_with("x86: GetProcAddress(")) {
++    const size_t end = sv.find(") -> 0 (NAMED GAP", 20);
++    if (end != std::string_view::npos && end > 20) {
++      const std::string_view imp = sv.substr(20, end - 20);
++      if (imp.find('!') != std::string_view::npos) {
++        telemetry_record_missing_import(std::string(imp));
++      }
++    }
++    return;
++  }
++
++  // 3) "trt: FAIL IMPORT (unresolvable symbol): mod!sym"
++  if (sv.starts_with("trt: FAIL IMPORT (unresolvable symbol): ")) {
++    const std::string_view imp = sv.substr(40);
++    if (imp.find('!') != std::string_view::npos) {
++      telemetry_record_missing_import(std::string(imp));
++    }
++    return;
++  }
++
++  // 4) "trt: [AUTONOMOUS SYNTHESIS] synthesized dynamic API mod!sym (inferred ret=...)"
++  if (sv.starts_with("trt: [AUTONOMOUS SYNTHESIS] synthesized dynamic API ")) {
++    const std::string_view rest = sv.substr(52);
++    const size_t sp = rest.find(" (");
++    const std::string_view imp = (sp != std::string_view::npos) ? rest.substr(0, sp) : rest;
++    if (imp.find('!') != std::string_view::npos) {
++      telemetry_record_missing_import(std::string(imp));
++    }
++    return;
++  }
++
++  // 5) "trt: DELAY mod!sym -> fail-visible thunk (...)"
++  if (sv.starts_with("trt: DELAY ")) {
++    const size_t end = sv.find(" -> fail-visible thunk", 11);
++    if (end != std::string_view::npos && end > 11) {
++      const std::string_view imp = sv.substr(11, end - 11);
++      if (imp.find('!') != std::string_view::npos) {
++        telemetry_record_missing_import(std::string(imp));
++      }
++    }
++    return;
++  }
++
++  // 6) "trt: unresolved cyclic DLL import: mod!sym"
++  if (sv.starts_with("trt: unresolved cyclic DLL import: ")) {
++    const std::string_view imp = sv.substr(35);
++    if (imp.find('!') != std::string_view::npos) {
++      telemetry_record_missing_import(std::string(imp));
++    }
++    return;
++  }
++
++  // 7) "kernel32: GetProcAddress(mod!sym) -> NULL"
++  if (sv.starts_with("kernel32: GetProcAddress(")) {
++    const size_t end = sv.find(") -> NULL", 25);
++    if (end != std::string_view::npos && end > 25) {
++      const std::string_view imp = sv.substr(25, end - 25);
++      if (imp.find('!') != std::string_view::npos) {
++        telemetry_record_missing_import(std::string(imp));
++      }
++    }
++    return;
++  }
++
++  // ---- C. Failed DLL loads -> failed_loads ----
++  // 1) "trt: cannot read <path>"
++  if (sv.starts_with("trt: cannot read ")) {
++    telemetry_record_failed_load(std::string(sv.substr(17)));
++    return;
++  }
++
++  // 2) "trt: guest image <name> failed to map (<reason>)"
++  if (sv.starts_with("trt: guest image ")) {
++    const size_t end = sv.find(" failed to map", 17);
++    if (end != std::string_view::npos && end > 17) {
++      telemetry_record_failed_load(std::string(sv.substr(17, end - 17)));
++    }
++    return;
++  }
++
++  // 3) "modtrace: LoadLibraryW -> \"name\" handle=NULL"
++  //    "modtrace: LoadLibraryExW -> \"name\" flags=... handle=NULL"
++  if (sv.starts_with("modtrace: LoadLibrary") &&
++      sv.find("handle=NULL") != std::string_view::npos) {
++    const size_t q1 = sv.find('"');
++    const size_t q2 = (q1 != std::string_view::npos) ? sv.find('"', q1 + 1)
++                                                     : std::string_view::npos;
++    if (q2 != std::string_view::npos && q2 > q1 + 1) {
++      const std::string_view mod = sv.substr(q1 + 1, q2 - (q1 + 1));
++      if (mod != "(null)" && mod != "(unconvertible)") {
++        telemetry_record_failed_load(std::string(mod));
++      }
++    }
++    return;
++  }
++
++  // 4) "x86: LoadLibrary(\"name\") -> handle 0x00000000 ..."
++  if (sv.starts_with("x86: LoadLibrary(\"") &&
++      sv.find(") -> handle 0x00000000") != std::string_view::npos) {
++    const size_t q2 = sv.find("\") -> handle 0x00000000", 18);
++    if (q2 != std::string_view::npos && q2 > 18) {
++      const std::string_view mod = sv.substr(18, q2 - 18);
++      if (mod != "?") telemetry_record_failed_load(std::string(mod));
++    }
++  }
++}
++
++std::vector<missing_api_hit> telemetry_session_missing_apis(size_t max_items) {
++  std::vector<missing_api_hit> out;
++  {
++    std::lock_guard<std::mutex> lk(g_session_mu);
++    out.reserve(g_session_missing_apis.size());
++    for (const auto& kv : g_session_missing_apis) {
++      out.push_back({kv.first, kv.second});
++    }
++  }
++  std::sort(out.begin(), out.end(),
++            [](const missing_api_hit& a, const missing_api_hit& b) {
++              if (a.count != b.count) return a.count > b.count;
++              return a.name < b.name;
++            });
++  if (out.size() > max_items) out.resize(max_items);
++  return out;
++}
++
++std::vector<std::string> telemetry_session_missing_imports(size_t max_items) {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  const size_t n = std::min(max_items, g_session_missing_imports.size());
++  return std::vector<std::string>(g_session_missing_imports.begin(),
++                                  g_session_missing_imports.begin() + n);
++}
++
++std::vector<std::string> telemetry_session_failed_loads(size_t max_items) {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  const size_t n = std::min(max_items, g_session_failed_loads.size());
++  return std::vector<std::string>(g_session_failed_loads.begin(),
++                                  g_session_failed_loads.begin() + n);
++}
++
++std::vector<std::string> telemetry_session_gfx_errors(size_t max_items) {
++  std::lock_guard<std::mutex> lk(g_session_mu);
++  std::vector<std::string> out;
++  const size_t n = std::min(max_items, g_session_gfx_errors.size());
++  out.reserve(n);
++  for (size_t i = 0; i < n; ++i) {
++    const auto& e = g_session_gfx_errors[i];
++    if (e.counted) {
++      out.push_back(e.key + " x" + std::to_string(e.count));
++    } else {
++      out.push_back(e.key);
++    }
++  }
++  return out;
++}
++
++std::string telemetry_get_or_create_anon_id(const std::string& local_state,
++                                            bool opted_in) {
++  if (!opted_in || local_state.empty()) return {};
++  const std::string dir = telemetry_dir(local_state);
++  const std::string path = telemetry_anon_id_path(local_state);
++  std::lock_guard<std::mutex> lk(g_io_mu);
++  std::string existing;
++  if (read_text_file(path, 128, &existing)) {
++    existing = trim_ascii(existing);
++    if (is_valid_uuid(existing)) return existing;
++  }
++  if (!make_dirs(dir)) return {};
++  const std::string uuid = generate_uuid_v4();
++  if (uuid.empty()) return {};
++  if (!write_text_atomic(path, uuid + "\n")) return {};
++  return uuid;
++}
++
++int telemetry_purge_queue(const std::string& local_state) {
++  const std::string qdir = telemetry_queue_dir(local_state);
++  if (qdir.empty()) return 0;
++  std::lock_guard<std::mutex> lk(g_io_mu);
++  const std::vector<std::string> names = list_queue_names_locked(qdir);
++  int removed = 0;
++  for (const auto& name : names) {
++    if (remove((qdir + k_sep + name).c_str()) == 0) ++removed;
++  }
++  return removed;
++}
++
++int telemetry_queue_count(const std::string& local_state) {
++  const std::string qdir = telemetry_queue_dir(local_state);
++  if (qdir.empty()) return 0;
++  std::lock_guard<std::mutex> lk(g_io_mu);
++  return static_cast<int>(list_queue_names_locked(qdir).size());
++}
++
++std::vector<std::string> telemetry_queue_files(const std::string& local_state) {
++  const std::string qdir = telemetry_queue_dir(local_state);
++  std::vector<std::string> out;
++  if (qdir.empty()) return out;
++  std::lock_guard<std::mutex> lk(g_io_mu);
++  for (const auto& name : list_queue_names_locked(qdir)) {
++    out.push_back(qdir + k_sep + name);
++  }
++  return out;
++}
++
++bool telemetry_record_crash(const std::string& local_state, bool opted_in,
++                            const telemetry_crash_input& in) {
++  try {
++    if (!opted_in) {
++      telemetry_purge_queue(local_state);
++      return false;
++    }
++    const std::string anon_id = telemetry_get_or_create_anon_id(local_state, true);
++    if (anon_id.empty()) return false;
++
++    telemetry_record_fields r;
++    r.kind = "crash";
++    r.anon_id = anon_id;
++    r.app_version = in.app_version.empty() ? telemetry_app_version() : in.app_version;
++    r.console = in.console_family.empty()
++                    ? telemetry_console_family(detect_console_generation())
++                    : in.console_family;
++    r.os_build = in.os_build ? in.os_build : telemetry_os_build();
++    r.game = in.game.empty() ? telemetry_session_game() : telemetry_leaf_name(in.game);
++    r.exe = in.exe.empty() ? telemetry_session_exe() : telemetry_leaf_name(in.exe);
++    r.engine = sanitize_short_field(
++        in.engine.empty() ? telemetry_session_engine() : in.engine, 64);
++    if (r.engine.empty()) r.engine = "unknown";
++    r.session_secs =
++        in.session_secs >= 0 ? in.session_secs : telemetry_session_elapsed_secs();
++    r.app_mem_mb = in.app_mem_mb >= 0 ? static_cast<uint64_t>(in.app_mem_mb)
++                                      : trt_video_app_mem_mb();
++    r.settings = in.settings.empty() ? telemetry_settings_snapshot(settings_get())
++                                   : clamp_settings_snapshot(in.settings);
++
++    char fcode[16];
++    snprintf(fcode, sizeof(fcode), "0x%08x", static_cast<unsigned>(in.fault_code));
++    r.fault_code = fcode;
++    r.fault_module = in.fault_module;
++    r.fault_offset = in.fault_offset;
++    r.phase = telemetry_phase_name(launch_phase::none);
++    r.outcome = telemetry_outcome_name(launch_outcome::guest_fault);
++    r.code = in.fault_code;
++
++    const auto hits = telemetry_session_missing_apis(k_telemetry_max_missing_apis);
++    r.missing_apis.reserve(hits.size());
++    for (const auto& h : hits) r.missing_apis.push_back(h.name);
++    r.missing_imports = telemetry_session_missing_imports(k_telemetry_max_missing_imports);
++    r.failed_loads = telemetry_session_failed_loads(k_telemetry_max_failed_loads);
++    r.gfx_errors = telemetry_session_gfx_errors(k_telemetry_max_gfx_errors);
++    r.include_backtrace = true;
++    r.backtrace.reserve(std::min(in.backtrace.size(), k_telemetry_max_backtrace));
++    for (const auto& raw_frame : in.backtrace) {
++      if (r.backtrace.size() >= k_telemetry_max_backtrace) break;
++      const std::string clean = sanitize_api_name(telemetry_leaf_name(raw_frame));
++      if (!clean.empty()) r.backtrace.push_back(clean);
++    }
++    r.session_launches = telemetry_session_launches();
++    r.ts = in.ts ? in.ts : static_cast<int64_t>(std::time(nullptr));
++
++    return enqueue_record_json(local_state, true, serialize_record_capped(std::move(r)));
++  } catch (...) {
++    return false;
++  }
++}
++
++bool telemetry_record_launch(const std::string& local_state, bool opted_in,
++                             const telemetry_launch_input& in) {
++  try {
++    if (!opted_in) {
++      telemetry_purge_queue(local_state);
++      return false;
++    }
++    if (in.outcome == launch_outcome::none || in.outcome == launch_outcome::running) {
++      return false;
++    }
++    const std::string anon_id = telemetry_get_or_create_anon_id(local_state, true);
++    if (anon_id.empty()) return false;
++
++    telemetry_record_fields r;
++    r.kind = "launch";
++    r.anon_id = anon_id;
++    r.app_version = in.app_version.empty() ? telemetry_app_version() : in.app_version;
++    r.console = in.console_family.empty()
++                    ? telemetry_console_family(detect_console_generation())
++                    : in.console_family;
++    r.os_build = in.os_build ? in.os_build : telemetry_os_build();
++    r.game = in.game.empty() ? telemetry_session_game() : telemetry_leaf_name(in.game);
++    r.exe = in.exe.empty() ? telemetry_session_exe() : telemetry_leaf_name(in.exe);
++    r.engine = sanitize_short_field(
++        in.engine.empty() ? telemetry_session_engine() : in.engine, 64);
++    if (r.engine.empty()) r.engine = "unknown";
++    r.session_secs =
++        in.session_secs >= 0 ? in.session_secs : telemetry_session_elapsed_secs();
++    r.app_mem_mb = in.app_mem_mb >= 0 ? static_cast<uint64_t>(in.app_mem_mb)
++                                      : trt_video_app_mem_mb();
++    r.settings = in.settings.empty() ? telemetry_settings_snapshot(settings_get())
++                                   : clamp_settings_snapshot(in.settings);
++    r.phase = telemetry_phase_name(in.phase);
++    r.outcome = telemetry_outcome_name(in.outcome);
++    r.code = in.code;
++
++    const auto hits = telemetry_session_missing_apis(k_telemetry_max_missing_apis);
++    r.missing_apis.reserve(hits.size());
++    for (const auto& h : hits) r.missing_apis.push_back(h.name);
++    r.missing_imports = telemetry_session_missing_imports(k_telemetry_max_missing_imports);
++    r.failed_loads = telemetry_session_failed_loads(k_telemetry_max_failed_loads);
++    r.gfx_errors = telemetry_session_gfx_errors(k_telemetry_max_gfx_errors);
++    r.session_launches = telemetry_session_launches();
++    r.ts = in.ts ? in.ts : static_cast<int64_t>(std::time(nullptr));
++
++    return enqueue_record_json(local_state, true, serialize_record_capped(std::move(r)));
++  } catch (...) {
++    return false;
++  }
++}
++
++int telemetry_flush_queue(const std::string& local_state, bool opted_in,
++                          int max_uploads, const telemetry_post_fn& post_fn) {
++  if (!opted_in) {
++    telemetry_purge_queue(local_state);
++    return 0;
++  }
++  if (local_state.empty() || max_uploads <= 0) return 0;
++
++  const std::string qdir = telemetry_queue_dir(local_state);
++  std::vector<std::string> files;
++  {
++    std::lock_guard<std::mutex> lk(g_io_mu);
++    files = list_queue_names_locked(qdir);
++  }
++  if (files.empty()) return 0;
++
++  const std::string url = telemetry_endpoint_url();
++  const telemetry_post_fn sender = post_fn ? post_fn : telemetry_post_fn(default_http_post);
++  int uploaded = 0;
++  for (const auto& fname : files) {
++    if (uploaded >= max_uploads) break;
++    const std::string path = qdir + k_sep + fname;
++    std::string body;
++    {
++      std::lock_guard<std::mutex> lk(g_io_mu);
++      if (!read_text_file(path, k_telemetry_max_record_bytes + 1, &body) ||
++          body.empty() || body.size() > k_telemetry_max_record_bytes) {
++        // Corrupt or oversized file; drop it rather than wedging the queue.
++        remove(path.c_str());
++        continue;
++      }
++    }
++    if (!sender(url, body)) {
++      break;
++    }
++    {
++      std::lock_guard<std::mutex> lk(g_io_mu);
++      remove(path.c_str());
++    }
++    ++uploaded;
++  }
++  return uploaded;
++}
++
++void telemetry_start_upload_async(const std::string& local_state) {
++  if (local_state.empty()) return;
++  if (!trt_settings_crash_report()) {
++    telemetry_purge_queue(local_state);
++    return;
++  }
++  if (g_upload_running.exchange(true)) return;
++  std::thread([local_state]() {
++    struct clear_running {
++      ~clear_running() { g_upload_running.store(false); }
++    } guard;
++#if defined(_WIN32)
++    try {
++      winrt::init_apartment(winrt::apartment_type::multi_threaded);
++    } catch (...) {
++    }
++#endif
++    if (!trt_settings_crash_report()) {
++      telemetry_purge_queue(local_state);
++      return;
++    }
++    const int n = telemetry_flush_queue(
++        local_state, true, k_telemetry_max_uploads_per_startup,
++        [](const std::string& url, const std::string& json_body) -> bool {
++          if (!trt_settings_crash_report()) return false;
++          return default_http_post(url, json_body);
++        });
++    if (!trt_settings_crash_report()) {
++      telemetry_purge_queue(local_state);
++      return;
++    }
++    if (n > 0) {
++#if defined(_WIN32)
++      char msg[96];
++      snprintf(msg, sizeof(msg), "telemetry: uploaded %d queued report(s)", n);
++      log_line(msg);
++#else
++      (void)n;
++#endif
++    }
++  }).detach();
++}
++
++}  // namespace longan
++
++extern "C" {
++void trt_telemetry_gfx_error(const char* err) {
++  if (err) longan::telemetry_record_gfx_error(err);
++}
++
++void trt_telemetry_gfx_shader_fail(void) {
++  longan::telemetry_record_gfx_counted_error("shader_fail");
++}
++}
+diff --git a/src/host/telemetry.h b/src/host/telemetry.h
+new file mode 100644
+index 0000000..bd0ee58
+--- /dev/null
++++ b/src/host/telemetry.h
+@@ -0,0 +1,156 @@
++// tiramisu/src/host/telemetry.h
++// Opt-in anonymous crash and launch telemetry for Tiramisu.
++// Hard privacy gate: when crash_report is OFF, writes nothing, queues
++// nothing, sends nothing, and purges any previously queued records.
++#ifndef TIRAMISU_HOST_TELEMETRY_H
++#define TIRAMISU_HOST_TELEMETRY_H
++
++#include "console_detect.h"
++#include "crash_report.h"
++#include "settings.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace longan {
++
++inline constexpr size_t k_telemetry_max_record_bytes = 16384;
++inline constexpr size_t k_telemetry_max_queue_files = 50;
++inline constexpr int k_telemetry_max_uploads_per_startup = 20;
++inline constexpr size_t k_telemetry_max_missing_apis = 64;
++inline constexpr size_t k_telemetry_max_missing_imports = 48;
++inline constexpr size_t k_telemetry_max_failed_loads = 16;
++inline constexpr size_t k_telemetry_max_gfx_errors = 24;
++inline constexpr size_t k_telemetry_max_backtrace = 16;
++inline constexpr size_t k_telemetry_max_settings_bytes = 512;
++
++struct missing_api_hit {
++  std::string name;
++  uint32_t count = 0;
++};
++
++struct telemetry_crash_input {
++  std::string game;
++  std::string exe;
++  uint32_t fault_code = 0;
++  std::string fault_module;
++  std::string fault_offset;
++  std::string engine;
++  std::string settings;  // empty = snapshot live host_settings at record time
++  std::vector<std::string> backtrace;  // up to 16 "Module.dll+0xOFFSET" frames
++  std::string app_version;
++  std::string console_family;
++  int os_build = 0;
++  int64_t session_secs = -1;  // <0 = elapsed whole seconds since begin_session
++  int64_t app_mem_mb = -1;    // <0 = read host working-set counter at record time
++  int64_t ts = 0;  // 0 = current wall time
++};
++
++struct telemetry_launch_input {
++  std::string game;
++  std::string exe;
++  launch_phase phase = launch_phase::none;
++  launch_outcome outcome = launch_outcome::none;
++  uint32_t code = 0;
++  std::string engine;
++  std::string settings;  // empty = snapshot live host_settings at record time
++  std::string app_version;
++  std::string console_family;
++  int os_build = 0;
++  int64_t session_secs = -1;  // <0 = elapsed whole seconds since begin_session
++  int64_t app_mem_mb = -1;    // <0 = read host working-set counter at record time
++  int64_t ts = 0;  // 0 = current wall time
++};
++
++// Assembles the endpoint URL from separate fragments at runtime.
++std::string telemetry_endpoint_url();
++
++// Directory and file paths under LocalState.
++std::string telemetry_dir(const std::string& local_state);
++std::string telemetry_queue_dir(const std::string& local_state);
++std::string telemetry_anon_id_path(const std::string& local_state);
++
++// Maps console detection generation to the telemetry model string:
++// "one" | "one_s" | "one_x" | "series_s" | "series_x" | "unknown".
++const char* telemetry_console_family(xbox_console_generation gen);
++
++// Enum name helpers for launch_phase and launch_outcome.
++const char* telemetry_phase_name(launch_phase phase);
++const char* telemetry_outcome_name(launch_outcome outcome);
++
++// Runtime host version & console OS build helpers.
++std::string telemetry_app_version();
++int telemetry_os_build();
++
++// Leaf filename helper (strips any directory/drive prefix).
++std::string telemetry_leaf_name(const std::string& path);
++
++// Per-game session lifecycle & missing-API / failure census.
++void telemetry_begin_session(const std::string& game, const std::string& exe);
++void telemetry_set_session_exe(const std::string& exe);
++void telemetry_set_session_engine(const std::string& engine);
++std::string telemetry_session_game();
++std::string telemetry_session_exe();
++std::string telemetry_session_engine();
++int64_t telemetry_session_elapsed_secs();
++uint32_t telemetry_session_launches();
++std::string telemetry_settings_snapshot(const host_settings& s);
++void telemetry_observe_log(const char* line);
++void telemetry_record_missing_api(const std::string& name);
++void telemetry_record_missing_import(const std::string& name);
++void telemetry_record_failed_load(const std::string& module_name);
++void telemetry_record_gfx_error(const std::string& error);
++void telemetry_record_gfx_counted_error(const std::string& key);
++std::vector<missing_api_hit> telemetry_session_missing_apis(
++    size_t max_items = k_telemetry_max_missing_apis);
++std::vector<std::string> telemetry_session_missing_imports(
++    size_t max_items = k_telemetry_max_missing_imports);
++std::vector<std::string> telemetry_session_failed_loads(
++    size_t max_items = k_telemetry_max_failed_loads);
++std::vector<std::string> telemetry_session_gfx_errors(
++    size_t max_items = k_telemetry_max_gfx_errors);
++
++// Random per-install UUID v4 at LocalState\telemetry\anon_id.txt.
++// Returns empty when opted_in is false or local_state is empty.
++std::string telemetry_get_or_create_anon_id(const std::string& local_state,
++                                            bool opted_in);
++
++// Deletes all queued .json records under LocalState\telemetry\queue\.
++int telemetry_purge_queue(const std::string& local_state);
++
++// Queue inspection helpers (used by offline tests).
++int telemetry_queue_count(const std::string& local_state);
++std::vector<std::string> telemetry_queue_files(const std::string& local_state);
++
++// Serializes and queues one crash or launch record (<= 16KB, <= 50 queued).
++// When opted_in is false, purges any queued records and writes nothing.
++bool telemetry_record_crash(const std::string& local_state, bool opted_in,
++                            const telemetry_crash_input& in);
++bool telemetry_record_launch(const std::string& local_state, bool opted_in,
++                             const telemetry_launch_input& in);
++
++// Uploads up to max_uploads queued .json files in chronological order.
++// Returns number of files uploaded and deleted. Stops on first failure.
++// When opted_in is false, purges the queue and returns 0.
++using telemetry_post_fn =
++    std::function<bool(const std::string& url, const std::string& json_body)>;
++int telemetry_flush_queue(const std::string& local_state, bool opted_in,
++                          int max_uploads = k_telemetry_max_uploads_per_startup,
++                          const telemetry_post_fn& post_fn = nullptr);
++
++// Spawns a detached background upload thread on startup (if crash_report is
++// enabled; purges queue if disabled).
++void telemetry_start_upload_async(const std::string& local_state);
++
++}  // namespace longan
++
++// C linkage hooks consumed via weak symbols from src/trt bridges.
++extern "C" {
++void trt_telemetry_gfx_error(const char* err);
++void trt_telemetry_gfx_shader_fail(void);
++}
++
++#endif
+diff --git a/src/host/ui.cpp b/src/host/ui.cpp
+index cd7838d..35408ac 100644
+--- a/src/host/ui.cpp
++++ b/src/host/ui.cpp
+@@ -8,6 +8,9 @@
+ #include "settings.h"
+ #include "tiramisu_mascot.h"
+ #include "ui_sfx.h"
++#include "dashboard_settings_rows.h"
++#include "steam_web.h"
++#include "steam_desktop.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -112,11 +115,18 @@ struct settings_section {
+   std::vector<int> rows;
+ };
+ const settings_section k_settings_sections[] = {
+-    {L"Input", L"Default controls, cursor speed and controller response.", {0, 1, 2, 3, 15}},
+-    {L"Display", L"Frame pacing, render targets and on-screen indicators.", {12, 13, 18, 19, 9, 10}},
+-    {L"Audio", L"Audio latency and decoding options for compatible games.", {16, 20}},
+-    {L"Console", L"Steam, the LAN dashboard and the in-game overlay.", {7, 8, 11}},
+-    {L"Compatibility", L"Guest OS, memory budget and engine compatibility.", {4, 5, 6, 14, 17}},
++    {L"Controls", L"Input modes, controller response and keyboard shortcuts.",
++     {dashboard_row_input, dashboard_row_mouse, dashboard_row_wheel, dashboard_row_vibration,
++      dashboard_row_deadzone, dashboard_row_quick_menu, dashboard_row_quick_key, dashboard_row_exit_key}},
++    {L"Display", L"Dashboard colors, frame pacing and on-screen indicators.",
++     {dashboard_row_theme, dashboard_row_vsync, dashboard_row_frame_cap, dashboard_row_resolution,
++      dashboard_row_texture, dashboard_row_fps, dashboard_row_sysinfo}},
++    {L"Audio", L"Output latency and optional audio decoding.", {dashboard_row_audio, dashboard_row_fsb}},
++    {L"Console & Privacy", L"Account linking, diagnostics and transfer settings.",
++     {dashboard_row_privacy, dashboard_row_steam, dashboard_row_qr, dashboard_row_logs}},
++    {L"Compatibility", L"Guest OS, memory and game mods.",
++     {dashboard_row_os, dashboard_row_win11, dashboard_row_write_watch, dashboard_row_heap,
++      dashboard_row_deferred_memory, dashboard_row_shader, dashboard_row_mods}},
+ };
+ 
+ int selected_settings_section() {
+@@ -127,30 +137,6 @@ int selected_settings_section() {
+   return 0;
+ }
+ 
+-constexpr const wchar_t* k_setting_help[] = {
+-    L"Auto exposes connected devices. Controller enables a keyboard gamepad when none is connected.",
+-    L"Controls movement speed when a controller drives the pointer.",
+-    L"Controls scroll speed for the controller wheel shortcut.",
+-    L"Passes game vibration to a connected controller.",
+-    L"Reports this Windows version to guest apps.",
+-    L"Reports a Windows 11 build to compatible guest apps.",
+-    L"Enables write tracking for guest runtimes that request it.",
+-    L"Enables Steam account linking on the console.",
+-    L"Shows the transfer address and QR code on the TV.",
+-    L"Adds an FPS indicator to the on-screen overlay.",
+-    L"Shows runtime and console information on the TV.",
+-    L"Enables the Shift+Tab shortcut for the in-game menu.",
+-    L"Synchronizes presentation with the display refresh where supported.",
+-    L"Limits the runtime's target frame rate. Off removes the cap.",
+-    L"Limits the guest heap inside the console's available memory.",
+-    L"Ignores small stick movements around the controller's neutral position.",
+-    L"Sets the requested audio buffer duration.",
+-    L"Reuses compiled shaders in runtime paths that support caching.",
+-    L"Sets the render scale used by compatible runtime graphics paths.",
+-    L"Sets the texture preference used by compatible graphics paths.",
+-    L"Enables the runtime's FSB5 decoding path.",
+-};
+-
+ std::vector<std::wstring> g_log_tail;
+ int g_log_scroll_offset = 0;
+ float g_anim_time = 0.0f;
+@@ -166,6 +152,10 @@ float g_hero_xfade_t = 1.0f;  // 0.0 -> 1.0 over 0.34s
+ // Two-step Library Delete confirmation highlight (-1 = idle)
+ int g_delete_confirm_idx = -1;
+ 
++// First-run anonymous telemetry opt-in modal
++bool g_telemetry_modal = false;
++int g_telemetry_modal_sel = 1;  // 0 = Opt in, 1 = No thanks
++
+ // Adaptive input mode (Controller vs KBM)
+ bool g_controller_active = true;
+ bool g_pad_connected = true;
+@@ -202,8 +192,12 @@ std::wstring g_tool_result;
+ int g_steam_selected = 0;
+ std::vector<ui_steam_item> g_steam_items;
+ std::vector<ui_steam_item> g_steam_library;
++constexpr int k_steam_web_view = 3;
++constexpr int k_steam_view_count = 4;
+ int g_steam_filter = 0;
+-constexpr const wchar_t* k_steam_filters[] = {L"Library", L"Installed", L"Downloads"};
++int g_steam_web_selected = 0;
++constexpr const wchar_t* k_steam_filters[] = {L"Library", L"Installed", L"Downloads", L"Online"};
++static_assert(std::size(k_steam_filters) == k_steam_view_count);
+ size_t g_steam_installed = 0;
+ size_t g_steam_downloading = 0;
+ 
+@@ -347,6 +341,31 @@ float measure_text_width(IDWriteTextFormat* fmt, const wchar_t* s) {
+   return m.widthIncludingTrailingWhitespace;
+ }
+ 
++float measure_text_height(IDWriteTextFormat* fmt, const wchar_t* s, float max_w) {
++  if (!fmt || !s || !*s || max_w <= 1.0f) return 0.0f;
++  auto fallback_height = [&]() {
++    int lines = 1;
++    for (const wchar_t* p = s; *p; ++p) {
++      if (*p == L'\n') ++lines;
++    }
++    return lines * fmt->GetFontSize() * 1.4f;
++  };
++  if (!g_dw) return fallback_height();
++  IDWriteTextLayout* layout = nullptr;
++  if (FAILED(g_dw->CreateTextLayout(s, (UINT32)wcslen(s), fmt, max_w, 4096.0f,
++                                    &layout)) ||
++      !layout) {
++    return fallback_height();
++  }
++  layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
++  layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
++  layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
++  DWRITE_TEXT_METRICS m{};
++  const HRESULT hr = layout->GetMetrics(&m);
++  layout->Release();
++  return SUCCEEDED(hr) ? std::ceil(m.height) : fallback_height();
++}
++
+ void fill_rrect(float x, float y, float w, float h, float rad, ID2D1Brush* br) {
+   D2D1_ROUNDED_RECT rr{{x, y, x + w, y + h}, rad, rad};
+   g_ctx->FillRoundedRectangle(&rr, br);
+@@ -389,13 +408,44 @@ void draw_scrollbar(float x, float y, float h, int start, int vis, int total) {
+   fill_rrect(x, thumb_y, trk_w, thumb_h, trk_w * 0.5f, g_br_accent);
+ }
+ 
++struct dashboard_palette {
++  unsigned accent;
++  unsigned bright;
++  unsigned panel_top;
++  unsigned panel_bottom;
++  unsigned panel_selected;
++  unsigned background_tint;
++};
++
++constexpr dashboard_palette k_dashboard_palettes[] = {
++    {0xdfcfc9, 0xe7dad5, 0x252831, 0x15161d, 0x2a2d38, 0x191320},
++    {0xa7cef8, 0xd5e9ff, 0x1a304d, 0x111d32, 0x253e5e, 0x0b2b54},
++    {0xb0dabb, 0xdbf4de, 0x17352a, 0x101f1a, 0x254538, 0x0a3526},
++    {0xdcc0f5, 0xf3e0ff, 0x372641, 0x211827, 0x4a3355, 0x361541},
++};
++int g_palette_index = 0;
++
++const dashboard_palette& dashboard_colors() {
++  return k_dashboard_palettes[g_palette_index];
++}
++
++void apply_dashboard_theme() {
++  const int index = std::clamp(settings_dashboard_theme(), 0, 3);
++  g_palette_index = index;
++  const auto& colors = dashboard_colors();
++  if (g_br_accent) g_br_accent->SetColor(D2D1::ColorF(colors.accent));
++  if (g_br_accent2) g_br_accent2->SetColor(D2D1::ColorF(colors.bright));
++  if (g_br_glass) g_br_glass->SetColor(D2D1::ColorF(colors.panel_top, 0.84f));
++  if (g_br_glass2) g_br_glass2->SetColor(D2D1::ColorF(colors.panel_selected, 0.92f));
++}
++
+ void draw_glass_card(float x, float y, float w, float h, float rad = 24.0f,
+                      bool focused = false) {
+   const float r = sc(rad);
+   // Crisp luminous obsidian frosted-glass gradient
+   D2D1_GRADIENT_STOP stops[2] = {
+-      {0.0f, D2D1::ColorF(0.145f, 0.155f, 0.192f, 0.84f)},
+-      {1.0f, D2D1::ColorF(0.082f, 0.088f, 0.112f, 0.90f)}};
++      {0.0f, D2D1::ColorF(dashboard_colors().panel_top, 0.84f)},
++      {1.0f, D2D1::ColorF(dashboard_colors().panel_bottom, 0.90f)}};
+   ID2D1GradientStopCollection* gsc = nullptr;
+   if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 2, &gsc))) {
+     ID2D1LinearGradientBrush* lgb = nullptr;
+@@ -417,8 +467,8 @@ void draw_glass_card(float x, float y, float w, float h, float rad = 24.0f,
+ void draw_champagne_pill(float x, float y, float w, float h) {
+   const float r = h * 0.5f;
+   D2D1_GRADIENT_STOP stops[2] = {
+-      {0.0f, D2D1::ColorF(0.905f, 0.855f, 0.835f, 1.0f)},  // luminous pearl-champagne
+-      {1.0f, D2D1::ColorF(0.796f, 0.725f, 0.702f, 1.0f)}}; // warm champagne
++      {0.0f, D2D1::ColorF(dashboard_colors().bright)},
++      {1.0f, D2D1::ColorF(dashboard_colors().accent)}};
+   ID2D1GradientStopCollection* gsc = nullptr;
+   if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 2, &gsc))) {
+     ID2D1LinearGradientBrush* lgb = nullptr;
+@@ -582,6 +632,12 @@ void draw_clipped_cover(ID2D1Bitmap* bmp, float x, float y, float w, float h,
+ // Background is rendered by the 60 FPS D3D11 HLSL PSP XMB silk-wave shader in
+ // swapchain.cpp — keep the top luminous and clean so the nav bar pops brightly.
+ void draw_ambient_background() {
++  if (g_palette_index && g_br_glass) {
++    const auto original = g_br_glass->GetColor();
++    g_br_glass->SetColor(D2D1::ColorF(dashboard_colors().background_tint, 0.60f));
++    g_ctx->FillRectangle(D2D1::RectF(0, 0, g_w, g_h), g_br_glass);
++    g_br_glass->SetColor(original);
++  }
+   D2D1_GRADIENT_STOP st[2] = {
+       {0.0f, D2D1::ColorF(0.03f, 0.035f, 0.05f, 0.16f)},
+       {1.0f, D2D1::ColorF(0.03f, 0.035f, 0.05f, 0.0f)}};
+@@ -1636,6 +1692,66 @@ void draw_library_screen() {
+ // ============================================================================
+ // SCREEN 3: STEAM (Obsidian Glass Steam Account & Native Depot Downloader)
+ // ============================================================================
++bool g_steam_desktop_visible = true;
++ID2D1Bitmap* g_steam_desktop_bitmap = nullptr;
++std::shared_ptr<const steam_desktop_frame> g_steam_desktop_shown;
++
++D2D1_RECT_F steam_desktop_rect(unsigned width, unsigned height) {
++  const float top = sy(96.0f);
++  const float w = g_w - sx(56.0f);
++  const float h = g_h - top - sy(56.0f);
++  const float scale = std::min(w / width, h / height);
++  const float x = (g_w - width * scale) * 0.5f;
++  const float y = top + (h - height * scale) * 0.5f;
++  return D2D1::RectF(x, y, x + width * scale, y + height * scale);
++}
++
++void release_steam_desktop_image() {
++  if (g_steam_desktop_bitmap) {
++    g_steam_desktop_bitmap->Release();
++    g_steam_desktop_bitmap = nullptr;
++  }
++  g_steam_desktop_shown.reset();
++}
++
++void draw_steam_desktop_screen() {
++  const auto frame = steam_desktop_latest();
++  if (!frame) release_steam_desktop_image();
++  if (frame && frame != g_steam_desktop_shown) {
++    if (!g_steam_desktop_shown || g_steam_desktop_shown->width != frame->width ||
++        g_steam_desktop_shown->height != frame->height) release_steam_desktop_image();
++    if (!g_steam_desktop_bitmap) {
++      const auto properties = D2D1::BitmapProperties(
++          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
++      g_ctx->CreateBitmap(D2D1::SizeU(frame->width, frame->height), frame->bgra.data(),
++                          frame->width * 4, properties, &g_steam_desktop_bitmap);
++    } else if (FAILED(g_steam_desktop_bitmap->CopyFromMemory(
++                   nullptr, frame->bgra.data(), frame->width * 4))) {
++      release_steam_desktop_image();
++    }
++    if (g_steam_desktop_bitmap) g_steam_desktop_shown = frame;
++  }
++  if (g_steam_desktop_bitmap && frame) {
++    const auto rect = steam_desktop_rect(frame->width, frame->height);
++    g_ctx->DrawBitmap(g_steam_desktop_bitmap, &rect, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
++  } else {
++    const auto message = steam_desktop_status();
++    draw_glass_card(sx(44.0f), sy(119.0f), g_w - sx(88.0f), sy(194.0f), 24.0f);
++    text_out(g_f_h2, sx(68.0f), sy(140.0f), g_w - sx(136.0f), sy(42.0f),
++             L"Steam", g_br_white);
++    text_out(g_f_body, sx(68.0f), sy(200.0f), g_w - sx(136.0f), sy(65.0f),
++             message.c_str(), g_br_sub);
++  }
++  text_out_line(g_f_small, sx(44.0f), g_h - sy(43.0f), g_w - sx(310.0f), sy(29.0f),
++                g_controller_active ? L"View + Menu  Back to Tiramisu"
++                                    : L"F12  Back to Tiramisu", g_br_dim);
++  const float button_x = g_w - sx(244.0f);
++  fill_rrect(button_x, g_h - sy(46.0f), sx(200.0f), sy(34.0f), sy(17.0f), g_br_glass2);
++  text_out_line(g_f_small, button_x, g_h - sy(46.0f), sx(200.0f), sy(34.0f),
++                g_controller_active ? L"View + Y  Xbox installs" : L"F9  Xbox installs", g_br_white,
++                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++}
++
+ void draw_steam_screen() {
+   const float pad_x = sx(44.0f);
+   const float top_y = sy(108.0f);
+@@ -1656,11 +1772,12 @@ void draw_steam_screen() {
+ 
+   const float filter_x = pad_x + sx(16.0f);
+   const float filter_y = top_y + sy(62.0f);
+-  const float filter_w = (left_w - sx(48.0f)) / 3;
++  const float filter_w = (left_w - sx(56.0f)) / k_steam_view_count;
+   const size_t counts[] = {g_steam_library.size(), g_steam_installed, g_steam_downloading};
+-  for (int i = 0; i < 3; ++i) {
++  for (int i = 0; i < k_steam_view_count; ++i) {
+     const float x = filter_x + i * (filter_w + sx(8.0f));
+-    const auto title = std::wstring(k_steam_filters[i]) + L"  " + std::to_wstring(counts[i]);
++    std::wstring title = k_steam_filters[i];
++    if (i < static_cast<int>(std::size(counts))) title += L"  " + std::to_wstring(counts[i]);
+     if (i == g_steam_filter) {
+       draw_champagne_pill(x, filter_y, filter_w, sy(36.0f));
+     } else {
+@@ -1672,6 +1789,35 @@ void draw_steam_screen() {
+                   sy(36.0f), title.c_str(), i == g_steam_filter ? g_br_ink : g_br_sub,
+                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+   }
++  if (g_steam_filter == k_steam_web_view) {
++    const float x = pad_x + sx(16.0f);
++    const float w = left_w - sx(32.0f);
++    for (int i = 0; i < static_cast<int>(std::size(steam_web_destinations)); ++i) {
++      const float y = top_y + sy(112.0f + i * 66.0f);
++      const float h = sy(58.0f);
++      const bool selected = i == g_steam_web_selected;
++      fill_rrect(x, y, w, h, sc(14.0f), selected ? g_br_glass2 : g_br_pill_bg);
++      if (selected || ptr_in(x, y, w, h))
++        stroke_rrect(x, y, w, h, sc(14.0f), selected ? g_br_accent : g_br_border_hi, sc(1.5f));
++      text_out_line(g_f_nav, x + sx(18.0f), y + sy(4.0f), w - sx(36.0f), sy(26.0f),
++                    steam_web_destinations[i].title, g_br_white);
++      text_out_line(g_f_small, x + sx(18.0f), y + sy(30.0f), w - sx(36.0f), sy(24.0f),
++                    steam_web_destinations[i].detail, g_br_sub);
++    }
++    draw_glass_card(right_x, top_y, right_w, full_h, 24.0f);
++    const auto& page = steam_web_destinations[g_steam_web_selected];
++    text_out(g_f_h2, right_x + sx(24.0f), top_y + sy(30.0f), right_w - sx(48.0f),
++             sy(44.0f), page.title, g_br_white);
++    text_out(g_f_body, right_x + sx(24.0f), top_y + sy(82.0f), right_w - sx(48.0f),
++             sy(74.0f), page.detail, g_br_sub);
++    draw_champagne_pill(right_x + sx(24.0f), top_y + sy(169.0f), right_w - sx(48.0f), sy(48.0f));
++    text_out(g_f_nav, right_x + sx(24.0f), top_y + sy(169.0f), right_w - sx(48.0f), sy(48.0f),
++             L"Open in browser", g_br_ink, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++    text_out(g_f_small, right_x + sx(24.0f), top_y + sy(232.0f), right_w - sx(48.0f), sy(84.0f),
++             L"Official Steam pages use your browser's Steam session.", g_br_dim);
++    draw_controller_footer({{L'A', L"Open"}, {L'B', L"Back"}});
++    return;
++  }
+   const float list_y0 = top_y + sy(112.0f);
+   const float row_h = sy(68.0f);
+   const int max_vis = std::max(1, (int)((full_h - sy(128.0f)) / row_h));
+@@ -1826,14 +1972,14 @@ void draw_steam_screen() {
+     }
+     text_out(g_f_nav, right_x + sx(24.0f), qbtn_y, right_w - sx(48.0f),
+              sy(46.0f),
+-             g_steam_signed_in ? L"Re-Link Steam QR Code"
++             g_steam_signed_in ? L"Disconnect Steam account"
+                                : L"Sign in with Steam Mobile QR",
+              g_br_white, DWRITE_TEXT_ALIGNMENT_CENTER,
+              DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+   }
+ 
+   draw_controller_footer({{L'A', L"Download / Play"},
+-                          {L'Y', L"Steam QR Login"},
++                          {L'Y', g_steam_signed_in ? L"Disconnect" : L"Sign in"},
+                           {L'X', L"Refresh"},
+                           {L'B', L"Back"}});
+   if (!g_controller_active) {
+@@ -2015,7 +2161,7 @@ void draw_settings_screen() {
+   text_out(g_f_h2, pad_x + sx(22.0f), top_y + sy(22.0f), left_w - sx(44.0f),
+            sy(34.0f), L"System Settings", g_br_white);
+   text_out(g_f_small, pad_x + sx(22.0f), top_y + sy(58.0f), left_w - sx(44.0f),
+-           sy(42.0f), L"Tiramisu UWP Runtime & Xbox Dev Mode Config", g_br_dim);
++           sy(42.0f), L"Changes save as you edit.", g_br_dim);
+ 
+   const int section = selected_settings_section();
+   for (int i = 0; i < static_cast<int>(std::size(k_settings_sections)); ++i) {
+@@ -2064,7 +2210,7 @@ void draw_settings_screen() {
+                 right_w - sx(48.0f), sy(28.0f), group.title, g_br_white);
+   text_out(g_f_small, right_x + sx(24.0f), top_y + sy(52.0f),
+            right_w - sx(48.0f), sy(28.0f), group.description, g_br_dim);
+-  const float row_h = sy(58.0f);
++  const float row_h = sy(54.0f);
+   int slot = 0;
+   for (int i : group.rows) {
+     if (i >= static_cast<int>(g_set_rows.size())) continue;
+@@ -2114,10 +2260,10 @@ void draw_settings_screen() {
+   }
+ 
+   if (g_set_selected >= 0 &&
+-      g_set_selected < static_cast<int>(std::size(k_setting_help))) {
++      g_set_selected < static_cast<int>(std::size(dashboard_controls))) {
+     const float help_y = top_y + sy(104.0f) + slot * row_h;
+     text_out(g_f_small, right_x + sx(24.0f), help_y,
+-             right_w - sx(48.0f), sy(64.0f), k_setting_help[g_set_selected], g_br_accent);
++             right_w - sx(48.0f), sy(64.0f), dashboard_controls[g_set_selected].help, g_br_accent);
+   }
+ 
+   draw_controller_footer({{L'A', L"Change setting"}, {L'X', L"Next section"},
+@@ -2264,6 +2410,169 @@ void draw_quick_menu() {
+            g_br_dim);
+ }
+ 
++struct telemetry_modal_layout {
++  float px, py, pw, ph;
++  float btn_y, btn_w, btn_h;
++  float opt_in_x, opt_out_x;
++};
++
++telemetry_modal_layout get_telemetry_modal_layout() {
++  telemetry_modal_layout l{};
++  l.pw = sx(1000.0f);
++  l.ph = sy(680.0f);
++  l.px = (g_w - l.pw) * 0.5f;
++  l.py = (g_h - l.ph) * 0.5f;
++  l.btn_w = sx(220.0f);
++  l.btn_h = sy(48.0f);
++  const float gap = sx(28.0f);
++  const float total_w = 2.0f * l.btn_w + gap;
++  l.opt_in_x = l.px + (l.pw - total_w) * 0.5f;
++  l.opt_out_x = l.opt_in_x + l.btn_w + gap;
++  l.btn_y = l.py + l.ph - l.btn_h - sy(44.0f);
++  return l;
++}
++
++void draw_telemetry_modal() {
++  ID2D1SolidColorBrush* dim = nullptr;
++  g_ctx->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.025f, 0.04f, 0.80f), &dim);
++  if (dim) {
++    g_ctx->FillRectangle(D2D1::RectF(0, 0, g_w, g_h), dim);
++    dim->Release();
++  }
++
++  const telemetry_modal_layout l = get_telemetry_modal_layout();
++  draw_glass_card(l.px, l.py, l.pw, l.ph, 26.0f, false);
++  stroke_rrect(l.px, l.py, l.pw, l.ph, sc(26.0f), g_br_accent, sc(1.6f));
++
++  const float pad_x = sx(36.0f);
++  const float text_x = l.px + pad_x;
++  const float text_w = l.pw - 2.0f * pad_x;
++
++  text_out(g_f_h2, text_x, l.py + sy(24.0f), text_w, sy(34.0f),
++           L"Welcome to Tiramisu", g_br_white);
++  g_ctx->DrawLine({text_x, l.py + sy(66.0f)},
++                  {l.px + l.pw - pad_x, l.py + sy(66.0f)},
++                  g_br_border, sc(1.0f));
++
++  struct modal_section {
++    const wchar_t* header;
++    const wchar_t* body;
++    bool is_bullets;
++  };
++  static constexpr const wchar_t* k_intro =
++      L"Tiramisu is pre-alpha. It runs real PC games on your Xbox by translating "
++      L"Windows as they run \u2014 and it can only learn to run more games by "
++      L"seeing exactly where they break.";
++  static constexpr modal_section k_sections[] = {
++      {L"WHY THIS IS NEEDED",
++       L"Every game uses Windows differently, and we can't test them all. When a "
++       L"game crashes or won't start on your console, that failure points straight "
++       L"at the piece Tiramisu is missing. Your reports are how those pieces get "
++       L"found \u2014 and fixed for everyone.",
++       false},
++      {L"WHAT'S SENT \u2014 ONLY IF YOU OPT IN",
++       L"  \u2022  The game name, and how far its launch got\n"
++       L"  \u2022  The crash code, where it crashed, and a short backtrace\n"
++       L"  \u2022  Windows, graphics, and audio functions the game needed that Tiramisu doesn't have yet\n"
++       L"  \u2022  Imports and libraries that failed to load, and graphics errors\n"
++       L"  \u2022  Your console model (Series X / S, One X / S, One), OS build, and the Tiramisu settings in use\n"
++       L"  \u2022  How long the game ran, and memory use at the time",
++       true},
++      {L"WHAT'S NEVER SENT",
++       L"  \u2022  No gamertag, account, or console serial \u2014 nothing that identifies you\n"
++       L"  \u2022  No game files, saves, screenshots, or full logs\n"
++       L"  \u2022  Every report carries a random ID the app made up \u2014 it is not tied to you or your console",
++       true},
++      {L"YOU'RE IN CONTROL",
++       L"Choose now and this screen never appears again. You can turn reporting on "
++       L"or off under Console & Privacy in Tiramisu Settings. "
++       L"Turning it off also deletes any reports still waiting to be sent.",
++       false},
++  };
++
++  const float body_top = l.py + sy(80.0f);
++  const float body_max_y = l.btn_y - sy(14.0f);
++  const float avail_h = std::max(0.0f, body_max_y - body_top);
++
++  auto measure_total_h = [&](IDWriteTextFormat* prose_fmt,
++                             IDWriteTextFormat* bullet_fmt, float sec_gap,
++                             float hdr_gap) -> float {
++    float total = measure_text_height(prose_fmt, k_intro, text_w);
++    for (const auto& s : k_sections) {
++      total += sec_gap;
++      total += measure_text_height(g_f_small, s.header, text_w);
++      total += hdr_gap;
++      total += measure_text_height(s.is_bullets ? bullet_fmt : prose_fmt,
++                                   s.body, text_w);
++    }
++    return total;
++  };
++
++  IDWriteTextFormat* prose_fmt = g_f_body;
++  IDWriteTextFormat* bullet_fmt = g_f_body;
++  float sec_gap = sy(12.0f);
++  float hdr_gap = sy(3.0f);
++  if (measure_total_h(prose_fmt, bullet_fmt, sec_gap, hdr_gap) > avail_h) {
++    bullet_fmt = g_f_small;
++  }
++  if (measure_total_h(prose_fmt, bullet_fmt, sec_gap, hdr_gap) > avail_h) {
++    sec_gap = sy(8.0f);
++    hdr_gap = sy(2.0f);
++  }
++  if (measure_total_h(prose_fmt, bullet_fmt, sec_gap, hdr_gap) > avail_h) {
++    prose_fmt = g_f_small;
++  }
++
++  float y = body_top;
++  const float intro_h = measure_text_height(prose_fmt, k_intro, text_w);
++  text_out(prose_fmt, text_x, y, text_w,
++           std::min(intro_h + sc(2.0f), std::max(0.0f, body_max_y - y)),
++           k_intro, g_br_sub);
++  y += intro_h + sec_gap;
++
++  for (const auto& s : k_sections) {
++    const float hdr_h = measure_text_height(g_f_small, s.header, text_w);
++    text_out(g_f_small, text_x, y, text_w,
++             std::min(hdr_h + sc(2.0f), std::max(0.0f, body_max_y - y)),
++             s.header, g_br_accent);
++    y += hdr_h + hdr_gap;
++
++    IDWriteTextFormat* blk_fmt = s.is_bullets ? bullet_fmt : prose_fmt;
++    const float blk_h = measure_text_height(blk_fmt, s.body, text_w);
++    text_out(blk_fmt, text_x, y, text_w,
++             std::min(blk_h + sc(2.0f), std::max(0.0f, body_max_y - y)),
++             s.body, g_br_sub);
++    y += blk_h + sec_gap;
++  }
++
++  auto draw_btn = [&](float bx, const wchar_t* label, int idx) {
++    const bool hov = ptr_in(bx, l.btn_y, l.btn_w, l.btn_h);
++    const bool sel = (g_telemetry_modal_sel == idx) || hov;
++    if (sel) {
++      draw_champagne_pill(bx, l.btn_y, l.btn_w, l.btn_h);
++      text_out_line(g_f_body, bx + sx(10.0f), l.btn_y, l.btn_w - sx(20.0f), l.btn_h,
++                    label, g_br_ink, DWRITE_TEXT_ALIGNMENT_CENTER,
++                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++    } else {
++      fill_rrect(bx, l.btn_y, l.btn_w, l.btn_h, l.btn_h * 0.5f, g_br_glass2);
++      stroke_rrect(bx, l.btn_y, l.btn_w, l.btn_h, l.btn_h * 0.5f,
++                   g_br_border_hi, sc(1.2f));
++      text_out_line(g_f_body, bx + sx(10.0f), l.btn_y, l.btn_w - sx(20.0f), l.btn_h,
++                    label, g_br_white, DWRITE_TEXT_ALIGNMENT_CENTER,
++                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++    }
++  };
++  draw_btn(l.opt_in_x, L"Opt in", 0);
++  draw_btn(l.opt_out_x, L"No thanks", 1);
++
++  text_out(g_f_small, text_x, l.py + l.ph - sy(34.0f), text_w, sy(24.0f),
++           g_controller_active
++               ? L"D-Pad Left/Right: Choose   \u00b7   (A) Confirm"
++               : L"Left/Right: Choose   \u00b7   Enter: Confirm",
++           g_br_dim, DWRITE_TEXT_ALIGNMENT_CENTER,
++           DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
++}
++
+ void draw_fps_overlay() {
+   if (g_fps <= 0.5f) return;
+   wchar_t buf[32];
+@@ -2359,13 +2668,45 @@ void draw_vector_cursor() {
+ // ============================================================================
+ // PUBLIC API
+ // ============================================================================
++void ui_set_steam_desktop(bool visible) {
++  if (g_steam_desktop_visible && !visible) release_steam_desktop_image();
++  g_steam_desktop_visible = visible;
++}
++
++bool ui_steam_desktop_pointer(int x, int y, uint16_t& remote_x, uint16_t& remote_y) {
++  if (!g_steam_desktop_visible || !g_steam_desktop_shown) return false;
++  const auto rect = steam_desktop_rect(g_steam_desktop_shown->width, g_steam_desktop_shown->height);
++  if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return false;
++  remote_x = static_cast<uint16_t>((x - rect.left) / (rect.right - rect.left) * 65535.f);
++  remote_y = static_cast<uint16_t>((y - rect.top) / (rect.bottom - rect.top) * 65535.f);
++  return true;
++}
++
++int ui_steam_web_selection() {
++  return g_steam_filter == k_steam_web_view ? g_steam_web_selected : -1;
++}
++
+ void ui_steam_nav_up() {
++  if (g_steam_filter == k_steam_web_view) {
++    if (g_steam_web_selected > 0) {
++      --g_steam_web_selected;
++      ui_sfx_move();
++    }
++    return;
++  }
+   if (g_steam_selected > 0) {
+     --g_steam_selected;
+     ui_sfx_move();
+   }
+ }
+ void ui_steam_nav_down() {
++  if (g_steam_filter == k_steam_web_view) {
++    if (g_steam_web_selected + 1 < static_cast<int>(std::size(steam_web_destinations))) {
++      ++g_steam_web_selected;
++      ui_sfx_move();
++    }
++    return;
++  }
+   if (g_steam_selected + 1 < (int)g_steam_items.size()) {
+     ++g_steam_selected;
+     ui_sfx_move();
+@@ -2378,7 +2719,7 @@ unsigned ui_steam_selected_app() {
+ 
+ void ui_steam_cycle_filter(int direction) {
+   const unsigned selected_app = ui_steam_selected_app();
+-  g_steam_filter = (g_steam_filter + direction + 3) % 3;
++  g_steam_filter = (g_steam_filter + direction + k_steam_view_count) % k_steam_view_count;
+   g_steam_selected = 0;
+   filter_steam_items(selected_app);
+   ui_sfx_move();
+@@ -2533,6 +2874,20 @@ void ui_log_scroll(int delta) {
+ 
+ void ui_set_delete_confirm(int game_index) { g_delete_confirm_idx = game_index; }
+ 
++void ui_set_telemetry_modal(bool visible) {
++  g_telemetry_modal = visible;
++  if (visible) g_telemetry_modal_sel = 1;
++}
++bool ui_telemetry_modal_visible() { return g_telemetry_modal; }
++void ui_telemetry_modal_select(int index) {
++  const int clamped = std::clamp(index, 0, 1);
++  if (g_telemetry_modal_sel != clamped) {
++    g_telemetry_modal_sel = clamped;
++    ui_sfx_move();
++  }
++}
++int ui_telemetry_modal_selected() { return g_telemetry_modal_sel; }
++
+ int32_t ui_init(unsigned width, unsigned height, void* d2d_factory_v,
+              void* dwrite_factory_v, void* d2d_device_v, void* swapchain_v) {
+   if (!width || !height || !d2d_factory_v || !dwrite_factory_v ||
+@@ -2607,6 +2962,7 @@ int32_t ui_init(unsigned width, unsigned height, void* d2d_factory_v,
+ }
+ 
+ void ui_shutdown() {
++  release_steam_desktop_image();
+   for (auto& kv : g_cover_bmps) {
+     if (kv.second.bmp) kv.second.bmp->Release();
+   }
+@@ -2719,6 +3075,18 @@ ui_click ui_hit_test(int x, int y) {
+     }
+     return {ui_click_type::none, 0};
+   }
++  if (g_telemetry_modal) {
++    const telemetry_modal_layout l = get_telemetry_modal_layout();
++    if (hits(l.opt_in_x, l.btn_y, l.btn_w, l.btn_h)) {
++      g_telemetry_modal_sel = 0;
++      return {ui_click_type::telemetry_opt_in, 0};
++    }
++    if (hits(l.opt_out_x, l.btn_y, l.btn_w, l.btn_h)) {
++      g_telemetry_modal_sel = 1;
++      return {ui_click_type::telemetry_opt_out, 1};
++    }
++    return {ui_click_type::none, 0};
++  }
+ 
+   // Top capsule nav bar tabs
+   const nav_layout nl = get_nav_layout();
+@@ -2874,18 +3242,37 @@ ui_click ui_hit_test(int x, int y) {
+       }
+     }
+   } else if (g_screen == UI_STEAM) {
++    if (g_steam_desktop_visible) {
++      if (hits(g_w - sx(244.0f), g_h - sy(46.0f), sx(200.0f), sy(34.0f)))
++        return {ui_click_type::steam_mode, 0};
++      return {ui_click_type::none, 0};
++    }
++
+     const float full_h = g_h - top_y - sy(54.0f);
+     const float left_w = full_w * 0.54f;
+     const float right_x = pad_x + left_w + gap;
+     const float right_w = full_w - left_w - gap;
+-    const float filter_w = (left_w - sx(48.0f)) / 3;
+-    for (int i = 0; i < 3; ++i) {
++    const float filter_w = (left_w - sx(56.0f)) / k_steam_view_count;
++    for (int i = 0; i < k_steam_view_count; ++i) {
+       const float x = pad_x + sx(16.0f) + i * (filter_w + sx(8.0f));
+       if (hits(x, top_y + sy(62.0f), filter_w, sy(36.0f))) {
+         if (i != g_steam_filter) ui_steam_cycle_filter(i - g_steam_filter);
+         return {ui_click_type::select_steam, 0};
+       }
+     }
++    if (g_steam_filter == k_steam_web_view) {
++      for (int i = 0; i < static_cast<int>(std::size(steam_web_destinations)); ++i) {
++        if (hits(pad_x + sx(16.0f), top_y + sy(112.0f + i * 66.0f),
++                 left_w - sx(32.0f), sy(58.0f))) {
++          if (i == g_steam_web_selected) return {ui_click_type::steam_web, i};
++          g_steam_web_selected = i;
++          return {ui_click_type::select_steam, i};
++        }
++      }
++      if (hits(right_x + sx(24.0f), top_y + sy(169.0f), right_w - sx(48.0f), sy(48.0f)))
++        return {ui_click_type::steam_web, g_steam_web_selected};
++      return {ui_click_type::none, 0};
++    }
+     const float list_y0 = top_y + sy(112.0f);
+     const float row_h = sy(68.0f);
+     const int max_vis = std::max(1, (int)((full_h - sy(128.0f)) / row_h));
+@@ -2942,7 +3329,7 @@ ui_click ui_hit_test(int x, int y) {
+         return {ui_click_type::select_settings_section, k_settings_sections[i].rows.front()};
+       }
+     }
+-    const float row_h = sy(58.0f);
++    const float row_h = sy(54.0f);
+     const auto& group = k_settings_sections[selected_settings_section()];
+     int slot = 0;
+     for (int i : group.rows) {
+@@ -2958,6 +3345,7 @@ ui_click ui_hit_test(int x, int y) {
+ 
+ void ui_render() {
+   if (!g_ctx || !g_swap) return;
++  apply_dashboard_theme();
+   const ULONGLONG now_ms = GetTickCount64();
+   const float dt = (g_last_frame_ms != 0 && now_ms > g_last_frame_ms)
+                        ? std::clamp((float)(now_ms - g_last_frame_ms) * 0.001f,
+@@ -3043,7 +3431,8 @@ void ui_render() {
+           case UI_STEAM: {
+             anim_scope tab_a(g_tab_t, 0.00f, 0.38f, 0.0f, sy(22.0f), 0.985f,
+                              g_w * 0.5f, g_h * 0.5f);
+-            if (tab_a.visible) draw_steam_screen();
++            if (g_steam_desktop_visible) draw_steam_desktop_screen();
++            else if (tab_a.visible) draw_steam_screen();
+             break;
+           }
+           case UI_TOOLS: {
+@@ -3069,6 +3458,7 @@ void ui_render() {
+             if (longan::trt_settings_show_fps()) draw_fps_overlay();
+           }
+         }
++        if (g_telemetry_modal) draw_telemetry_modal();
+         draw_toast_overlay();
+       }
+       if (!boot_active) draw_vector_cursor();
+diff --git a/src/host/ui.h b/src/host/ui.h
+index f834b73..c01ff15 100644
+--- a/src/host/ui.h
++++ b/src/host/ui.h
+@@ -75,6 +75,9 @@ struct ui_steam_ach {
+ void ui_steam_nav_up();
+ void ui_steam_nav_down();
+ unsigned ui_steam_selected_app();
++int ui_steam_web_selection();
++void ui_set_steam_desktop(bool visible);
++bool ui_steam_desktop_pointer(int x, int y, uint16_t& remote_x, uint16_t& remote_y);
+ void ui_steam_cycle_filter(int direction);
+ void ui_set_steam_account(bool signed_in, uint64_t steamid64,
+                           std::wstring persona, std::wstring status_line);
+@@ -156,6 +159,10 @@ void ui_set_sysinfo(const std::wstring& info);
+ void ui_set_log_tail(const std::vector<std::wstring>& lines);
+ void ui_log_scroll(int delta);
+ void ui_set_delete_confirm(int game_index);
++void ui_set_telemetry_modal(bool visible);
++bool ui_telemetry_modal_visible();
++void ui_telemetry_modal_select(int index);
++int ui_telemetry_modal_selected();
+ 
+ enum class ui_click_type {
+   none,
+@@ -173,6 +180,8 @@ enum class ui_click_type {
+   select_steam,
+   steam_action,
+   steam_qr,
++  steam_web,
++  steam_mode,
+   run_tool,
+   quick_menu_item,
+   library_filter,
+@@ -181,7 +190,9 @@ enum class ui_click_type {
+   rescan_usb,
+   select_usb_item,
+   install_usb_item,
+-  cycle_mods
++  cycle_mods,
++  telemetry_opt_in,
++  telemetry_opt_out
+ };
+ struct ui_click {
+   ui_click_type type;
+diff --git a/src/host/web_upload_page.h b/src/host/web_upload_page.h
+index 69585b4..0f23ac5 100644
+--- a/src/host/web_upload_page.h
++++ b/src/host/web_upload_page.h
+@@ -289,7 +289,7 @@ static const char* k_upload_page =
+   "const root=singleDir?dirs[0].name:(dirs.length===1&&out.length?dirs[0].name:'');"
+   "await uploadFiles(out,root);}"
+   "else if(e.dataTransfer.files.length){const f=e.dataTransfer.files[0];if(/\\.zip$/i.test(f.name))uploadZip(f);else uploadFiles([...e.dataTransfer.files].map(x=>({file:x,rel:x.name,stripFirst:false})),'');}}"
+-  "}catch(err){setLog('Drop upload error: '+err.message);uploadBusy=false;}};"
++  "catch(err){setLog('Drop upload error: '+err.message);uploadBusy=false;}};"
+   "async function uploadCover(name,inp){const f=inp.files[0];if(!f)return;"
+   "setLog('Uploading cover art for '+name+'...');"
+   "try{const r=await sendWithRetry('PUT','/api/cover/'+encodeURIComponent(name),f,null);"
+diff --git a/src/trt/bridge_d3d.cpp b/src/trt/bridge_d3d.cpp
+index 3ed8d5f..f07d8ed 100644
+--- a/src/trt/bridge_d3d.cpp
++++ b/src/trt/bridge_d3d.cpp
+@@ -35,6 +35,7 @@ extern "C" int TRT_STDCALL trt_SetWindowPos(void* hwnd, void* after, i32 x, i32
+                                              i32 width, i32 height, u32 flags);
+ extern "C" void** trt_enter_native_tls(void);
+ extern "C" void trt_leave_native_tls(void** saved_guest);
++extern "C" void trt_telemetry_gfx_error(const char* err) __attribute__((weak));
+ extern "C" {
+ const void* volatile g_trt_inflight_shader_ptr = nullptr;
+ size_t volatile g_trt_inflight_shader_len = 0;
+@@ -243,8 +244,18 @@ void describe_guest_backbuffer(u32* dimensions, u32* format, u32* count,
+   *effect = g_d3d11_swap_effect.load();
+ }
+ 
++void record_gfx_hr(const char* prefix, u32 hr) {
++  if (!trt_telemetry_gfx_error) return;
++  char buf[64];
++  snprintf(buf, sizeof(buf), "%s=0x%08X", prefix, static_cast<unsigned>(hr));
++  trt_telemetry_gfx_error(buf);
++}
++
+ void record_present(u32 flags, int hr) {
+   if (flags & 1u /* DXGI_PRESENT_TEST */) return;
++  if (static_cast<u32>(hr) == 0x887A0005u /* DXGI_ERROR_DEVICE_REMOVED */) {
++    record_gfx_hr("device_removed", static_cast<u32>(hr));
++  }
+   if (!g_sc_is_d3d12) {
+     g_d3d11_last_present.store(hr, std::memory_order_relaxed);
+     if (hr == 0) g_d3d11_visible_presents.fetch_add(1, std::memory_order_relaxed);
+@@ -1614,7 +1625,14 @@ public:
+   HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID a, const IUnknown* b) override { ScopedNativeTls tls; return m_real->SetPrivateDataInterface(a, b); }
+   D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override { ScopedNativeTls tls; return m_real->GetFeatureLevel(); }
+   UINT STDMETHODCALLTYPE GetCreationFlags() override { ScopedNativeTls tls; return m_real->GetCreationFlags(); }
+-  HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { ScopedNativeTls tls; return m_real->GetDeviceRemovedReason(); }
++  HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override {
++    ScopedNativeTls tls;
++    const HRESULT hr = m_real->GetDeviceRemovedReason();
++    if (hr != S_OK) {
++      record_gfx_hr("device_removed", static_cast<u32>(hr));
++    }
++    return hr;
++  }
+   void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext** a) override { ScopedNativeTls tls; m_real->GetImmediateContext(a); }
+   HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT a) override { ScopedNativeTls tls; return m_real->SetExceptionMode(a); }
+   UINT STDMETHODCALLTYPE GetExceptionMode() override { ScopedNativeTls tls; return m_real->GetExceptionMode(); }
+@@ -1906,12 +1924,16 @@ extern "C" int TRT_GUEST_ABI trt_D3D11CreateDevice(void* adapter, u32 driver_typ
+     snprintf(line, sizeof(line),
+              "trt: D3D11CreateDevice - no host device (host not ready?)");
+     trt_core_log(line);
++    record_gfx_hr("d3d11_createdevice", 0x887A0004u);
+     return 0x887A0004;  // DXGI_ERROR_UNSUPPORTED
+   }
+   u32 negotiated = 0;
+   const int hr = trt_apply_fl_contract(feature_levels, feature_level_count,
+                                        &negotiated);
+-  if (hr != 0) return hr;
++  if (hr != 0) {
++    record_gfx_hr("d3d11_createdevice", static_cast<u32>(hr));
++    return hr;
++  }
+ #if defined(_WIN32)
+   if (out_device) *out_device = wrap_real_d3d11_device(g_hooks.device);
+ #else
+@@ -1947,7 +1969,10 @@ extern "C" int TRT_GUEST_ABI trt_D3D11CreateDeviceAndSwapChain(void* adapter, u3
+         desc ? desc[1] : 0, desc ? desc[4] : 0, desc ? desc[10] : 0,
+         desc ? desc[15] : 3, out_swapchain, desktop_swapchain_window(desc),
+         desc ? swapchain_sampling{desc[7], desc[8]} : swapchain_sampling{});
+-    if (result < 0) return result;
++    if (result < 0) {
++      record_gfx_hr("d3d11_createdevice", static_cast<u32>(result));
++      return result;
++    }
+   }
+ 
+   // Publish references only after both parts have succeeded.
+diff --git a/src/trt/bridge_d3d9.cpp b/src/trt/bridge_d3d9.cpp
+index aceca0c..ae7f142 100644
+--- a/src/trt/bridge_d3d9.cpp
++++ b/src/trt/bridge_d3d9.cpp
+@@ -40,6 +40,8 @@
+ #include <string.h>
+ #include <vector>
+ 
++extern "C" void trt_telemetry_gfx_shader_fail(void) __attribute__((weak));
++
+ namespace {
+ 
+ constexpr int D3D_OK_ = 0;
+@@ -877,6 +879,10 @@ int TRT_GUEST_ABI dev_CreateShaderCommon(u32 is_ps, const u32* code, void** out)
+                                 pd->output, (u32)pd->output_len, pd,
+                                 g_hooks.user);
+   }
++  if (!pd || pd->error_count != 0 || !pd->output ||
++      (g_hooks.create_shader && hnd == 0)) {
++    if (trt_telemetry_gfx_shader_fail) trt_telemetry_gfx_shader_fail();
++  }
+   d9_obj* o = obj_alloc(is_ps ? g_ps9_vtbl : g_vs9_vtbl, hnd, is_ps ? 6u : 5u);
+   if (!o) {
+     if (pd) MOJOSHADER_freeParseData(pd);
+diff --git a/src/trt/bridge_vulkan.cpp b/src/trt/bridge_vulkan.cpp
+index 49a8d7a..3303df9 100644
+--- a/src/trt/bridge_vulkan.cpp
++++ b/src/trt/bridge_vulkan.cpp
+@@ -30,6 +30,7 @@ extern "C" int trt_settings_shader_cache_int(void) __attribute__((weak));
+ // to null, so the disk layer stays off while the in-memory cache keeps
+ // working. The host hands us <LocalState>\cache\shaders.
+ extern "C" const char* trt_settings_shader_cache_dir(void) __attribute__((weak));
++extern "C" void trt_telemetry_gfx_shader_fail(void) __attribute__((weak));
+ 
+ #include "spirv_cache.h"
+ // .216 DIAG: thread id for the Vulkan frame-loop trace.
+@@ -2404,6 +2405,7 @@ i32 TRT_GUEST_ABI trt_vkCreateGraphicsPipelines(void* dev_v, u64, u32 count,
+     }
+ 
+     if (stage_failed) {
++      if (trt_telemetry_gfx_shader_fail) trt_telemetry_gfx_shader_fail();
+       pPipes[i] = 0;  // VK_NULL_HANDLE: this pipeline was not created
+       any_failed = true;
+       continue;
+@@ -2525,6 +2527,7 @@ i32 TRT_GUEST_ABI trt_vkCreateComputePipelines(void* dev_v, u64, u32 count,
+       }
+     }
+     if (stage_failed) {
++      if (trt_telemetry_gfx_shader_fail) trt_telemetry_gfx_shader_fail();
+       pPipes[i] = 0;  // VK_NULL_HANDLE: this pipeline was not created
+       any_failed = true;
+       continue;
+diff --git a/tests/test_settings.cpp b/tests/test_settings.cpp
+index da0fe49..02e17b7 100644
+--- a/tests/test_settings.cpp
++++ b/tests/test_settings.cpp
+@@ -4,6 +4,7 @@
+ // The trt bridge hooks (trt_GetVersionExW etc.) declare these weak, so the
+ // real implementations here must be picked up when linked together.
+ #include "../src/host/settings.h"
++#include "../src/host/dashboard_settings_rows.h"
+ #include "../src/trt/quality_policy.h"
+ 
+ #include <cstdio>
+@@ -298,6 +299,30 @@ int main() {
+     longan::settings_store(sq, root);
+   }
+ 
++  {
++    auto ui_settings = longan::settings_get_global();
++    CHECK(longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_theme, 1) &&
++              longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_quick_key, 1) &&
++              longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_exit_key, 1) &&
++              longan::settings_store(ui_settings, root),
++          "dashboard edits write persisted theme and shortcut choices");
++    longan::settings_load(root);
++    const auto shortcuts = longan::settings_shortcuts();
++    longan::ui_setting rows[longan::dashboard_row_count];
++    longan::fill_dashboard_settings_rows(longan::settings_get_global(), rows);
++    CHECK(longan::settings_dashboard_theme() == 1 &&
++              std::wstring(rows[longan::dashboard_row_theme].value) == L"Midnight" &&
++              longan::quick_menu_shortcut_down(shortcuts.quick_menu_binding,
++                  [](int key) { return key == 0x11 || key == 0x09; }) &&
++              longan::exit_game_shortcut_down(shortcuts.exit_game_binding,
++                  [](int key) { return key == 0x11 || key == 0x79; }),
++          "reloaded theme is rendered as the chosen label and shortcut chords activate");
++    CHECK(!longan::quick_menu_shortcut_down(shortcuts.quick_menu_binding,
++              [](int key) { return key == 0x10 || key == 0x09; }) &&
++              !longan::edit_dashboard_settings_row(ui_settings, longan::dashboard_row_privacy, 1),
++          "old shortcut does not fire after a change and privacy uses the explicit consent action");
++  }
++
+   // ---- 13. built-in title preset database & profile layering ------------
+   {
+     printf("13. built-in title preset database & profile layering\n");
+diff --git a/tests/test_telemetry.cpp b/tests/test_telemetry.cpp
+new file mode 100644
+index 0000000..e3c4051
+--- /dev/null
++++ b/tests/test_telemetry.cpp
+@@ -0,0 +1,726 @@
++// tiramisu/tests/test_telemetry.cpp
++// Offline checks for opt-in anonymous crash/launch telemetry:
++//   - endpoint assembly
++//   - hard privacy gate (crash_report=false writes nothing and purges queue)
++//   - random UUID v4 anon_id generation & persistence
++//   - missing-API census parsing, distinct counts, and 64-name cap
++//   - crash & launch JSON v3 shape + 16KB record cap & truncation order
++//   - exact console model mapping (one, one_s, one_x, series_s, series_x, unknown)
++//   - settings snapshot shape, 512-char cap, and path/name/UI exclusions
++//   - crash backtrace format/16-frame cap (crash-only) + session facts
++//   - 50-file queue cap (drop oldest) & 20-upload batch + stop-on-failure
++//   - host_settings telemetry_prompt_done & dashboard_settings_json round-trip
++#include "../src/host/telemetry.h"
++#include "../src/host/settings.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <unistd.h>
++#include <vector>
++
++extern "C" void trt_video_set_app_mem_mb(uint64_t mb);
++
++static int g_checks = 0;
++static int g_failures = 0;
++
++#define CHECK(cond, what)                                            \
++  do {                                                               \
++    ++g_checks;                                                      \
++    if (cond) {                                                      \
++      printf("PASS %s\n", what);                                     \
++    } else {                                                         \
++      printf("FAIL %s (%s:%d)\n", what, __FILE__, __LINE__);         \
++      ++g_failures;                                                  \
++    }                                                                \
++  } while (0)
++
++static std::string slurp(const std::string& path) {
++  std::string out;
++  FILE* f = fopen(path.c_str(), "rb");
++  if (!f) return out;
++  char buf[4096];
++  size_t n;
++  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
++  fclose(f);
++  return out;
++}
++
++static bool looks_like_uuid_v4(const std::string& u) {
++  if (u.size() != 36) return false;
++  for (size_t i = 0; i < u.size(); ++i) {
++    if (i == 8 || i == 13 || i == 18 || i == 23) {
++      if (u[i] != '-') return false;
++    } else {
++      const char c = u[i];
++      const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
++      if (!hex) return false;
++    }
++  }
++  if (u[14] != '4') return false;
++  if (u[19] != '8' && u[19] != '9' && u[19] != 'a' && u[19] != 'b') return false;
++  return true;
++}
++
++static std::string extract_json_string_field(const std::string& json, const char* key) {
++  const std::string pat = std::string("\"") + key + "\":\"";
++  const size_t pos = json.find(pat);
++  if (pos == std::string::npos) return {};
++  size_t i = pos + pat.size();
++  std::string out;
++  while (i < json.size() && json[i] != '"') {
++    if (json[i] == '\\' && i + 1 < json.size()) ++i;
++    out.push_back(json[i++]);
++  }
++  return out;
++}
++
++int main() {
++  char root_tmpl[] = "/tmp/tstelem_test_XXXXXX";
++  CHECK(mkdtemp(root_tmpl) != nullptr, "temp LocalState created");
++  const std::string local_state = root_tmpl;
++
++  // 1. Endpoint assembly
++  {
++    const std::string ep = longan::telemetry_endpoint_url();
++    CHECK(ep.rfind("https://zynema.org/x/", 0) == 0 && ep.size() == 45,
++          "endpoint URL assembled");
++  }
++
++  // 2. Hard privacy gate when opted_in == false
++  {
++    CHECK(longan::telemetry_get_or_create_anon_id(local_state, false).empty(),
++          "anon_id not generated when opted out");
++    CHECK(slurp(longan::telemetry_anon_id_path(local_state)).empty(),
++          "anon_id.txt does not exist when opted out");
++
++    longan::telemetry_crash_input ci;
++    ci.game = "DemoGame";
++    ci.exe = "demo.exe";
++    ci.fault_code = 0xc0000005u;
++    ci.fault_module = "[GUEST] demo.exe";
++    ci.fault_offset = "0x1234";
++    CHECK(!longan::telemetry_record_crash(local_state, false, ci),
++          "crash record refused when opted out");
++
++    longan::telemetry_launch_input li;
++    li.game = "DemoGame";
++    li.exe = "demo.exe";
++    li.phase = longan::launch_phase::native_entry;
++    li.outcome = longan::launch_outcome::guest_exit;
++    li.code = 0;
++    CHECK(!longan::telemetry_record_launch(local_state, false, li),
++          "launch record refused when opted out");
++    CHECK(longan::telemetry_queue_count(local_state) == 0,
++          "queue stays empty when opted out");
++  }
++
++  // 3. Random UUID v4 anon_id persistence
++  const std::string uuid1 = longan::telemetry_get_or_create_anon_id(local_state, true);
++  const std::string uuid2 = longan::telemetry_get_or_create_anon_id(local_state, true);
++  CHECK(looks_like_uuid_v4(uuid1), "anon_id is a valid UUID v4");
++  CHECK(uuid1 == uuid2, "anon_id persists across calls");
++
++  // 4. Missing-API census + 64-entry cap + frequency ordering
++  {
++    longan::telemetry_begin_session("C:\\games\\MyGame", "Binaries\\Win64\\MyGame.exe");
++    CHECK(longan::telemetry_session_game() == "MyGame", "session game leaf extracted");
++    CHECK(longan::telemetry_session_exe() == "MyGame.exe", "session exe leaf extracted");
++    CHECK(longan::telemetry_session_launches() == 1, "session_launches increments");
++
++    longan::telemetry_observe_log("[tid=1] unrelated log line");
++    longan::telemetry_observe_log(
++        "[tid=2] trt: STUB advapi32.dll!RegOpenKeyExW called (unimplemented) -> ret=0x0");
++    longan::telemetry_observe_log(
++        "[tid=2] trt: STUB advapi32.dll!RegOpenKeyExW called (unimplemented) -> ret=0x0");
++    longan::telemetry_observe_log(
++        "[tid=3] d3d9: device slot 9 (GetCreationParameters) called (unimplemented)");
++    longan::telemetry_observe_log(
++        "[tid=3] d3d8: device slot 41 (GetViewport) called (unimplemented)");
++    longan::telemetry_observe_log(
++        "[tid=4] d3d12: ID3D12Device5::CreateStateObject -> E_NOTIMPL (unimplemented)");
++    longan::telemetry_observe_log(
++        "[tid=5] dsound: DuplicateSoundBuffer (unimplemented)");
++    longan::telemetry_observe_log(
++        "[tid=5] xaudio2: xv_GetEffectParameters called (unimplemented)");
++    longan::telemetry_observe_log(
++        "[tid=5] dsound: dsb_SetFX called (unimplemented)");
++    longan::telemetry_observe_log(
++        "[tid=5] winmm: midiInOpen called (unimplemented)");
++
++    const auto initial_apis = longan::telemetry_session_missing_apis();
++    bool saw_d3d8 = false, saw_d3d9 = false, saw_d3d12 = false, saw_dsound = false;
++    bool saw_xa2 = false, saw_dsfx = false, saw_midi_in = false;
++    for (const auto& hit : initial_apis) {
++      if (hit.name == "d3d8:GetViewport") saw_d3d8 = true;
++      if (hit.name == "d3d9:GetCreationParameters") saw_d3d9 = true;
++      if (hit.name == "ID3D12Device5::CreateStateObject") saw_d3d12 = true;
++      if (hit.name == "dsound:DuplicateSoundBuffer") saw_dsound = true;
++      if (hit.name == "xaudio2:xv_GetEffectParameters") saw_xa2 = true;
++      if (hit.name == "dsound:dsb_SetFX") saw_dsfx = true;
++      if (hit.name == "winmm:midiInOpen") saw_midi_in = true;
++    }
++    CHECK(saw_d3d8 && saw_d3d9 && saw_d3d12 && saw_dsound &&
++              saw_xa2 && saw_dsfx && saw_midi_in,
++          "census captures d3d8, d3d9, d3d12, dsound, xaudio2, and winmm unimplemented hits");
++
++    for (int i = 0; i < 70; ++i) {
++      char buf[160];
++      snprintf(buf, sizeof(buf),
++               "[tid=9] d3d9: device slot %d (Api_%02d) called (unimplemented)",
++               i, i);
++      longan::telemetry_observe_log(buf);
++    }
++
++    const auto apis = longan::telemetry_session_missing_apis();
++    CHECK(apis.size() == 64, "missing_apis census capped at 64");
++    CHECK(!apis.empty() && apis[0].name == "advapi32.dll!RegOpenKeyExW" && apis[0].count == 2,
++          "most frequent missing API ranked first with count");
++  }
++
++  // 5. Crash & launch record JSON v3 shape, session facts, and crash-only backtrace
++  {
++    trt_video_set_app_mem_mb(1536);
++    longan::telemetry_begin_session("CoolGame", "cool.exe");
++    longan::telemetry_set_session_engine("Unity (IL2CPP)");
++    longan::telemetry_observe_log(
++        "[tid=1] d3d9: device slot 118 (CreateQuery) called (unimplemented)");
++
++    longan::telemetry_crash_input ci;
++    ci.fault_code = 0xc0000005u;
++    ci.fault_module = "[GUEST] GameAssembly.dll";
++    ci.fault_offset = "0x1a2b3";
++    ci.app_version = "0.2.6.1";
++    ci.console_family = "series_x";
++    ci.os_build = 26100;
++    ci.session_secs = 19;
++    ci.ts = 1796242927;
++    ci.backtrace.push_back("C:\\Games\\CoolGame\\GameAssembly.dll+0x1a2b3");
++    ci.backtrace.push_back("UnityPlayer.dll+0x4400");
++    for (int f = 2; f < 20; ++f) {
++      ci.backtrace.push_back("frame_" + std::to_string(f) + ".dll+0x100");
++    }
++    CHECK(longan::telemetry_record_crash(local_state, true, ci), "crash record queued");
++
++    longan::telemetry_launch_input li;
++    li.phase = longan::launch_phase::native_entry;
++    li.outcome = longan::launch_outcome::guest_exit;
++    li.code = 42;
++    li.app_version = "0.2.6.1";
++    li.console_family = "series_s";
++    li.os_build = 26100;
++    li.ts = 1796242928;
++    CHECK(longan::telemetry_record_launch(local_state, true, li), "launch record queued");
++
++    const auto files = longan::telemetry_queue_files(local_state);
++    CHECK(files.size() == 2, "two records queued");
++    const std::string crash_json = slurp(files[0]);
++    const std::string launch_json = slurp(files[1]);
++    CHECK(crash_json.find("\"v\":3") != std::string::npos &&
++              crash_json.find("\"kind\":\"crash\"") != std::string::npos &&
++              crash_json.find("\"anon_id\":\"" + uuid1 + "\"") != std::string::npos &&
++              crash_json.find("\"console\":\"series_x\"") != std::string::npos &&
++              crash_json.find("\"os_build\":26100") != std::string::npos &&
++              crash_json.find("\"game\":\"CoolGame\"") != std::string::npos &&
++              crash_json.find("\"exe\":\"cool.exe\"") != std::string::npos &&
++              crash_json.find("\"engine\":\"Unity (IL2CPP)\"") != std::string::npos &&
++              crash_json.find("\"session_secs\":19") != std::string::npos &&
++              crash_json.find("\"app_mem_mb\":1536") != std::string::npos &&
++              crash_json.find("\"settings\":\"default_input=") != std::string::npos &&
++              crash_json.find("\"fault_code\":\"0xc0000005\"") != std::string::npos &&
++              crash_json.find("\"fault_module\":\"[GUEST] GameAssembly.dll\"") != std::string::npos &&
++              crash_json.find("\"fault_offset\":\"0x1a2b3\"") != std::string::npos &&
++              crash_json.find("\"missing_apis\":[\"d3d9:CreateQuery\"]") != std::string::npos &&
++              crash_json.find("\"missing_imports\":[") != std::string::npos &&
++              crash_json.find("\"failed_loads\":[") != std::string::npos &&
++              crash_json.find("\"gfx_errors\":[") != std::string::npos &&
++              crash_json.find("\"backtrace\":[\"GameAssembly.dll+0x1a2b3\",\"UnityPlayer.dll+0x4400\"") != std::string::npos &&
++              crash_json.find("frame_15.dll+0x100") != std::string::npos &&
++              crash_json.find("frame_16.dll+0x100") == std::string::npos &&
++              crash_json.find("C:\\\\Games") == std::string::npos &&
++              crash_json.find("\"session_launches\":2") != std::string::npos &&
++              crash_json.find("\"ts\":1796242927") != std::string::npos,
++          "crash JSON carries all expected v3 fields, session facts, and 16-frame sanitized backtrace");
++    CHECK(launch_json.find("\"v\":3") != std::string::npos &&
++              launch_json.find("\"kind\":\"launch\"") != std::string::npos &&
++              launch_json.find("\"engine\":\"Unity (IL2CPP)\"") != std::string::npos &&
++              launch_json.find("\"session_secs\":0") != std::string::npos &&
++              launch_json.find("\"app_mem_mb\":1536") != std::string::npos &&
++              launch_json.find("\"settings\":\"default_input=") != std::string::npos &&
++              launch_json.find("\"phase\":\"native_entry\"") != std::string::npos &&
++              launch_json.find("\"outcome\":\"guest_exit\"") != std::string::npos &&
++              launch_json.find("\"code\":42") != std::string::npos &&
++              launch_json.find("\"console\":\"series_s\"") != std::string::npos &&
++              launch_json.find("\"missing_apis\":[\"d3d9:CreateQuery\"]") != std::string::npos &&
++              launch_json.find("\"missing_imports\":[") != std::string::npos &&
++              launch_json.find("\"failed_loads\":[") != std::string::npos &&
++              launch_json.find("\"gfx_errors\":[") != std::string::npos &&
++              launch_json.find("\"backtrace\"") == std::string::npos,
++          "launch JSON carries all expected v3 fields and omits backtrace");
++
++    // Opt-out purge deletes previously queued records!
++    CHECK(longan::telemetry_record_launch(local_state, false, li) == false,
++          "recording while opted out returns false");
++    CHECK(longan::telemetry_queue_count(local_state) == 0,
++          "opt-out hard gate purges previously queued records");
++    trt_video_set_app_mem_mb(0);
++  }
++
++  // 5b. Loader import gaps (NAMED GAP / SYNTH / FAIL IMPORT / DELAY / GetProcAddress),
++  //     failed_loads, gfx_errors dedup/counting, and caps (48/16/24)
++  {
++    longan::telemetry_begin_session("RichFailGame", "rich.exe");
++    longan::telemetry_observe_log(
++        "trt: PE32 import ddraw.dll!DirectDrawCreate is a NAMED GAP (bound to a 0-returning stub)");
++    longan::telemetry_observe_log(
++        "trt: PE32 import ddraw.dll!DirectDrawCreate is a NAMED GAP (bound to a 0-returning stub)");
++    longan::telemetry_observe_log(
++        "trt: PE32 DELAY import ole32.dll!CoCreateInstanceEx is a NAMED GAP (stubbed)");
++    longan::telemetry_observe_log(
++        "[tid=2] x86: GetProcAddress(winmm.dll!timeBeginPeriod) -> 0 (NAMED GAP: no bridge for this symbol)");
++    longan::telemetry_observe_log(
++        "[tid=3] trt: [AUTONOMOUS SYNTHESIS] synthesized dynamic API foo.dll!BarFunc (inferred ret=0x1)");
++    longan::telemetry_observe_log(
++        "trt: FAIL IMPORT (unresolvable symbol): baz.dll!MissingFn");
++    longan::telemetry_observe_log(
++        "trt: FAIL IMPORT (unresolvable symbol): import dir out of image");
++    longan::telemetry_observe_log(
++        "[tid=4] trt: DELAY d3dcompiler_47.dll!D3DCompile -> fail-visible thunk (default ret=0x0)");
++    longan::telemetry_observe_log(
++        "[tid=4] trt: unresolved cyclic DLL import: cyc.dll!Init");
++    longan::telemetry_observe_log(
++        "[tid=5] kernel32: GetProcAddress(kernel32.dll!OptApi) -> NULL");
++
++    const auto imps = longan::telemetry_session_missing_imports();
++    CHECK(imps.size() == 8 &&
++              imps[0] == "ddraw.dll!DirectDrawCreate" &&
++              imps[1] == "ole32.dll!CoCreateInstanceEx" &&
++              imps[2] == "winmm.dll!timeBeginPeriod" &&
++              imps[3] == "foo.dll!BarFunc" &&
++              imps[4] == "baz.dll!MissingFn" &&
++              imps[5] == "d3dcompiler_47.dll!D3DCompile" &&
++              imps[6] == "cyc.dll!Init" &&
++              imps[7] == "kernel32.dll!OptApi",
++          "missing_imports parses and dedups NAMED GAP, SYNTH, FAIL IMPORT, DELAY, cyclic, and GetProcAddress");
++
++    longan::telemetry_observe_log("[tid=1] trt: cannot read C:\\Games\\Demo\\physx.dll");
++    longan::telemetry_observe_log("[tid=1] trt: cannot read /tmp/Demo/physx.dll");
++    longan::telemetry_observe_log(
++        "[tid=1] trt: guest image broken.dll failed to map (IMPORT (unresolvable symbol))");
++    longan::telemetry_observe_log(
++        "[tid=2] modtrace: LoadLibraryW -> \"D:\\Bin\\steam_api_ext.dll\" handle=NULL");
++    longan::telemetry_observe_log(
++        "[tid=2] modtrace: LoadLibraryExW -> \"nvngx_dlss.dll\" flags=0x0 handle=NULL");
++    longan::telemetry_observe_log(
++        "[tid=2] modtrace: LoadLibraryW -> \"ok.dll\" handle=0x1234");
++    longan::telemetry_observe_log(
++        "[tid=2] modtrace: LoadLibraryW -> \"(null)\" handle=NULL");
++    longan::telemetry_observe_log(
++        "[tid=2] x86: LoadLibrary(\"legacy32.dll\") -> handle 0x00000000 (32-bit dynamic)");
++
++    const auto loads = longan::telemetry_session_failed_loads();
++    CHECK(loads.size() == 5 &&
++              loads[0] == "physx.dll" &&
++              loads[1] == "broken.dll" &&
++              loads[2] == "steam_api_ext.dll" &&
++              loads[3] == "nvngx_dlss.dll" &&
++              loads[4] == "legacy32.dll",
++          "failed_loads parses and dedups DLL load failures");
++
++    trt_telemetry_gfx_error("device_removed=0x887A0005");
++    trt_telemetry_gfx_error("device_removed=0x887A0005");
++    trt_telemetry_gfx_error("d3d11_createdevice=0x887A0004");
++    for (int i = 0; i < 7; ++i) trt_telemetry_gfx_shader_fail();
++    const auto gfx = longan::telemetry_session_gfx_errors();
++    CHECK(gfx.size() == 3 &&
++              gfx[0] == "device_removed=0x887A0005" &&
++              gfx[1] == "d3d11_createdevice=0x887A0004" &&
++              gfx[2] == "shader_fail x7",
++          "gfx_errors dedups device_removed/createdevice and counts shader_fail x7");
++
++    longan::telemetry_crash_input rci;
++    rci.fault_code = 0xc0000005u;
++    rci.fault_module = "[GUEST] rich.exe";
++    rci.fault_offset = "0x10";
++    rci.ts = 1796242930;
++    CHECK(longan::telemetry_record_crash(local_state, true, rci),
++          "rich crash record queued");
++    longan::telemetry_launch_input rli;
++    rli.phase = longan::launch_phase::native_entry;
++    rli.outcome = longan::launch_outcome::guest_fault;
++    rli.code = 0xc0000005u;
++    rli.ts = 1796242931;
++    CHECK(longan::telemetry_record_launch(local_state, true, rli),
++          "rich launch record queued");
++
++    const auto rfiles = longan::telemetry_queue_files(local_state);
++    CHECK(rfiles.size() == 2, "two rich records queued");
++    const std::string rcrash = slurp(rfiles[0]);
++    const std::string rlaunch = slurp(rfiles[1]);
++    CHECK(rcrash.find("\"missing_imports\":[\"ddraw.dll!DirectDrawCreate\"") != std::string::npos &&
++              rcrash.find("\"failed_loads\":[\"physx.dll\"") != std::string::npos &&
++              rcrash.find("\"gfx_errors\":[\"device_removed=0x887A0005\",\"d3d11_createdevice=0x887A0004\",\"shader_fail x7\"]") != std::string::npos &&
++              rlaunch.find("\"missing_imports\":[\"ddraw.dll!DirectDrawCreate\"") != std::string::npos &&
++              rlaunch.find("\"failed_loads\":[\"physx.dll\"") != std::string::npos &&
++              rlaunch.find("\"gfx_errors\":[\"device_removed=0x887A0005\",\"d3d11_createdevice=0x887A0004\",\"shader_fail x7\"]") != std::string::npos,
++          "both crash and launch records carry missing_imports, failed_loads, and gfx_errors");
++    longan::telemetry_purge_queue(local_state);
++
++    // Caps: 48 missing_imports, 16 failed_loads, 24 gfx_errors
++    longan::telemetry_begin_session("CapGame", "cap.exe");
++    for (int i = 0; i < 60; ++i) {
++      longan::telemetry_record_missing_import("m.dll!Fn_" + std::to_string(i));
++    }
++    for (int i = 0; i < 25; ++i) {
++      longan::telemetry_record_failed_load("lib_" + std::to_string(i) + ".dll");
++    }
++    for (int i = 0; i < 30; ++i) {
++      char code[48];
++      snprintf(code, sizeof(code), "device_removed=0x887A00%02X", i);
++      longan::telemetry_record_gfx_error(code);
++    }
++    CHECK(longan::telemetry_session_missing_imports().size() == 48 &&
++              longan::telemetry_session_failed_loads().size() == 16 &&
++              longan::telemetry_session_gfx_errors().size() == 24,
++          "caps enforced: 48 missing_imports, 16 failed_loads, 24 gfx_errors");
++  }
++
++  // 6. 16KB record truncation order: missing_apis first, then failed_loads, then backtrace;
++  //    preserve missing_imports, gfx_errors, settings, and scalar fields
++  {
++    // 6a. missing_apis truncated first while failed_loads, missing_imports, gfx_errors stay intact
++    longan::telemetry_begin_session("BigCensusGame", "big.exe");
++    for (int i = 0; i < 64; ++i) {
++      std::string long_api = "VeryLongBridgeModuleName_" + std::to_string(i) + "_";
++      long_api.append(120, 'X');
++      longan::telemetry_record_missing_api(long_api);
++    }
++    for (int i = 0; i < 16; ++i) {
++      std::string long_dll = "FailedDll_" + std::to_string(i) + "_";
++      long_dll.append(110, 'D');
++      long_dll += ".dll";
++      longan::telemetry_record_failed_load(long_dll);
++    }
++    for (int i = 0; i < 40; ++i) {
++      std::string long_imp = "imp_" + std::to_string(i) + "_";
++      long_imp.append(120, 'I');
++      long_imp += ".dll!Fn";
++      longan::telemetry_record_missing_import(long_imp);
++    }
++    trt_telemetry_gfx_error("device_removed=0x887A0005");
++    trt_telemetry_gfx_shader_fail();
++    longan::telemetry_launch_input li;
++    li.phase = longan::launch_phase::native_sealing;
++    li.outcome = longan::launch_outcome::returned;
++    li.code = 0;
++    CHECK(longan::telemetry_record_launch(local_state, true, li),
++          "oversized census record truncated and queued (6a)");
++    auto files = longan::telemetry_queue_files(local_state);
++    std::string body = files.empty() ? std::string() : slurp(files.back());
++    CHECK(!body.empty() && body.size() <= longan::k_telemetry_max_record_bytes &&
++              body.back() == '}' &&
++              body.find("VeryLongBridgeModuleName_63_") == std::string::npos &&
++              body.find("FailedDll_15_") != std::string::npos &&
++              body.find("imp_39_") != std::string::npos &&
++              body.find("\"gfx_errors\":[\"device_removed=0x887A0005\",\"shader_fail x1\"]") != std::string::npos,
++          "truncation 6a drops missing_apis first while keeping failed_loads, missing_imports, gfx_errors");
++    longan::telemetry_purge_queue(local_state);
++
++    // 6b. When still > 16KB after dropping all missing_apis, failed_loads is truncated next
++    //     while missing_imports and gfx_errors are preserved.
++    longan::telemetry_begin_session("BigCensusGame2", "big2.exe");
++    for (int i = 0; i < 10; ++i) {
++      longan::telemetry_record_missing_api("Api_" + std::to_string(i) + "_" + std::string(120, 'A'));
++    }
++    for (int i = 0; i < 16; ++i) {
++      std::string long_dll = "FailedDll2_" + std::to_string(i) + "_";
++      long_dll.append(120, 'D');
++      long_dll += ".dll";
++      longan::telemetry_record_failed_load(long_dll);
++    }
++    for (int i = 0; i < 48; ++i) {
++      std::string long_imp = "imp2_" + std::to_string(i) + "_";
++      long_imp.append(100, '\\');
++      long_imp.append(40, 'I');
++      long_imp += ".dll!Fn";
++      longan::telemetry_record_missing_import(long_imp);
++    }
++    for (int i = 0; i < 20; ++i) {
++      std::string g = "gfx_" + std::to_string(i) + "_" + std::string(120, 'G');
++      longan::telemetry_record_gfx_error(g);
++    }
++    CHECK(longan::telemetry_record_launch(local_state, true, li),
++          "oversized census record truncated and queued (6b)");
++    files = longan::telemetry_queue_files(local_state);
++    body = files.empty() ? std::string() : slurp(files.back());
++    CHECK(!body.empty() && body.size() <= longan::k_telemetry_max_record_bytes &&
++              body.back() == '}' &&
++              body.find("\"missing_apis\":[]") != std::string::npos &&
++              body.find("FailedDll2_15_") == std::string::npos &&
++              body.find("imp2_47_") != std::string::npos &&
++              body.find("gfx_19_") != std::string::npos,
++          "truncation 6b drops all missing_apis then truncates failed_loads while preserving missing_imports and gfx_errors");
++    longan::telemetry_purge_queue(local_state);
++
++    // 6c. Crash record: missing_apis -> failed_loads -> backtrace truncation order,
++    //     preserving missing_imports, gfx_errors, settings, and scalar fields.
++    longan::telemetry_begin_session("BigCrashGame", "bigcrash.exe");
++    longan::telemetry_set_session_engine("universal");
++    for (int i = 0; i < 30; ++i) {
++      longan::telemetry_record_missing_api("CrashApi_" + std::to_string(i) + "_" + std::string(120, 'A'));
++    }
++    for (int i = 0; i < 16; ++i) {
++      longan::telemetry_record_failed_load("CrashDll_" + std::to_string(i) + "_" + std::string(120, 'D') + ".dll");
++    }
++    for (int i = 0; i < 48; ++i) {
++      std::string imp = "cimp_" + std::to_string(i) + "_";
++      imp.append(75, '\\');
++      imp += ".dll!Fn";
++      longan::telemetry_record_missing_import(imp);
++    }
++    for (int i = 0; i < 24; ++i) {
++      std::string gfx = "cgfx_" + std::to_string(i) + "_";
++      gfx.append(75, '\\');
++      longan::telemetry_record_gfx_error(gfx);
++    }
++    longan::telemetry_crash_input cci;
++    cci.fault_code = 0xc0000005u;
++    cci.fault_module = "[GUEST] bigcrash.exe";
++    cci.fault_offset = "0x4444";
++    cci.session_secs = 77;
++    cci.app_mem_mb = 2048;
++    for (int i = 0; i < 16; ++i) {
++      std::string bt = "BtMod_" + std::to_string(i) + "_";
++      bt.append(130, '"');
++      bt += ".dll+0x1234";
++      cci.backtrace.push_back(bt);
++    }
++    CHECK(longan::telemetry_record_crash(local_state, true, cci),
++          "oversized crash record truncated and queued (6c)");
++    files = longan::telemetry_queue_files(local_state);
++    body = files.empty() ? std::string() : slurp(files.back());
++    CHECK(!body.empty() && body.size() <= longan::k_telemetry_max_record_bytes &&
++              body.back() == '}' &&
++              body.find("\"missing_apis\":[]") != std::string::npos &&
++              body.find("\"failed_loads\":[]") != std::string::npos &&
++              body.find("BtMod_0_") != std::string::npos &&
++              body.find("BtMod_15_") == std::string::npos &&
++              body.find("cimp_47_") != std::string::npos &&
++              body.find("cgfx_23_") != std::string::npos &&
++              body.find("\"engine\":\"universal\"") != std::string::npos &&
++              body.find("\"session_secs\":77") != std::string::npos &&
++              body.find("\"app_mem_mb\":2048") != std::string::npos &&
++              body.find("\"settings\":\"default_input=") != std::string::npos,
++          "truncation 6c drops missing_apis, then failed_loads, then backtrace while preserving missing_imports, gfx_errors, settings, and scalars");
++    longan::telemetry_purge_queue(local_state);
++  }
++
++  // 7. Queue max 50 files (drop oldest) & upload max 20 + stop on failure
++  {
++    longan::telemetry_begin_session("QueueGame", "q.exe");
++    for (int i = 1; i <= 55; ++i) {
++      longan::telemetry_launch_input li;
++      li.phase = longan::launch_phase::native_entry;
++      li.outcome = longan::launch_outcome::guest_exit;
++      li.code = static_cast<uint32_t>(i);
++      li.ts = 1700000000 + i;
++      longan::telemetry_record_launch(local_state, true, li);
++    }
++    const auto files = longan::telemetry_queue_files(local_state);
++    CHECK(files.size() == 50, "queue capped at 50 files");
++    const std::string oldest_kept = slurp(files.front());
++    const std::string newest_kept = slurp(files.back());
++    CHECK(oldest_kept.find("\"code\":6,") != std::string::npos &&
++              newest_kept.find("\"code\":55,") != std::string::npos,
++          "oldest 5 dropped, codes 6..55 kept in order");
++
++    // Stop on failure after 2 successes
++    int seen = 0;
++    const int sent1 = longan::telemetry_flush_queue(
++        local_state, true, 20,
++        [&](const std::string& url, const std::string& body) {
++          ++seen;
++          CHECK(!url.empty() && !body.empty(), "post_fn receives url and body");
++          return seen <= 2;
++        });
++    CHECK(sent1 == 2 && longan::telemetry_queue_count(local_state) == 48,
++          "upload stops on first failure and deletes only 2xx files");
++
++    // Max 20 uploads per startup
++    const int sent2 = longan::telemetry_flush_queue(
++        local_state, true, 20,
++        [](const std::string&, const std::string&) { return true; });
++    CHECK(sent2 == 20 && longan::telemetry_queue_count(local_state) == 28,
++          "upload caps at 20 per startup");
++
++    // Flushing when opted out purges remaining 28 without sending
++    int sent_when_off = 0;
++    const int flushed_off = longan::telemetry_flush_queue(
++        local_state, false, 20,
++        [&](const std::string&, const std::string&) {
++          ++sent_when_off;
++          return true;
++        });
++    CHECK(flushed_off == 0 && sent_when_off == 0 &&
++              longan::telemetry_queue_count(local_state) == 0,
++          "flush when opted out sends nothing and purges queue");
++  }
++
++  // 8. Exact console model mapping + settings snapshot/cap/exclusions + dashboard JSON round-trip
++  {
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::xbox_one)) == "one",
++          "xbox_one maps to one");
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::xbox_one_s)) == "one_s",
++          "xbox_one_s maps to one_s");
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::xbox_one_x)) == "one_x",
++          "xbox_one_x maps to one_x");
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::xbox_series_s)) == "series_s",
++          "xbox_series_s maps to series_s");
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::xbox_series_x)) == "series_x",
++          "xbox_series_x maps to series_x");
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::pc_desktop)) == "unknown",
++          "pc_desktop maps to unknown");
++    CHECK(std::string(longan::telemetry_console_family(longan::xbox_console_generation::unknown)) == "unknown",
++          "unknown maps to unknown");
++
++    // Settings snapshot shape, exclusions, and 512-char cap
++    longan::host_settings snap_in;
++    snap_in.default_input = "pad2kbm";
++    snap_in.mouse_speed = 75;
++    snap_in.wheel_speed = 40;
++    snap_in.pad_vibration = false;
++    snap_in.input_deadzone = 20;
++    snap_in.os_major = 10;
++    snap_in.os_minor = 0;
++    snap_in.os_build = 22621;
++    snap_in.win11_personality = true;
++    snap_in.write_watch = false;
++    snap_in.steam_auth = false;
++    snap_in.fsb_decode = true;
++    snap_in.mods_enabled = false;
++    snap_in.resolution_scale = 125;
++    snap_in.frame_rate_cap = 120;
++    snap_in.memory_budget_mb = 5120;
++    snap_in.deferred_vmem_threshold_mb = 32;
++    snap_in.vsync = false;
++    snap_in.shader_cache = false;
++    snap_in.audio_buffer_ms = 30;
++    snap_in.texture_quality = 3;
++    // Excluded fields (paths, names, user-identifying, UI/meta)
++    snap_in.network_games_root = "\\\\SecretHost\\GamesShare";
++    snap_in.mod_path = "C:\\Users\\Alice\\Mods";
++    snap_in.mod_profile = "AliceProfile";
++    snap_in.launch_args = "--user=Alice --path=C:\\Users\\Alice\\save";
++    snap_in.required_services = "custom_priv_svc";
++    snap_in.crash_report = true;
++    snap_in.telemetry_prompt_done = true;
++    snap_in.show_qr = false;
++    snap_in.log_lines = 25;
++    snap_in.show_fps = false;
++    snap_in.show_sysinfo = true;
++    snap_in.quick_menu_enabled = false;
++
++    const std::string snap = longan::telemetry_settings_snapshot(snap_in);
++    CHECK(!snap.empty() && snap.size() <= longan::k_telemetry_max_settings_bytes &&
++              snap.find("default_input=pad2kbm;") == 0 &&
++              snap.find(";mouse_speed=75;") != std::string::npos &&
++              snap.find(";pad_vibration=0;") != std::string::npos &&
++              snap.find(";win11_personality=1;") != std::string::npos &&
++              snap.find(";fsb_decode=1;") != std::string::npos &&
++              snap.find(";mods_enabled=0;") != std::string::npos &&
++              snap.find(";resolution_scale=125;") != std::string::npos &&
++              snap.find(";memory_budget_mb=5120;") != std::string::npos &&
++              snap.find(";vsync=0;") != std::string::npos &&
++              snap.find(";texture_quality=3") != std::string::npos,
++          "settings snapshot serializes compact key=value;... within 512 chars");
++    CHECK(snap.find("network_games_root") == std::string::npos &&
++              snap.find("SecretHost") == std::string::npos &&
++              snap.find("mod_path") == std::string::npos &&
++              snap.find("mod_profile") == std::string::npos &&
++              snap.find("Alice") == std::string::npos &&
++              snap.find("launch_args") == std::string::npos &&
++              snap.find("required_services") == std::string::npos &&
++              snap.find("custom_priv_svc") == std::string::npos &&
++              snap.find("crash_report") == std::string::npos &&
++              snap.find("telemetry_prompt_done") == std::string::npos &&
++              snap.find("show_qr") == std::string::npos &&
++              snap.find("log_lines") == std::string::npos &&
++              snap.find("show_fps") == std::string::npos &&
++              snap.find("show_sysinfo") == std::string::npos &&
++              snap.find("quick_menu_enabled") == std::string::npos,
++          "settings snapshot excludes paths, names, user-identifying strings, and UI/meta fields");
++
++    snap_in.default_input = "C:\\Users\\Bob";
++    const std::string sanitized_input_snap = longan::telemetry_settings_snapshot(snap_in);
++    CHECK(sanitized_input_snap.find("Bob") == std::string::npos &&
++              sanitized_input_snap.find("default_input=unknown;") == 0,
++          "non-enum default_input sanitized to unknown");
++
++    // 512-char cap enforced when recording oversized settings string
++    longan::telemetry_begin_session("SettingsCapGame", "capset.exe");
++    longan::telemetry_launch_input cap_li;
++    cap_li.phase = longan::launch_phase::native_entry;
++    cap_li.outcome = longan::launch_outcome::guest_exit;
++    cap_li.code = 0;
++    for (int i = 0; i < 40; ++i) {
++      if (!cap_li.settings.empty()) cap_li.settings.push_back(';');
++      cap_li.settings += "setting_key_" + std::to_string(i) + "=" + std::to_string(i * 10);
++    }
++    CHECK(longan::telemetry_record_launch(local_state, true, cap_li),
++          "launch record with oversized settings queued");
++    const auto cap_files = longan::telemetry_queue_files(local_state);
++    const std::string cap_json = cap_files.empty() ? std::string() : slurp(cap_files.back());
++    const std::string recorded_settings = extract_json_string_field(cap_json, "settings");
++    CHECK(!recorded_settings.empty() &&
++              recorded_settings.size() <= longan::k_telemetry_max_settings_bytes &&
++              recorded_settings.back() != ';' &&
++              recorded_settings.find("setting_key_0=0") == 0,
++          "recorded settings field clamped cleanly to <= 512 chars");
++    longan::telemetry_purge_queue(local_state);
++
++    longan::settings_load(local_state);
++    const auto def = longan::settings_get_global();
++    CHECK(!def.crash_report && !def.telemetry_prompt_done,
++          "crash_report and telemetry_prompt_done default to false");
++
++    CHECK(!longan::settings_set_telemetry_consent(true, local_state + "/missing") &&
++              !longan::settings_get_global().telemetry_prompt_done &&
++              !longan::trt_settings_crash_report(),
++          "failed save leaves first-run choice pending and telemetry off");
++    CHECK(longan::settings_set_telemetry_consent(true, local_state),
++          "explicit opt-in saves both the prompt and reporting choice");
++    longan::settings_load(local_state);
++    const auto opted_in = longan::settings_get_global();
++    CHECK(opted_in.telemetry_prompt_done && opted_in.crash_report &&
++              longan::trt_settings_crash_report(),
++          "opt-in survives relaunch and activates reporting");
++    CHECK(longan::settings_store({}, local_state) &&
++              longan::settings_get_global().telemetry_prompt_done &&
++              longan::trt_settings_crash_report(),
++          "resetting general settings preserves consent");
++    CHECK(longan::settings_set_telemetry_consent(false, local_state),
++          "No thanks explicitly clears an earlier opt-in");
++    CHECK(longan::settings_store(opted_in, local_state),
++          "saving a stale settings snapshot leaves consent alone");
++    longan::settings_load(local_state);
++    const auto opted_out = longan::settings_get_global();
++    CHECK(opted_out.telemetry_prompt_done && !opted_out.crash_report &&
++              !longan::trt_settings_crash_report(),
++          "opt-out survives relaunch without showing the prompt");
++    auto web = opted_out;
++    CHECK(longan::apply_dashboard_settings("{\"crash_report\":true}", web) &&
++              !web.crash_report,
++          "the LAN settings endpoint cannot opt in");
++    CHECK(longan::settings_set_telemetry_consent(true, local_state) &&
++              longan::trt_settings_crash_report(),
++          "an explicit Settings change can opt back in");
++
++  }
++
++  system((std::string("rm -rf ") + root_tmpl).c_str());
++  printf("%s: %d checks, %d failed\n",
++         g_failures ? "RESULT: FAIL" : "RESULT: ALL PASS", g_checks, g_failures);
++  return g_failures ? 1 : 0;
++}
+diff --git a/tools/build-host.sh b/tools/build-host.sh
+index 9846ec9..2bde0b6 100755
+--- a/tools/build-host.sh
++++ b/tools/build-host.sh
+@@ -83,7 +83,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
+   src/host/host_log.cpp src/host/swapchain.cpp \
+   src/host/ui.cpp src/host/webxfer.cpp src/host/audio.cpp src/host/settings.cpp \
+   src/host/mod_manager.cpp src/host/mod_manager_vfs.cpp \
+-  src/host/crash_report.cpp src/host/steam_client.cpp src/host/steam_install.cpp src/host/cover_art.cpp \
++  src/host/crash_report.cpp src/host/telemetry.cpp src/host/steam_desktop.cpp src/host/steam_client.cpp src/host/steam_install.cpp src/host/cover_art.cpp \
+   src/host/boot_anim.cpp src/host/console_detect.cpp \
+   src/trt/pe_loader.cpp src/trt/module_table.cpp src/trt/vfs.cpp src/trt/vfs_remote.cpp src/trt/iso.cpp \
+   src/trt/dynamic_api.cpp src/trt/engine_synthesizer.cpp \
+diff --git a/tools/build-test.sh b/tools/build-test.sh
+index 3f22dff..ec5b863 100755
+--- a/tools/build-test.sh
++++ b/tools/build-test.sh
+@@ -1100,6 +1100,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
+   -o "$out/test_crash_report"
+ "$out/test_crash_report"
+ 
++# --- 49b. Anonymous telemetry: queue, JSON shape, caps, opt-out purge ---
++clang++ -std=c++20 -O2 -Wall -no-pie \
++  tests/test_telemetry.cpp src/host/telemetry.cpp src/host/crash_report.cpp \
++  src/host/console_detect.cpp src/host/settings.cpp "$out/libtrt.a" -lpthread \
++  -o "$out/test_telemetry"
++"$out/test_telemetry"
++
+ # --- 50. ABI conformance ratchet: every claimed BUILTIN symbol must answer the
+ #         x86 dispatcher's argument-count question. A symbol without an entry
+ #         is a silent stack corruption, not a missing feature. The gap set is

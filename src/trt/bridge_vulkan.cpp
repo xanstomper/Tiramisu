@@ -30,6 +30,7 @@ extern "C" int trt_settings_shader_cache_int(void) __attribute__((weak));
 // to null, so the disk layer stays off while the in-memory cache keeps
 // working. The host hands us <LocalState>\cache\shaders.
 extern "C" const char* trt_settings_shader_cache_dir(void) __attribute__((weak));
+extern "C" void trt_telemetry_gfx_shader_fail(void) __attribute__((weak));
 
 #include "spirv_cache.h"
 // .216 DIAG: thread id for the Vulkan frame-loop trace.
@@ -2404,6 +2405,7 @@ i32 TRT_GUEST_ABI trt_vkCreateGraphicsPipelines(void* dev_v, u64, u32 count,
     }
 
     if (stage_failed) {
+      if (trt_telemetry_gfx_shader_fail) trt_telemetry_gfx_shader_fail();
       pPipes[i] = 0;  // VK_NULL_HANDLE: this pipeline was not created
       any_failed = true;
       continue;
@@ -2525,6 +2527,7 @@ i32 TRT_GUEST_ABI trt_vkCreateComputePipelines(void* dev_v, u64, u32 count,
       }
     }
     if (stage_failed) {
+      if (trt_telemetry_gfx_shader_fail) trt_telemetry_gfx_shader_fail();
       pPipes[i] = 0;  // VK_NULL_HANDLE: this pipeline was not created
       any_failed = true;
       continue;

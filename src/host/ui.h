@@ -75,6 +75,9 @@ struct ui_steam_ach {
 void ui_steam_nav_up();
 void ui_steam_nav_down();
 unsigned ui_steam_selected_app();
+int ui_steam_web_selection();
+void ui_set_steam_desktop(bool visible);
+bool ui_steam_desktop_pointer(int x, int y, uint16_t& remote_x, uint16_t& remote_y);
 void ui_steam_cycle_filter(int direction);
 void ui_set_steam_account(bool signed_in, uint64_t steamid64,
                           std::wstring persona, std::wstring status_line);
@@ -156,6 +159,10 @@ void ui_set_sysinfo(const std::wstring& info);
 void ui_set_log_tail(const std::vector<std::wstring>& lines);
 void ui_log_scroll(int delta);
 void ui_set_delete_confirm(int game_index);
+void ui_set_telemetry_modal(bool visible);
+bool ui_telemetry_modal_visible();
+void ui_telemetry_modal_select(int index);
+int ui_telemetry_modal_selected();
 
 enum class ui_click_type {
   none,
@@ -173,6 +180,8 @@ enum class ui_click_type {
   select_steam,
   steam_action,
   steam_qr,
+  steam_web,
+  steam_mode,
   run_tool,
   quick_menu_item,
   library_filter,
@@ -181,7 +190,9 @@ enum class ui_click_type {
   rescan_usb,
   select_usb_item,
   install_usb_item,
-  cycle_mods
+  cycle_mods,
+  telemetry_opt_in,
+  telemetry_opt_out
 };
 struct ui_click {
   ui_click_type type;
