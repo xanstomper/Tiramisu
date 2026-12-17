@@ -677,6 +677,8 @@ void* TRT_GUEST_ABI shell_ExtractIconA(void* inst, const char* file, u32 index) 
 }  // namespace
 
 extern "C" {
+int TRT_STDCALL trt_GetDiskFreeSpaceExW(const u16*, u64*, u64*, u64*);
+
 int trt_bridge_register_shell(void) {
   static const trt_named_fn k_fns[] = {
       {"SHGetFolderPathW", (void*)&shell_SHGetFolderPathW},
@@ -709,6 +711,10 @@ int trt_bridge_register_shell(void) {
   };
   trt_module_register("shell32.dll", TRT_ROUTE_BUILTIN, k_fns,
                       (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+  static const trt_named_fn k_shell_only[] = {
+      {"SHGetDiskFreeSpaceExW", (void*)&trt_GetDiskFreeSpaceExW},
+  };
+  trt_module_register("shell32.dll", TRT_ROUTE_BUILTIN, k_shell_only, 1);
   // shfolder.dll is a thin shim onto SHGetFolderPath — same export set
   trt_module_register("shfolder.dll", TRT_ROUTE_BUILTIN, k_fns,
                       (int)(sizeof(k_fns) / sizeof(k_fns[0])));

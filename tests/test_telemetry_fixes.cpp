@@ -10,11 +10,13 @@
 #include "../src/trt/trt.h"
 #include "../src/trt/x86_cpu.h"
 
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sys/mman.h>
+#include <sys/statvfs.h>
 
 extern "C" {
 int trt_abi_arg_count(const char* module, const char* symbol);
@@ -60,6 +62,13 @@ static Fn resolve_fn(const char* mod, const char* sym) {
 static void test_handles_and_sync() {
   check(trt_resolve_module(nullptr, "kernel32legacy.dll", "GetCurrentProcessId", 0) != nullptr,
         "kernel32legacy aliases kernel32");
+  auto load = resolve_fn<void*(TRT_STDCALL*)(const u16*)>("kernel32.dll", "LoadLibraryW");
+  auto proc = resolve_fn<void*(TRT_STDCALL*)(void*, const char*)>("kernel32.dll", "GetProcAddress");
+  const u16 legacy[] = {'k','e','r','n','e','l','3','2','l','e','g','a','c','y','.','d','l','l',0};
+  void* legacy_handle = load ? load(legacy) : nullptr;
+  check(legacy_handle && proc && proc(legacy_handle, "GetCurrentProcessId") ==
+        trt_resolve_export("kernel32.dll", "GetCurrentProcessId", 0),
+        "dynamic kernel32legacy handle uses guarded kernel32 exports");
   auto fn_ideal = resolve_fn<int(TRT_STDCALL*)(void*, void*)>(
       "kernel32.dll", "GetThreadIdealProcessorEx");
   check(fn_ideal != nullptr, "GetThreadIdealProcessorEx resolves");
@@ -348,6 +357,126 @@ static void test_game_api_resolutions() {
   }
 }
 
+
+static int g_init_calls;
+
+static void TRT_GUEST_ABI count_initializer() { ++g_init_calls; }
+static i32 TRT_GUEST_ABI fail_initializer() { ++g_init_calls; return 7; }
+
+static void test_legacy_crt_and_dwm() {
+  const char* crt = "MSVCR100.dll";
+  auto alloc = resolve_fn<void*(TRT_GUEST_ABI*)(u64)>(crt, "malloc");
+  auto release = resolve_fn<void(TRT_GUEST_ABI*)(void*)>(crt, "free");
+  auto copy = resolve_fn<char*(TRT_GUEST_ABI*)(char*, const char*, u64)>(crt, "strncpy");
+  auto find = resolve_fn<char*(TRT_GUEST_ABI*)(const char*, i32)>(crt, "strchr");
+  auto pid = resolve_fn<i32(TRT_GUEST_ABI*)()>(crt, "_getpid");
+  auto init = resolve_fn<void(TRT_GUEST_ABI*)(void**, void**)>(crt, "_initterm");
+  auto init_e = resolve_fn<i32(TRT_GUEST_ABI*)(void**, void**)>(crt, "_initterm_e");
+  auto format = resolve_fn<i32(TRT_GUEST_ABI*)(char*, u64, const char*, const u64*)>(crt, "_vsnprintf");
+  check(alloc && release && copy && find && pid && init && init_e && format,
+        "VC10 reached startup imports have implementations");
+  if (alloc && release && copy && find && pid && init && init_e && format) {
+    auto* memory = static_cast<char*>(alloc(8));
+    check(memory && copy(memory, "abc", 8) == memory &&
+          find(memory, 'b') == memory + 1 && memory[7] == 0,
+          "VC10 allocator and string functions preserve pointers and padding");
+    release(memory);
+    check(pid() > 0, "VC10 guest PID");
+    void* constructors[] = {nullptr, reinterpret_cast<void*>(&count_initializer)};
+    init(constructors, constructors + 2);
+    void* checks[] = {reinterpret_cast<void*>(&fail_initializer),
+                      reinterpret_cast<void*>(&fail_initializer)};
+    check(init_e(checks, checks + 2) == 7 && g_init_calls == 2,
+          "VC10 walks constructors and stops at the first failing initializer");
+    const u64 va[] = {42};
+    char output[4] = {'?', '?', '?', '?'};
+    check(format(output, 2, "%d", va) == 2 && memcmp(output, "42??", 4) == 0,
+          "legacy _vsnprintf does not terminate an exact-fit output");
+    check(format(output, 1, "%d", va) == -1 && output[0] == '4',
+          "legacy _vsnprintf writes count characters on truncation");
+    char padded[145] = {};
+    check(format(padded, sizeof(padded), "%144d", va) == 144 &&
+          padded[0] == ' ' && memcmp(padded + 142, "42", 3) == 0,
+          "VC10 honors numeric width past the formatter scratch buffer");
+  }
+  check(!trt_resolve_export(crt, "UnknownVc10Export", 0) &&
+        !trt_symbol_class(crt, "UnknownVc10Export", nullptr),
+        "unknown VC10 exports stay unresolved");
+  auto dwm = resolve_fn<i32(TRT_GUEST_ABI*)(i32)>("dwmapi.dll", "DwmEnableMMCSS");
+  check(dwm && (u32)dwm(1) == 0x80004001u && (u32)dwm(0) == 0x80004001u,
+        "DwmEnableMMCSS returns unsupported for both request values");
+  check(trt_abi_arg_count("dwmapi.dll", "DwmEnableMMCSS") == 1,
+        "DwmEnableMMCSS PE32 ABI");
+}
+
+static void test_vc10_math_and_dde_lifetime() {
+  const char* crt = "msvcr100.dll";
+  auto split = resolve_fn<double(TRT_GUEST_ABI*)(double, i32*)>(crt, "frexp");
+  auto log10 = resolve_fn<float(TRT_GUEST_ABI*)(float)>(crt, "log10f");
+  auto parse = resolve_fn<u32(TRT_GUEST_ABI*)(const char*, char**, i32)>(crt, "strtoul");
+  auto crt_errno = resolve_fn<i32*(TRT_GUEST_ABI*)()>(crt, "_errno");
+  i32 exp = 0;
+  check(split && split(-12.0, &exp) == -0.75 && exp == 4 && log10 &&
+        std::fabs(log10(1000.0f) - 3.0f) < 0.0001f, "VC10 math returns Win64 floating results and exponent");
+  if (parse && crt_errno) {
+    char* end = nullptr;
+    *crt_errno() = 0;
+    bool overflow = parse("4294967296abc", &end, 10) == UINT32_MAX && end &&
+                    *end == 'a' && *crt_errno() == ERANGE;
+    *crt_errno() = 0;
+    check(overflow && parse("-2", nullptr, 10) == UINT32_MAX - 1 &&
+          *crt_errno() == 0, "VC10 strtoul is LLP64 and reports overflow");
+  } else {
+    check(false, "VC10 integer conversion and errno resolve");
+  }
+
+  const char* user = "user32.dll";
+  auto init = resolve_fn<u32(TRT_GUEST_ABI*)(u32*, void*, u32, u32)>(user, "DdeInitializeW");
+  auto uninit = resolve_fn<int(TRT_GUEST_ABI*)(u32)>(user, "DdeUninitialize");
+  auto create = resolve_fn<void*(TRT_GUEST_ABI*)(u32, const u16*, i32)>(user, "DdeCreateStringHandleW");
+  auto query = resolve_fn<u32(TRT_GUEST_ABI*)(u32, void*, u16*, u32, i32)>(user, "DdeQueryStringW");
+  auto free_str = resolve_fn<int(TRT_GUEST_ABI*)(u32, void*)>(user, "DdeFreeStringHandle");
+  auto disconnect = resolve_fn<int(TRT_GUEST_ABI*)(void*)>(user, "DdeDisconnect");
+  auto last_error = resolve_fn<u32(TRT_GUEST_ABI*)(u32)>(user, "DdeGetLastError");
+  if (!init || !uninit || !create || !query || !free_str || !disconnect || !last_error) {
+    check(false, "DDE lifecycle exports resolve");
+    return;
+  }
+  u32 a = 0, b = 0;
+  check(init(&a, nullptr, 0, 1) == 0x4006u && a == 0 &&
+        init(&a, nullptr, 0, 0) == 0 && init(&b, nullptr, 0, 0) == 0 && a != b,
+        "DDE rejects reserved input and creates distinct instances");
+  const u16 text[] = {'t','o','p','i','c',0};
+  void* item = create(a, text, 1200);
+  check(item && free_str(b, item) == 0 && last_error(b) == 0x4006u &&
+        last_error(b) == 0 && query(a, item, nullptr, 0, 1200) == 5,
+        "DDE foreign free fails without deleting the owner's string");
+  const u32 stale = a;
+  check(uninit(a) && init(&a, nullptr, 0, 0) == 0x4006u && a == stale &&
+        !disconnect(nullptr) && uninit(b), "DDE rejects retired IDs and invalid conversations");
+}
+
+static void test_volume_space() {
+  auto shell = resolve_fn<int(TRT_STDCALL*)(const u16*, u64*, u64*, u64*)>(
+      "shell32.dll", "SHGetDiskFreeSpaceExW");
+  auto kernel = resolve_fn<int(TRT_STDCALL*)(const u16*, u64*, u64*, u64*)>(
+      "kernel32.dll", "GetDiskFreeSpaceExW");
+  check(shell && shell == kernel, "shell32 forwards disk space to the shared VFS query");
+  if (!shell || !kernel) return;
+  trt_vfs_mount("Z:", ".");
+  trt_vfs_set_cwd("Z:\\");
+  struct statvfs host{};
+  check(statvfs(".", &host) == 0, "read host filesystem reference");
+  u64 free = 0, available = 0, total = 0;
+  check(shell(nullptr, &available, &total, &free) == 1 &&
+        total == (u64)host.f_blocks * host.f_frsize && available <= free && free <= total,
+        "disk space reports statistics on the mounted volume");
+  const u16 absent[] = {'Z', ':', '\\', 'n', 'o', '-', 's', 'u', 'c', 'h', '-', 'd', 'i', 'r', 0};
+  total = 55;
+  check(kernel(absent, nullptr, &total, nullptr) == 0 && total == 55,
+        "missing disk-space path fails without writing outputs");
+}
+
 int main() {
   trt_backend be{};
   be.alloc = test_alloc;
@@ -358,6 +487,9 @@ int main() {
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
 
+  test_legacy_crt_and_dwm();
+  test_volume_space();
+  test_vc10_math_and_dde_lifetime();
   test_handles_and_sync();
   test_abi_and_pe32_crt();
   test_game_api_resolutions();

@@ -1083,16 +1083,16 @@ if command -v mcs >/dev/null && [[ -f "$MONO_LIB" ]]; then
   mcs -out:"$out/probe_fna_platform.exe" \
     -r:"$here/third_party/fna/out/Microsoft.Xna.Framework.dll" \
     tests/probe_fna_platform.cs
-  clang++ -std=c++20 -O2 -Wall -no-pie \
+  clang++ -std=c++20 -O2 -Wall -no-pie -rdynamic \
     tests/test_fna_platform.cpp "$out/libtrt.a" -ldl -lpthread \
     -o "$out/test_fna_platform"
   # FNA's dllmap resolves FNA3D/FAudio by soname for the log hook; the
   # probe itself never creates a graphics device.
   LD_LIBRARY_PATH="$here/third_party/fna3d/out:$here/third_party/faudio/out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  "$out/test_fna_platform" "$out/probe_fna_platform.exe" \
+  timeout 30 "$out/test_fna_platform" "$out/probe_fna_platform.exe" \
     "$here/third_party/fna/out" "$MONO_LIB" config
   LD_LIBRARY_PATH="$here/third_party/fna3d/out:$here/third_party/faudio/out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  "$out/test_fna_platform" "$out/probe_fna_platform.exe" \
+  timeout 30 "$out/test_fna_platform" "$out/probe_fna_platform.exe" \
     "$here/third_party/fna/out" "$MONO_LIB" env
 else
   echo "SKIP fna/platform: mcs or libmono missing"

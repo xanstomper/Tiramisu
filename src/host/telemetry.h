@@ -36,6 +36,7 @@ struct telemetry_crash_input {
   std::string game;
   std::string exe;
   uint32_t fault_code = 0;
+  launch_phase phase = launch_phase::none;
   std::string fault_module;
   std::string fault_offset;
   std::string engine;
@@ -55,6 +56,8 @@ struct telemetry_launch_input {
   launch_phase phase = launch_phase::none;
   launch_outcome outcome = launch_outcome::none;
   uint32_t code = 0;
+  std::string fault_module;
+  std::string fault_offset;
   std::string engine;
   std::string settings;  // empty = snapshot live host_settings at record time
   std::string app_version;

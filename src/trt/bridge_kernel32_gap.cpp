@@ -27,6 +27,7 @@
 #include "images.h"
 #include "pe.h"  // TRT_STDCALL (ms_abi on Linux test hosts — guest-call rule)
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,7 @@
 #  include <io.h>       // _chsize_s, _get_osfhandle
 #  include <windows.h>
 #else
+#  include <sys/statvfs.h>
 #  include <unistd.h>   // ftruncate
 #endif
 
@@ -1754,11 +1756,52 @@ u32 TRT_STDCALL trt_SearchPathA(const char* path_a, const char* file_a, const ch
 
 int TRT_STDCALL trt_GetDiskFreeSpaceExW(const u16* dir, u64* avail, u64* total,
                                         u64* free_bytes) {
-  (void)dir;
-  const u64 gb = 1024ULL * 1024ULL * 1024ULL;
-  if (avail) *avail = 64ULL * gb;
-  if (total) *total = 128ULL * gb;
-  if (free_bytes) *free_bytes = 64ULL * gb;
+  const u16 current[] = {'.', 0};
+  char host[4096] = {};
+  if (trt_vfs_resolve_utf16(dir ? dir : current, host, sizeof(host)) != 0 ||
+      trt_vfs_is_image_utf16(dir ? dir : current)) {
+    trt_SetLastError(3);  // ERROR_PATH_NOT_FOUND
+    return 0;
+  }
+
+  u64 available, capacity, free_on_volume;
+#ifdef _WIN32
+  wchar_t path[4096];
+  if (!::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, host, -1, path,
+                            static_cast<int>(sizeof(path) / sizeof(path[0])))) {
+    trt_SetLastError(::GetLastError());
+    return 0;
+  }
+  ULARGE_INTEGER a, t, f;
+  if (!::GetDiskFreeSpaceExW(path, &a, &t, &f)) {
+    trt_SetLastError(::GetLastError());
+    return 0;
+  }
+  available = a.QuadPart;
+  capacity = t.QuadPart;
+  free_on_volume = f.QuadPart;
+#else
+  struct stat st;
+  struct statvfs space;
+  if (stat(host, &st) != 0) {
+    trt_SetLastError(errno == EACCES ? 5 : 3);
+    return 0;
+  }
+  if (!S_ISDIR(st.st_mode)) {
+    trt_SetLastError(267);  // ERROR_DIRECTORY
+    return 0;
+  }
+  if (statvfs(host, &space) != 0) {
+    trt_SetLastError(errno == EACCES ? 5 : 31);  // ERROR_GEN_FAILURE
+    return 0;
+  }
+  available = (u64)space.f_bavail * space.f_frsize;
+  capacity = (u64)space.f_blocks * space.f_frsize;
+  free_on_volume = (u64)space.f_bfree * space.f_frsize;
+#endif
+  if (avail) *avail = available;
+  if (total) *total = capacity;
+  if (free_bytes) *free_bytes = free_on_volume;
   return 1;
 }
 

@@ -168,9 +168,25 @@ static uint32_t x86_call_fn(x86_context* ctx, void* fn, const char* module,
     return (uint32_t)r;
 }
 
+static int special_import(x86_context* ctx, const char* module, const char* symbol,
+                          const uint32_t* args, uint32_t* out);
+
+static bool x86_vc10_guest_export(const char* symbol) {
+    return sym_eq(symbol, "malloc") || sym_eq(symbol, "_malloc_crt") ||
+           sym_eq(symbol, "calloc") || sym_eq(symbol, "realloc") || sym_eq(symbol, "free") ||
+           sym_eq(symbol, "_initterm") || sym_eq(symbol, "_initterm_e");
+}
+
 // Resolve then call (public entry used by the older direct-call path).
 uint32_t x86_call_bridge(x86_context* ctx, const char* module, const char* symbol,
                          uint32_t* args, int nargs) {
+    if (mod_eq(module, "msvcr100")) {
+        uint32_t result = 0;
+        if (x86_vc10_guest_export(symbol) && special_import(ctx, module, symbol, args, &result))
+            return result;
+        if (ctx->log) ctx->log("x86_bridge: unsupported PE32 VC10 direct call");
+        return 0;
+    }
     void* fn = trt_resolve_symbol(module, symbol);
     if (!fn) {
         char buf[256];
@@ -1438,7 +1454,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"kernel32","GetEnvironmentStringsW",0},
         {"kernel32","FreeEnvironmentStringsW",1},
         {"kernel32","IsValidLocale",2},
-        {"kernel32","GetDiskFreeSpaceExW",4},
+        {"shell32","SHGetDiskFreeSpaceExW",4},{"kernel32","GetDiskFreeSpaceExW",4},
         {"kernel32","GetDiskFreeSpaceExA",4},
         {"kernel32","GetDriveTypeA",1},
         {"kernel32","FindFirstFileExA",6},
@@ -1461,7 +1477,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"d3d9","D3DPERF_SetOptions",1},
         {"d3d9core","D3DPERF_QueryRepeatFrame",0},
         {"d3d9core","D3DPERF_SetOptions",1},
-        {"dwmapi","DwmGetColorizationColor",2},
+        {"dwmapi","DwmGetColorizationColor",2},{"dwmapi","DwmEnableMMCSS",1},
         {"dstorage","DStorageGetFactory",2},
         {"dstorage","DStorageSetConfiguration",1},
         {"dstorage","DStorageSetConfiguration1",1},
@@ -2178,7 +2194,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"msvcrt","_libm_sse2_log_precise",0},{"msvcrt","_libm_sse2_log10_precise",0},
         {"msvcrt","_libm_sse2_fmod_precise",0},
         {"msvcrt","_setjmp",1},{"msvcrt","_setjmp3",2},{"msvcrt","longjmp",2},
-        {"msvcrt","_initterm",2},{"msvcrt","_initterm_e",2},
+        {"msvcrt","_malloc_crt",1},{"msvcrt","_initterm",2},{"msvcrt","_initterm_e",2},
         {"msvcrt","_initialize_onexit_table",1},{"msvcrt","_register_onexit_function",2},
         {"msvcrt","_execute_onexit_table",1},{"msvcrt","atexit",1},
         {"msvcrt","_onexit",1},{"msvcrt","_crt_atexit",1},
@@ -2459,6 +2475,9 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
                                 const char* symbol, const uint32_t* args,
                                 int nargs) {
     #define P(m) return (m)
+    if ((mod_eq(module, "kernel32") && (sym_eq(symbol, "GetDiskFreeSpaceExW") ||
+                                        sym_eq(symbol, "GetDiskFreeSpaceExA"))) ||
+        (mod_eq(module, "shell32") && sym_eq(symbol, "SHGetDiskFreeSpaceExW"))) P(0xF);
     if (mod_eq(module, "kernel32")) {
         if (sym_eq(symbol, "CreateFileA") || sym_eq(symbol, "CreateFileW")) P(0x9);
         if (sym_eq(symbol, "ReadFile") || sym_eq(symbol, "WriteFile")) P(0x1A);
@@ -2628,6 +2647,7 @@ static void* x86_resolve_dynamic(const char* module, const char* symbol,
     // target name, so the arg-count database finds it.
     if (const char* target = trt_apiset_target(module)) module = target;
     if (resolved_module) *resolved_module = module;
+    if (mod_eq(module, "msvcr100") && (ordinal || !x86_vc10_guest_export(symbol))) return nullptr;
     void* fn = trt_resolve_export(module, symbol, (unsigned short)ordinal);
     if (fn) return fn;
     if (strncasecmp(module, "api-ms-win", 10) == 0 ||
@@ -3524,8 +3544,9 @@ static int x86_pe32_runtime(x86_context* ctx, const char* module,
         *out = 0;
         return 1;
     }
-    if (mod_eq(module, "msvcrt") || mod_eq(module, "ucrtbase")) {
-        if (sym_eq(symbol, "malloc")) { *out = x86_guest_alloc(ctx, args[0], 0); return 1; }
+    const bool vc10 = mod_eq(module, "msvcr100");
+    if (mod_eq(module, "msvcrt") || mod_eq(module, "ucrtbase") || vc10) {
+        if (sym_eq(symbol, "malloc") || (vc10 && sym_eq(symbol, "_malloc_crt"))) { *out = x86_guest_alloc(ctx, args[0], 0); return 1; }
         if (sym_eq(symbol, "calloc")) {
             const uint32_t total = args[0] * args[1];
             if (args[0] && args[1] && total / args[1] != args[0]) { *out = 0; return 1; }
@@ -4531,6 +4552,7 @@ extern "C" uint32_t x86_dispatch_import(x86_context* ctx, int trap_index,
     void* fn = (trap_index >= 0) ? trt_pe32_trap_host_fn(trap_index) : nullptr;
     if (!fn && symbol && symbol[0]) fn = trt_resolve_symbol(module, symbol);
     if (fn && ((symbol && symbol[0] == '?') ||
+               mod_eq(module, "msvcr100") ||
                strncasecmp(module, "msvcp", 5) == 0 ||
                strncasecmp(module, "vcruntime", 9) == 0)) {
         // Never invoke 64-bit host CRT/C++ thunks for PE32 callers.

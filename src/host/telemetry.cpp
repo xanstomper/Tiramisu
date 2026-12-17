@@ -1101,7 +1101,7 @@ bool telemetry_record_crash(const std::string& local_state, bool opted_in,
     r.fault_code = fcode;
     r.fault_module = in.fault_module;
     r.fault_offset = in.fault_offset;
-    r.phase = telemetry_phase_name(launch_phase::none);
+    r.phase = telemetry_phase_name(in.phase);
     r.outcome = telemetry_outcome_name(launch_outcome::guest_fault);
     r.code = in.fault_code;
 
@@ -1161,6 +1161,13 @@ bool telemetry_record_launch(const std::string& local_state, bool opted_in,
                                    : clamp_settings_snapshot(in.settings);
     r.phase = telemetry_phase_name(in.phase);
     r.outcome = telemetry_outcome_name(in.outcome);
+    if (in.outcome == launch_outcome::host_fault && !in.fault_module.empty()) {
+      char fcode[16];
+      snprintf(fcode, sizeof(fcode), "0x%08x", static_cast<unsigned>(in.code));
+      r.fault_code = fcode;
+      r.fault_module = telemetry_leaf_name(in.fault_module);
+      r.fault_offset = sanitize_api_name(in.fault_offset);
+    }
     r.code = in.code;
 
     const auto hits = telemetry_session_missing_apis(k_telemetry_max_missing_apis);

@@ -104,8 +104,15 @@ const dll_alias k_dll_aliases[] = {
 
 const char* dll_alias_lookup(const char* name);  // defined below (case-insens)
 
+const char* canonical_core_module(const char* name) {
+  if (name_eq(name, "kernel32legacy") || name_eq(name, "kernel32legacy.dll"))
+    return "kernel32.dll";
+  return name;
+}
+
 int find_module(const char* name) {
   if (!name) return -1;
+  name = canonical_core_module(name);
   for (int i = 0; i < g_module_count; ++i)
     if (name_eq(name, g_modules[i].name)) return i;
   // PE export forwarders omit ".dll" (e.g. "KERNELBASE.CreateFileW" -> "KERNELBASE").
@@ -206,6 +213,7 @@ static bool is_crt_module(const char* name) {
 }
 
 bool is_overridable_module(const char* name) {
+  name = canonical_core_module(name);
   if (is_crt_module(name)) return native_crt_enabled();
   if (trt_apiset_is_contract(name)) return false;
   static const char* kNoOverride[] = {
@@ -322,8 +330,7 @@ void* resolve_module_export(const char* module, const char* symbol,
   load_shims_if_needed();
   // Xbox UWP forwards some Win32 APIs via kernel32legacy.dll; route it onto
   // our handle-guarded kernel32 table so synthetic handles never leak to OS.
-  if (name_eq(module, "kernel32legacy.dll") || name_eq(module, "kernel32legacy"))
-    module = "kernel32.dll";
+  module = canonical_core_module(module);
   // Intercept ucrtbase handle-adoption before OS ucrtbase passes synthetic
   // handles into kernelbase!GetFileType (STATUS_INVALID_HANDLE 0xc0000008).
   if (!ordinal && symbol && g_ucrt_open_osfhandle_fn &&
@@ -338,6 +345,11 @@ void* resolve_module_export(const char* module, const char* symbol,
   // modules (dxvk's d3d9.dll, cnc-ddraw, dgVoodoo, ...). Proton's
   // WINEDLLOVERRIDES=native equivalent.
   if (void* fn = try_native_override(module, symbol, ordinal)) return fn;
+  // Keep a guest-supplied VC10 runtime's state and allocator together.
+  // An absent export on an already loaded provider must not bind to a
+  // second provider with independently owned heap and initializer state.
+  const bool vc10 = name_eq(module, "msvcr100.dll") || name_eq(module, "msvcr100");
+  if (vc10 && trt_images_find("msvcr100.dll")) return nullptr;
 
   // Ordinal-only import (hint/name parse produced no symbol, e.g. OrTMM's
   // COMCTL32 bare hint/ord 380): synthesize the "#<ordinal>" name the
@@ -408,8 +420,9 @@ void* resolve_module_export(const char* module, const char* symbol,
               if (strcmp(m.fns[i].name, base) == 0) return (void*)m.fns[i].fn;
           }
         }
-        // builtin module, unknown symbol: fall through to system by alias
-        if (g_system_load) {
+        // A partial CRT must not combine its allocator with a host DLL.
+        // Other builtin bridges may still fall through to the system route.
+        if (g_system_load && !vc10) {
           if (void* fn = g_system_load(target, symbol)) {
             // Log the fall-through (first 32): a symbol reaching the real
             // console DLL means the bridge lacks it — the _fseeki64 class
@@ -937,13 +950,16 @@ int trt_symbol_class(const char* module, const char* symbol, int* cls_out) {
     cls = TRT_IMPL_NAMED_SILENT;
   } else if (m.route == TRT_ROUTE_BUILTIN) {
     cls = module_default_class(m);
+    bool registered = false;
     for (int i = 0; i < m.fn_count; ++i) {
       if (strcmp(m.fns[i].name, symbol) == 0) {
         if (m.fns[i].impl_class != TRT_IMPL_REAL)
           cls = m.fns[i].impl_class;
+        registered = true;
         break;
       }
     }
+    if (!registered && name_eq(m.name, "msvcr100.dll")) return 0;
   }
   // An explicit symbol-level entry is a stronger statement than the module
   // default, and the only way to call one symbol REAL while its module records.

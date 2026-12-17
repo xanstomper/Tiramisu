@@ -2494,27 +2494,47 @@ int TRT_STDCALL trt_GetClipboardFormatNameA(u32 format, char* lpszFormatName,
   return n < cchMaxCount ? n : cchMaxCount - 1;
 }
 
+}  // extern "C"
+
 // ---- DDE (Dynamic Data Exchange) & UI/Pointer Gap Exports ----
 static std::mutex g_dde_mu;
 struct dde_inst_state {
-  u32 id = 0;
   u32 last_err = 0;
 };
 static u32 g_next_dde_id = 1;
 static std::unordered_map<u32, dde_inst_state> g_dde_insts;
 static u32 g_next_hsz = 0x100u;
-static std::unordered_map<u32, std::vector<u16>> g_dde_strs;
+template <typename T>
+struct dde_entry {
+  u32 owner;
+  std::vector<T> contents;
+};
+static std::unordered_map<uintptr_t, dde_entry<u16>> g_dde_strs;
 static u32 g_next_ddata = 0x2000u;
-static std::unordered_map<u32, std::vector<u8>> g_dde_data;
+static std::unordered_map<uintptr_t, dde_entry<u8>> g_dde_data;
+
+static constexpr u32 k_dde_invalid_parameter = 0x4006u;
+static constexpr u32 k_dde_no_conversation = 0x400Au;
+
+template <typename T>
+static void dde_remove_owned(std::unordered_map<uintptr_t, dde_entry<T>>& entries, u32 owner) {
+  for (auto it = entries.begin(); it != entries.end();) {
+    if (it->second.owner == owner) it = entries.erase(it);
+    else ++it;
+  }
+}
+
+extern "C" {
 
 u32 TRT_GUEST_ABI trt_DdeInitializeW(u32* pidInst, void* /*pfnCallback*/,
-                                     u32 /*afCmd*/, u32 /*ulRes*/) {
-  if (!pidInst) return 0x4006u;  // DMLERR_INVALIDPARAMETER
+                                     u32 /*afCmd*/, u32 reserved) {
+  if (!pidInst || reserved) return k_dde_invalid_parameter;
   std::lock_guard<std::mutex> lk(g_dde_mu);
   u32 id = *pidInst;
-  if (id == 0 || g_dde_insts.find(id) == g_dde_insts.end()) {
+  if (id && g_dde_insts.find(id) == g_dde_insts.end()) return k_dde_invalid_parameter;
+  if (!id) {
     id = g_next_dde_id++;
-    g_dde_insts[id] = {id, 0};
+    g_dde_insts[id] = {};
     *pidInst = id;
   }
   return 0;  // DMLERR_NO_ERROR
@@ -2527,7 +2547,10 @@ u32 TRT_GUEST_ABI trt_DdeInitializeA(u32* pidInst, void* pfnCallback,
 
 int TRT_GUEST_ABI trt_DdeUninitialize(u32 idInst) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  return g_dde_insts.erase(idInst) ? 1 : 0;
+  if (!g_dde_insts.erase(idInst)) return 0;
+  dde_remove_owned(g_dde_strs, idInst);
+  dde_remove_owned(g_dde_data, idInst);
+  return 1;
 }
 
 u32 TRT_GUEST_ABI trt_DdeGetLastError(u32 idInst) {
@@ -2543,34 +2566,43 @@ void* TRT_GUEST_ABI trt_DdeCreateStringHandleW(u32 idInst, const u16* psz,
                                                int /*iCodePage*/) {
   if (!psz) return nullptr;
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  if (g_dde_insts.find(idInst) == g_dde_insts.end()) return nullptr;
-  std::vector<u16> s;
-  for (size_t i = 0; psz[i] && i < 2048; ++i) s.push_back(psz[i]);
-  s.push_back(0);
+  auto inst = g_dde_insts.find(idInst);
+  if (inst == g_dde_insts.end()) return nullptr;
+  size_t len = 0;
+  while (len < 256 && psz[len]) ++len;
+  if (len == 256) {
+    inst->second.last_err = k_dde_invalid_parameter;
+    return nullptr;
+  }
+  std::vector<u16> s(psz, psz + len + 1);
   u32 h = g_next_hsz++;
-  g_dde_strs[h] = std::move(s);
+  g_dde_strs[h] = {idInst, std::move(s)};
   return (void*)(uintptr_t)h;
 }
 
 void* TRT_GUEST_ABI trt_DdeCreateStringHandleA(u32 idInst, const char* psz,
                                                int cp) {
   if (!psz) return nullptr;
-  u16 w[512] = {0};
-  size_t i = 0;
-  for (; psz[i] && i + 1 < 512; ++i) w[i] = (u8)psz[i];
+  u16 w[257] = {};
+  for (size_t i = 0; i < 256 && psz[i]; ++i) w[i] = (u8)psz[i];
   return trt_DdeCreateStringHandleW(idInst, w, cp);
 }
 
 u32 TRT_GUEST_ABI trt_DdeQueryStringW(u32 idInst, void* hsz, u16* psz,
                                       u32 cchMax, int /*iCodePage*/) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  if (g_dde_insts.find(idInst) == g_dde_insts.end()) return 0;
-  auto it = g_dde_strs.find((u32)(uintptr_t)hsz);
-  if (it == g_dde_strs.end() || it->second.empty()) return 0;
-  u32 len = (u32)(it->second.size() - 1);
+  auto inst = g_dde_insts.find(idInst);
+  if (inst == g_dde_insts.end()) return 0;
+  auto it = g_dde_strs.find((uintptr_t)hsz);
+  if (it == g_dde_strs.end() || it->second.owner != idInst) {
+    inst->second.last_err = k_dde_invalid_parameter;
+    return 0;
+  }
+  const auto& text = it->second.contents;
+  u32 len = (u32)(text.size() - 1);
   if (!psz || cchMax == 0) return len;
   u32 copy = (len < cchMax - 1) ? len : (cchMax - 1);
-  for (u32 i = 0; i < copy; ++i) psz[i] = it->second[i];
+  for (u32 i = 0; i < copy; ++i) psz[i] = text[i];
   psz[copy] = 0;
   return copy;
 }
@@ -2591,8 +2623,14 @@ u32 TRT_GUEST_ABI trt_DdeQueryStringA(u32 idInst, void* hsz, char* psz,
 
 int TRT_GUEST_ABI trt_DdeFreeStringHandle(u32 idInst, void* hsz) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  (void)idInst;
-  g_dde_strs.erase((u32)(uintptr_t)hsz);
+  auto inst = g_dde_insts.find(idInst);
+  if (inst == g_dde_insts.end()) return 0;
+  auto item = g_dde_strs.find((uintptr_t)hsz);
+  if (item == g_dde_strs.end() || item->second.owner != idInst) {
+    inst->second.last_err = k_dde_invalid_parameter;
+    return 0;
+  }
+  g_dde_strs.erase(item);
   return 1;
 }
 
@@ -2600,19 +2638,20 @@ void* TRT_GUEST_ABI trt_DdeNameService(u32 idInst, void* hsz1, void* hsz2,
                                        u32 afCmd) {
   (void)hsz1; (void)hsz2; (void)afCmd;
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  if (g_dde_insts.find(idInst) == g_dde_insts.end()) return nullptr;
-  return (void*)(uintptr_t)1;
+  auto inst = g_dde_insts.find(idInst);
+  if (inst != g_dde_insts.end()) inst->second.last_err = k_dde_no_conversation;
+  return nullptr;
 }
 
 void* TRT_GUEST_ABI trt_DdeConnect(u32 idInst, void* /*hszService*/,
                                    void* /*hszTopic*/, void* /*pCC*/) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
   auto it = g_dde_insts.find(idInst);
-  if (it != g_dde_insts.end()) it->second.last_err = 0x400Au;  // DMLERR_NO_CONV_ESTABLISHED
+  if (it != g_dde_insts.end()) it->second.last_err = k_dde_no_conversation;
   return nullptr;
 }
 
-int TRT_GUEST_ABI trt_DdeDisconnect(void* /*hConv*/) { return 1; }
+int TRT_GUEST_ABI trt_DdeDisconnect(void* /*hConv*/) { return 0; }
 
 void* TRT_GUEST_ABI trt_DdeCreateDataHandle(u32 idInst, const u8* pSrc, u32 cb,
                                             u32 cbOff, void* /*hszItem*/,
@@ -2625,31 +2664,33 @@ void* TRT_GUEST_ABI trt_DdeCreateDataHandle(u32 idInst, const u8* pSrc, u32 cb,
     buf.assign(pSrc + off, pSrc + cb);
   }
   u32 h = g_next_ddata++;
-  g_dde_data[h] = std::move(buf);
+  g_dde_data[h] = {idInst, std::move(buf)};
   return (void*)(uintptr_t)h;
 }
 
 u32 TRT_GUEST_ABI trt_DdeGetData(void* hData, u8* pDst, u32 cbMax, u32 cbOff) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  auto it = g_dde_data.find((u32)(uintptr_t)hData);
+  auto it = g_dde_data.find((uintptr_t)hData);
   if (it == g_dde_data.end()) return 0;
-  if (cbOff >= it->second.size()) return 0;
-  u32 avail = (u32)(it->second.size() - cbOff);
+  if (cbOff >= it->second.contents.size()) return 0;
+  u32 avail = (u32)(it->second.contents.size() - cbOff);
   if (!pDst || cbMax == 0) return avail;
   u32 copy = (avail < cbMax) ? avail : cbMax;
-  memcpy(pDst, it->second.data() + cbOff, copy);
+  memcpy(pDst, it->second.contents.data() + cbOff, copy);
   return copy;
 }
 
 int TRT_GUEST_ABI trt_DdeFreeDataHandle(void* hData) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  return g_dde_data.erase((u32)(uintptr_t)hData) ? 1 : 0;
+  return g_dde_data.erase((uintptr_t)hData) ? 1 : 0;
 }
 
 int TRT_GUEST_ABI trt_DdePostAdvise(u32 idInst, void* /*hszTopic*/,
                                     void* /*hszItem*/) {
   std::lock_guard<std::mutex> lk(g_dde_mu);
-  return (g_dde_insts.find(idInst) != g_dde_insts.end()) ? 1 : 0;
+  auto inst = g_dde_insts.find(idInst);
+  if (inst != g_dde_insts.end()) inst->second.last_err = k_dde_no_conversation;
+  return 0;
 }
 
 int TRT_GUEST_ABI trt_ChangeWindowMessageFilter(u32 /*msg*/, u32 /*dwFlag*/) {
@@ -3020,12 +3061,12 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"DdeInitializeW", (void*)&trt_DdeInitializeW},
   {"DdeInitializeA", (void*)&trt_DdeInitializeA},
   {"DdeUninitialize", (void*)&trt_DdeUninitialize},
-  {"DdeNameService", (void*)&trt_DdeNameService},
-  {"DdeConnect", (void*)&trt_DdeConnect},
-  {"DdeDisconnect", (void*)&trt_DdeDisconnect},
+  {"DdeNameService", (void*)&trt_DdeNameService, TRT_IMPL_NAMED_SILENT},
+  {"DdeConnect", (void*)&trt_DdeConnect, TRT_IMPL_NAMED_SILENT},
+  {"DdeDisconnect", (void*)&trt_DdeDisconnect, TRT_IMPL_NAMED_SILENT},
   {"DdeGetData", (void*)&trt_DdeGetData},
   {"DdeFreeDataHandle", (void*)&trt_DdeFreeDataHandle},
-  {"DdePostAdvise", (void*)&trt_DdePostAdvise},
+  {"DdePostAdvise", (void*)&trt_DdePostAdvise, TRT_IMPL_NAMED_SILENT},
   {"DdeCreateDataHandle", (void*)&trt_DdeCreateDataHandle},
   {"DdeCreateStringHandleW", (void*)&trt_DdeCreateStringHandleW},
   {"DdeCreateStringHandleA", (void*)&trt_DdeCreateStringHandleA},

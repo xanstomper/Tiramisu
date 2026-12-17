@@ -14,13 +14,10 @@
 //                  env var with fna_platform left unset.
 // No game files, no display, no xvfb: the backend is headless offline.
 // Missing inputs => SKIP (exit 0).
-#include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <thread>
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -31,23 +28,17 @@
 #include "../src/trt/pe.h"
 #include "../src/trt/trt.h"
 
-namespace {
+// Called by the managed probe after it enables relative mode and drains the
+// accumulator. Clock-based feeds can race Mono startup on a loaded test host.
+extern "C" void trt_test_fna_feed_mouse_delta() {
+  trt_input_mouse_delta_raw(7, -4);
+}
 
-std::atomic<int> g_mono_rc{-1};
-std::atomic<int> g_exit_code{-1};
-std::string g_mono_err;
+namespace {
 
 bool file_exists(const char* path) {
   struct stat st;
   return path && ::stat(path, &st) == 0;
-}
-
-void game_thread_fn(trt_mono_config cfg) {
-  int exit_code = 0;
-  const int rc = trt_mono_run(&cfg, nullptr, 0, &exit_code);
-  g_mono_err = trt_mono_last_error();
-  g_exit_code.store(exit_code);
-  g_mono_rc.store(rc);
 }
 
 }  // namespace
@@ -106,43 +97,13 @@ int main(int argc, char** argv) {
   cfg.fna_platform = use_config ? "tiramisu" : nullptr;
   cfg.domain_name = "tiramisu-fna-probe";
 
-  std::thread game(game_thread_fn, cfg);
-  game.detach();
-
-  // Mid-run mouse deltas for the probe's relative-mode check: the probe
-  // enables relative mode early (draining the empty accumulator) and
-  // then polls for this delta. Fed twice in case a slow probe drains
-  // the first feed on enable; the feeds are 2s apart so they can never
-  // accumulate into one poll read. The loop exits as soon as the probe
-  // finishes, so the fast path takes ~3s.
-  const auto start = std::chrono::steady_clock::now();
-  bool fed1 = false, fed2 = false;
-  for (;;) {
-    const int rc = g_mono_rc.load();
-    if (rc >= 0) {
-      const int exit_code = g_exit_code.load();
-      if (rc == TRT_OK && exit_code == 0) {
-        std::printf("PASS fna/platform (%s): probe green\n", mode);
-        return 0;
-      }
-      std::printf("FAIL fna/platform (%s): trt_mono_run rc=%d (%s) "
-                  "probe exit=%d err=%s\n",
-                  mode, rc, trt_errstr(rc), exit_code, g_mono_err.c_str());
-      return 1;
-    }
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    if (!fed1 && elapsed >= std::chrono::seconds(3)) {
-      trt_input_mouse_delta_raw(7, -4);
-      fed1 = true;
-    }
-    if (!fed2 && elapsed >= std::chrono::seconds(5)) {
-      trt_input_mouse_delta_raw(7, -4);
-      fed2 = true;
-    }
-    if (elapsed >= std::chrono::seconds(30)) {
-      std::printf("FAIL fna/platform (%s): timeout 30s\n", mode);
-      _exit(1);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  int exit_code = 0;
+  const int rc = trt_mono_run(&cfg, nullptr, 0, &exit_code);
+  if (rc == TRT_OK && exit_code == 0) {
+    std::printf("PASS fna/platform (%s): probe green\n", mode);
+    return 0;
   }
+  std::printf("FAIL fna/platform (%s): trt_mono_run rc=%d (%s) probe exit=%d err=%s\n",
+              mode, rc, trt_errstr(rc), exit_code, trt_mono_last_error());
+  return 1;
 }

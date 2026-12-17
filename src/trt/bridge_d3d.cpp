@@ -2157,6 +2157,11 @@ int trt_bridge_register_d3d(void) {
   // (SIGSEGV si_code=SI_KERNEL). All bridge-side guest-called fns must be
   // TRT_GUEST_ABI (ms_abi) — the macro exists for exactly this.
   static const trt_named_fn k_dwm_fns[] = {
+      // This Vista/Windows 7 compositor scheduling switch is unsupported on
+      // modern Windows. The guest cannot change the Xbox compositor's policy.
+      {"DwmEnableMMCSS", (void*)+[](i32) TRT_GUEST_ABI -> i32 {
+         return (i32)0x80004001u;  // E_NOTIMPL
+       }, TRT_IMPL_NAMED_SILENT},
       {"DwmGetWindowAttribute",
        (void*)+[](u64 hwnd, u32 attr, void* out, u32 cap) TRT_GUEST_ABI -> i32 {
          if (attr == 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */ && out && cap >= 16) {

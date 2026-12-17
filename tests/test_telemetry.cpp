@@ -193,6 +193,7 @@ int main() {
     ci.fault_module = "[GUEST] GameAssembly.dll";
     ci.fault_offset = "0x1a2b3";
     ci.app_version = "0.2.6.1";
+    ci.phase = longan::launch_phase::native_entry;
     ci.console_family = "series_x";
     ci.os_build = 26100;
     ci.session_secs = 19;
@@ -231,6 +232,7 @@ int main() {
               crash_json.find("\"settings\":\"default_input=") != std::string::npos &&
               crash_json.find("\"fault_code\":\"0xc0000005\"") != std::string::npos &&
               crash_json.find("\"fault_module\":\"[GUEST] GameAssembly.dll\"") != std::string::npos &&
+              crash_json.find("\"phase\":\"native_entry\"") != std::string::npos &&
               crash_json.find("\"fault_offset\":\"0x1a2b3\"") != std::string::npos &&
               crash_json.find("\"missing_apis\":[\"d3d9:CreateQuery\"]") != std::string::npos &&
               crash_json.find("\"missing_imports\":[") != std::string::npos &&
@@ -385,6 +387,24 @@ int main() {
               longan::telemetry_session_failed_loads().size() == 16 &&
               longan::telemetry_session_gfx_errors().size() == 24,
           "caps enforced: 48 missing_imports, 16 failed_loads, 24 gfx_errors");
+  }
+
+  // Recovered host faults in the mapping and PE32 entry wrappers keep a
+  // module-relative signature in the existing launch record.
+  {
+    longan::telemetry_launch_input li;
+    li.phase = longan::launch_phase::x86_execution;
+    li.outcome = longan::launch_outcome::host_fault;
+    li.code = 0xc0000005;
+    li.fault_module = "C:\\private\\tiramisu.exe";
+    li.fault_offset = "0x4321";
+    CHECK(longan::telemetry_record_launch(local_state, true, li), "host fault queued");
+    const auto files = longan::telemetry_queue_files(local_state);
+    const std::string json = files.empty() ? "" : slurp(files.back());
+    CHECK(json.find("\"fault_module\":\"tiramisu.exe\"") != std::string::npos &&
+          json.find("\"fault_offset\":\"0x4321\"") != std::string::npos &&
+          json.find("private") == std::string::npos, "host fault uses a module-relative signature");
+    longan::telemetry_purge_queue(local_state);
   }
 
   // 6. 16KB record truncation order: missing_apis first, then failed_loads, then backtrace;

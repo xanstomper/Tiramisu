@@ -16,7 +16,6 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Threading;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
@@ -27,6 +26,9 @@ class ProbeFNAPlatform
 	static int checks = 0;
 
 	static Type PlatformType;
+
+	[DllImport("__Internal")]
+	static extern void trt_test_fna_feed_mouse_delta();
 
 	static void Check(bool cond, string name)
 	{
@@ -339,23 +341,10 @@ class ProbeFNAPlatform
 		Check((bool) Invoke("GetRelativeMouseMode", window.Handle) == true,
 			"relative-mode-enabled");
 
-		/* The driver feeds a (7,-4) raw delta ~3s into the run (and
-		 * again at ~5s). Poll until it arrives; each read consumes.
-		 */
-		bool sawDelta = false;
-		for (int i = 0; i < 80 && !sawDelta; i += 1)
-		{
-			Invoke("GetMouseState", margs);
-			if ((int) margs[1] == 7 && (int) margs[2] == -4)
-			{
-				sawDelta = true;
-			}
-			else
-			{
-				Thread.Sleep(100);
-			}
-		}
-		Check(sawDelta, "relative-delta-7-minus-4");
+		trt_test_fna_feed_mouse_delta();
+		Invoke("GetMouseState", margs);
+		Check((int) margs[1] == 7 && (int) margs[2] == -4,
+			"relative-delta-7-minus-4");
 		Invoke("GetMouseState", margs);
 		Check((int) margs[1] == 0 && (int) margs[2] == 0,
 			"relative-delta-consumed");
