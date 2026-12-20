@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
   CHECK(trt_seal_image(&be, img) == TRT_OK, "image sealed (W^X)");
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
-  printf("  guest returned 0x%llx (want 0xfff)\n", (unsigned long long)ret);
+  printf("  guest returned 0x%llx (want 0x7fff)\n", (unsigned long long)ret);
 
   CHECK(ret & 0x001u, "MatrixIdentity exact");
   CHECK(ret & 0x002u, "MatrixMultiply exact (translate*scale)");
@@ -236,6 +236,9 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x080u, "CreateTextureFromFileInMemory (BMP) -> handle");
   CHECK(ret & 0x100u, "SM2 assembly exact token stream and invalid-input diagnostic");
   CHECK(ret & 0x200u, "CreateSprite + Begin/End");
+  CHECK(ret & 0x1000u, "D3DXVec3Add exact");
+  CHECK(ret & 0x2000u, "D3DXVec3Subtract exact");
+  CHECK(ret & 0x4000u, "D3DXVec3Scale exact");
 
   using namespace compiler_contract;
   CHECK(run(Pixel), "compiler preserves valid PS tokens and releases both host blobs");

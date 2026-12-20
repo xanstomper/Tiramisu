@@ -54,6 +54,12 @@ __attribute__((dllimport)) void GSTD D3DXVec3Cross(vec4 out, const vec4 a,
                                                    const vec4 b);
 __attribute__((dllimport)) float GSTD D3DXVec3Dot(const vec4 a,
                                                   const vec4 b);
+__attribute__((dllimport)) vec4* GSTD D3DXVec3Add(vec4 out, const vec4 a,
+                                                  const vec4 b);
+__attribute__((dllimport)) vec4* GSTD D3DXVec3Subtract(vec4 out, const vec4 a,
+                                                       const vec4 b);
+__attribute__((dllimport)) vec4* GSTD D3DXVec3Scale(vec4 out, const vec4 v,
+                                                    float s);
 __attribute__((dllimport)) u32 GSTD D3DXCreateTexture(void* dev, u32 w,
                                                       u32 h, u32 levels,
                                                       u32 usage, u32 fmt,
@@ -193,7 +199,21 @@ u32 GSTD guest_d3dx9_main(u64 a, u64 b, u64 c) {
     if (ok) bits |= 0x800u;
   }
 
-  // 10. sprite lifecycle
+  // 10. basic Vec3 arithmetic: Add / Subtract / Scale (3-float D3DXVECTOR3)
+  vec4 va = {1.0f, 2.0f, 3.0f, 0.0f};
+  vec4 vb = {4.0f, 5.0f, 6.0f, 0.0f};
+  vec4 vo;
+  if (D3DXVec3Add(vo, va, vb) == vo &&
+      feq(vo[0], 5.0f) && feq(vo[1], 7.0f) && feq(vo[2], 9.0f))
+    bits |= 0x1000u;
+  if (D3DXVec3Subtract(vo, vb, va) == vo &&
+      feq(vo[0], 3.0f) && feq(vo[1], 3.0f) && feq(vo[2], 3.0f))
+    bits |= 0x2000u;
+  if (D3DXVec3Scale(vo, va, 2.5f) == vo &&
+      feq(vo[0], 2.5f) && feq(vo[1], 5.0f) && feq(vo[2], 7.5f))
+    bits |= 0x4000u;
+
+  // 11. sprite lifecycle
   void* spr = 0;
   if (D3DXCreateSprite(dev, &spr) == 0 && spr) {
     u8** vtbl = *(u8***)spr;

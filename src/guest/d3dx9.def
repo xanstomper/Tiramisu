@@ -20,6 +20,9 @@ EXPORTS
     D3DXVec3Cross
     D3DXVec3Dot
     D3DXVec3Length
+    D3DXVec3Add
+    D3DXVec3Subtract
+    D3DXVec3Scale
     D3DXQuaternionRotationMatrix
     D3DXQuaternionSlerp
     D3DXCreateTextureFromFileInMemory

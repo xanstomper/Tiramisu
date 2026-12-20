@@ -499,6 +499,34 @@ float TRT_GUEST_ABI dx_Vec3Length(const vec4 v) {
   return sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
 }
 
+// D3DXVec3Add / D3DXVec3Subtract / D3DXVec3Scale — the basic vector
+// arithmetic the full-port batch skipped. D3DXVECTOR3 is 3 floats (12
+// bytes): write three components only, never a 4th (the old vec4 helpers
+// do write out[3], which overruns a 12-byte D3DXVECTOR3).
+float* TRT_GUEST_ABI dx_Vec3Add(vec4 out, const vec4 a, const vec4 b) {
+  if (!out || !a || !b) return nullptr;
+  out[0] = a[0] + b[0];
+  out[1] = a[1] + b[1];
+  out[2] = a[2] + b[2];
+  return out;
+}
+
+float* TRT_GUEST_ABI dx_Vec3Subtract(vec4 out, const vec4 a, const vec4 b) {
+  if (!out || !a || !b) return nullptr;
+  out[0] = a[0] - b[0];
+  out[1] = a[1] - b[1];
+  out[2] = a[2] - b[2];
+  return out;
+}
+
+float* TRT_GUEST_ABI dx_Vec3Scale(vec4 out, const vec4 v, float s) {
+  if (!out || !v) return nullptr;
+  out[0] = v[0] * s;
+  out[1] = v[1] * s;
+  out[2] = v[2] * s;
+  return out;
+}
+
 // D3DXQuaternionRotationMatrix(out, m) — row-major D3D matrix
 void TRT_GUEST_ABI dx_QuatRotationMatrix(vec4 out, const mat4 m) {
   const float tr = m[0] + m[5] + m[10];
@@ -2575,6 +2603,9 @@ int TRT_GUEST_ABI dx_CreateFontA_real(void* dev, int height, u32 width, u32 weig
       {"D3DXVec3Cross", (void*)&dx_Vec3Cross},
       {"D3DXVec3Dot", (void*)&dx_Vec3Dot},
       {"D3DXVec3Length", (void*)&dx_Vec3Length},
+      {"D3DXVec3Add", (void*)&dx_Vec3Add},
+      {"D3DXVec3Subtract", (void*)&dx_Vec3Subtract},
+      {"D3DXVec3Scale", (void*)&dx_Vec3Scale},
       {"D3DXQuaternionRotationMatrix",
        (void*)&dx_QuatRotationMatrix},
       {"D3DXQuaternionSlerp", (void*)&dx_QuatSlerp},
