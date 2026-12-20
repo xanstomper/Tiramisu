@@ -30,3 +30,11 @@
 - **`TRT_JOBS>=3` OOMs** — use `TRT_JOBS=2`.
 - **Matrix out of date** — run `tools/title-matrix.py --check`; regenerate with
   `tools/title-matrix.py` after adding a row to `docs/proof/titles.json`.
+## Debugging
+
+- **gdb batch discipline (GAP-MAP W0):** never drive the guest harness with
+  `gdb -batch -ex "commands 1" ...` — gdb reads the `commands` body from the
+  tty even in `-batch` mode, wedges at the `>` prompt, and the guest never
+  starts (measured: hung debugger PID with no child process, stdin left on
+  the pts). Always write the command list to a file and run
+  `gdb -batch -x script.gdb`.
