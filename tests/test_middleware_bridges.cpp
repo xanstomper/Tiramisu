@@ -503,6 +503,19 @@ int main() {
   CHECK(mana_player != nullptr, "criManaPlayer_Create returns valid non-null handle");
   CHECK(cri_CriMana_Finalize() == 0, "CriMana_Finalize succeeds");
 
+  // The bridge is stub-only: classification must not report these bindings
+  // as REAL just because the module has a builtin table.
+  int cri_cls = -1;
+  CHECK(trt_symbol_class("criatom.dll", "CriAtom_Initialize", &cri_cls) == 1 &&
+        cri_cls == TRT_IMPL_NAMED_SILENT,
+        "criatom.dll classified named-silent (stub-only)");
+  CHECK(trt_symbol_class("criatomex.dll", "criAtomExPlayer_Create", &cri_cls) == 1 &&
+        cri_cls == TRT_IMPL_NAMED_SILENT,
+        "criatomex.dll classified named-silent (stub-only)");
+  CHECK(trt_symbol_class("cri_mana.dll", "criManaPlayer_Create", &cri_cls) == 1 &&
+        cri_cls == TRT_IMPL_NAMED_SILENT,
+        "cri_mana.dll classified named-silent (stub-only)");
+
   // 5. DirectStorage (real async IDStorageFactory / File / Queue / StatusArray)
   printf("-- DirectStorage\n");
   CHECK(trt_bridge_register_dstorage() == 0, "trt_bridge_register_dstorage succeeds");

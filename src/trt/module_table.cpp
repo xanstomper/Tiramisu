@@ -524,6 +524,13 @@ const impl_override k_impl_classes[] = {
     {"bink2w64.dll", "BinkDoFrameAsyncWait", TRT_IMPL_REAL},
     {"mss32.dll", nullptr, TRT_IMPL_NAMED_SILENT},
     {"miles.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    // CriWare (criatom/criatomex/cri_mana) is a stub-only bridge: the
+    // click-to-play synthesizer registers it, but every export is a stub
+    // (no ACB/AIMF decode, no video). Default NAMED_SILENT so the coverage
+    // matrix does not report the stubs as REAL.
+    {"criatom.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"criatomex.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"cri_mana.dll", nullptr, TRT_IMPL_NAMED_SILENT},
     // ...and the sample/stream surface inside that fallback is real: a handle
     // decodes WAV/MP3/Ogg (or raw PCM) and submits it to the mixer, keeps the
     // ring size, open buffer, user-data slots, per-channel levels and the EOB
