@@ -1244,3 +1244,10 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_telemetry_fixes"
 "$out/test_telemetry_fixes"
 
+
+# --- 62. dwmapi routing regression: DwmGetWindowAttribute/DwmSetWindowAttribute
+#         must bind through the BUILTIN dwmapi bridge, not STUB/SYSTEM.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_dwmapi_routing.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_dwmapi_routing"
+"$out/test_dwmapi_routing"
