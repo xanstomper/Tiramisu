@@ -1,0 +1,101 @@
+# Tiramisu offline gate: tools/build-test.sh on Ubuntu with LLVM 19/lld.
+#
+# Strict by design. build-test.sh exits 0 while printing SKIP for
+# environment-gated stages (no UWP/Windows SDK, no corpus-local/, no
+# mono/xvfb), and tests/test_version.cpp exits 0 with "SKIP (fixture not
+# found: ...)" when its corpus exe is missing -- so a green run would
+# silently skip real work. This workflow fails on any SKIP and pre-checks
+# the stage 59 corpus fixture before the gate starts.
+#
+# Coverage on a stock GitHub-hosted ubuntu-24.04:
+#   covered: the host-side offline suite (guest PE builds, PE loader, API
+#     bridges, D3D12 root-signature round trip, etc.) once corpus-local/,
+#     the UWP SDK, and xvfb-run/mcs are present.
+#   not covered: the Windows/UWP host build (tools/build-host.sh) and MSIX
+#     pack (tools/pack.sh) -- Linux-hostile; real-game execution without the
+#     6.7 GB gitignored corpus; mono/celeste and FNA without xvfb-run/mcs.
+#   Without corpus-local/ + the UWP SDK the job fails at the stage-59 guard
+#   or the first environment SKIP by design. Supply those inputs (self-hosted
+#   runner or artifact) for a full green run; do not add an SKIP allowlist
+#   without re-deciding what CI is allowed to claim.
+
+name: build-test
+
+"on":
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: build-test.sh (ubuntu-24.04, LLVM 19/lld)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install LLVM 19 and lld
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y llvm-19 lld
+          mkdir -p "$HOME/.local/bin"
+          # build-test.sh looks for lld-link/llvm-dlltool in ~/.local/bin.
+          ln -sf /usr/lib/llvm-19/bin/llvm-dlltool "$HOME/.local/bin/llvm-dlltool"
+          for lld_link in /usr/lib/llvm-19/bin/lld-link /usr/bin/lld-link; do
+            if [[ -x "$lld_link" ]]; then
+              ln -sf "$lld_link" "$HOME/.local/bin/lld-link"
+              break
+            fi
+          done
+          "$HOME/.local/bin/lld-link" --version
+          /usr/lib/llvm-19/bin/clang --version | head -1
+
+      # The version.dll invocation (tools/build-test.sh:1219-1223) is unnumbered
+      # and sits immediately before the "# --- 59." middleware block, so it is
+      # the stage-59 corpus-dependent test in the gate's numbering.
+      - name: Guard build-test.sh stage 59 (version.dll corpus fixture)
+        run: |
+          set -euo pipefail
+          fixture="corpus-local/botw-native/BotW-Native-Setup.exe"
+          if [[ ! -f "$fixture" ]]; then
+            echo "::error::build-test.sh stage 59 (version.dll) requires '$fixture'. tests/test_version.cpp exits 0 with 'SKIP (fixture not found)' when it is missing, so the gate would pass with stage 59 unverified. corpus-local/ is gitignored and absent on CI clones."
+            exit 1
+          fi
+          echo "stage 59 fixture present: $fixture"
+
+      - name: Run tools/build-test.sh (SKIP is failure)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/build-test.log"
+          set +e
+          bash tools/build-test.sh 2>&1 | tee "$log"
+          statuses=("${PIPESTATUS[@]}")
+          rc=${statuses[0]}
+          tee_rc=${statuses[1]}
+          set -e
+          if [[ "$tee_rc" -ne 0 ]]; then
+            echo "::error::could not write build log to $log"
+            exit 1
+          fi
+          skips="$(grep -E '(^|[[:space:]])SKIP([[:space:]]|:|$)' "$log" || true)"
+          if [[ -n "$skips" ]]; then
+            echo "::error::build-test.sh reported SKIP; CI treats SKIP as failure"
+            printf '%s\n' "$skips"
+            exit 1
+          fi
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::build-test.sh failed with exit $rc"
+            exit "$rc"
+          fi
+          echo "build-test.sh: every stage ran and passed (no SKIP)"
