@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tiramisu — PC games on Xbox</title>
+<meta name="description" content="Run compatible Windows games natively on Xbox Series X|S and Xbox One. Explore the launcher, check console tests and set up Tiramisu in Xbox Developer Mode.">
+<link rel="icon" href="media/mark.svg"><link rel="preload" href="media/dm.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css"><script defer src="app.js"></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 2v19M4 13l8 8 8-8"/></symbol>
+<symbol id="dl" viewBox="0 0 24 24"><path d="M12 2v13M6 9l6 6 6-6M3 15v5h18v-5"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M6 4Q6 2 8 3L22 11Q23.5 12 22 13L8 21Q6 22 6 20Z"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+</svg>
+<header>
+<a href="#overview" class="brand"><img src="media/mark.svg" alt="">Tiramisu</a>
+<nav id="navigation" aria-label="Main">
+<a class="active" href="#overview">Overview</a><a href="#inside">How it works</a><a href="#games">Compatibility</a><a href="#setup">Setup</a><a href="#faq">FAQ</a>
+<canvas id="menuart" aria-hidden="true"></canvas>
+</nav>
+<a class="github" href="https://github.com/xanstomper/Tiramisu" target="_blank" rel="noopener"><img src="media/github.svg" alt="">GitHub<svg><use href="#out"/></svg></a>
+<a class="quick pill" href="#download" data-download>Download <svg><use href="#dl"/></svg></a>
+<div id="meter" aria-hidden="true"></div><button id="burger" aria-controls="navigation" aria-expanded="false" aria-label="Menu"><i></i><i></i></button>
+</header>
+<main>
+<section id="overview">
+<div class="stage"><div class="hero">
+<div class="copy">
+<div class="connect"><img src="media/steam.svg" alt="Steam"><svg viewBox="0 0 110 34" id="cord" aria-hidden="true"></svg><img src="media/xbox.svg" alt="Xbox"></div>
+<h1><span>PC games.</span><span>On Xbox.</span></h1>
+<p>Tiramisu lets you play compatible Steam games natively on Xbox Series X|S and Xbox One in Developer Mode.</p>
+<div class="actions">
+<a class="pill" href="#download" data-download>Download <svg><use href="#dl"/></svg></a>
+<button class="film"><span class="circle"><svg><use href="#play"/></svg></span>Watch film <small>0:25</small></button>
+</div>
+</div>
+<div class="art" aria-hidden="true"><canvas id="portal"></canvas><div id="iris"></div><div id="orbit" aria-hidden="true">Tiramisu</div><img id="bear" src="media/bear.webp" fetchpriority="high" width="1100" height="1100" alt=""></div>
+</div>
+<div class="rail">
+<a href="#inside"><svg><use href="#down"/></svg>Scroll to explore</a>
+<button id="motion"><span class="circle"><i></i></span><span>Pause motion</span></button>
+</div>
+<div class="splash" aria-hidden="true"><div>From Steam.</div><div>To your sofa.</div></div>
+</div></section>
+<section id="inside" class="pad black">
+<div class="intro"><h2>Your library.<br>Big screen.</h2><p>From the couch, sign in to Steam with a QR code, find a game you own and launch it with your controller.</p></div>
+<div id="reel"><div class="theater">
+<div class="screen"><img src="media/home.webp" alt="Tiramisu home screen with the Continue playing row" width="1110" height="616" loading="lazy"></div>
+<div class="switch" aria-label="Show launcher screen" role="group">
+<button aria-pressed="true">Home</button><button aria-pressed="false">Library</button><button aria-pressed="false">Appearance</button>
+</div>
+<p id="caption" aria-live="polite">Pick up a recent game from the home screen. Press View and Menu together during play to bring up Tiramisu.</p>
+</div>
+</div>
+<div class="tech">
+<div><h3>How it works</h3><p>Everything runs on the console. Once the files are on your Xbox, there’s no PC streaming a video feed across the room.</p></div>
+<div>
+<details open><summary>01　Load the game</summary><p>Developer Mode lets you install Tiramisu as a Universal Windows Platform app. Its loader reads the game’s Windows executable, maps its code and data into memory and connects the libraries the game expects.</p></details>
+<details><summary>02　Run on Xbox hardware</summary><p>The console and a typical gaming PC share the x64 instruction set. The Xbox processor executes compatible x64 game code directly. Tiramisu handles Windows requests for things like files, threads and memory inside the app’s sandbox.</p></details>
+<details><summary>03　Draw, listen and play</summary><p>Tiramisu connects supported graphics calls to the console’s Direct3D hardware, sends sound to Xbox audio and passes controller input back to the game. A missing graphics or audio feature can still stop individual titles from working.</p></details>
+</div>
+</div>
+</section>
+<section class="pad" id="games">
+<div class="gallery" aria-hidden="true">
+<div class="strip">
+<img src="media/celeste.webp" loading="lazy" alt=""><img src="media/raccoin.webp" loading="lazy" alt=""><img src="media/cuphead.webp" loading="lazy" alt=""><img src="media/gow.webp" loading="lazy" alt=""><img src="media/celeste.webp" loading="lazy" alt="">
+</div></div>
+<div class="intro"><h2>Tested on<br>Xbox.</h2><div><p>Real captures from Xbox Series S. Select a game to see how far the test went.</p><a class="under" href="https://github.com/xanstomper/Tiramisu/blob/master/docs/SUPPORTED_GAMES.md" target="_blank" rel="noopener">Full compatibility list <svg><use href="#out"/></svg></a></div></div>
+<div class="gamegrid">
+<div id="titles" role="group" aria-label="Game tests">
+<button aria-pressed="true">Cuphead <small>Playable</small></button>
+<button aria-pressed="false">Celeste <small>Playable</small></button>
+<button aria-pressed="false">RACCOIN <small>Playable</small></button>
+<button aria-pressed="false">God of War <small>Renders only</small></button>
+</div>
+<figure><img loading="lazy" src="media/cuphead.webp" alt="Cuphead menu on Xbox" width="840" height="472"><figcaption aria-live="polite">Cuphead reached the tutorial, the overworld and Forest Follies gameplay at 1280 × 720.</figcaption></figure>
+</div>
+</section>
+<section id="setup" class="pad">
+<div class="guide"><div>
+<h2>Get set up.</h2><p>Start with an Xbox One or Series X|S and a phone or computer on the same network.</p>
+<canvas id="wave" aria-hidden="true"></canvas>
+<div class="actions"><a class="pill" href="#download" data-download>Download <svg><use href="#dl"/></svg></a>
+<a href="https://github.com/xanstomper/Tiramisu/blob/master/docs/BEGINNER-INSTALL.md" class="under" target="_blank" rel="noopener">Full guide <svg><use href="#out"/></svg></a></div>
+</div>
+<div id="steps">
+<details open><summary>01　Enable Developer Mode</summary><p>Install Xbox Dev Mode from the Microsoft Store on your console. Open it to get your activation code. Register a <a href="https://developer.microsoft.com/en-us/microsoft-store/register/" target="_blank" rel="noopener">developer account</a> and add the code in <a href="https://partner.microsoft.com/xboxconfig/devices" target="_blank" rel="noopener">Partner Center</a>. Switch to Dev Mode and let the Xbox restart.</p></details>
+<details><summary>02　Prepare your Xbox</summary><p>In Dev Home, open Remote Access Settings. Enable Xbox Device Portal and require authentication. Set a username and password, then note the console’s portal address. In Dev Home settings, turn on “Treat UWP apps as games by default” to give Tiramisu 5 GB of memory.</p></details>
+<details><summary>03　Install Tiramisu</summary><p>Download the MSIX and its certificate. Sign in to your console’s portal address in a browser. Under My games &amp; apps → Add, choose only <b>Tiramisu.msix</b>. Leave Dependencies empty and select Add. Keep <b>dev.cer</b> for the fallback installer in the full guide.</p></details>
+<details><summary>04　Add your games</summary><p>Open Tiramisu from Dev Home. Select Steam and scan the sign-in code with your phone. Download a compatible game you own. For a USB install, put each complete Windows game folder inside <b>TiramisuGames</b> at the root of your drive. Connect it and open Transfer in Tiramisu.</p></details>
+</div></div>
+</section>
+<section id="faq" class="pad">
+<div><h2>FAQ</h2><canvas id="echo" aria-hidden="true"></canvas></div>
+<div>
+<details><summary>Which Xbox consoles work?</summary><p>Xbox Series X and S, Xbox One, One S and One X support Tiramisu in Developer Mode. Performance varies by model. The captures above come from Series S.</p></details>
+<details><summary>Can I play every Steam game?</summary><p>Compatibility varies by title and build. A game appearing in the launcher or having a preset does not mean it is playable. Games that require unsupported anti-cheat or DRM may fail to start. Tiramisu does not bypass those protections.</p></details>
+<details><summary>Do I need a PC?</summary><p>A phone browser can handle activation and the standard install. You need internet for Steam sign-in and downloads. A computer is useful if the portal fails and you need the command-line installer.</p></details>
+<details><summary>What does it cost?</summary><p>Tiramisu is free and open source. You supply the games and a Microsoft developer account. Games are sold separately.</p></details>
+<details><summary>What if a game crashes?</summary><p>From the local dashboard, open Saves &amp; Support and download a debug bundle. Review it for personal information before adding it to a <a href="https://github.com/xanstomper/Tiramisu/issues/new/choose" target="_blank" rel="noopener">compatibility report</a>. Include the game, console model and build you used.</p></details>
+</div>
+</section>
+</main>
+<footer class="black"><a href="#overview" class="brand"><img src="media/mark.svg" alt="">Tiramisu</a><p>Independent open-source software. Unaffiliated with Microsoft or Valve.</p><a class="under" href="https://github.com/xanstomper/Tiramisu" target="_blank" rel="noopener">Source code <svg><use href="#out"/></svg></a><a class="top circle" href="#overview" aria-label="Back to top"><svg><use href="#down"/></svg></a></footer>
+<dialog id="download" aria-labelledby="dt">
+<button class="close circle" aria-label="Close download"><svg><use href="#x"/></svg></button>
+<img src="media/mark.svg" width="52" alt="">
+<h3 id="dt">Get Tiramisu.</h3><p>Standard build for Xbox Developer Mode. Download both files from the latest GitHub release and keep them together.</p>
+<a href="https://github.com/xanstomper/Tiramisu/releases/latest/download/Tiramisu.msix" class="file">Tiramisu.msix <small>App package</small><svg><use href="#dl"/></svg></a>
+<a href="https://github.com/xanstomper/Tiramisu/releases/latest/download/dev.cer" class="file">dev.cer <small>Signing certificate</small><svg><use href="#dl"/></svg></a>
+<p>Upload only the MSIX to Device Portal. Keep the certificate for the fallback installer.</p>
+<div class="actions"><a class="pill" href="#setup">Setup guide <svg><use href="#down"/></svg></a><a class="under" href="https://github.com/xanstomper/Tiramisu/releases/latest" target="_blank" rel="noopener">Release notes <svg><use href="#out"/></svg></a></div>
+</dialog>
+<dialog id="player" aria-label="Tiramisu launch film"><button class="close circle" aria-label="Close film"><svg><use href="#x"/></svg></button>
+<video controls playsinline preload="none" aria-label="Tiramisu launch film, music with on-screen text" aria-describedby="transcript"></video><p id="transcript" hidden>Welcome to Tiramisu! Play your Steam games on Xbox. The film tours the home screen, game library, Steam tab and custom themes. Xbox Dev Mode required. Compatibility varies by game.</p>
+</dialog>
+</body></html>
