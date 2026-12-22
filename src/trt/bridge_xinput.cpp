@@ -169,6 +169,17 @@ u32 TRT_GUEST_ABI trt_XInputGetAudioDeviceIds(u32 user_index, u16* render_id,
   return k_err_success;
 }
 
+// XInput ordinal #6 is the 3-parameter audio-device-ids variant
+// (userIndex, pRenderDriverIds, dwRenderCount); the named
+// 5-parameter XInputGetAudioDeviceIds export is separate. Give #6 its
+// own thunk at the table arity so the dispatcher does not pass
+// capture-id arguments the ordinal does not have.
+u32 TRT_GUEST_ABI trt_XInputGetAudioDeviceIds3(u32 user_index, u16* render_id,
+                                              u32* render_count) {
+  return trt_XInputGetAudioDeviceIds(user_index, render_id, render_count,
+                                     nullptr, nullptr);
+}
+
 u32 TRT_GUEST_ABI trt_XInputGetDSoundAudioDeviceGuids(u32 user_index,
                                                       void* render_guid,
                                                       void* capture_guid) {
@@ -231,7 +242,7 @@ int trt_bridge_register_xinput(void) {
       {"#3", (void*)&trt_XInputSetState},
       {"#4", (void*)&trt_XInputGetCapabilities},
       {"#5", (void*)&trt_XInputEnable},
-      {"#6", (void*)&trt_XInputGetAudioDeviceIds},
+      {"#6", (void*)&trt_XInputGetAudioDeviceIds3},
       {"#7", (void*)&trt_XInputGetBatteryInformation},
       {"#8", (void*)&trt_XInputGetKeystroke},
       {"#100", (void*)&trt_XInputGetState},

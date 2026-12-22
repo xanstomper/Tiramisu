@@ -2424,7 +2424,7 @@ const void* g_sb9_vtbl[6] = {
     (const void*)&sb_Apply,               // 5
 };
 
-u32 TRT_GUEST_ABI trt_D3DPERF_GetStatus(void* dev) { (void)dev; return 0; }
+u32 TRT_GUEST_ABI trt_D3DPERF_GetStatus(void) { return 0; }
 int TRT_GUEST_ABI trt_D3DPERF_BeginEvent(u32 col, const u16* name) { (void)col; (void)name; return 0; }
 int TRT_GUEST_ABI trt_D3DPERF_EndEvent(void) { return 0; }
 void TRT_GUEST_ABI trt_D3DPERF_SetMarker(u32 col, const u16* name) { (void)col; (void)name; }

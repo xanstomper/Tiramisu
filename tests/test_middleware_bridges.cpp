@@ -134,7 +134,7 @@ long TRT_GUEST_ABI dstorage_DStorageSetConfiguration1(const void* config);
 int trt_bridge_register_d3d9(void);
 void TRT_GUEST_ABI trt_D3DPERF_SetOptions(unsigned int opt);
 int TRT_GUEST_ABI trt_D3DPERF_QueryRepeatFrame(void);
-unsigned int TRT_GUEST_ABI trt_D3DPERF_GetStatus(void* dev);
+unsigned int TRT_GUEST_ABI trt_D3DPERF_GetStatus(void);
 }
 
 int main() {
@@ -670,7 +670,7 @@ int main() {
   CHECK(trt_bridge_register_d3d9() == 0, "trt_bridge_register_d3d9 succeeds");
   trt_D3DPERF_SetOptions(1);
   CHECK(trt_D3DPERF_QueryRepeatFrame() == 0, "D3DPERF_QueryRepeatFrame returns 0");
-  CHECK(trt_D3DPERF_GetStatus(nullptr) == 0, "D3DPERF_GetStatus returns 0");
+  CHECK(trt_D3DPERF_GetStatus() == 0, "D3DPERF_GetStatus returns 0");
 
   // 7. Epic Online Services (EOS) & GOG Galaxy (honest offline-safe)
   printf("-- Epic Online Services & GOG Galaxy\n");

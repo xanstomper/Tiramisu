@@ -454,7 +454,7 @@ void TRT_GUEST_ABI crt__endthreadex(u32 retval) {
 
 // ---------- _setjmp / longjmp (Win64 ABI) ---------------------------------
 #if !defined(_WIN32) && defined(__x86_64__)
-__attribute__((naked)) i32 TRT_GUEST_ABI crt__setjmp(void*, void*) {
+__attribute__((naked)) i32 TRT_GUEST_ABI crt__setjmp(void*) {
   __asm__ volatile(
       "movq %rdx, 0x00(%rcx)\n"
       "movq %rbx, 0x08(%rcx)\n"
@@ -512,8 +512,7 @@ __attribute__((naked)) void TRT_GUEST_ABI crt_longjmp(void*, i32) {
       "jmpq *0x50(%rcx)\n");
 }
 #else
-i32 TRT_GUEST_ABI crt__setjmp(void* env, void* frame) {
-  (void)frame;
+i32 TRT_GUEST_ABI crt__setjmp(void* env) {
   return _setjmp((_JBTYPE*)env);
 }
 void TRT_GUEST_ABI crt_longjmp(void* env, i32 val) {
