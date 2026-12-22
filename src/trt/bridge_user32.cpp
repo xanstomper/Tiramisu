@@ -13,6 +13,21 @@
 #include <windows.h>
 #endif
 #include "input.h"
+#include <string.h>
+
+extern "C" u16 TRT_STDCALL trt_GetClassNameW(void* hwnd, u16* buf, int max_cnt);
+extern "C" i64 TRT_STDCALL trt_GetWindowLongPtrW(u64 hwnd, int idx);
+extern "C" void TRT_STDCALL trt_SetLastError(u32 err);
+namespace {
+thread_local u8 t_key_state[256];
+thread_local bool t_key_state_valid = false;
+}
+extern "C" int TRT_STDCALL trt_SetKeyboardState(u8* pKeyState) {
+  if (!pKeyState) { trt_SetLastError(87); return 0; }
+  memcpy(t_key_state, pKeyState, TRT_MAX_VK);
+  t_key_state_valid = true;
+  return 1;
+}
 
 #include <stdio.h>
 #include <string.h>
@@ -644,11 +659,13 @@ static void log_key_poll(const char* api, int vk, i16 state) {
   log_line(line);
 }
 i16 TRT_STDCALL trt_GetAsyncKeyState(int vk) {
+  if (t_key_state_valid && vk >= 0 && vk < 256) return (i16)t_key_state[vk];
   const i16 state = trt_key_async((u16)vk);
   log_key_poll("GetAsyncKeyState", vk, state);
   return state;
 }
 i16 TRT_STDCALL trt_GetKeyState(int vk) {
+  if (t_key_state_valid && vk >= 0 && vk < 256) return (i16)t_key_state[vk];
   const i16 state = trt_key_sync((u16)vk);
   log_key_poll("GetKeyState", vk, state);
   return state;
@@ -658,6 +675,7 @@ int TRT_STDCALL trt_GetKeyboardState(u8* state) {
   static std::atomic<unsigned> reads{0};
   const unsigned read_no = reads.fetch_add(1, std::memory_order_relaxed);
   if (!state) return 0;
+  if (t_key_state_valid) { memcpy(state, t_key_state, TRT_MAX_VK); return 1; }
   memset(state, 0, TRT_MAX_VK);
   for (int i = 0; i < TRT_MAX_VK; ++i) {
     const i16 ks = trt_key_sync((u16)i);
@@ -1824,6 +1842,56 @@ void* TRT_STDCALL trt_CreateIconFromResource(const u8* bits, u32 len, int icon,
   return trt_CreateIconFromResourceEx(bits, len, icon, ver, 0, 0, 0);
 }
 
+// ---- CheckRadioButton: radio/check group state ------------------------
+// The bridge has no visual button controls, but CheckRadioButton's contract
+// is to move the check state of a group of sibling button controls. Track
+// that state per (window, id) and apply it to every child button in the
+// range; return the previous state of idCheck (0 unchecked, 1 checked, 2
+// indeterminate — this bridge never produces indeterminate).
+namespace {
+struct check_ent { u64 hwnd; int id; u8 state; };
+std::mutex g_check_mu;
+std::vector<check_ent> g_checks;
+
+u8 check_lookup(u64 hwnd, int id) {
+  for (const auto& e : g_checks) if (e.hwnd == hwnd && e.id == id) return e.state;
+  return 0;
+}
+void check_set(u64 hwnd, int id, u8 state) {
+  for (auto& e : g_checks) if (e.hwnd == hwnd && e.id == id) { e.state = state; return; }
+  g_checks.push_back(check_ent{hwnd, id, state});
+}
+
+bool class_is_button(const u16* cls, int cch) {
+  if (!cls || cch <= 0) return false;
+  auto eq = [&](const wchar_t* s) {
+    for (int i = 0; i < cch && s[i]; ++i) if (cls[i] != s[i]) return false;
+    return s[cch] == 0;
+  };
+  return eq(L"Button") || eq(L"RadioButton");
+}
+}  // namespace
+
+int TRT_STDCALL trt_CheckRadioButton(void* hwnd, int idFirst, int idLast, int idCheck) {
+  if (!hwnd || idFirst > idCheck || idCheck > idLast) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  std::lock_guard<std::mutex> ck_lk(g_check_mu);
+  const u8 prev = check_lookup((u64)(uintptr_t)hwnd, idCheck);
+  std::lock_guard<std::mutex> win_lk(g_win_mu);
+  for (const guest_window& gw : g_wins) {
+    if (gw.parent != (u64)(uintptr_t)hwnd) continue;
+    const i64 id = trt_GetWindowLongPtrW(gw.handle, -12 /*GWLP_ID*/);
+    if (id < idFirst || id > idLast) continue;
+    u16 cls[64];
+    const int cch = trt_GetClassNameW((void*)gw.handle, cls, 64);
+    if (!class_is_button(cls, cch)) continue;
+    check_set(gw.handle, (int)id, (id == idCheck) ? 1 : 0);
+  }
+  return prev;
+}
+
 static const trt_named_fn k_user32_fns[] = {
   {"CreateIconFromResource", (void*)&trt_CreateIconFromResource},
   {"FindWindowW", (void*)&trt_FindWindowW},
@@ -1854,6 +1922,8 @@ static const trt_named_fn k_user32_fns[] = {
   {"GetAsyncKeyState", (void*)&trt_GetAsyncKeyState},
   {"GetKeyState", (void*)&trt_GetKeyState},
   {"GetKeyboardState", (void*)&trt_GetKeyboardState},
+  {"SetKeyboardState", (void*)&trt_SetKeyboardState},
+  {"CheckRadioButton", (void*)&trt_CheckRadioButton},
   {"GetCursorPos", (void*)&trt_GetCursorPos},
   {"SetCursorPos", (void*)&trt_SetCursorPos},
   {"ClipCursor", (void*)&trt_ClipCursor},

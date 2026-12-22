@@ -777,6 +777,11 @@ const trt_named_fn k_fns[] = {
     {"GetCommTimeouts", (void*)&k_CommHandleFail, TRT_IMPL_NAMED_SILENT},
     {"SetCommTimeouts", (void*)&k_CommHandleFail, TRT_IMPL_NAMED_SILENT},
     {"ClearCommError", (void*)&k_Comm3ArgsFail, TRT_IMPL_NAMED_SILENT},
+    // No serial device is emulated on the bridge: break control has no
+    // device to act on. Registered as a named-fail stub so putty loads;
+    // a call logs the reason and returns FALSE (ERROR_INVALID_HANDLE).
+    {"ClearCommBreak", (void*)&k_CommHandleFail, TRT_IMPL_NAMED_SILENT},
+    {"SetCommBreak", (void*)&k_CommHandleFail, TRT_IMPL_NAMED_SILENT},
 };
 
 }  // namespace

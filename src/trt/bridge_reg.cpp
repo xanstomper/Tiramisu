@@ -1776,11 +1776,106 @@ int TRT_GUEST_ABI trt_AddConditionalAce(void* acl, u32 revision, u32 ace_flags,
   return 1;
 }
 
+
+// ---- RegCreateKeyExA / SetSecurityDescriptorOwner --------------------------
+int TRT_GUEST_ABI trt_RegCreateKeyExA(u64 hkey, const char* subkey, u32 reserved,
+                                     const char* cls, u32 options, u32 sam,
+                                     void* sa, void** out, u32* disposition) {
+  // Same virtual registry as the W entry; only the string encoding differs
+  // (ANSI bytes -> UTF-16 code units, matching the bridge's other A wrappers).
+  u16 wsub[256], wcls[256];
+  auto conv = [](const char* a, u16* w, int cap) {
+    if (!a) { if (w && cap) w[0] = 0; return; }
+    int i = 0;
+    for (; a[i] && i + 1 < cap; ++i) w[i] = (u16)(u8)a[i];
+    if (cap) w[i] = 0;
+  };
+  conv(subkey, wsub, 256);
+  conv(cls, wcls, 256);
+  (void)sa;  // the bridge registry has no security attributes
+  return trt_RegCreateKeyExW(hkey, subkey ? wsub : nullptr, reserved,
+                            cls ? (void*)wcls : nullptr, options, sam,
+                            out, disposition);
+}
+
+namespace {
+
+bool sd_valid_sid(const void* sid) {
+  if (!sid) return false;
+  const u8* s = (const u8*)sid;
+  if (s[0] != 1 /*revision*/) return false;
+  const int count = s[1];
+  if (count < 1 || count > 15) return false;
+  const u32 size = 8u + (u32)count * 4u;
+  return size <= 4096u;  // bound a malformed pointer; the SD is the real limit
+}
+
+void sid_to_string(const void* sid, char* out, size_t cap) {
+  const u8* s = (const u8*)sid;
+  if (!s || s[0] != 1 || s[1] < 1 || s[1] > 15) {
+    snprintf(out, cap, "(bad SID)");
+    return;
+  }
+  u32 auth = 0;
+  for (int i = 0; i < 6; ++i) auth = (auth << 8) | s[2 + i];
+  int o = snprintf(out, cap, "S-1-%u", auth);
+  for (int i = 0; i < s[1]; ++i) {
+    const u32 sub = *(const u32*)(s + 8 + i * 4);
+    o += snprintf(out + o, cap - (size_t)o, "-%u", sub);
+  }
+}
+
+}  // namespace
+
+int TRT_GUEST_ABI trt_SetSecurityDescriptorOwner(void* sd, void* owner) {
+  if (!sd) { trt_SetLastError(87); return 0; }
+  u8* s = (u8*)sd;
+  const u16 control = *(const u16*)(s + 2);
+  char owner_str[160];
+  sid_to_string(owner, owner_str, sizeof(owner_str));
+
+  if (control & 0x8000 /*SE_SELF_RELATIVE*/) {
+    const u32 off = *(const u32*)(s + 4);
+    if (!owner) {
+      if (!off) { trt_SetLastError(87); return 0; }
+      *(u32*)(s + 4) = 0;  // NULL owner: self-relative offset 0
+      trt_core_log("advapi32: SetSecurityDescriptorOwner(NULL) -> owner NULL");
+      return 1;
+    }
+    if (!sd_valid_sid(owner)) { trt_SetLastError(87); return 0; }
+    if (off < 20 || off > 0x10000) { trt_SetLastError(1335); return 0; }
+    const u32 sid_size = 8u + (u32)((const u8*)owner)[1] * 4u;
+    if (off + sid_size > 0x10000) { trt_SetLastError(1335); return 0; }
+    memcpy(s + off, owner, sid_size);
+  } else {
+    // Absolute SECURITY_DESCRIPTOR: owner pointer at offset 8 (x64).
+    void* dst = *(void**)(s + 8);
+    if (!owner) {
+      if (!dst) { trt_SetLastError(87); return 0; }
+      *(void**)(s + 8) = nullptr;
+      trt_core_log("advapi32: SetSecurityDescriptorOwner(NULL) -> owner NULL");
+      return 1;
+    }
+    if (!sd_valid_sid(owner)) { trt_SetLastError(87); return 0; }
+    if (!dst) { trt_SetLastError(1335); return 0; }
+    const u32 sid_size = 8u + (u32)((const u8*)owner)[1] * 4u;
+    memcpy(dst, owner, sid_size);
+  }
+  char line[256];
+  snprintf(line, sizeof(line),
+           "advapi32: SetSecurityDescriptorOwner -> owner='%s' "
+           "(SD bytes updated; the console has no security model, so access "
+           "is not enforced)", owner_str);
+  trt_core_log(line);
+  return 1;
+}
+
 int trt_bridge_register_registry(void) {
   static const trt_named_fn k_advapi32_fns[] = {
       {"RegOpenKeyExW", (void*)&trt_RegOpenKeyExW},
       {"RegOpenKeyExA", (void*)&trt_RegOpenKeyExA},
       {"RegCreateKeyExW", (void*)&trt_RegCreateKeyExW},
+      {"RegCreateKeyExA", (void*)&trt_RegCreateKeyExA},
       {"RegCreateKeyTransactedW", (void*)&trt_RegCreateKeyTransactedW},
       {"RegCreateKeyW", (void*)&trt_RegCreateKeyW},
       {"RegOpenKeyW", (void*)&trt_RegOpenKeyW},
@@ -1819,6 +1914,7 @@ int trt_bridge_register_registry(void) {
       {"ReportEventA", (void*)&trt_ReportEventA},
       {"InitializeSecurityDescriptor", (void*)&trt_InitializeSecurityDescriptor},
       {"SetSecurityDescriptorDacl", (void*)&trt_SetSecurityDescriptorDacl},
+      {"SetSecurityDescriptorOwner", (void*)&trt_SetSecurityDescriptorOwner},
       // CryptoAPI + RtlGenRandom
       {"CryptAcquireContextW", (void*)&trt_CryptAcquireContextW},
       {"CryptAcquireContextA", (void*)&trt_CryptAcquireContextA},

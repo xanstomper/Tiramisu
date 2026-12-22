@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -782,8 +783,9 @@ int TRT_STDCALL trt_GetWindowRgn(void* hwnd, void* hRgn) {
 
 // ---- Clipboard ----
 static void* g_clipboard_data = nullptr;
+static void* g_clip_owner = nullptr;
 int TRT_STDCALL trt_OpenClipboard(void* hwndNewOwner) {
-  (void)hwndNewOwner;
+  g_clip_owner = hwndNewOwner;
   return 1;
 }
 int TRT_STDCALL trt_CloseClipboard(void) { return 1; }
@@ -791,6 +793,7 @@ int TRT_STDCALL trt_EmptyClipboard(void) {
   g_clipboard_data = nullptr;
   return 1;
 }
+void* TRT_STDCALL trt_GetClipboardOwner(void) { return g_clip_owner; }
 void* TRT_STDCALL trt_GetClipboardData(u32 uFormat) {
   (void)uFormat;
   return g_clipboard_data;
@@ -1207,16 +1210,152 @@ int TRT_STDCALL trt_GetCaretPos(void* lpPoint) {
   return 1;
 }
 
-// ---- Menus ----
-void* TRT_STDCALL trt_CreatePopupMenu(void) { return (void*)(uintptr_t)0x00080001ULL; }
-void* TRT_STDCALL trt_CreateMenu(void) { return (void*)(uintptr_t)0x00080002ULL; }
-int TRT_STDCALL trt_DestroyMenu(void* hMenu) { (void)hMenu; return 1; }
+// ---- Menus: a real item store --------------------------------------------
+// Previously every menu entry point was a no-op. This gives the bridge a
+// per-handle item list so AppendMenu/InsertMenu insert and retain items
+// consistently. Popup drawing (TrackPopupMenu) is still a named gap, but the
+// menu model the APIs operate on is real.
+struct menu_item {
+  u64 id;
+  u32 flags;
+  std::string text;   // UTF-8
+  void* submenu;      // MF_POPUP target handle, else nullptr
+};
+struct menu_rec { std::vector<menu_item> items; };
+static std::mutex g_menu_mu;
+static std::unordered_map<void*, menu_rec> g_menus;
+static u32 g_next_menu = 0x00080001u;
+
+static void* menu_alloc() {
+  std::lock_guard<std::mutex> lk(g_menu_mu);
+  void* h = (void*)(uintptr_t)(g_next_menu++);
+  g_menus[h] = menu_rec{};
+  return h;
+}
+
+static void utf8_encode(u32 c, std::string& out) {
+  if (c < 0x80) out.push_back((char)c);
+  else if (c < 0x800) {
+    out.push_back((char)(0xC0 | (c >> 6)));
+    out.push_back((char)(0x80 | (c & 0x3F)));
+  } else if (c < 0x10000) {
+    out.push_back((char)(0xE0 | (c >> 12)));
+    out.push_back((char)(0x80 | ((c >> 6) & 0x3F)));
+    out.push_back((char)(0x80 | (c & 0x3F)));
+  } else {
+    out.push_back((char)(0xF0 | (c >> 18)));
+    out.push_back((char)(0x80 | ((c >> 12) & 0x3F)));
+    out.push_back((char)(0x80 | ((c >> 6) & 0x3F)));
+    out.push_back((char)(0x80 | (c & 0x3F)));
+  }
+}
+
+static bool cp1252_encode(u16 wc, char* out) {
+  if (wc < 0x80) { out[0] = (char)wc; return true; }
+  if (wc >= 0xA0 && wc <= 0xFF) { out[0] = (char)wc; return true; }
+  static const u16 k_u[32] = {
+    0x20AC,0,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,
+    0x02C6,0x2030,0x0160,0x2039,0x0152,0,0x017D,0,
+    0,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,
+    0x02DC,0x2122,0x0161,0x203A,0x0153,0,0x017E,0x0178
+  };
+  for (int i = 0; i < 32; ++i)
+    if (k_u[i] == wc && k_u[i] != 0) { out[0] = (char)(0x80 + i); return true; }
+  return false;
+}
+
+static void cp1252_byte_to_utf8(unsigned char b, std::string& out) {
+  if (b < 0x80 || (b >= 0xA0 && b <= 0xFF)) { utf8_encode(b, out); return; }
+  static const u16 k_u[32] = {
+    0x20AC,0,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,
+    0x02C6,0x2030,0x0160,0x2039,0x0152,0,0x017D,0,
+    0,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,
+    0x02DC,0x2122,0x0161,0x203A,0x0153,0,0x017E,0x0178
+  };
+  const u16 u = k_u[b - 0x80];
+  if (!u) { out.push_back('?'); return; }
+  utf8_encode(u, out);
+}
+
+static std::string utf16_to_utf8(const u16* s) {
+  std::string out;
+  if (!s) return out;
+  for (int i = 0; s[i]; ++i) {
+    u32 c = s[i];
+    if (c >= 0xD800 && c <= 0xDBFF && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
+      c = 0x10000 + ((c - 0xD800) << 10) + (s[i + 1] - 0xDC00);
+      ++i;
+    }
+    utf8_encode(c, out);
+  }
+  return out;
+}
+
+static std::string ansi_to_utf8(const char* s) {
+  std::string out;
+  if (!s) return out;
+  for (const unsigned char* p = (const unsigned char*)s; *p; ++p)
+    cp1252_byte_to_utf8(*p, out);
+  return out;
+}
+
+static bool menu_insert_impl(void* hMenu, u32 uPosition, u32 uFlags, u64 uIDNewItem,
+                             const std::string& text) {
+  if (!hMenu) return 0;
+  std::lock_guard<std::mutex> lk(g_menu_mu);
+  auto it = g_menus.find(hMenu);
+  if (it == g_menus.end()) return 0;
+  menu_rec& m = it->second;
+  size_t idx;
+  if (uFlags & 0x400 /*MF_BYPOSITION*/) {
+    if (uPosition > m.items.size()) return 0;
+    idx = (size_t)uPosition;
+  } else {
+    auto fit = std::find_if(m.items.begin(), m.items.end(),
+                           [&](const menu_item& i) { return i.id == uIDNewItem; });
+    if (fit == m.items.end()) return 0;
+    idx = (size_t)(fit - m.items.begin()) + 1;
+  }
+  menu_item it2;
+  it2.id = uIDNewItem;
+  it2.flags = uFlags;
+  it2.text = text;
+  it2.submenu = (uFlags & 0x10 /*MF_POPUP*/) ? (void*)uIDNewItem : nullptr;
+  m.items.insert(m.items.begin() + idx, it2);
+  return 1;
+}
+
+void* TRT_STDCALL trt_CreatePopupMenu(void) { return menu_alloc(); }
+void* TRT_STDCALL trt_CreateMenu(void) { return menu_alloc(); }
+int TRT_STDCALL trt_DestroyMenu(void* hMenu) {
+  if (!hMenu) return 0;
+  std::lock_guard<std::mutex> lk(g_menu_mu);
+  return g_menus.erase(hMenu) ? 1 : 0;
+}
 int TRT_STDCALL trt_AppendMenuW(void* hMenu, u32 uFlags, u64 uIDNewItem, const u16* lpNewItem) {
-  (void)hMenu; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
+  if (!hMenu) return 0;
+  std::lock_guard<std::mutex> lk(g_menu_mu);
+  auto it = g_menus.find(hMenu);
+  if (it == g_menus.end()) return 0;
+  menu_item it2;
+  it2.id = uIDNewItem;
+  it2.flags = uFlags;
+  it2.text = lpNewItem ? utf16_to_utf8(lpNewItem) : std::string();
+  it2.submenu = (uFlags & 0x10 /*MF_POPUP*/) ? (void*)uIDNewItem : nullptr;
+  it->second.items.push_back(it2);
   return 1;
 }
 int TRT_STDCALL trt_AppendMenuA(void* hMenu, u32 uFlags, u64 uIDNewItem, const char* lpNewItem) {
-  (void)hMenu; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
+  if (!hMenu) return 0;
+  std::lock_guard<std::mutex> lk(g_menu_mu);
+  auto it = g_menus.find(hMenu);
+  if (it == g_menus.end()) return 0;
+  menu_item it2;
+  it2.id = uIDNewItem;
+  it2.flags = uFlags;
+  it2.text = ansi_to_utf8(lpNewItem);
+  it2.submenu = (uFlags & 0x10 /*MF_POPUP*/) ? (void*)uIDNewItem : nullptr;
+  it->second.items.push_back(it2);
   return 1;
 }
 int TRT_STDCALL trt_InsertMenuItemW(void* hmenu, u32 item, int fByPosition, const void* lpmi) {
@@ -1226,6 +1365,15 @@ int TRT_STDCALL trt_InsertMenuItemW(void* hmenu, u32 item, int fByPosition, cons
 int TRT_STDCALL trt_InsertMenuItemA(void* hmenu, u32 item, int fByPosition, const void* lpmi) {
   (void)hmenu; (void)item; (void)fByPosition; (void)lpmi;
   return 1;
+}
+int TRT_STDCALL trt_InsertMenuW(void* hMenu, u32 uPosition, u32 uFlags,
+                               u64 uIDNewItem, const u16* lpNewItem) {
+  return menu_insert_impl(hMenu, uPosition, uFlags, uIDNewItem,
+                          lpNewItem ? utf16_to_utf8(lpNewItem) : std::string());
+}
+int TRT_STDCALL trt_InsertMenuA(void* hMenu, u32 uPosition, u32 uFlags,
+                               u64 uIDNewItem, const char* lpNewItem) {
+  return menu_insert_impl(hMenu, uPosition, uFlags, uIDNewItem, ansi_to_utf8(lpNewItem));
 }
 int TRT_STDCALL trt_SetMenuItemInfoW(void* hmenu, u32 item, int fByPos, const void* lpmii) {
   (void)hmenu; (void)item; (void)fByPos; (void)lpmii;
@@ -2460,11 +2608,6 @@ void* TRT_STDCALL trt_CreateDialogParamA(void* hInst, const char* tmpl,
   return trt_CreateDialogParamW(hInst, nullptr, parent, dlgProc, initParam);
 }
 
-int TRT_STDCALL trt_InsertMenuW(void* hMenu, u32 uPosition, u32 uFlags,
-                                u64 uIDNewItem, const u16* lpNewItem) {
-  (void)uPosition; (void)uFlags; (void)uIDNewItem; (void)lpNewItem;
-  return hMenu ? 1 : 0;
-}
 
 int TRT_STDCALL trt_GetMenuItemInfoW(void* hMenu, u32 item, int fByPosition,
                                      void* lpmii) {
@@ -2685,6 +2828,189 @@ void* TRT_GUEST_ABI trt_LoadCursorFromFileA(const char* file) {
   return trt_LoadCursorFromFileW(w);
 }
 
+
+// ---- Missing desktop gaps: beep, dialog proc, DrawEdge, scroll info, ------
+// ---- ToAsciiEx, MapDialogRect --------------------------------------------
+extern "C" int TRT_STDCALL trt_DestroyWindow(void* hwnd);
+extern "C" int TRT_STDCALL trt_UpdateWindow(void* hwnd);
+extern "C" int TRT_STDCALL trt_IsWindow(void* hwnd);
+
+int TRT_STDCALL trt_MessageBeep(u32 uType) {
+  // Valid types: simple beep (0xFFFFFFFF), the 0x0000-0x40 system sounds and
+  // MB_USER (0x8000). The console has no audio device, so the notification is
+  // accepted and logged; a silent no-op that pretended to play would be worse.
+  const bool valid = (uType == 0xFFFFFFFFu) || (uType == 0x8000u) ||
+                     (uType <= 0x40u && (uType % 0x10u) == 0u);
+  if (!valid) { trt_SetLastError(87); return 0; }
+  char line[160];
+  snprintf(line, sizeof(line),
+           "user32: MessageBeep(type=0x%x) -> TRUE (no audio device; "
+           "notification accepted, nothing played)", uType);
+  trt_core_log(line);
+  return 1;
+}
+
+i64 TRT_STDCALL trt_DefDlgProcA(void* hDlg, u32 msg, u64 wp, i64 lp) {
+  // Default dialog procedure: WM_INITDIALOG succeeds, WM_CLOSE destroys the
+  // dialog, everything else falls through to DefWindowProc.
+  if (msg == 0x0110 /*WM_INITDIALOG*/) return 1;
+  if (msg == 0x0010 /*WM_CLOSE*/) { trt_DestroyWindow(hDlg); return 0; }
+  return trt_DefWindowProcA(hDlg, msg, wp, lp);
+}
+
+void TRT_STDCALL trt_DrawEdge(void* hdc, void* lprc, u32 uEdge, u32 uFlags) {
+  if (!hdc || !lprc) return;
+  const i32* r = (const i32*)lprc;
+  const i32 l = r[0], t = r[1], ri = r[2], b = r[3];
+  if (ri <= l || b <= t) return;
+  const i32 w = trt_raster::width(hdc), h = trt_raster::height(hdc);
+  if (w <= 0 || h <= 0) { LOG("user32: DrawEdge -> no raster surface for the DC"); return; }
+  const u32 light = trt_GetSysColor(13 /*COLOR_3DLIGHT*/);
+  const u32 dark  = trt_GetSysColor(14 /*COLOR_3DSHADOW*/);
+  const u32 face  = trt_GetSysColor(15 /*COLOR_3DFACE*/);
+  const bool outer = (uEdge & 0x3) != 0;
+  const bool inner = (uEdge & 0xC) != 0;
+  const bool raised = (uEdge & 0x5) != 0;
+  const bool sunken = (uEdge & 0xA) != 0;
+  const u32 outer_col = raised ? light : (sunken ? dark : face);
+  const u32 inner_col = raised ? dark : (sunken ? light : face);
+  auto hline = [&](i32 y, u32 col) {
+    if (y >= 0 && y < h) trt_raster::line(hdc, l, y, ri - 1, y, col, 1);
+  };
+  auto vline = [&](i32 x, u32 col) {
+    if (x >= 0 && x < w) trt_raster::line(hdc, x, t, x, b - 1, col, 1);
+  };
+  const bool mixed = (uFlags & 0xF) == 0x0C;  // BF_MIXED: all four edges
+  if (mixed) {
+    if (outer) {
+      vline(l, outer_col); vline(ri - 1, outer_col);
+      hline(t, outer_col); hline(b - 1, outer_col);
+    }
+    if (inner) {
+      vline(l + 1, inner_col); vline(ri - 2, inner_col);
+      hline(t + 1, inner_col); hline(b - 2, inner_col);
+    }
+    return;
+  }
+  if (uFlags & 0x1 /*BF_LEFT*/)  { if (outer) vline(l, outer_col);       if (inner) vline(l + 1, inner_col); }
+  if (uFlags & 0x2 /*BF_TOP*/)   { if (outer) hline(t, outer_col);       if (inner) hline(t + 1, inner_col); }
+  if (uFlags & 0x4 /*BF_RIGHT*/) { if (outer) vline(ri - 1, outer_col);  if (inner) vline(ri - 2, inner_col); }
+  if (uFlags & 0x8 /*BF_BOTTOM*/){ if (outer) hline(b - 1, outer_col);   if (inner) hline(b - 2, inner_col); }
+}
+
+struct scrollinfo_local {
+  u32 cbSize;
+  u32 fMask;
+  i32 nMin;
+  i32 nMax;
+  u32 nPage;
+  i32 nPos;
+  i32 nTrackPos;
+};
+static_assert(sizeof(scrollinfo_local) == 28, "SCROLLINFO x64 layout drift");
+
+struct scroll_state { i32 min, max, page, pos; };
+static std::mutex g_scroll_mu;
+static std::unordered_map<u64, scroll_state> g_scroll;
+
+static u64 scroll_key(void* hwnd, u32 bar) {
+  return ((u64)(uintptr_t)hwnd) ^ ((u64)bar << 40);
+}
+
+static void scroll_get(void* hwnd, u32 bar, scroll_state* st) {
+  std::lock_guard<std::mutex> lk(g_scroll_mu);
+  auto it = g_scroll.find(scroll_key(hwnd, bar));
+  if (it == g_scroll.end()) *st = scroll_state{0, 0, 0, 0};
+  else *st = it->second;
+}
+
+static void scroll_set(void* hwnd, u32 bar, const scroll_state* st) {
+  std::lock_guard<std::mutex> lk(g_scroll_mu);
+  g_scroll[scroll_key(hwnd, bar)] = *st;
+}
+
+int TRT_STDCALL trt_GetScrollInfo(void* hwnd, u32 bar, scrollinfo_local* ps) {
+  if (!ps) { trt_SetLastError(87); return 0; }
+  if (!trt_IsWindow(hwnd)) { trt_SetLastError(1400); return 0; }  // ERROR_INVALID_WINDOW_HANDLE
+  if (bar != 0 && bar != 1 && bar != 2) { trt_SetLastError(87); return 0; }
+  ps->cbSize = sizeof(scrollinfo_local);
+  ps->fMask = 0x17;  // SIF_ALL
+  ps->nMin = 0; ps->nMax = 0; ps->nPage = 0; ps->nPos = 0; ps->nTrackPos = 0;
+  scroll_state st;
+  scroll_get(hwnd, bar, &st);
+  ps->nMin = st.min; ps->nMax = st.max; ps->nPage = st.page;
+  ps->nPos = st.pos; ps->nTrackPos = st.pos;
+  return 1;
+}
+
+int TRT_STDCALL trt_SetScrollInfo(void* hwnd, u32 bar, scrollinfo_local* lpsi, int redraw) {
+  if (!lpsi) { trt_SetLastError(87); return 0; }
+  if (lpsi->cbSize != sizeof(scrollinfo_local)) { trt_SetLastError(87); return 0; }
+  if (!trt_IsWindow(hwnd)) { trt_SetLastError(1400); return 0; }
+  if (bar != 0 && bar != 1 && bar != 2) { trt_SetLastError(87); return 0; }
+  scroll_state st;
+  scroll_get(hwnd, bar, &st);
+  const u32 mask = lpsi->fMask;
+  if (mask & 0x1 /*SIF_RANGE*/) { st.min = lpsi->nMin; st.max = lpsi->nMax; }
+  if (mask & 0x2 /*SIF_PAGE*/)  st.page = lpsi->nPage;
+  if (mask & 0x4 /*SIF_POS*/)   st.pos = lpsi->nPos;
+  if (mask & 0x10 /*SIF_TRACKPOS*/) st.pos = lpsi->nTrackPos;
+  if (mask & 0x8 /*SIF_DISABLENOSCROLL*/ && st.max < st.min) st.max = st.min;
+  const i32 range = st.max - st.min + 1;
+  if (st.max >= st.min && (i32)st.page > range) st.page = range;
+  if (st.pos < st.min) st.pos = st.min;
+  if (st.pos > st.max) st.pos = st.max;
+  scroll_set(hwnd, bar, &st);
+  lpsi->nMin = st.min; lpsi->nMax = st.max; lpsi->nPage = st.page;
+  lpsi->nPos = st.pos; lpsi->nTrackPos = st.pos;
+  if (redraw) {
+    trt_InvalidateRect((u64)(uintptr_t)hwnd, nullptr, 1);
+    trt_UpdateWindow(hwnd);
+  }
+  return 1;
+}
+
+int TRT_STDCALL trt_ToAsciiEx(u32 uCodePage, u16 wc, char* lpchar,
+                             bool* lpUsedDefaultChar) {
+  if (!lpchar) { trt_SetLastError(87); return 0; }
+  char tmp[8];
+  int n = 0;
+  bool used = false;
+  if (uCodePage == 65001 /*UTF-8*/) {
+    if (wc < 0x80) { tmp[0] = (char)wc; n = 1; }
+    else if (wc < 0x800) {
+      tmp[0] = (char)(0xC0 | (wc >> 6)); tmp[1] = (char)(0x80 | (wc & 0x3F)); n = 2;
+    } else {  // u16: always <= 0xFFFF
+      tmp[0] = (char)(0xE0 | (wc >> 12));
+      tmp[1] = (char)(0x80 | ((wc >> 6) & 0x3F));
+      tmp[2] = (char)(0x80 | (wc & 0x3F));
+      n = 3;
+    }
+  } else if (uCodePage == 0 /*CP_ACP*/ || uCodePage == 1252) {
+    if (!cp1252_encode(wc, tmp)) { tmp[0] = '?'; n = 1; used = true; }
+    else n = 1;
+  } else {
+    char line[192];
+    snprintf(line, sizeof(line),
+             "user32: ToAsciiEx(code page %lu, U+%04X) -> default '?' "
+             "(code page not implemented)", (unsigned long)uCodePage, wc);
+    LOG(line);
+    tmp[0] = '?'; n = 1; used = true;
+  }
+  memcpy(lpchar, tmp, (size_t)n);
+  if (lpUsedDefaultChar) *lpUsedDefaultChar = used ? 1 : 0;
+  return n;
+}
+
+void TRT_STDCALL trt_MapDialogRect(void* hDlg, void* lpRect) {
+  (void)hDlg;
+  if (!lpRect) return;
+  const u32 bu = trt_GetDialogBaseUnits();
+  const i32 cx = (i32)(bu & 0xFFFF), cy = (i32)(bu >> 16);
+  i32* r = (i32*)lpRect;
+  r[0] *= cx; r[1] *= cy; r[2] *= cx; r[3] *= cy;
+}
+
 static const trt_named_fn k_u32_gap_fns[] = {
   {"RegisterClassW", (void*)&trt_RegisterClassW},
   {"RegisterClassA", (void*)&trt_RegisterClassA},
@@ -2785,6 +3111,7 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"CloseClipboard", (void*)&trt_CloseClipboard},
   {"EmptyClipboard", (void*)&trt_EmptyClipboard},
   {"GetClipboardData", (void*)&trt_GetClipboardData},
+  {"GetClipboardOwner", (void*)&trt_GetClipboardOwner},
   {"SetClipboardData", (void*)&trt_SetClipboardData},
   {"IsClipboardFormatAvailable", (void*)&trt_IsClipboardFormatAvailable},
   {"RegisterClipboardFormatW", (void*)&trt_RegisterClipboardFormatW},
@@ -3008,6 +3335,7 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"CreateDialogParamW", (void*)&trt_CreateDialogParamW},
   {"CreateDialogParamA", (void*)&trt_CreateDialogParamA},
   {"InsertMenuW", (void*)&trt_InsertMenuW},
+  {"InsertMenuA", (void*)&trt_InsertMenuA},
   {"GetMenuItemInfoW", (void*)&trt_GetMenuItemInfoW},
   {"DeleteMenu", (void*)&trt_DeleteMenu},
   {"GetClipboardFormatNameA", (void*)&trt_GetClipboardFormatNameA},
@@ -3033,6 +3361,13 @@ static const trt_named_fn k_u32_gap_fns[] = {
   {"DdeQueryStringA", (void*)&trt_DdeQueryStringA},
   {"DdeFreeStringHandle", (void*)&trt_DdeFreeStringHandle},
   {"DdeGetLastError", (void*)&trt_DdeGetLastError},
+  {"MessageBeep", (void*)&trt_MessageBeep},
+  {"DefDlgProcA", (void*)&trt_DefDlgProcA},
+  {"DrawEdge", (void*)&trt_DrawEdge},
+  {"GetScrollInfo", (void*)&trt_GetScrollInfo},
+  {"SetScrollInfo", (void*)&trt_SetScrollInfo},
+  {"ToAsciiEx", (void*)&trt_ToAsciiEx},
+  {"MapDialogRect", (void*)&trt_MapDialogRect},
 };
 
 void trt_u32_gap_register(void) {

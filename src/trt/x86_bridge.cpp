@@ -1128,7 +1128,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"advapi32","GetLengthSid",1},{"advapi32","GetSidSubAuthority",2},
         {"advapi32","GetSidSubAuthorityCount",1},{"advapi32","ConvertSidToStringSidW",2},
         {"advapi32","ConvertStringSecurityDescriptorToSecurityDescriptorW",4},
-        {"advapi32","InitializeSecurityDescriptor",2},{"advapi32","SetSecurityDescriptorDacl",4},
+        {"advapi32","InitializeSecurityDescriptor",2},{"advapi32","SetSecurityDescriptorDacl",4},{"advapi32","SetSecurityDescriptorOwner",2},
         {"advapi32","CheckTokenMembership",3},{"advapi32","LookupPrivilegeValueA",3},
         {"advapi32","LookupPrivilegeValueW",3},{"advapi32","AdjustTokenPrivileges",6},
         {"advapi32","LsaNtStatusToWinError",1},
