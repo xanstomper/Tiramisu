@@ -664,6 +664,71 @@ all verified offline; gate rc=0, 42× ALL PASS, corpus 8/8 load, 5/5 run-depth):
   regressions test_game_boot/test_d3d12/test_wave2/test_d3d ALL PASS;
   RACCOIN `1 booted, 0 failed` (log `/tmp/opencode/raccoin-tri.log`).
 
+### 2026-12-21 — D3D sweep measured (b13-t6)
+
+Measured 2026-12-21 ~00:30 UTC on the Skye build host, `~/tiramisu` @
+`35c2c75` (dirty=1, untracked `tiramisu-swarm/` only), under
+`flock -w 1800 /tmp/tiramisu-build.lock`. `libtrt.a` rebuilt from current
+sources (precompile 211.97 s), then every test rebuilt with
+`clang++ 19 -std=c++20 -O2 -Wall -no-pie` and run with its guest PE.
+Logs: `~/b13t6-results/{sweep.log,run_<test>.log,summary.txt}`.
+`test_d3d12` segfaults at this commit (b13-t0 fixing the `queue_exec_lists`
+sentinel deref) — this row is pre-fix; b13-t4 re-run is post-fix.
+
+| suite | build s | run s | rc | pass/fail | result |
+|---|---|---|---|---|---|
+| d3d12 | 0.53 | 0.02 | 139 | 0/0 (SIGSEGV before first check) | FAIL |
+| d3d12_rootsig | 0.57 | 0.03 | 0 | 37/0 | PASS |
+| d3d12_desc | 0.81 | 0.02 | 0 | 78 checks / 0 failures | PASS |
+| d3d12_triangle | 2.14 | 0.04 | 0 | 3/0 | PASS |
+| d3d9 | 0.73 | 0.06 | 0 | 40/0 | PASS |
+| d3d8 | 0.66 | 0.05 | 0 | 24/0 | PASS |
+| d3d | 1.02 | 0.06 | 0 | 79/0 | PASS |
+| d3dx | 0.63 | 0.03 | 0 | 21/0 | PASS |
+| d3dx9 | 0.56 | 0.04 | 0 | 14/0 | PASS |
+| ddraw | 0.57 | 0.05 | 0 | 15/0 | PASS |
+| wave2 | 4.49 | 0.10 | 0 | 128/0 | PASS |
+| d3dx8 | — | — | — | — | GAP: no test/def/guest, no build-test.sh entry |
+
+10/11 runnable suites green, 0 FAIL; `d3d12` is the only crash (rc 139, empty
+log, no checks printed), not an assertion failure. `d3d12_desc` prints
+`checks=N failures=0`, so its count comes from its own summary line.
+
+**d3dx8 gap:** no `tests/test_d3dx8.cpp`, `src/guest/d3dx8.def` or
+`src/guest/guest_d3dx8.c` anywhere, and no d3dx8 section in
+`tools/build-test.sh` — unrunnable, not failing. Scaffold in flight in
+b13-t1; re-run this row when it lands. Any d3dx8 "pass" before then would be
+fabricated.
+
+**Silent stubs (14, all unlogged at this commit).** `dev_unimpl`
+(`bridge_d3d12.cpp:3958`, `return k_e_notimpl;`) backs device vtbl slots
+30 `CreateReservedResource`, 31 `CreateSharedHandle`, 32 `OpenSharedHandle`,
+33 `OpenSharedHandleByName`, 44 `CreatePipelineLibrary`,
+48 `OpenExistingHeapFromAddress`, 49 `OpenExistingHeapFromFileMapping`,
+52 `CreateProtectedResourceSession`, 55 `CreateReservedResource1` — one marker
+at 3958 names all nine. `df_exp` (:4241) and
+`trt_D3D12EnableExperimentalFeatures` (:4529-4533, no hook set) each return
+`E_NOTIMPL` silently, as do the three `D3D12Core*` exports
+(`D3D12CoreCreateLayeredDevice`/`GetLayeredDeviceSize`/`RegisterLayers` →
+`trt_D3D12Core_unimpl`, :4535).
+
+**Unlogged NOTIMPL early-outs (8).** `bridge_d3d8.cpp:616` `res8_GetPrivateData`,
+:641 `tex8_GetLevelDesc`, :644 `tex8_GetSurfaceLevel`;
+`bridge_d3d9.cpp:536` `d9_RegisterSoftwareDevice`, :1310
+`devex_SetConvolutionMonoKernel`, :1314 `devex_ComposeRects`, :1333
+`devex_CheckResourceResidency`, :1643 `res_GetPrivateData` — all
+`D3DERR_NOTIMPL_`, no log. b13-t3 is adding markers at these 22 sites with
+behaviour unchanged.
+
+**Build-gate timings.** libtrt.a precompile 211.97 s (88 TUs, `-P4`,
+`-Werror`); 11 test links 11.13 s total (0.53–4.49 each); 11 runs 0.41 s
+total; sweep wall 225 s including the precompile. Precompile is load-dependent
+(216.5 s at load ≈4, 291.4 s at load ≈10), so ~3.5–5 min for step 0 on this
+4-CPU box. Full offline gate reference, not re-measured here (35 min would
+hold the lock b13-t3 was tuning): b05-t8 measured 2061 s cached (SEC 0
+skipped) and ≈2500 s cold (+490 s precompile), corpus 6b/6c = 1632 s
+dominant — that predates the fmod-event/wave2/d3d12-test edits, so it is a
+baseline, not a current number.
 ---
 
 ## W0 — hygiene first (fast, no design, high value)
