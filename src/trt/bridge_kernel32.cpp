@@ -1980,6 +1980,9 @@ void trt_bridge_boot(const trt_backend* be) {
   trt_bridge_register_ddraw();
   // d3dx9: D3DX math/textures/sprites (M6 coverage) — most-versions
   trt_bridge_register_d3dx9();
+  // d3dx8: same math/texture/sprite/shader surface on the d3dx8 module
+  // names (M6 coverage; shares the d3dx9 implementations)
+  trt_bridge_register_d3dx8();
   // d3d8: the 2001-2004 generation on the same backend hooks (M7)
   trt_bridge_register_d3d8();
   // openal32: the Minecraft-generation audio API onto the same sink

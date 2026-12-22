@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 int trt_bridge_register_d3dx9(void);
+int trt_bridge_register_d3dx8(void);
 
 #ifdef __cplusplus
 }

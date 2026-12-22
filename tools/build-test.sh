@@ -718,7 +718,20 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_d3dx9"
 "$out/test_d3dx9" "$out/guest_d3dx9.exe"
 
-# --- 17. mmedia: msacm32/msvfw32/winspool probes (M6 coverage) --------------
+# --- 16b. d3dx8: D3DX8 math + textures + sprite (M6 coverage) ------------
+rm -f "$out/d3dx8.lib"
+"$LLD_LINK" /lib /def:src/guest/d3dx8.def /out:"$out/d3dx8.lib" /machine:x64 /noentry
+"$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_d3dx8.c -o "$out/guest_d3dx8.obj"
+"$LLD_LINK" "$out/guest_d3dx8.obj" "$out/d3dx8.lib" \
+  /NODEFAULTLIB /ENTRY:guest_d3dx8_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x1F00000 /OUT:"$out/guest_d3dx8.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3dx8.cpp "$out/libtrt.a" \
+  -o "$out/test_d3dx8"
+"$out/test_d3dx8" "$out/guest_d3dx8.exe"
+
+# --- 17. mmedia: msacm32/msvfw32/winspool probes (M6 coverage) ------------------
 rm -f "$out/msacm.lib" "$out/msvfw.lib" "$out/winspool.lib"
 "$LLD_LINK" /lib /def:src/guest/msacm.def /out:"$out/msacm.lib" /machine:x64 /noentry
 "$LLD_LINK" /lib /def:src/guest/msvfw.def /out:"$out/msvfw.lib" /machine:x64 /noentry

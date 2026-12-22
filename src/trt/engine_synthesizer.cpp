@@ -1656,6 +1656,7 @@ int trt_autonomous_provision_runtime(const trt_backend* be, const trt_engine_pro
   trt_bridge_register_d3d12();
   trt_bridge_register_d3d9();
   trt_bridge_register_d3dx9();
+  trt_bridge_register_d3dx8();
   trt_bridge_register_d3d8();
   trt_bridge_register_ddraw();
   trt_bridge_register_vulkan();

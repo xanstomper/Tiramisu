@@ -495,7 +495,7 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileInMemory(void* dev,
       t.bpp = 4;  // expand 24bpp to 32
       t.px = d + off;
       char line[96];
-      snprintf(line, sizeof(line), "d3dx9: BMP texture %ux%u %u-bpp",
+      snprintf(line, sizeof(line), "d3dx: BMP texture %ux%u %u-bpp",
                t.w, t.h, bpp);
       log_line(line);
     }
@@ -507,7 +507,7 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileInMemory(void* dev,
     t.bpp = d[16] >= 32 ? 4 : (d[16] == 24 ? 3 : 0);
     t.px = d + 18 + d[0];  // + id length
     char line[96];
-    snprintf(line, sizeof(line), "d3dx9: TGA texture %ux%u", t.w, t.h);
+    snprintf(line, sizeof(line), "d3dx: TGA texture %ux%u", t.w, t.h);
     log_line(line);
   }
   if (!t.w || !t.h || !t.bpp || !t.px) {
@@ -522,7 +522,7 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileInMemory(void* dev,
     }
     char line[96];
     snprintf(line, sizeof(line),
-             "d3dx9: CreateTextureFromFileInMemory (container unparsed)");
+             "d3dx: CreateTextureFromFileInMemory (container unparsed)");
     log_line(line);
     return rc;  // the parser's named failure
   }
@@ -621,7 +621,7 @@ int TRT_GUEST_ABI dx_AssembleShader(const char* src, u32 len,
   memcpy(b + 1, src, len);
   *code_out = b;
   char line[80];
-  snprintf(line, sizeof(line), "d3dx9: AssembleShader %u bytes", len);
+  snprintf(line, sizeof(line), "d3dx: AssembleShader %u bytes", len);
   log_line(line);
   return 0;
 }
@@ -784,7 +784,7 @@ int TRT_GUEST_ABI dx_CreateSprite(void* dev, void** out_sprite) {
   s->ref = 1;
   *out_sprite = s;
   char line[64];
-  snprintf(line, sizeof(line), "d3dx9: CreateSprite");
+  snprintf(line, sizeof(line), "d3dx: CreateSprite");
   log_line(line);
   return 0;
 }
@@ -945,7 +945,7 @@ int TRT_GUEST_ABI dx_CreateMatrixStack(u32 /*flags*/, void** pp_stack) {
   return 0;
 }
 
-int trt_bridge_register_d3dx9(void) {
+static const trt_named_fn* d3dx_fns(int* count) {
   static const trt_named_fn k_fns[] = {
       {"D3DXMatrixIdentity", (void*)&dx_MatrixIdentity},
       {"D3DXMatrixTranslation", (void*)&dx_MatrixTranslate},
@@ -987,34 +987,51 @@ int trt_bridge_register_d3dx9(void) {
       {"D3DXCreateMatrixStack", (void*)&dx_CreateMatrixStack},
       {"D3DXCreateSprite", (void*)&dx_CreateSprite},
   };
-  trt_module_register("d3dx9_43.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+  if (count) *count = (int)(sizeof(k_fns) / sizeof(k_fns[0]));
+  return k_fns;
+}
+
+int trt_bridge_register_d3dx9(void) {
+  int n = 0;
+  const trt_named_fn* k_fns = d3dx_fns(&n);
+  trt_module_register("d3dx9_43.dll", TRT_ROUTE_BUILTIN, k_fns, n);
   trt_module_register("d3dx9_42.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_41.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_40.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_39.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_38.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_37.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_36.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_35.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_34.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_33.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_32.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
   trt_module_register("d3dx9_31.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
-  trt_module_register("d3dx9_30.dll", TRT_ROUTE_BUILTIN, k_fns,
-                      (int)(sizeof(k_fns) / sizeof(k_fns[0])));
+                      n);
+  trt_module_register("d3dx9_30.dll", TRT_ROUTE_BUILTIN, k_fns, n);
+  return 0;
+}
+
+int trt_bridge_register_d3dx8(void) {
+  int n = 0;
+  const trt_named_fn* k_fns = d3dx_fns(&n);
+  // d3dx8_92.dll is the common runtime; d3dx8_81.dll for older titles.
+  // The math/texture/sprite/shader surface uses the same D3DXMATRIX /
+  // D3DXVECTOR layouts and stdcall signatures as d3dx9, so the shared
+  // implementations are correct for d3dx8 guests.
+  trt_module_register("d3dx8_92.dll", TRT_ROUTE_BUILTIN, k_fns, n);
+  trt_module_register("d3dx8_81.dll", TRT_ROUTE_BUILTIN, k_fns, n);
   return 0;
 }
 
