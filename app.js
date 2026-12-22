@@ -47,11 +47,153 @@ all('dialog').forEach(d=>{
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()
   }
 })
-const screens=[
-  ['home','Tiramisu home screen','Pick up a recent game from the home screen. Press View and Menu together during play to bring up Tiramisu.'],
-  ['library','Game library arranged by title','Browse installed games, filter by drive and launch a title with your controller. The film shows an example library. Check compatibility below.'],
-  ['themes','Winter theme in the appearance editor','Choose your colors, adjust the background brightness and tune motion. Save a theme to return to it later.']
+// Standalone sample data. The demo has no console, Steam or account connection.
+const catalog=[
+  [367520,'Hollow Knight'],[504230,'Celeste'],[1145360,'Hades'],[268910,'Cuphead'],
+  [588650,'Dead Cells'],[620,'Portal 2'],[646570,'Slay the Spire'],[413150,'Stardew Valley']
 ]
+const themes=[
+  ['Glacier','#a2e7ff','#203f6a','#438cb1','#10162d'],
+  ['Rose','#ffa7cb','#7e1f59','#de5e86','#2c102a'],
+  ['Jade','#90f8c9','#135047','#1ba592','#0c211e'],
+  ['Iris','#c3b5ff','#49287c','#9576d8','#1e1435'],
+  ['Sunset','#ffca79','#963844','#ef9156','#2c1426'],
+  ['Silver','#eff2f4','#474953','#868a90','#161617']
+]
+const pages=['home','library','themes']
+const captions=[
+  'Choose a cover to switch games. Star a favorite, then find it in Library.',
+  'Sort the sample library, view favorites or select a game to feature it on Home. Check console tests below for compatibility.',
+  'Try a color theme, adjust the light and watch the landscape move. Your colors follow you back to Home and Library.'
+]
+const panels=all('.dashboard'),panelButtons=all('.switch button'),home=$('#home-tab')
+const favorites=new Set(),preview=$('.console'),favoritesBtn=$('#favorite')
+const tilePath=(id,art)=>'media/launcher/'+id+'-'+art+'.webp'
+let pick=0, recent=[0,1,2,3], filter=false, sort=false, scenicMotion=!paused
+function animateView(el,frames,duration=560,delay=0){
+  if(!paused&&el.animate)el.animate(frames,{duration,delay,easing:ease,fill:'backwards'})
+}
+function showPanel(index,auto=false){
+  const name=pages[index]
+  if(screenEl.dataset.view===name)return
+  if(auto&&screenEl.contains(document.activeElement)&&document.activeElement.matches(':focus-visible'))return
+  const focusInside=screenEl.contains(document.activeElement)
+  screenEl.dataset.view=name
+  panels.forEach((el,i)=>{el.hidden=i!==index})
+  panelButtons.forEach((btn,i)=>btn.setAttribute('aria-pressed',String(i===index)))
+  $('#viewLabel').textContent=panelButtons[index].textContent
+  $('#caption').textContent=captions[index]
+  if(index===1)renderLibrary()
+  if(index===0)animateView($('.backdrop'),[{transform:'scale(1.12)',opacity:.25},{transform:'none',opacity:1}],820)
+  if(index===2)animateView($('.scenery'),[{transform:'scale(1.16) translateY(5%)'},{transform:'none'}],970)
+  enter(index===2?$('.palette'):index===0?$('.feature'):$('.libTitle'),18,490)
+  if(focusInside&&!auto)panelButtons[index].focus({preventScroll:true})
+}
+panelButtons.forEach((btn,i)=>btn.onclick=()=>showPanel(i))
+function makeTile(i,lib){
+  const [id,name]=catalog[i], btn=document.createElement('button'), img=new Image()
+  img.alt='';img.loading='lazy';img.decoding='async';img.src=tilePath(id,'card')
+  btn.className='gameTile';btn.title=name;btn.setAttribute('aria-label',name)
+  if(!lib)btn.setAttribute('aria-pressed',String(i===pick))
+  btn.append(img)
+  if(lib&&favorites.has(i)){
+    const star=document.createElement('b')
+    star.textContent='★';star.setAttribute('aria-hidden','true');btn.append(star)
+  }
+  btn.onclick=()=>selectGame(i)
+  return btn
+}
+function syncStar(){
+  const name=catalog[pick][1],fav=favorites.has(pick)
+  favoritesBtn.setAttribute('aria-pressed',String(fav))
+  favoritesBtn.setAttribute('aria-label','Favorite '+name)
+  favoritesBtn.title=fav?'Remove from favorites':'Add to favorites'
+}
+function renderShelf(){
+  $('.covers').replaceChildren(...recent.map(i=>makeTile(i,false)))
+  $('#counter').textContent=(recent.indexOf(pick)+1)+' / '+recent.length
+  syncStar()
+}
+function selectGame(i){
+  const [id,name]=catalog[i]
+  const inLibrary=screenEl.dataset.view==='library'
+  if(!recent.includes(i)){recent=[i,...recent.slice(0,3)];pick=i;renderShelf()}
+  pick=i
+  all('.covers button').forEach((btn,j)=>btn.setAttribute('aria-pressed',String(recent[j]===i)))
+  $('#counter').textContent=(recent.indexOf(i)+1)+' / '+recent.length
+  syncStar()
+  const hero=$('.backdrop'),logo=$('.gameLogo')
+  hero.src=tilePath(id,'wide');hero.loading='eager'
+  logo.src=tilePath(id,'logo');logo.alt=name;logo.loading='eager'
+  if(inLibrary)showPanel(0)
+  else animateView(hero,[{opacity:.26,transform:'scale(1.09)'},{opacity:1,transform:'none'}],740)
+  enter(logo,15,480)
+}
+function renderLibrary(){
+  const ids=catalog.map((_,i)=>i).filter(i=>!filter||favorites.has(i))
+  if(sort)ids.sort((a,b)=>catalog[a][1].localeCompare(catalog[b][1]))
+  const cards=ids.map(i=>makeTile(i,true))
+  $('.tiles').replaceChildren(...cards)
+  cards.forEach((el,i)=>animateView(el,[{transform:'translateY(16%) scale(.93)',opacity:.15},{transform:'none',opacity:1}],480,i*36))
+  $('.empty').hidden=!!ids.length
+  $('#gameCount').textContent=ids.length+' '+(ids.length===1?'game':'games')+(filter?' in favorites':' in sample library')
+  $('.filter').setAttribute('aria-pressed',String(filter))
+  $('.sort').setAttribute('aria-pressed',String(sort))
+}
+favoritesBtn.onclick=()=>{
+  if(favorites.has(pick))favorites.delete(pick);else favorites.add(pick)
+  syncStar();animateView($('#favorite svg'),[{transform:'scale(.7)'},{transform:'scale(1.28)'},{transform:'scale(1)'}],370)
+}
+$('.filter').onclick=()=>{filter=!filter;renderLibrary()}
+$('.sort').onclick=()=>{sort=!sort;renderLibrary()}
+$('#browse').onclick=()=>showPanel(1)
+$('.empty button').onclick=()=>showPanel(0)
+home.onkeydown=e=>{
+  if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return
+  e.preventDefault()
+  const idx=(recent.indexOf(pick)+(e.key==='ArrowRight'?1:3))%4
+  selectGame(recent[idx]);all('.covers button')[idx].focus({preventScroll:true})
+}
+renderShelf()
+themes.forEach(([name,accent,sky,haze,depth],i)=>{
+  const btn=document.createElement('button')
+  btn.title=name;btn.setAttribute('aria-label',name)
+  btn.style.background=accent;btn.setAttribute('aria-pressed',String(i===0))
+  btn.onclick=()=>{
+    for(const [key,color] of Object.entries({accent,sky,haze,depth}))screenEl.style.setProperty('--'+key,color)
+    all('.swatches button').forEach(b=>b.setAttribute('aria-pressed',String(btn===b)))
+    $('#themeName').textContent=name
+    animateView($('.scenery circle'),[{transform:'translateY(14%)',opacity:0},{transform:'none',opacity:1}],690)
+  }
+  $('.swatches').append(btn)
+})
+for(let i=0;i<12;i++){
+  const path=document.createElementNS('http://www.w3.org/2000/svg','path')
+  let d='M-100 460'
+  for(let x=-100;x<=900;x+=6){
+    const y=206+i*20+31*sin(.013*x+i*.6)+12*sin(.02*x-i*.27)
+    d+=' L'+x+' '+y.toFixed(1)
+  }
+  path.setAttribute('d',d+' V460Z');path.setAttribute('fill','var(--depth)')
+  path.setAttribute('fill-opacity',.12+.04*i)
+  path.setAttribute('stroke','var(--accent)');path.setAttribute('stroke-opacity',.4)
+  path.style.animationDelay=-(i*2.7)+'s'
+  $('.ridges').append(path)
+}
+$('#light').oninput=e=>{
+  screenEl.style.setProperty('--light',e.target.value/100)
+  $('output').textContent=e.target.value+'%'
+}
+function syncFlow(){
+  const enabled=!paused&&scenicMotion
+  $('#flow').setAttribute('aria-checked',String(enabled))
+  preview.classList.toggle('quiet',!enabled)
+}
+$('#flow').onclick=()=>{
+  if(paused){scenicMotion=true;setMotion(false)}
+  else scenicMotion=!scenicMotion
+  syncFlow()
+}
 const games=[
   ['cuphead','Cuphead main menu','Cuphead reached the tutorial, the overworld and Forest Follies gameplay at 1280 × 720.'],
   ['celeste','Celeste title screen','Celeste reached Chapter 1, Forsaken City. The test captured movement, jumps and climbing with audio disabled.'],
@@ -70,7 +212,7 @@ function deck(container,items,img,label) {
     enter(img,14,480)
   })
 }
-deck('.switch',screens,$('.screen img'),$('#caption'))
+
 deck('#titles',games,$('figure img'),$('figcaption'))
 all('details').forEach(el=>{
   el.addEventListener('toggle',()=>{
@@ -149,7 +291,7 @@ let current=-1,showHero=false
 // scroll restoration and backwards scrubbing follow the same route.
 const stage=$('.stage'), artEl=$('.art'), copy=$('.copy'), iris=$('#iris')
 const splash=$('.splash'), orbit=$('#orbit'), rail=$('.rail'), reel=$('#reel')
-const track=$('.strip'), gallery=$('.gallery'), tabs=all('.switch button')
+const track=$('.strip'), gallery=$('.gallery')
 const narrow=matchMedia('(max-width:730px)')
 let heroP=0, clip=0, playing=false, lastPanel=-1, target=0
 const turn=[], base=bear.getAttribute('src')
@@ -174,7 +316,7 @@ function prefetch(){
   if(loaded||!playing||navigator.connection?.saveData||navigator.connection?.effectiveType==='2g')return
   loaded=true
   // Cover the turn with every fourth image first, then fill in between.
-  const order=[0,2,1,3].flatMap(offset=>Array.from({length:15},(_,i)=>i*4+offset))
+  const order=(innerWidth<600?[0,2]:[0,2,1,3]).flatMap(offset=>Array.from({length:15},(_,i)=>i*4+offset))
   function next(){
     if(!order.length)return
     const i=order.shift(), f=turn[i]=new Image()
@@ -192,7 +334,7 @@ function score(top){
     root.classList.toggle('run',canPin)
   }
   const range=sections[0].offsetHeight-stage.offsetHeight
-  const vp=stage.offsetHeight
+  const vp=stage.offsetHeight-top
   const t=heroP=playing?clamp(scrollY/Math.max(1,range)):0
   const converge=phase(t,0,.39), fly=phase(t,.36,.77)
   const out=phase(t,.02,.26), disappear=phase(t,.58,.82)
@@ -217,21 +359,36 @@ function score(top){
   rail.classList.toggle('invert',fly>.61)
   transform($('#meter'),'scaleX('+clamp(scrollY/Math.max(1,root.scrollHeight-innerHeight))+')')
   const rr=reel.getBoundingClientRect()
-  const p=clamp((top-rr.top)/Math.max(1,rr.height-$('.theater').offsetHeight))
+  const p=clamp((-rr.top)/Math.max(1,rr.height-$('.theater').offsetHeight))
   const entering=phase(1-rr.top/innerHeight,.05,1)
   const panel=Math.min(2,Math.floor(p*3))
   if(playing&&panel!==lastPanel){
     lastPanel=panel
-    tabs[panel].click()
+    showPanel(panel,true)
   }
   const dip=playing?Math.pow(Math.abs(sin(p*3*Math.PI/2)),10):0
   const intro=paused?0:1-entering
+  preview.classList.toggle("rest",rr.top>innerHeight||rr.bottom<0)
   transform(screenEl,'translateY('+(9*intro)+'vh) rotateX('+(24*intro)+'deg) rotateY('+(-18*intro+dip*(p<.5?-10:10))+'deg) scale('+(1-.32*intro-.08*dip)+')')
   const g=gallery.getBoundingClientRect(), progress=clamp((innerHeight-g.top)/(innerHeight+g.height))
   transform(track,'translate3d('+(-progress*(track.offsetWidth-innerWidth))+'px,0,0)')
 }
 
+let scrollRef=0
+function followScroll(){
+  const y=Math.max(0,Math.min(scrollY,root.scrollHeight-innerHeight))
+  if(header.classList.contains('expanded')||$('dialog[open]'))return
+  if(y<48||y<scrollRef-9){
+    header.classList.remove('away')
+    scrollRef=y
+  }else if(y>scrollRef+14){
+    header.classList.toggle('away',y>56)
+    scrollRef=y
+  }
+}
+header.addEventListener('focusin',()=>header.classList.remove('away'))
 function refresh(){
+  followScroll()
   const top=header.offsetHeight
   header.classList.toggle('scrolled',scrollY>2)
   let idx=sections.reduce((a,s,i)=>s.getBoundingClientRect().top<=top+innerHeight*.23?i:a,0)
@@ -246,26 +403,18 @@ function refresh(){
   let moving=false
   for(const a of art){
     const r=a.canvas.getBoundingClientRect()
-    a.visible=r.width>0&&r.top<innerHeight&&r.bottom>0&&(!header.classList.contains('expanded')||a.canvas.id==='menuart')
+    a.visible=!(a.canvas.id==='portal'&&clip>=.999)&&r.width>0&&r.top<innerHeight&&r.bottom>0&&(!header.classList.contains('expanded')||a.canvas.id==='menuart')
     moving||=a.visible
   }
   draw()
   cancelAnimationFrame(frame)
   if(moving&&!paused&&!document.hidden&&!$('dialog[open]'))frame=requestAnimationFrame(tick)
 }
-const paths=Array.from({length:9},()=>{
-  const path=document.createElementNS('http://www.w3.org/2000/svg','path')
-  $('#cord').append(path);return path
-})
 function draw(){
   const t=paused?0:time
   if(showHero){
     const recede=phase(heroP,0,.42)
     bear.style.transform=paused?'none':'translate3d('+tiltX*8+'px,'+(9*sin(t*1.14)+tiltY*7)+'px,0) rotateY('+tiltX*13+'deg) rotateX('+(-tiltY*10)+'deg) rotate('+(sin(t*.89)*4.5+clip*35)+'deg) scale('+(1+recede*.6-clip*1.52)+')'
-    paths.forEach((path,i)=>{
-      const y=17+14*sin(t*1.3+i*.39-.4)
-      path.setAttribute('d','M0 17 C32 17 30 '+(y*2-17)+' 55 17 S84 17 110 17')
-    })
   }
   for(const {canvas,ctx:c,w,h,visible} of art){
     if(!visible)continue
@@ -292,7 +441,8 @@ function setMotion(off){
   motion.classList.toggle('still',off)
   const label=off?'Play motion':'Pause motion'
   motion.lastElementChild.textContent=label;motion.setAttribute('aria-label',label)
-  if(off)document.getAnimations?.().forEach(a=>a.finish())
+  syncFlow()
+  if(off)document.getAnimations?.().forEach(a=>{if(Number.isFinite(a.effect?.getComputedTiming().endTime))a.finish()})
   refresh()
   if(playing!==wasPinned&&current>0&&anchor!==sections[0]){
     window.scrollBy({top:anchor.getBoundingClientRect().top-before,behavior:'instant'})

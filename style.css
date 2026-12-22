@@ -10,8 +10,9 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #79
 img,canvas{display:block;max-width:100%}
 svg{width:1.25em;height:1.25em;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .defs{width:0;height:0;position:absolute}
-header,.brand,nav,.github,.actions,.pill,.film,.circle,.connect,.rail,.rail>a,#motion,.under,.switch,summary,.file,footer{display:flex;align-items:center}
-header{height:var(--head);padding:0 4.55vw;justify-content:space-between;background:var(--paper);position:sticky;top:0;z-index:5}
+header,.brand,nav,.github,.actions,.pill,.film,.circle,.rail,.rail>a,#motion,.under,.switch,summary,.file,footer{display:flex;align-items:center}
+header{height:var(--head);padding:0 4.55vw;justify-content:space-between;background:var(--paper);position:fixed;inset:0 0 auto;z-index:5;transition:transform .36s var(--ease)}
+header.away:not(.expanded):not(:has(:focus-visible)){transform:translateY(calc(-100% - 2px))}
 header.scrolled{box-shadow:0 1px var(--hair)}
 .brand{gap:.23em;font-weight:815;font-size:clamp(27px,2.3vw,40px);letter-spacing:-.052em;line-height:1}
 .brand img{width:1.18em;margin-top:.03em}
@@ -28,11 +29,11 @@ nav a.active:after,nav a:hover:after,.under:hover:after{transform:none}
 #overview{min-height:calc(100svh - var(--head));display:flex;flex-direction:column;position:relative;overflow:hidden}
 .hero{display:flex;align-items:center;flex:1;position:relative;min-height:clamp(520px,44vw,980px);padding:3.5vw var(--space)}
 .copy{position:relative;z-index:1;width:48%}
-.connect{gap:10px;margin-bottom:clamp(22px,2.1vw,52px)}
-.connect img{width:clamp(32px,2.65vw,58px)}
-#cord{width:clamp(68px,6.2vw,138px);height:auto;stroke-width:1.05}
-h1,h2,h3{font-weight:710;letter-spacing:-.034em;line-height:.98}
-h1{font-size:8.66vw;margin-left:-.052em}
+h2,h3{font-weight:710;letter-spacing:-.034em;line-height:.98}
+@font-face{font-family:Anton;src:url(media/anton.woff2) format("woff2");font-display:swap}
+h1{font:400 min(9.75vw,20svh)/.99 Anton,Impact,sans-serif;letter-spacing:.001em;text-transform:uppercase;margin-left:-.026em;word-spacing:.01em}
+h1 span{transform-origin:left center}
+h1 span+span{margin-top:.014em}
 p{letter-spacing:-.031em;line-height:1.46;font-weight:450;text-wrap:pretty}
 .copy p{font-size:clamp(18px,1.47vw,32px);max-width:23.6em;margin:1.45em 0 1.7em;color:#46464b}
 .actions{gap:clamp(22px,2.05vw,52px);flex-wrap:wrap}
@@ -59,7 +60,6 @@ h2{font-size:clamp(62px,7.65vw,180px)}
 .black p{color:#c3c3c9}.intro>p,.intro>div{max-width:26em;justify-self:end}
 .theater{text-align:center;perspective:1300px}
 .screen{margin:auto;width:87%;transform-origin:center bottom}
-.screen img{width:100%;height:auto;aspect-ratio:1.8;object-fit:cover;border-radius:2vw;box-shadow:0 30px 80px #0009;outline:1px solid #ffffff38}
 .switch{margin:3.25vw auto 1.3em;position:relative;width:fit-content;border-radius:999px;background:#29292d;padding:5px}
 .switch button{padding:.72em 1.5em;border-radius:999px}
 .switch button[aria-pressed=true]{background:white;color:var(--ink)}
@@ -131,8 +131,8 @@ footer{flex-wrap:wrap;padding-block:35px}footer p{order:3;flex-basis:100%}
 :root{--head:66px;--space:6vw}
 header{padding-inline:var(--space);gap:12px}.github{font-size:13px;padding:.55em .9em}.brand{font-size:25px}
 .hero{flex-direction:column;justify-content:center;min-height:0;padding-block:3.5vh 0}
-.copy{width:100%}.connect{gap:7px;margin-bottom:17px}.connect img{width:26px}#cord{width:56px}
-h1{font-size:min(17.3vw,99px)}.copy p{font-size:clamp(16px,4.15vw,20px);margin:1.1em 0 1.26em;max-width:26em}
+.copy{width:100%}
+h1{font-size:min(20.5vw,118px)}.copy p{font-size:clamp(16px,4.15vw,20px);margin:1.1em 0 1.26em;max-width:26em}
 .actions{gap:5vw}.pill{height:3.18em}.film .circle{height:2.3em}.film{gap:8px}
 .art{position:relative;left:auto;top:auto;transform:none;width:min(108vw,57vh,610px);margin:-.3em 0 -1.35em}
 .rail{margin:0 var(--space);padding:0 0 12px;font-size:12px}.rail a{gap:5px}
@@ -155,7 +155,7 @@ h1 span{display:block;white-space:nowrap}
 .scrolled .quick{display:flex;font-size:clamp(14px,1vw,18px);height:3em;gap:.7em;padding-inline:1.28em}
 #meter{position:absolute;left:0;bottom:-1px;height:2px;width:100%;background:var(--ink);transform-origin:left;transform:scaleX(0)}
 #overview{overflow:visible;display:block}
-.stage{display:flex;flex-direction:column;position:relative;min-height:calc(100svh - var(--head));overflow:clip}
+.stage{display:flex;flex-direction:column;position:relative;min-height:100svh;padding-top:var(--head);overflow:clip}
 .art{perspective:1200px;isolation:isolate}
 #portal{position:relative}
 #iris{position:absolute;inset:0;border-radius:50%;background:#101012;transform:scale(0)}
@@ -170,20 +170,19 @@ h1 span{display:block;white-space:nowrap}
 .strip img{width:34vw;aspect-ratio:16/9;object-fit:cover;border-radius:1.2vw;box-shadow:0 16px 36px #0007}
 .strip img:nth-child(odd){transform:rotate(-5deg) translateY(-1vw)}
 .strip img:nth-child(even){transform:rotate(5deg) translateY(1vw)}
-html.run #overview{height:calc(250svh - var(--head))}
-html.run .stage{position:sticky;top:var(--head);height:calc(100svh - var(--head))}
+html.run #overview{height:250svh}
+html.run .stage{position:sticky;top:0;height:100svh}
 html.run .stage .hero{min-height:0}
 html.run .stage .copy{will-change:transform}
 html.run #reel{height:268svh}
-html.run .theater{position:sticky;top:var(--head);display:flex;flex-direction:column;align-items:center;justify-content:center;height:calc(100svh - var(--head))}
-html.run .screen{margin:0;width:min(90%,calc((100svh - var(--head) - 213px)*1.8));min-width:285px;perspective:1200px}
+html.run .theater{position:sticky;top:0;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100svh;padding-top:2svh}
+html.run .screen{margin:0;width:min(90%,calc((100svh - 212px)*1.8));min-width:285px;perspective:1200px}
 html.run .switch{margin-top:clamp(18px,3.6svh,40px)}
-html.run .screen img{backface-visibility:hidden}
 html.run .tech>div:first-child{position:sticky;top:calc(var(--head) + 6vw);align-self:start}
 html.run .switch{overflow:hidden}
 html.run #caption{font-size:clamp(15px,1.17vw,21px)}
 html.run .switch button{z-index:1}
-html.run #games .intro,html.run #inside .intro{overflow:clip;padding-bottom:.5em}
+html.run #games .intro,html.run #inside .intro{padding-bottom:.5em}
 html.paused .gallery{display:none}
 @media(max-width:850px){
 html.run .tech>div:first-child{position:static}
@@ -192,7 +191,7 @@ html.run .tech>div:first-child{position:static}
 @media(max-width:730px){
 html.run .stage .hero{padding-top:1.8vh}
 html.run .stage .art{width:min(112vw,calc(100svh - 470px));min-width:280px}
-html.run .screen{width:102%}
+html.run .screen{width:100%}
 html.run #reel{height:218svh}
 html.run .theater{margin-inline:-2vw}
 html.run #caption{width:90%}
@@ -205,17 +204,15 @@ html.run #caption{width:90%}
 @media(max-width:380px){.scrolled .quick{font-size:12px;padding-inline:.9em}}
 @media(max-width:730px) and (max-height:820px){
 html.run .stage .art{width:min(110vw,calc(100svh - 400px));min-width:244px;flex:none}
-html.run .stage h1{font-size:min(17.3vw,8.1svh)}
+html.run .stage h1{font-size:min(20.5vw,9.45svh)}
 html.run .stage .copy p{font-size:clamp(15px,2.15svh,18px);margin-block:1em}
-html.run .connect{margin-bottom:12px}
-html.run .connect img{width:23px}
 html.run .rail{padding-bottom:5px}
 }
 @media(max-width:730px) and (min-height:821px){
-html.run .stage h1{font-size:min(17.3vw,8.9svh)}
+html.run .stage h1{font-size:min(20.5vw,10.1svh)}
 html.run .stage .art{width:min(112vw,calc(100svh - 446px));flex:none}
 }
 @media(max-height:670px) and (min-width:731px){
-html.run h1{font-size:min(8.66vw,14svh)}
+html.run h1{font-size:min(9.75vw,16svh)}
 html.run .copy p{font-size:min(1.75vw,19px);margin-block:1em}
 }

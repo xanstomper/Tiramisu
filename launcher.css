@@ -1,0 +1,86 @@
+.screen{container-type:inline-size;--accent:#a2e7ff;--sky:#203f6a;--haze:#438cb1;--depth:#10162d;--light:.85}
+.console{isolation:isolate;position:relative;overflow:hidden;aspect-ratio:16/9;background:var(--depth);box-shadow:0 24px 60px #0008,inset 0 0 0 1px #ffffff24;outline:1px solid #ffffff38;border-radius:2cqw;color:#fff;letter-spacing:-.025em;text-align:left;font-size:1.85cqw;line-height:1.2;transition:background .5s}
+.console-bar,.controls,.uiBtn,.shelfLabel,.libTitle,.swatches,.settings label,#flow,.avatar{display:flex;align-items:center}
+.console-bar{position:absolute;inset:0 0 auto;height:14%;z-index:1;gap:1.45cqw;padding-inline:4cqw;font-size:1.55cqw;font-weight:650;background:linear-gradient(#06091472,transparent)}
+.console-bar img{width:2.9cqw;filter:brightness(0) invert(1)}
+#viewLabel{border-bottom:2px solid var(--accent);padding-block:.45em}
+.previewLabel{margin-left:auto;font-weight:500;opacity:.9}
+.console-bar svg{width:2cqw;height:2cqw}.avatar{background:var(--accent);color:#101012;border-radius:100%;width:3cqw;aspect-ratio:1;justify-content:center}
+.dashboard,.backdrop,.scenery,.scenery svg,#home-tab:after{position:absolute;inset:0;width:100%;height:100%}
+[hidden]{display:none!important}
+.backdrop{object-fit:cover;object-position:51% 50%;filter:brightness(calc(.25 + var(--light)));will-change:transform}
+#home-tab:after{content:"";background:linear-gradient(90deg,#030814d9,transparent 61%),linear-gradient(0deg,#090d18 2%,#070b1599 23%,transparent 64%);pointer-events:none}
+.feature,.shelf{position:absolute;z-index:1;left:4cqw}
+.feature{top:19%;width:37%}
+.gameLogo{width:100%;height:14cqw;object-fit:contain;object-position:left center;filter:drop-shadow(0 2px 6px #0006)}
+.controls{gap:1.1cqw;margin-top:2.3cqw}
+.uiBtn{font-size:1.75cqw;line-height:1;gap:.65em;background:#283044d9;border-radius:.72em;font-weight:630;padding:.84em 1.4em;justify-content:center;box-shadow:inset 0 0 0 1px #ffffff20}
+.uiBtn svg{stroke-width:2;width:1.18em;height:1.18em}
+.uiBtn:hover{box-shadow:inset 0 0 0 2px #fff}
+#favorite{padding:.84em}
+#favorite[aria-pressed=true] svg{fill:var(--accent);stroke:var(--accent)}
+.controls .primary,.filter[aria-pressed=true],.sort[aria-pressed=true],.empty .primary{background:var(--accent);color:#0f1523}
+.shelf{bottom:6.2%;width:92%}
+.shelfLabel{justify-content:space-between;margin-bottom:1.35cqw;font-weight:620}
+#counter,#gameCount{font-size:.9em;font-weight:500;opacity:.84;font-variant-numeric:tabular-nums}
+.covers,.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:1.4cqw}
+.gameTile{position:relative;min-width:0;aspect-ratio:2.14;border-radius:.95cqw;transition:transform .35s var(--ease);background:#181e2b}
+.gameTile img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.gameTile:hover,.gameTile:focus-visible{transform:translateY(-5%)}
+.gameTile[aria-pressed=true],.gameTile:hover,.gameTile:focus-visible{outline:.3cqw solid var(--accent);outline-offset:.32cqw}
+.gameTile b{position:absolute;top:.3em;right:.3em;padding:.25em;border-radius:50%;background:#000c;color:var(--accent);line-height:1}
+#library-tab{padding:10% 4% 3%;background:radial-gradient(ellipse at 90% 100%,var(--sky),transparent 70%)}
+.dashboard strong{font-size:4cqw;letter-spacing:-.05em}
+.libTitle{gap:1em;margin-bottom:2.6cqw}
+.libTitle strong{margin-right:auto}
+.tiles{gap:1.65cqw}
+#gameCount{position:absolute;left:4%;bottom:6%}
+.empty{display:grid;justify-items:center;gap:2em;margin-top:8%}
+.scenery{background:linear-gradient(var(--depth),var(--sky) 34%,var(--haze) 65%,var(--accent));filter:brightness(var(--light));transition:background .5s}
+.scenery svg{stroke:none}
+.scenery path{animation:glide 10s ease-in-out infinite alternate}
+.scenery path:nth-child(even){animation-direction:alternate-reverse}
+@keyframes glide{from{transform:translateX(-6%)}to{transform:translateX(6%)}}
+.console.quiet .scenery path,.paused .scenery path,.console.rest .scenery path{animation-play-state:paused}
+.palette{position:absolute;top:18%;left:4%;width:46%}
+.settings{margin-top:2.2cqw;padding:2.6cqw 2.4cqw;border-radius:1.8cqw;background:#0c1325d9;box-shadow:inset 0 0 0 1px #ffffff28}
+.settings label,#flow{justify-content:space-between;width:100%;font-weight:550}
+#themeName,.settings output{color:var(--accent)}
+.swatches{justify-content:space-between;margin:2.3cqw .55cqw 3cqw}
+.swatches button{width:3.45cqw;height:3.45cqw;border-radius:50%;transition:transform .3s var(--ease)}
+.swatches button[aria-pressed=true]{outline:.25cqw solid white;outline-offset:.42cqw}
+.swatches button:hover{transform:scale(1.12)}
+#light{width:100%;accent-color:var(--accent);cursor:pointer;margin:1.4cqw 0 2cqw;height:2.4cqw}
+#flow{padding-top:2cqw;border-top:1px solid #ffffff24}
+#flow i{width:3em;height:1.65em;padding:.23em;background:#525965;border-radius:2em}
+#flow i:before{content:"";display:block;width:1.19em;height:1.19em;border-radius:50%;background:#fff;transition:transform .32s var(--ease)}
+#flow[aria-checked=true] i{background:var(--accent)}
+#flow[aria-checked=true] i:before{background:#111827;transform:translateX(1.35em)}
+@container (max-width:600px){
+.console{aspect-ratio:1.08;font-size:3.6cqw;border-radius:4cqw}
+.console-bar{font-size:3.15cqw;gap:2.8cqw;height:16%}
+.console-bar img,.avatar{width:6cqw}.console-bar svg{width:4cqw;height:4cqw}
+.feature{top:21%;width:49%}
+.gameLogo{height:24cqw}
+.uiBtn{font-size:3.5cqw;border-radius:2cqw;padding:.85em 1em}
+.controls{gap:2.2cqw;margin-top:3.5cqw}
+.shelf{bottom:7%}.shelfLabel{margin-bottom:2.65cqw}
+.gameTile{border-radius:1.6cqw;aspect-ratio:1.47}
+.covers,.tiles{gap:2cqw}
+.gameTile[aria-pressed=true],.gameTile:hover,.gameTile:focus-visible{outline-width:.5cqw;outline-offset:.5cqw}
+#library-tab{padding-top:19%}
+.dashboard strong{font-size:6cqw}.libTitle{gap:2cqw;margin-bottom:5cqw}
+.tiles .gameTile{aspect-ratio:1.67;min-height:42px}
+.palette{top:20%;width:71%}.settings{padding:4cqw;margin-top:4cqw;border-radius:4cqw}
+.swatches{margin:4cqw 1cqw 6cqw}.swatches button{width:7cqw;height:7cqw}
+.swatches button[aria-pressed=true]{outline-width:.5cqw;outline-offset:.8cqw}
+#light{margin:3cqw 0;height:5cqw}
+#flow{padding-top:3cqw}
+.scenery svg{width:135%;left:-18%}
+}
+@media(max-height:750px){
+html.run .screen{max-width:max(280px,calc((100svh - 188px)*1.07))}
+}
+@media(min-width:851px) and (max-height:750px){
+html.run .screen{max-width:none}
+}
