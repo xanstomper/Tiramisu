@@ -1364,7 +1364,10 @@ void resource_destroy(com_base* b) {
 size_t estimate_res_bytes(const d3d12_resource_desc_t& d) {
   u64 w = d.width ? d.width : 1;
   u64 h = d.height ? d.height : 1;
-  u64 bytes = (d.dimension == 1) ? w : (w * h * 4);
+  // 4 bytes/texel backing model; a 2D array / 3D volume needs every slice in
+  // the flat store so a box spanning front/back (or Z) has somewhere to land.
+  u64 slices = (d.dimension == 1) ? 1 : (d.depth_or_array ? d.depth_or_array : 1);
+  u64 bytes = (d.dimension == 1) ? w : (w * h * 4 * slices);
   if (bytes > 16u * 1024u * 1024u) bytes = 16u * 1024u * 1024u;
   return (size_t)bytes;
 }
@@ -1392,11 +1395,97 @@ u64 TRT_GUEST_ABI res_gpu_va(void* self) {
 }
 
 // Box-aware subresource copies for WriteToSubresource (slot 12) and
-// ReadFromSubresource (slot 13). box == null -> one row of min(pitch, cap)
-// bytes at offset 0; box != null -> rows [top,bottom) x slices [front,back),
-// row_bytes = right-left, linearized into the backing store as
-// (slice * rows + row) * row_bytes. Every mismatch fails VISIBLY with
-// E_INVALIDARG and a named log line; an empty box is an S_OK no-op.
+// ReadFromSubresource (slot 13). box == null -> the whole subresource (this
+// bridge maps Subresource 0: every row of slice 0); box != null -> rows
+// [top,bottom) x slices [front,back), row_bytes = right-left, linearized
+// into the backing store as (slice * rows + row) * row_bytes. Every
+// mismatch fails VISIBLY with E_INVALIDARG and a named log line; an empty
+// box is an S_OK no-op.
+//
+// D3D12_BOX semantics, per resource dimension:
+//   BUFFER     left/right are BYTE offsets into the subresource; top/bottom/
+//             front/back must be 0/0/0/1 (a 1D box — a 3D box on a buffer
+//             is a caller bug and must not shift the copy).
+//   TEXTURE2D  left/right/top/bottom are TEXEL offsets; front/back are
+//             array-slice indices. The backing store is 4 bytes/texel.
+//   TEXTURE3D  left/right/top/bottom are TEXEL offsets; front/back are Z.
+namespace {
+enum d3d12_box_plan { D3D12_BOX_OK, D3D12_BOX_BAD };
+
+// Validate a D3D12_BOX against the resource and reduce it to
+// (row_bytes, rows, slices) in the backing-store model: buffers are
+// byte-addressed, textures are texel-addressed at 4 bytes per texel.
+// Returns false (and logs a named reason) when the box is not monotonic or
+// leaves the subresource — a box wider than the texture must never write
+// into the next row, and a 3D box must never be applied to a buffer.
+bool d3d12_box_plan(const d3d12_resource* r, const d3d12_box_t* b, const char* api,
+                    u64* row_bytes, u64* rows, u64* slices) {
+  const bool is_buffer = (r->desc.dimension == 1);
+  const u32 texel = is_buffer ? 1u : 4u;
+  if (b->right < b->left || b->bottom < b->top || b->back < b->front) {
+    char reason[192];
+    snprintf(reason, sizeof(reason),
+             "%s: D3D12_BOX is not monotonic (right %u < left %u, bottom %u < "
+             "top %u or back %u < front %u)",
+             api, b->right, b->left, b->bottom, b->top, b->back, b->front);
+    view_fail(api, reason);
+    return false;
+  }
+  const u64 rb = (u64)(b->right - b->left) * texel;
+  // A buffer box is a byte range: one row, whatever bottom says (the legacy
+  // caller form uses bottom=1 to mean "one row"). Textures need a non-empty
+  // row/span count.
+  const u64 rn = is_buffer ? 1u : (u64)(b->bottom - b->top);
+  const u64 sn = is_buffer ? 1u : (u64)(b->back - b->front);
+  if (rb == 0 || (!is_buffer && (rn == 0 || sn == 0))) {  // empty box: S_OK no-op
+    *row_bytes = rb;
+    *rows = rn;
+    *slices = sn;
+    return true;
+  }
+  if (is_buffer) {
+    if (b->top != 0 || b->front != 0 || b->back != 1) {
+      char reason[192];
+      snprintf(reason, sizeof(reason),
+               "%s: buffer box must be a byte range with top=0/front=0/back=1 "
+               "(got top %u front %u back %u; bottom is not part of the range)",
+               api, b->top, b->front, b->back);
+      view_fail(api, reason);
+      return false;
+    }
+    if (b->left >= r->desc.width || b->right > r->desc.width) {
+      char reason[192];
+      snprintf(reason, sizeof(reason),
+               "%s: buffer box [%u,%u) outside the %llu-byte buffer",
+               api, b->left, b->right, (unsigned long long)r->desc.width);
+      view_fail(api, reason);
+      return false;
+    }
+  } else {
+    const u64 max_x = r->desc.width;
+    const u64 max_y = r->desc.height;
+    const u64 max_z = r->desc.depth_or_array ? r->desc.depth_or_array : 1;
+    if (b->left >= max_x || b->right > max_x || b->top >= max_y ||
+        b->bottom > max_y || b->front >= max_z || b->back > max_z) {
+      char reason[224];
+      snprintf(reason, sizeof(reason),
+               "%s: box (%u,%u,%u)-(%u,%u,%u) outside the %llux%llux%llu "
+               "subresource",
+               api, b->left, b->top, b->front, b->right, b->bottom, b->back,
+               (unsigned long long)max_x, (unsigned long long)max_y,
+               (unsigned long long)max_z);
+      view_fail(api, reason);
+      return false;
+    }
+  }
+  *row_bytes = rb;
+  *rows = rn;
+  *slices = sn;
+  return true;
+}
+
+}  // namespace
+
 int TRT_GUEST_ABI res_write_sub(void* self, u32, const void* box,
                                 const void* src, u32 src_row_pitch,
                                 u32 src_depth_pitch) {
@@ -1409,76 +1498,59 @@ int TRT_GUEST_ABI res_write_sub(void* self, u32, const void* box,
   if (r->backing.empty()) r->backing.resize(estimate_res_bytes(r->desc));
   const size_t cap = r->backing.size();
   u8* dstp = r->backing.data();
-  if (!box) {
-    if (src_row_pitch == 0) {
-      view_fail(api, "SrcRowPitch is 0");
-      return k_e_invalidarg;
-    }
-    memcpy(dstp, src, src_row_pitch < cap ? src_row_pitch : cap);
-  } else {
-    const d3d12_box_t* b = (const d3d12_box_t*)box;
-    if (b->right < b->left || b->bottom < b->top || b->back < b->front) {
-      char reason[128];
-      snprintf(reason, sizeof(reason),
-               "D3D12_BOX is not monotonic (right %u < left %u, bottom %u < "
-               "top %u or back %u < front %u)",
-               b->right, b->left, b->bottom, b->top, b->back, b->front);
-      view_fail(api, reason);
-      return k_e_invalidarg;
-    }
-    const u64 row_bytes = (u64)(b->right - b->left);
-    const u64 rows = (u64)(b->bottom - b->top);
-    const u64 slices = (u64)(b->back - b->front);
-    if (row_bytes == 0 || rows == 0 || slices == 0) return k_s_ok;  // empty box
-    // D3D12_BOX semantics: for a BUFFER, left/right are BYTE offsets in the
-    // subresource; for a texture they are texel offsets (the bridge's backing
-    // store is 4 bytes per texel, matching estimate_res_bytes).
-    const bool is_buffer = (r->desc.dimension == 1);
-    const u32 texel = is_buffer ? 1u : 4u;
-    const u64 row_bytes_b = row_bytes * texel;
-    if (src_row_pitch < row_bytes_b) {
-      char reason[128];
-      snprintf(reason, sizeof(reason),
-               "SrcRowPitch %u is smaller than the box row width %llu",
-               src_row_pitch, (unsigned long long)row_bytes_b);
-      view_fail(api, reason);
-      return k_e_invalidarg;
-    }
-    if (slices > 1 && (u64)src_depth_pitch < src_row_pitch * rows) {
-      char reason[160];
-      snprintf(reason, sizeof(reason),
-               "SrcDepthPitch %u is smaller than SrcRowPitch %u x %llu rows",
-               src_depth_pitch, src_row_pitch, (unsigned long long)rows);
-      view_fail(api, reason);
-      return k_e_invalidarg;
-    }
-    // Destination offset of row (z, y) within the backing store: box.left
-    // bytes into the row for a buffer, box.left texels for a texture; box
-    // top/front select the row/slice the box starts at.
-    const u64 row_stride =
-        is_buffer ? row_bytes_b : (u64)(r->desc.width ? r->desc.width : 1) * 4u;
-    const u64 slice_stride =
-        is_buffer ? row_bytes_b * rows
-                  : row_stride * (u64)(r->desc.height ? r->desc.height : 1);
-    for (u64 z = 0; z < slices; ++z) {
-      for (u64 y = 0; y < rows; ++y) {
-        const u64 off = (u64)b->left * texel + (u64)b->top * row_stride +
-                        (u64)b->front * slice_stride + y * row_stride +
-                        z * slice_stride;
-        if (off + row_bytes_b > (u64)cap) {
-          char reason[160];
-          snprintf(reason, sizeof(reason),
-                   "box copy of %llu bytes at offset %llu exceeds the "
-                   "%zu-byte subresource storage",
-                   (unsigned long long)row_bytes_b, (unsigned long long)off,
-                   cap);
-          view_fail(api, reason);
-          return k_e_invalidarg;
-        }
-        memcpy(dstp + off,
-               (const u8*)src + z * (u64)src_depth_pitch + y * (u64)src_row_pitch,
-               row_bytes_b);
+
+  d3d12_box_t full{};
+  const d3d12_box_t* b = (const d3d12_box_t*)box;
+  if (!b) {
+    // pBox == NULL: the whole subresource (this bridge maps Subresource 0).
+    if (r->desc.dimension == 1)
+      full = {0, 0, 0, (u32)r->desc.width, 0, 1};  // buffer: whole byte range
+    else
+      full = {0, 0, 0, (u32)r->desc.width, r->desc.height, 1};  // slice 0, all rows
+    b = &full;
+  }
+  u64 row_bytes = 0, rows = 0, slices = 0;
+  if (!d3d12_box_plan(r, b, api, &row_bytes, &rows, &slices)) return k_e_invalidarg;
+  if (row_bytes == 0 || rows == 0 || slices == 0) return k_s_ok;  // empty box
+
+  const bool is_buffer = (r->desc.dimension == 1);
+  const u64 row_stride = is_buffer ? row_bytes
+                                  : (u64)(r->desc.width ? r->desc.width : 1) * 4u;
+  const u64 slice_stride =
+      is_buffer ? row_bytes
+                : row_stride * (u64)(r->desc.height ? r->desc.height : 1);
+  if (src_row_pitch < row_bytes) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "SrcRowPitch %u is smaller than the box row width %llu",
+             src_row_pitch, (unsigned long long)row_bytes);
+    view_fail(api, reason);
+    return k_e_invalidarg;
+  }
+  if (slices > 1 && (u64)src_depth_pitch < (u64)src_row_pitch * rows) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "SrcDepthPitch %u is smaller than SrcRowPitch %u x %llu rows",
+             src_depth_pitch, src_row_pitch, (unsigned long long)rows);
+    view_fail(api, reason);
+    return k_e_invalidarg;
+  }
+  for (u64 z = 0; z < slices; ++z) {
+    for (u64 y = 0; y < rows; ++y) {
+      const u64 off = (u64)b->left * (is_buffer ? 1u : 4u) + (u64)b->top * row_stride +
+                      (u64)b->front * slice_stride + y * row_stride + z * slice_stride;
+      if (off + row_bytes > (u64)cap) {
+        char reason[192];
+        snprintf(reason, sizeof(reason),
+                 "box copy of %llu bytes at offset %llu exceeds the %zu-byte "
+                 "subresource storage",
+                 (unsigned long long)row_bytes, (unsigned long long)off, cap);
+        view_fail(api, reason);
+        return k_e_invalidarg;
       }
+      memcpy(dstp + off,
+             (const u8*)src + z * (u64)src_depth_pitch + y * (u64)src_row_pitch,
+             row_bytes);
     }
   }
   d3d12_log_once(27, "d3d12: WriteToSubresource copied into the resource backing store");
@@ -1496,76 +1568,63 @@ int TRT_GUEST_ABI res_read_sub(void* self, void* dst, u32 dst_row_pitch,
   if (r->backing.empty()) r->backing.resize(estimate_res_bytes(r->desc));
   const size_t cap = r->backing.size();
   const u8* srcp = r->backing.data();
-  if (!box) {
-    if (dst_row_pitch == 0) {
-      view_fail(api, "DstRowPitch is 0");
-      return k_e_invalidarg;
-    }
-    memcpy(dst, srcp, dst_row_pitch < cap ? dst_row_pitch : cap);
-  } else {
-    const d3d12_box_t* b = (const d3d12_box_t*)box;
-    if (b->right < b->left || b->bottom < b->top || b->back < b->front) {
-      char reason[128];
-      snprintf(reason, sizeof(reason),
-               "D3D12_BOX is not monotonic (right %u < left %u, bottom %u < "
-               "top %u or back %u < front %u)",
-               b->right, b->left, b->bottom, b->top, b->back, b->front);
-      view_fail(api, reason);
-      return k_e_invalidarg;
-    }
-    const u64 row_bytes = (u64)(b->right - b->left);
-    const u64 rows = (u64)(b->bottom - b->top);
-    const u64 slices = (u64)(b->back - b->front);
-    if (row_bytes == 0 || rows == 0 || slices == 0) return k_s_ok;  // empty box
-    // D3D12_BOX semantics, mirroring WriteToSubresource: buffer left/right
-    // are BYTE offsets, texture left/right are texel offsets (4-byte texels).
-    const bool is_buffer = (r->desc.dimension == 1);
-    const u32 texel = is_buffer ? 1u : 4u;
-    const u64 row_bytes_b = row_bytes * texel;
-    if (dst_row_pitch < row_bytes_b) {
-      char reason[128];
-      snprintf(reason, sizeof(reason),
-               "DstRowPitch %u is smaller than the box row width %llu",
-               dst_row_pitch, (unsigned long long)row_bytes_b);
-      view_fail(api, reason);
-      return k_e_invalidarg;
-    }
-    if (slices > 1 && (u64)dst_depth_pitch < dst_row_pitch * rows) {
-      char reason[160];
-      snprintf(reason, sizeof(reason),
-               "DstDepthPitch %u is smaller than DstRowPitch %u x %llu rows",
-               dst_depth_pitch, dst_row_pitch, (unsigned long long)rows);
-      view_fail(api, reason);
-      return k_e_invalidarg;
-    }
-    const u64 row_stride =
-        is_buffer ? row_bytes_b : (u64)(r->desc.width ? r->desc.width : 1) * 4u;
-    const u64 slice_stride =
-        is_buffer ? row_bytes_b * rows
-                  : row_stride * (u64)(r->desc.height ? r->desc.height : 1);
-    for (u64 z = 0; z < slices; ++z) {
-      for (u64 y = 0; y < rows; ++y) {
-        const u64 off = (u64)b->left * texel + (u64)b->top * row_stride +
-                        (u64)b->front * slice_stride + y * row_stride +
-                        z * slice_stride;
-        if (off + row_bytes_b > (u64)cap) {
-          char reason[160];
-          snprintf(reason, sizeof(reason),
-                   "box copy of %llu bytes at offset %llu exceeds the "
-                   "%zu-byte subresource storage",
-                   (unsigned long long)row_bytes_b, (unsigned long long)off,
-                   cap);
-          view_fail(api, reason);
-          return k_e_invalidarg;
-        }
-        memcpy((u8*)dst + z * (u64)dst_depth_pitch + y * (u64)dst_row_pitch,
-               srcp + off, row_bytes_b);
+
+  d3d12_box_t full{};
+  const d3d12_box_t* b = (const d3d12_box_t*)box;
+  if (!b) {
+    if (r->desc.dimension == 1)
+      full = {0, 0, 0, (u32)r->desc.width, 0, 1};
+    else
+      full = {0, 0, 0, (u32)r->desc.width, r->desc.height, 1};
+    b = &full;
+  }
+  u64 row_bytes = 0, rows = 0, slices = 0;
+  if (!d3d12_box_plan(r, b, api, &row_bytes, &rows, &slices)) return k_e_invalidarg;
+  if (row_bytes == 0 || rows == 0 || slices == 0) return k_s_ok;  // empty box
+
+  const bool is_buffer = (r->desc.dimension == 1);
+  const u64 row_stride = is_buffer ? row_bytes
+                                  : (u64)(r->desc.width ? r->desc.width : 1) * 4u;
+  const u64 slice_stride =
+      is_buffer ? row_bytes
+                : row_stride * (u64)(r->desc.height ? r->desc.height : 1);
+  if (dst_row_pitch < row_bytes) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "DstRowPitch %u is smaller than the box row width %llu",
+             dst_row_pitch, (unsigned long long)row_bytes);
+    view_fail(api, reason);
+    return k_e_invalidarg;
+  }
+  if (slices > 1 && (u64)dst_depth_pitch < (u64)dst_row_pitch * rows) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "DstDepthPitch %u is smaller than DstRowPitch %u x %llu rows",
+             dst_depth_pitch, dst_row_pitch, (unsigned long long)rows);
+    view_fail(api, reason);
+    return k_e_invalidarg;
+  }
+  for (u64 z = 0; z < slices; ++z) {
+    for (u64 y = 0; y < rows; ++y) {
+      const u64 off = (u64)b->left * (is_buffer ? 1u : 4u) + (u64)b->top * row_stride +
+                      (u64)b->front * slice_stride + y * row_stride + z * slice_stride;
+      if (off + row_bytes > (u64)cap) {
+        char reason[192];
+        snprintf(reason, sizeof(reason),
+                 "box copy of %llu bytes at offset %llu exceeds the %zu-byte "
+                 "subresource storage",
+                 (unsigned long long)row_bytes, (unsigned long long)off, cap);
+        view_fail(api, reason);
+        return k_e_invalidarg;
       }
+      memcpy((u8*)dst + z * (u64)dst_depth_pitch + y * (u64)dst_row_pitch,
+             srcp + off, row_bytes);
     }
   }
   d3d12_log_once(28, "d3d12: ReadFromSubresource copied out of the resource backing store");
   return k_s_ok;
 }
+
 
 int TRT_GUEST_ABI res_get_heap_props(void* self, d3d12_heap_props_t* props, u32* flags) {
   auto* r = (d3d12_resource*)self;

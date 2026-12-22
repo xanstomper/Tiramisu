@@ -710,6 +710,167 @@ int main() {
   hr = ((wsub_fn)vtbl_of(buf1)[12])(buf1, 0, &bad, pattern, 256, 256);
   CHECK(hr != 0, "WriteToSubresource(reversed box) -> E_INVALIDARG (fail visible)");
 
+  // ---- G2. D3D12_BOX semantics: buffers are BYTE-addressed, textures are
+  //  TEXEL-addressed, and a box must lie inside its subresource or the call
+  //  fails VISIBLY (E_INVALIDARG) — never a write into the next row/slice. ----
+  {
+    resource_desc_pod t2{};
+    t2.dimension = 2;                     // TEXTURE2D
+    t2.width = 8; t2.height = 4; t2.depth_or_array = 1;
+    t2.mip_levels = 1; t2.format = 28; t2.sample_count = 1;  // R8G8B8A8
+    void* tex = nullptr;
+    hr = ((commit_fn)dvt[27])(dev, &props, 0, &t2, 0, nullptr, nullptr, &tex);
+    CHECK(hr == 0 && tex != nullptr,
+          "CreateCommittedResource(TEX2D 8x4 R8G8B8A8) -> S_OK");
+
+    void* tmap = nullptr;
+    hr = ((map_fn)vtbl_of(tex)[8])(tex, 0, nullptr, &tmap);
+    CHECK(hr == 0 && tmap != nullptr, "Map(TEX2D) -> pointer");
+    if (tmap) memset(tmap, 0, 8 * 4 * 4);
+
+    // texel box (1,1)..(3,2): 3 columns x 2 rows; rows filled 0x11/0x22 so a
+    // wrong grid offset shows up as a wrong texel value.
+    unsigned char src[2 * 3 * 4];
+    for (int y = 0; y < 2; ++y)
+      for (int x = 0; x < 3; ++x) {
+        const unsigned char v = (y == 0) ? 0x11 : 0x22;
+        for (int c = 0; c < 4; ++c) src[(y * 3 + x) * 4 + c] = (c == 3) ? 0xAA : v;
+      }
+    box_pod tb{1, 1, 0, 4, 3, 1};  // left,top,front,right,bottom,back (texels)
+    hr = ((wsub_fn)vtbl_of(tex)[12])(tex, 0, &tb, src, 3 * 4, 0);
+    CHECK(hr == 0, "WriteToSubresource(TEX2D, 3x2 texel box @ (1,1)) -> S_OK");
+
+    auto texel = [tmap](int x, int y) { return ((unsigned char*)tmap)[(y * 8 + x) * 4]; };
+    CHECK(tmap && texel(1, 1) == 0x11 && texel(2, 1) == 0x11 && texel(3, 1) == 0x11 &&
+              texel(1, 2) == 0x22 && texel(2, 2) == 0x22 && texel(3, 2) == 0x22,
+          "texture box lands on the TEXEL grid (1..3, 1..2), not bytes");
+    CHECK(tmap && texel(0, 1) == 0 && texel(4, 1) == 0 && texel(0, 2) == 0 &&
+              texel(4, 2) == 0 && texel(0, 0) == 0 && texel(7, 3) == 0,
+          "texture box leaves texels outside the box untouched");
+    CHECK(tmap && (((unsigned char*)tmap)[(1 * 8 + 1) * 4 + 3]) == 0xAA,
+          "texture write carries the full 4-byte texel (alpha)");
+
+    // read back with padded dst pitches (row pitch 64; DstDepthPitch is the
+    // slice stride and a 2D texture has one slice, so rows are 64 apart)
+    unsigned char dst[3 * 128];
+    memset(dst, 0xEE, sizeof(dst));
+    hr = ((rsub_fn)vtbl_of(tex)[13])(tex, dst, 64, 128, 0, &tb);
+    CHECK(hr == 0, "ReadFromSubresource(TEX2D, 3x2 box, padded pitch) -> S_OK");
+    // pDstData is the start of the BOX data: each row is (right-left) texels
+    // and rows are DstRowPitch apart; the box offset is not preserved in dst.
+    CHECK(dst[0 * 64 + 0 * 4] == 0x11 && dst[0 * 64 + 1 * 4] == 0x11 &&
+              dst[0 * 64 + 2 * 4] == 0x11 && dst[1 * 64 + 0 * 4] == 0x22 &&
+              dst[1 * 64 + 1 * 4] == 0x22 && dst[1 * 64 + 2 * 4] == 0x22,
+          "ReadFromSubresource honours DstRowPitch padding (rows 64 apart)");
+    CHECK(dst[3 * 4] == 0xEE && dst[0 * 64 + 4 * 4] == 0xEE && dst[1 * 64 + 3 * 4] == 0xEE &&
+              dst[2 * 64] == 0xEE,
+          "ReadFromSubresource leaves dst outside the box untouched");
+
+    // a rejected read must not touch the destination at all
+    memset(dst, 0xEE, sizeof(dst));
+
+    // a box wider than the texture must FAIL, not spill into the next row
+    unsigned char wide[40];
+    memset(wide, 0x5A, sizeof(wide));
+    box_pod tbad{0, 0, 0, 9, 1, 1};  // right 9 > width 8
+    hr = ((wsub_fn)vtbl_of(tex)[12])(tex, 0, &tbad, wide, 40, 0);
+    CHECK(hr != 0, "WriteToSubresource(TEX2D box right > width) -> E_INVALIDARG");
+    CHECK(tmap && texel(0, 1) == 0 && texel(1, 1) == 0x11,
+          "rejected box wrote nothing (no row spill)");
+    hr = ((rsub_fn)vtbl_of(tex)[13])(tex, dst, 64, 128, 0, &tbad);
+    CHECK(hr != 0, "ReadFromSubresource(TEX2D box right > width) -> E_INVALIDARG");
+    CHECK(dst[0] == 0xEE, "rejected read wrote nothing");
+
+    box_pod tbad2{0, 0, 0, 8, 5, 1};  // bottom 5 > height 4
+    hr = ((wsub_fn)vtbl_of(tex)[12])(tex, 0, &tbad2, wide, 32, 0);
+    CHECK(hr != 0, "WriteToSubresource(TEX2D box bottom > height) -> E_INVALIDARG");
+    box_pod tbad3{0, 0, 1, 8, 4, 2};  // front/back past the single slice
+    hr = ((wsub_fn)vtbl_of(tex)[12])(tex, 0, &tbad3, wide, 32, 32);
+    CHECK(hr != 0, "WriteToSubresource(TEX2D box slice past array size) -> E_INVALIDARG");
+
+    // NULL box == the whole subresource (all rows), not row 0 only
+    unsigned char full[8 * 4 * 4];
+    for (int i = 0; i < 8 * 4 * 4; ++i) full[i] = (unsigned char)(i * 3 + 1);
+    hr = ((wsub_fn)vtbl_of(tex)[12])(tex, 0, nullptr, full, 8 * 4, 0);
+    CHECK(hr == 0, "WriteToSubresource(TEX2D, NULL box, pitch 32) -> S_OK");
+    CHECK(tmap && memcmp(tmap, full, sizeof(full)) == 0,
+          "NULL box writes the whole 8x4 subresource (all rows)");
+    hr = ((wsub_fn)vtbl_of(tex)[12])(tex, 0, nullptr, full, 16, 0);
+    CHECK(hr != 0, "WriteToSubresource(NULL box, pitch < row width) -> E_INVALIDARG");
+
+    // 2D array: a box spanning both slices must land in each slice separately
+    resource_desc_pod t2a{};
+    t2a.dimension = 2; t2a.width = 4; t2a.height = 4; t2a.depth_or_array = 2;
+    t2a.mip_levels = 1; t2a.format = 28; t2a.sample_count = 1;
+    void* tex2 = nullptr;
+    hr = ((commit_fn)dvt[27])(dev, &props, 0, &t2a, 0, nullptr, nullptr, &tex2);
+    CHECK(hr == 0 && tex2 != nullptr,
+          "CreateCommittedResource(TEX2D 4x4 x2 array) -> S_OK");
+    if (tex2) {
+      void* amap = nullptr;
+      hr = ((map_fn)vtbl_of(tex2)[8])(tex2, 0, nullptr, &amap);
+      CHECK(hr == 0 && amap != nullptr, "Map(TEX2D array) -> pointer");
+      if (amap) memset(amap, 0, 4 * 4 * 4 * 2);
+      unsigned char asrc[2 * 4 * 4 * 4];
+      for (int i = 0; i < 2 * 4 * 4 * 4; ++i)
+        asrc[i] = (unsigned char)(i < 4 * 4 * 4 ? (i + 1) : (0x80 + (i - 4 * 4 * 4) + 1));
+      box_pod tab{0, 0, 0, 4, 4, 2};  // both slices (front/back exclusive), full
+      hr = ((wsub_fn)vtbl_of(tex2)[12])(tex2, 0, &tab, asrc, 4 * 4, 4 * 4 * 4);
+      CHECK(hr == 0, "WriteToSubresource(TEX2D array, both slices) -> S_OK");
+      CHECK(amap && memcmp(amap, asrc, sizeof(asrc)) == 0,
+            "array box writes slice 0 and slice 1 separately (front/back)");
+    }
+  }
+
+  {
+    // BUFFER: left/right are BYTE offsets; the box is 1D (top=0/front=0/
+    // back=1; bottom is not part of the range). A 3D box on a buffer must
+    // not shift the copy.
+    resource_desc_pod b256{};
+    b256.dimension = 1; b256.width = 256; b256.height = 1;
+    b256.depth_or_array = 1; b256.mip_levels = 1; b256.sample_count = 1;
+    void* buf3 = nullptr;
+    hr = ((commit_fn)dvt[27])(dev, &props, 0, &b256, 0, nullptr, nullptr, &buf3);
+    CHECK(hr == 0 && buf3 != nullptr, "CreateCommittedResource(BUFFER 256) -> S_OK");
+    void* bmap = nullptr;
+    hr = ((map_fn)vtbl_of(buf3)[8])(buf3, 0, nullptr, &bmap);
+    CHECK(hr == 0 && bmap != nullptr, "Map(BUFFER 256) -> pointer");
+    if (bmap) memset(bmap, 0, 256);
+
+    unsigned char payload[128];
+    for (int i = 0; i < 128; ++i) payload[i] = (unsigned char)(i + 1);
+    box_pod bbuf{64, 0, 0, 192, 0, 1};  // bytes 64..191
+    hr = ((wsub_fn)vtbl_of(buf3)[12])(buf3, 0, &bbuf, payload, 256, 256);
+    CHECK(hr == 0, "WriteToSubresource(BUFFER, 128B @ byte 64) -> S_OK");
+    CHECK(bmap && ((u8*)bmap)[64] == payload[0] && ((u8*)bmap)[191] == payload[127] &&
+              ((u8*)bmap)[63] == 0 && ((u8*)bmap)[192] == 0,
+          "buffer box addresses BYTE offsets (64..191), not texels");
+
+    box_pod bbad{0, 1, 0, 64, 1, 1};  // top/bottom != 0 on a buffer
+    if (bmap) memset(bmap, 0, 64);  // blank the range the rejected box claims
+    hr = ((wsub_fn)vtbl_of(buf3)[12])(buf3, 0, &bbad, payload, 64, 64);
+    CHECK(hr != 0, "WriteToSubresource(BUFFER box with top/bottom != 0) -> E_INVALIDARG");
+    CHECK(bmap && ((u8*)bmap)[0] == 0 && ((u8*)bmap)[63] == 0 &&
+              ((u8*)bmap)[64] == payload[0],
+          "rejected buffer box wrote nothing (no row shift)");
+
+    box_pod bbad2{0, 0, 0, 300, 0, 1};  // right past the 256-byte buffer
+    hr = ((wsub_fn)vtbl_of(buf3)[12])(buf3, 0, &bbad2, payload, 300, 300);
+    CHECK(hr != 0, "WriteToSubresource(BUFFER box right > size) -> E_INVALIDARG");
+
+    box_pod bemp{4, 0, 0, 4, 0, 1};  // empty box: S_OK no-op
+    hr = ((wsub_fn)vtbl_of(buf3)[12])(buf3, 0, &bemp, payload, 64, 64);
+    CHECK(hr == 0 && bmap && ((u8*)bmap)[4] == 0,
+          "WriteToSubresource(empty box) -> S_OK, writes nothing");
+
+    // NULL box on a buffer: the whole buffer, one byte range
+    unsigned char all256[256];
+    for (int i = 0; i < 256; ++i) all256[i] = (unsigned char)(i * 2 + 5);
+    hr = ((wsub_fn)vtbl_of(buf3)[12])(buf3, 0, nullptr, all256, 256, 256);
+    CHECK(hr == 0 && bmap && memcmp(bmap, all256, 256) == 0,
+          "WriteToSubresource(BUFFER, NULL box) writes the whole buffer");
+  }
+
   // ---- H. QI on the new objects ----------------------------------------------
   void* qv = nullptr;
   hr = ((qi_fn)hvt[0])(heap, &iid_descheap, &qv);
