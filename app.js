@@ -245,7 +245,7 @@ function portal(c,w,h,t){
   const n=w<480?22:29
   c.save();c.translate(w*.5,h*.5)
   c.rotate(-.24+.08*sin(t*.33))
-  c.scale(1.045,.92)
+  c.scale(.815,.736)
   for(let k=0;k<n;k++){
     const p=k/(n-1), r=w*(.255+.216*p)
     const phase=t*.64-2.7*p
@@ -339,7 +339,7 @@ function score(top){
   const converge=phase(t,0,.39), fly=phase(t,.36,.77)
   const out=phase(t,.02,.26), disappear=phase(t,.58,.82)
   const mobile=narrow.matches
-  const x=(mobile?0:-.24*innerWidth)*converge
+  const x=(mobile?0:-.245*innerWidth)*converge
   const y=mobile?(vp*.5-artEl.offsetTop-artEl.offsetHeight*.5)*converge:0
   transform(artEl,(mobile?'':'translate(-50%,-50%) ')+ 'translate3d('+x+'px,'+y+'px,0)')
   clip=fly
