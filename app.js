@@ -33,13 +33,16 @@ function show(dialog) {
 }
 all('[data-download]').forEach(a=>a.onclick=e=>{e.preventDefault();show(download)})
 $('#download a[href="#setup"]').onclick=()=>download.close()
-$('.film').onclick=()=>{
+$('.film').onclick=()=>playClip('media/tiramisu.mp4','Tiramisu launch film')
+function playClip(file,title){
   show(player)
-  if(!video.src)video.src='media/tiramisu.mp4'
+  player.setAttribute('aria-label',title)
+  video.setAttribute('aria-label',title)
+  if(video.getAttribute('src')!==file)video.src=file
   video.currentTime=0
   video.play().catch(()=>{})
 }
-all('dialog').forEach(d=>{
+all('dialog:not(#expanded)').forEach(d=>{
   $('.close',d).onclick=()=>d.close()
   d.onclose=()=>{if(d===player)video.pause();refresh()}
   d.onclick=e=>{
@@ -47,153 +50,183 @@ all('dialog').forEach(d=>{
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()
   }
 })
-// Standalone sample data. The demo has no console, Steam or account connection.
+// The Xbox functions draw at 1440 x 810. Only hardware data is simulated.
+// Native code and Canvas device are initialized as the reel approaches.
 const catalog=[
   [367520,'Hollow Knight'],[504230,'Celeste'],[1145360,'Hades'],[268910,'Cuphead'],
   [588650,'Dead Cells'],[620,'Portal 2'],[646570,'Slay the Spire'],[413150,'Stardew Valley']
 ]
-const themes=[
-  ['Glacier','#a2e7ff','#203f6a','#438cb1','#10162d'],
-  ['Rose','#ffa7cb','#7e1f59','#de5e86','#2c102a'],
-  ['Jade','#90f8c9','#135047','#1ba592','#0c211e'],
-  ['Iris','#c3b5ff','#49287c','#9576d8','#1e1435'],
-  ['Sunset','#ffca79','#963844','#ef9156','#2c1426'],
-  ['Silver','#eff2f4','#474953','#868a90','#161617']
-]
-const pages=['home','library','themes']
+const pages=['Home','Library','Appearance']
 const captions=[
-  'Choose a cover to switch games. Star a favorite, then find it in Library.',
-  'Sort the sample library, view favorites or select a game to feature it on Home. Check console tests below for compatibility.',
-  'Try a color theme, adjust the light and watch the landscape move. Your colors follow you back to Home and Library.'
+  'Choose a game on the shelf. Use the arrow keys to browse all eight sample titles.',
+  'Select a cover to inspect the game, or switch between All games and USB drives.',
+  'Select a row to change its value. Use the left and right arrows to adjust it. Changes stay in this preview.'
 ]
-const panels=all('.dashboard'),panelButtons=all('.switch button'),home=$('#home-tab')
-const favorites=new Set(),preview=$('.console'),favoritesBtn=$('#favorite')
-const tilePath=(id,art)=>'media/launcher/'+id+'-'+art+'.webp'
-let pick=0, recent=[0,1,2,3], filter=false, sort=false, scenicMotion=!paused
-function animateView(el,frames,duration=560,delay=0){
-  if(!paused&&el.animate)el.animate(frames,{duration,delay,easing:ease,fill:'backwards'})
+const defaults={row:0,theme:0,style:0,art:2,level:85,moving:1,startup:1}
+const view={...defaults,page:0,selected:0,usb:0}
+const labels=['Color theme','Theme background','Background animation','Title background','Background brightness','Motion editor','Play startup animation']
+const surface=$('#consoleCanvas'), poster=$('#consoleStill'),caption=$('#caption')
+const expand=$('#expand'),theater=$('.theater'),buttons=all('.switch button')
+let initialized=false, device=null, rendererReady=false, running=false, sceneFrame=0, output=[], beginning=0,previous=0,clockStart=0
+const images=new Map(), pendingImages=new Map()
+function artwork(key,src){
+  if(images.has(key))return Promise.resolve()
+  if(pendingImages.has(key))return pendingImages.get(key)
+  const job=new Promise((resolve,reject)=>{
+    const image=new Image()
+    image.decoding='async'
+    image.onload=()=>{images.set(key,image);resolve()}
+    image.onerror=reject
+    image.src=src
+  })
+  pendingImages.set(key,job)
+  return job
+}
+function currentImages(){
+  const items=[artwork('mark','media/mark.svg')]
+  for(const [i,[id]] of catalog.entries()){
+    const kinds=i===view.selected?['card','logo','wide']:['card']
+    for(const kind of kinds)items.push(artwork(i+'-'+kind,'media/launcher/'+id+'-'+kind+'.webp'))
+  }
+  return Promise.all(items)
+}
+function beginPreview(){
+  if(initialized)return
+  initialized=true
+  Promise.all([fetch('media/launcher.wasm').then(response=>{
+    if(!response.ok)throw Error('Module unavailable')
+    return response.arrayBuffer()
+  }).then(bytes=>createDevice(bytes,surface,images)),currentImages()]).then(([instance])=>{
+    device=instance
+    return currentImages()
+  }).then(()=>{
+    rendererReady=true;poster.hidden=true;surface.hidden=false
+    drawPage(true)
+  }).catch(()=>{
+    device=null;rendererReady=false;poster.hidden=false;surface.hidden=true
+    caption.textContent='Showing stills rendered from the Xbox source. The interactive preview could not load.'
+  })
+}
+function animatePreview(now){
+  sceneFrame=0
+  if(!rendererReady)return
+  const elapsed=paused?1000:now-beginning
+  const moving=!paused&&view.moving
+  const loop=moving&&(view.page===2||view.art!==2||view.usb)&&![1,2].includes(view.style)
+  if(!previous||now-previous>=(elapsed<590?14:41)||elapsed>=590&&!loop){
+    previous=now
+    device.draw(moving?(now-clockStart)/1000:0,elapsed)
+  }
+  if(running&&(elapsed<590||loop))sceneFrame=requestAnimationFrame(animatePreview)
+}
+function visibility(on){
+  if(on===running)return
+  running=on
+  if(on&&rendererReady){previous=0;animatePreview(performance.now())}
+  if(!on){cancelAnimationFrame(sceneFrame);sceneFrame=0}
+}
+function drawPage(reveal=false){
+  if(!rendererReady)return
+  cancelAnimationFrame(sceneFrame)
+  output=device.update(view)
+  beginning=performance.now()-(reveal&&running&&!paused?0:1000)
+  previous=0;animatePreview(performance.now())
+  surface.setAttribute('aria-label',pages[view.page]+' preview. '+(view.page===2?labels[view.row]:view.usb?'USB drives':catalog[view.selected][1])+'. Use arrow keys to navigate.')
 }
 function showPanel(index,auto=false){
-  const name=pages[index]
-  if(screenEl.dataset.view===name)return
-  if(auto&&screenEl.contains(document.activeElement)&&document.activeElement.matches(':focus-visible'))return
-  const focusInside=screenEl.contains(document.activeElement)
-  screenEl.dataset.view=name
-  panels.forEach((el,i)=>{el.hidden=i!==index})
-  panelButtons.forEach((btn,i)=>btn.setAttribute('aria-pressed',String(i===index)))
-  $('#viewLabel').textContent=panelButtons[index].textContent
-  $('#caption').textContent=captions[index]
-  if(index===1)renderLibrary()
-  if(index===0)animateView($('.backdrop'),[{transform:'scale(1.12)',opacity:.25},{transform:'none',opacity:1}],820)
-  if(index===2)animateView($('.scenery'),[{transform:'scale(1.16) translateY(5%)'},{transform:'none'}],970)
-  enter(index===2?$('.palette'):index===0?$('.feature'):$('.libTitle'),18,490)
-  if(focusInside&&!auto)panelButtons[index].focus({preventScroll:true})
+  if(auto&&(theater.classList.contains('big')||surface.matches(':focus-visible')))return
+  if(index===view.page)return
+  view.page=index;view.usb=0
+  screenEl.dataset.view=pages[index].toLowerCase()
+  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)))
+  if(!rendererReady)poster.src='media/native/'+pages[index]+'.webp'
+  caption.textContent=captions[index]
+  drawPage(true)
 }
-panelButtons.forEach((btn,i)=>btn.onclick=()=>showPanel(i))
-function makeTile(i,lib){
-  const [id,name]=catalog[i], btn=document.createElement('button'), img=new Image()
-  img.alt='';img.loading='lazy';img.decoding='async';img.src=tilePath(id,'card')
-  btn.className='gameTile';btn.title=name;btn.setAttribute('aria-label',name)
-  if(!lib)btn.setAttribute('aria-pressed',String(i===pick))
-  btn.append(img)
-  if(lib&&favorites.has(i)){
-    const star=document.createElement('b')
-    star.textContent='★';star.setAttribute('aria-hidden','true');btn.append(star)
+buttons.forEach((btn,i)=>btn.onclick=()=>showPanel(i))
+let changeID=0
+async function choose(i){
+  const id=++changeID
+  const [game,title]=catalog[i]
+  try{
+    await Promise.all(['wide','logo'].map(kind=>artwork(i+'-'+kind,'media/launcher/'+game+'-'+kind+'.webp')))
+    if(id!==changeID)return
+    view.selected=i;view.usb=0;drawPage()
+    caption.textContent=title+' · '+captions[view.page]
+    if(!paused&&surface.animate)surface.animate([{opacity:.66},{opacity:1}],{duration:260,easing:ease})
+  }catch{caption.textContent='Could not load the artwork for '+title+'.'}
+}
+function adjust(row,delta=1,x=0){
+  view.row=row
+  switch(row){
+    case 0:view.theme=(view.theme+9+delta)%9;break
+    case 1:view.style=(view.style+8+delta)%8;break
+    case 2:view.moving=1-view.moving;break
+    case 3:view.art=(view.art+delta+3)%3;break
+    case 4:view.level=x>=1080&&x<=1265?Math.round(50+50*clamp((x-1094)/176)):Math.min(100,Math.max(50,view.level+5*delta));break
+    case 5:playClip('media/editor.mp4','Motion editor capture');break
+    case 6:view.startup=1-view.startup;break
   }
-  btn.onclick=()=>selectGame(i)
-  return btn
+  drawPage()
+  const value=output.find(op=>op.type===1&&op.x>1100&&op.y>=262+row*70&&op.y<332+row*70)
+  caption.textContent=labels[row]+(value?' · '+value.data.replace(/[‹›]/g,'').trim():'')+' — '+captions[2]
 }
-function syncStar(){
-  const name=catalog[pick][1],fav=favorites.has(pick)
-  favoritesBtn.setAttribute('aria-pressed',String(fav))
-  favoritesBtn.setAttribute('aria-label','Favorite '+name)
-  favoritesBtn.title=fav?'Remove from favorites':'Add to favorites'
+function hardware(){
+  caption.textContent='This action runs on Xbox. The preview uses sample games and has no access to your console or files.'
 }
-function renderShelf(){
-  $('.covers').replaceChildren(...recent.map(i=>makeTile(i,false)))
-  $('#counter').textContent=(recent.indexOf(pick)+1)+' / '+recent.length
-  syncStar()
+function selectAt(x,y){
+  if(!rendererReady)return
+  const hit=device.pick(x,y)
+  if(hit>=100){
+    if([100,101,104].includes(hit))showPanel(hit===104?2:hit-100)
+    else hardware()
+    return
+  }
+  if(hit>=0&&hit<catalog.length)return choose(hit)
+  if(view.page===0){
+    if(y>460&&y<525)showPanel(1)
+    else if(y>355&&y<434)hardware()
+  }else if(view.page===1){
+    if(x<383&&y>200&&y<294){
+      view.usb=Number(y>=247);caption.textContent=view.usb?'No USB drive is connected to this preview.':captions[1]
+      drawPage()
+    }else if(y>205)hardware()
+  }else if(x>=400&&y>=262&&y<752){
+    adjust(Math.floor((y-262)/70),x>=1060&&x<1250?-1:1,x)
+  }else if(x<384&&y>=650&&y<=720){
+    Object.assign(view,defaults);drawPage();caption.textContent='Preview settings restored.'
+  }else if(x<384&&y>175)caption.textContent='This tour includes the Appearance section of Settings.'
 }
-function selectGame(i){
-  const [id,name]=catalog[i]
-  const inLibrary=screenEl.dataset.view==='library'
-  if(!recent.includes(i)){recent=[i,...recent.slice(0,3)];pick=i;renderShelf()}
-  pick=i
-  all('.covers button').forEach((btn,j)=>btn.setAttribute('aria-pressed',String(recent[j]===i)))
-  $('#counter').textContent=(recent.indexOf(i)+1)+' / '+recent.length
-  syncStar()
-  const hero=$('.backdrop'),logo=$('.gameLogo')
-  hero.src=tilePath(id,'wide');hero.loading='eager'
-  logo.src=tilePath(id,'logo');logo.alt=name;logo.loading='eager'
-  if(inLibrary)showPanel(0)
-  else animateView(hero,[{opacity:.26,transform:'scale(1.09)'},{opacity:1,transform:'none'}],740)
-  enter(logo,15,480)
+surface.onclick=e=>{
+  const bounds=surface.getBoundingClientRect()
+  selectAt((e.clientX-bounds.left)*1440/bounds.width,(e.clientY-bounds.top)*810/bounds.height)
 }
-function renderLibrary(){
-  const ids=catalog.map((_,i)=>i).filter(i=>!filter||favorites.has(i))
-  if(sort)ids.sort((a,b)=>catalog[a][1].localeCompare(catalog[b][1]))
-  const cards=ids.map(i=>makeTile(i,true))
-  $('.tiles').replaceChildren(...cards)
-  cards.forEach((el,i)=>animateView(el,[{transform:'translateY(16%) scale(.93)',opacity:.15},{transform:'none',opacity:1}],480,i*36))
-  $('.empty').hidden=!!ids.length
-  $('#gameCount').textContent=ids.length+' '+(ids.length===1?'game':'games')+(filter?' in favorites':' in sample library')
-  $('.filter').setAttribute('aria-pressed',String(filter))
-  $('.sort').setAttribute('aria-pressed',String(sort))
-}
-favoritesBtn.onclick=()=>{
-  if(favorites.has(pick))favorites.delete(pick);else favorites.add(pick)
-  syncStar();animateView($('#favorite svg'),[{transform:'scale(.7)'},{transform:'scale(1.28)'},{transform:'scale(1)'}],370)
-}
-$('.filter').onclick=()=>{filter=!filter;renderLibrary()}
-$('.sort').onclick=()=>{sort=!sort;renderLibrary()}
-$('#browse').onclick=()=>showPanel(1)
-$('.empty button').onclick=()=>showPanel(0)
-home.onkeydown=e=>{
-  if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return
+surface.onkeydown=e=>{
+  if(!rendererReady||!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Enter',' '].includes(e.key))return
   e.preventDefault()
-  const idx=(recent.indexOf(pick)+(e.key==='ArrowRight'?1:3))%4
-  selectGame(recent[idx]);all('.covers button')[idx].focus({preventScroll:true})
+  const vertical=e.key==='ArrowUp'||e.key==='ArrowDown', delta=['ArrowLeft','ArrowUp'].includes(e.key)?-1:1
+  if(view.page===2){
+    if(vertical){view.row=(view.row+delta+7)%7;drawPage();caption.textContent=labels[view.row]+' · Use left or right to adjust.'}
+    else adjust(view.row,delta)
+  }else if(e.key==='Enter'||e.key===' ')showPanel(view.page?0:1)
+  else choose((view.selected+8+delta*(view.page&&vertical?4:1))%8)
 }
-renderShelf()
-themes.forEach(([name,accent,sky,haze,depth],i)=>{
-  const btn=document.createElement('button')
-  btn.title=name;btn.setAttribute('aria-label',name)
-  btn.style.background=accent;btn.setAttribute('aria-pressed',String(i===0))
-  btn.onclick=()=>{
-    for(const [key,color] of Object.entries({accent,sky,haze,depth}))screenEl.style.setProperty('--'+key,color)
-    all('.swatches button').forEach(b=>b.setAttribute('aria-pressed',String(btn===b)))
-    $('#themeName').textContent=name
-    animateView($('.scenery circle'),[{transform:'translateY(14%)',opacity:0},{transform:'none',opacity:1}],690)
+function enlarge(on){
+  if(on){
+    $('#expanded').append(theater)
+    $('#expanded').showModal()
+  }else{
+    $('#expanded').close()
+    $('#reel').append(theater)
   }
-  $('.swatches').append(btn)
-})
-for(let i=0;i<12;i++){
-  const path=document.createElementNS('http://www.w3.org/2000/svg','path')
-  let d='M-100 460'
-  for(let x=-100;x<=900;x+=6){
-    const y=206+i*20+31*sin(.013*x+i*.6)+12*sin(.02*x-i*.27)
-    d+=' L'+x+' '+y.toFixed(1)
-  }
-  path.setAttribute('d',d+' V460Z');path.setAttribute('fill','var(--depth)')
-  path.setAttribute('fill-opacity',.12+.04*i)
-  path.setAttribute('stroke','var(--accent)');path.setAttribute('stroke-opacity',.4)
-  path.style.animationDelay=-(i*2.7)+'s'
-  $('.ridges').append(path)
+  theater.classList.toggle('big',on)
+  expand.textContent=on?'Collapse':'Expand'
+  expand.setAttribute('aria-expanded',String(on))
+  expand.focus({preventScroll:true})
+  refresh()
 }
-$('#light').oninput=e=>{
-  screenEl.style.setProperty('--light',e.target.value/100)
-  $('output').textContent=e.target.value+'%'
-}
-function syncFlow(){
-  const enabled=!paused&&scenicMotion
-  $('#flow').setAttribute('aria-checked',String(enabled))
-  preview.classList.toggle('quiet',!enabled)
-}
-$('#flow').onclick=()=>{
-  if(paused){scenicMotion=true;setMotion(false)}
-  else scenicMotion=!scenicMotion
-  syncFlow()
-}
+expand.onclick=()=>enlarge(!theater.classList.contains('big'))
+$('#expanded').oncancel=e=>{e.preventDefault();enlarge(false)}
 const games=[
   ['cuphead','Cuphead main menu','Cuphead reached the tutorial, the overworld and Forest Follies gameplay at 1280 × 720.'],
   ['celeste','Celeste title screen','Celeste reached Chapter 1, Forsaken City. The test captured movement, jumps and climbing with audio disabled.'],
@@ -227,7 +260,7 @@ all('details').forEach(el=>{
   })
 })
 // Keep the optical prints sharp without multiplying a phone's pixel count by nine.
-const art=all('canvas').map(canvas=>({canvas,ctx:canvas.getContext('2d'),w:0,h:0}))
+const art=all('canvas:not(#consoleCanvas)').map(canvas=>({canvas,ctx:canvas.getContext('2d'),w:0,h:0}))
 function resize(){
   for(const a of art){
     const {canvas:c}=a
@@ -368,8 +401,9 @@ function score(top){
   }
   const dip=playing?Math.pow(Math.abs(sin(p*3*Math.PI/2)),10):0
   const intro=paused?0:1-entering
-  preview.classList.toggle("rest",rr.top>innerHeight||rr.bottom<0)
-  transform(screenEl,'translateY('+(9*intro)+'vh) rotateX('+(24*intro)+'deg) rotateY('+(-18*intro+dip*(p<.5?-10:10))+'deg) scale('+(1-.32*intro-.08*dip)+')')
+  const big=theater.classList.contains('big')
+  visibility(!document.hidden&&!player.open&&!download.open&&(big||rr.top<innerHeight&&rr.bottom>0))
+  transform(screenEl,big?'none':'translateY('+(9*intro)+'vh) rotateX('+(24*intro)+'deg) rotateY('+(-18*intro+dip*(p<.5?-10:10))+'deg) scale('+(1-.32*intro-.08*dip)+')')
   const g=gallery.getBoundingClientRect(), progress=clamp((innerHeight-g.top)/(innerHeight+g.height))
   transform(track,'translate3d('+(-progress*(track.offsetWidth-innerWidth))+'px,0,0)')
 }
@@ -441,7 +475,7 @@ function setMotion(off){
   motion.classList.toggle('still',off)
   const label=off?'Play motion':'Pause motion'
   motion.lastElementChild.textContent=label;motion.setAttribute('aria-label',label)
-  syncFlow()
+  if(rendererReady)drawPage()
   if(off)document.getAnimations?.().forEach(a=>{if(Number.isFinite(a.effect?.getComputedTiming().endTime))a.finish()})
   refresh()
   if(playing!==wasPinned&&current>0&&anchor!==sections[0]){
@@ -468,6 +502,12 @@ if('IntersectionObserver' in window){
   all('.intro,.tech,.gamegrid,.guide,#faq>div,footer .brand').forEach(el=>observer.observe(el))
 }
 resize();setMotion(paused)
+if('IntersectionObserver' in window){
+  const preload=new IntersectionObserver(rows=>{
+    if(rows.some(r=>r.isIntersecting)){preload.disconnect();beginPreview()}
+  },{rootMargin:'900px'})
+  preload.observe(reel)
+}else if(typeof fetch==='function')beginPreview()
 window.addEventListener('load',()=>{
   setTimeout(prefetch,320)
   if(!paused&&scrollY<4){

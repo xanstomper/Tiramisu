@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+python3 extract.py
+"${WASI_SDK_PATH:-./wasi-sdk-25.0-x86_64-linux}/bin/clang++" -std=c++20 -mexec-model=reactor -Oz -fno-exceptions -fno-rtti -Wl,--strip-all -ferror-limit=50 adapter.cpp -o launcher.wasm

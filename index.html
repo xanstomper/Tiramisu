@@ -6,7 +6,7 @@
 <meta name="description" content="Run compatible Windows games natively on Xbox Series X|S and Xbox One. Explore the launcher, check console tests and set up Tiramisu in Xbox Developer Mode.">
 <link rel="icon" href="media/mark.svg"><link rel="preload" href="media/dm.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="media/anton.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=5"><link rel="stylesheet" href="launcher.css?v=5"><script defer src="app.js?v=5"></script>
+<link rel="stylesheet" href="style.css?v=6"><link rel="stylesheet" href="launcher.css?v=6"><script defer src="display.js?v=6"></script><script defer src="app.js?v=6"></script>
 </head>
 <body>
 <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -46,52 +46,18 @@
 <div class="splash" aria-hidden="true"><div>From Steam.</div><div>To your sofa.</div></div>
 </div></section>
 <section id="inside" class="pad black">
-<div class="intro"><h2>Your library.<br>Big screen.</h2><p>On Xbox, scan a QR code to sign in to Steam. Find a game you own and launch it with your controller. Try the launcher below with a sample library.</p></div>
+<div class="intro"><h2>Your library.<br>Big screen.</h2><p>On Xbox, scan a QR code to sign in to Steam. Find a game you own and launch it with your controller. Explore the Xbox interface below with a sample library. Console actions are disabled.</p></div>
 <div id="reel"><div class="theater">
-<div class="screen" data-view="home" role="region" aria-label="Interactive launcher preview">
-<div class="console">
-<div class="console-bar">
-<img src="media/mark.svg" alt="Tiramisu">
-<span id="viewLabel">Home</span>
-<span class="previewLabel">Interactive preview</span>
-<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8Q12 0 22 8M6 12Q12 7 18 12M9 16Q12 13 15 16M12 20v.1"/></svg>
-<span class="avatar">T</span>
+<div class="screen" data-view="home" role="region" aria-label="Xbox dashboard preview">
+<img id="consoleStill" src="media/native/Home.webp" loading="lazy" width="1152" height="648" alt="Tiramisu dashboard">
+<canvas tabindex="0" id="consoleCanvas" width="1440" height="810" hidden></canvas>
 </div>
-<div class="dashboard" id="home-tab">
-<img class="backdrop" alt="" loading="lazy" src="media/launcher/367520-wide.webp">
-<div class="feature">
-<img class="gameLogo" loading="lazy" alt="Hollow Knight" src="media/launcher/367520-logo.webp">
-<div class="controls">
-<button id="browse" class="uiBtn primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M9 4v16M14 5l6 14"/></svg>Library</button>
-<button id="favorite" class="uiBtn" aria-label="Favorite Hollow Knight" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m12 2 3.3 6.4 7 1-5.2 5 1.3 7-6.4-3.3-6.4 3.3 1.3-7-5.2-5 7-1Z"/></svg></button>
-</div>
-</div>
-<div class="shelf"><div class="shelfLabel">Recently played <span id="counter"></span></div><div class="covers" role="group" aria-label="Featured games"></div></div>
-</div>
-<div class="dashboard" id="library-tab" hidden>
-<div class="libTitle"><strong>Library</strong><button class="uiBtn filter" aria-pressed="false">Favorites</button><button class="uiBtn sort" aria-pressed="false">A–Z</button></div>
-<div class="tiles"></div>
-<div class="empty" hidden><span>Star a game on Home to add it here.</span><button class="uiBtn primary">Browse games</button></div>
-<div id="gameCount"></div>
-</div>
-<div class="dashboard" id="themes-tab" hidden>
-<div class="scenery" aria-hidden="true"><svg viewBox="0 0 800 450" preserveAspectRatio="xMidYMid slice"><circle cx="621" cy="161" r="65" fill="var(--accent)"/><g class="ridges"></g></svg></div>
-<div class="palette">
-<strong>Appearance</strong>
-<div class="settings">
-<label>Color theme <span id="themeName">Glacier</span></label>
-<div class="swatches" role="group" aria-label="Color theme"></div>
-<label for="light">Brightness <output for="light">85%</output></label>
-<input id="light" type="range" min="25" max="100" value="85">
-<button id="flow" role="switch" aria-checked="true">Motion <i></i></button>
-</div>
-</div>
-</div>
-</div></div>
+<div class="reel-controls">
 <div class="switch" aria-label="Show launcher screen" role="group">
 <button aria-pressed="true">Home</button><button aria-pressed="false">Library</button><button aria-pressed="false">Appearance</button>
 </div>
-<p id="caption" aria-live="polite">Choose a cover to switch games. Star a favorite, then find it in Library.</p>
+<button id="expand" aria-expanded="false">Expand</button></div>
+<p id="caption" aria-live="polite">Choose a game on the shelf. Use the arrow keys to browse all eight sample titles.</p>
 </div>
 </div>
 <div class="tech">
@@ -154,6 +120,7 @@
 <p>Upload only the MSIX to Device Portal. Keep the certificate for the fallback installer.</p>
 <div class="actions"><a class="pill" href="#setup">Setup guide <svg><use href="#down"/></svg></a><a class="under" href="https://github.com/xanstomper/Tiramisu/releases/latest" target="_blank" rel="noopener">Release notes <svg><use href="#out"/></svg></a></div>
 </dialog>
+<dialog id="expanded" aria-label="Expanded Xbox dashboard"></dialog>
 <dialog id="player" aria-label="Tiramisu launch film"><button class="close circle" aria-label="Close film"><svg><use href="#x"/></svg></button>
 <video controls playsinline preload="none" aria-label="Tiramisu launch film, music with on-screen text" aria-describedby="transcript"></video><p id="transcript" hidden>Welcome to Tiramisu! Play your Steam games on Xbox. The film tours the home screen, game library, Steam tab and custom themes. Xbox Dev Mode required. Compatibility varies by game.</p>
 </dialog>
