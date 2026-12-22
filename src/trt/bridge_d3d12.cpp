@@ -3955,7 +3955,28 @@ int TRT_GUEST_ABI dev_create_placed(void* self, void*, u64,
   return dev_create_resource(self, &p, 0, desc, 0, nullptr, riid, out_res);
 }
 
-int TRT_GUEST_ABI dev_unimpl(void*) { return k_e_notimpl; }
+// ---- the nine silent ID3D12Device slots (30/31/32/33/44/48/49/52/55) ----
+// Each is its own function so the log line names the slot and the interface
+// method; a bare `return E_NOTIMPL` would be a silent stub (GAP-MAP §0).
+#define DEV12_STUB_FN(n, name)                                             \
+  int TRT_GUEST_ABI dev12_stub_##n(void* self) {                           \
+    (void)self;                                                           \
+    char line[192];                                                       \
+    snprintf(line, sizeof(line), "d3d12: device slot %u (%s) called "      \
+                                 "(unimplemented)", n, name);              \
+    trt_core_log(line);                                                    \
+    return k_e_notimpl;                                                    \
+  }
+
+DEV12_STUB_FN(30, "CreateReservedResource")
+DEV12_STUB_FN(31, "CreateSharedHandle")
+DEV12_STUB_FN(32, "OpenSharedHandle")
+DEV12_STUB_FN(33, "OpenSharedHandleByName")
+DEV12_STUB_FN(44, "CreatePipelineLibrary")
+DEV12_STUB_FN(48, "OpenExistingHeapFromAddress")
+DEV12_STUB_FN(49, "OpenExistingHeapFromFileMapping")
+DEV12_STUB_FN(52, "CreateProtectedResourceSession")
+DEV12_STUB_FN(55, "CreateReservedResource1")
 
 int TRT_GUEST_ABI dev_create_fence(void* self, u64 init_val, u32 flags,
                                    const void*, void** out_fence) {
@@ -4156,10 +4177,10 @@ const void* g_device_vtbl[76] = {
     (const void*)&dev_create_resource,  // 27 CreateCommittedResource
     (const void*)&dev_create_heap,      // 28 CreateHeap
     (const void*)&dev_create_placed,    // 29 CreatePlacedResource
-    (const void*)&dev_unimpl,           // 30 CreateReservedResource
-    (const void*)&dev_unimpl,           // 31 CreateSharedHandle
-    (const void*)&dev_unimpl,           // 32 OpenSharedHandle
-    (const void*)&dev_unimpl,           // 33 OpenSharedHandleByName
+    (const void*)&dev12_stub_30,  // 30 CreateReservedResource
+    (const void*)&dev12_stub_31,  // 31 CreateSharedHandle
+    (const void*)&dev12_stub_32,  // 32 OpenSharedHandle
+    (const void*)&dev12_stub_33,  // 33 OpenSharedHandleByName
     (const void*)&dev_residency,        // 34 MakeResident
     (const void*)&dev_residency,        // 35 Evict
     (const void*)&dev_create_fence,     // 36 CreateFence
@@ -4170,18 +4191,18 @@ const void* g_device_vtbl[76] = {
     (const void*)&dev_create_cmdsig,    // 41 CreateCommandSignature
     (const void*)&dev_view_noop,        // 42 GetResourceTiling
     (const void*)&dev_get_luid,         // 43 GetAdapterLuid
-    (const void*)&dev_unimpl,           // 44 CreatePipelineLibrary
+    (const void*)&dev12_stub_44,  // 44 CreatePipelineLibrary
     (const void*)&dev_ok,               // 45 SetEventOnMultipleFenceCompletion
     (const void*)&dev_ok,               // 46 SetResidencyPriority
     (const void*)&dev_create_pso_stream,  // 47 CreatePipelineState
-    (const void*)&dev_unimpl,           // 48 OpenExistingHeapFromAddress
-    (const void*)&dev_unimpl,           // 49 OpenExistingHeapFromFileMapping
+    (const void*)&dev12_stub_48,  // 48 OpenExistingHeapFromAddress
+    (const void*)&dev12_stub_49,  // 49 OpenExistingHeapFromFileMapping
     (const void*)&dev_ok,               // 50 EnqueueMakeResident
     (const void*)&dev_create_cmdlist1,  // 51 CreateCommandList1
-    (const void*)&dev_unimpl,           // 52 CreateProtectedResourceSession
+    (const void*)&dev12_stub_52,  // 52 CreateProtectedResourceSession
     (const void*)&dev_create_resource1, // 53 CreateCommittedResource1
     (const void*)&dev_create_heap1,     // 54 CreateHeap1
-    (const void*)&dev_unimpl,           // 55 CreateReservedResource1
+    (const void*)&dev12_stub_55,  // 55 CreateReservedResource1
     (const void*)&dev_alloc_info,       // 56 GetResourceAllocationInfo1
     // ---- ID3D12Device5..9 (slots 57-75) ----------------------------------
     (const void*)&dev_create_lifetime_tracker,     // 57 Device5 CreateLifetimeTracker
@@ -4238,7 +4259,11 @@ int TRT_GUEST_ABI df_get_cfg(void*, const void*, const void*, void** ppv) {
   if (ppv) *ppv = nullptr;
   return k_e_nointerface;
 }
-int TRT_GUEST_ABI df_exp(void*, u32, const void*, void*, const u32*) { return k_e_notimpl; }
+int TRT_GUEST_ABI df_exp(void*, u32, const void*, void*, const u32*) {
+  trt_core_log("d3d12: ID3D12DeviceFactory::CreateLayeredDevice (df_exp) called "
+               "(unimplemented)");
+  return k_e_notimpl;
+}
 int TRT_GUEST_ABI df_create_dev(void*, void* adapter, u32 min_fl, const void* riid, void** out_dev) {
   return trt_D3D12CreateDevice(adapter, min_fl, riid, out_dev);
 }
@@ -4529,10 +4554,24 @@ int TRT_GUEST_ABI trt_D3D12GetInterface(const void* rclsid, const void* riid,
 int TRT_GUEST_ABI trt_D3D12EnableExperimentalFeatures(u32 num, const void* iids,
                                                       void* cfg, const u32* sizes) {
   if (g_hooks.enable_experimental) return g_hooks.enable_experimental(num, iids, cfg, sizes);
+  trt_core_log("d3d12: D3D12EnableExperimentalFeatures called "
+               "(no host hook; experimental features disabled)");
   return k_e_notimpl;
 }
 
-int TRT_GUEST_ABI trt_D3D12Core_unimpl(void) { return k_e_notimpl; }
+// ---- the three D3D12Core layered-device exports, each named on call ----
+#define D3D12CORE_STUB_FN(name)                                            \
+  int TRT_GUEST_ABI trt_D3D12Core_##name(void) {                           \
+    char line[192];                                                       \
+    snprintf(line, sizeof(line), "d3d12core: D3D12Core%s called "          \
+                                 "(unimplemented)", #name);                \
+    trt_core_log(line);                                                    \
+    return k_e_notimpl;                                                    \
+  }
+
+D3D12CORE_STUB_FN(CreateLayeredDevice)
+D3D12CORE_STUB_FN(GetLayeredDeviceSize)
+D3D12CORE_STUB_FN(RegisterLayers)
 void TRT_GUEST_ABI trt_D3D12PIX_noop(void) {}
 int TRT_GUEST_ABI trt_D3D12Ord_noiface(void) { return k_e_nointerface; }
 
@@ -4545,9 +4584,9 @@ const trt_named_fn k_d3d12_fns[] = {
     {"D3D12CreateVersionedRootSignatureDeserializer", (void*)&trt_D3D12CreateVersionedRootSignatureDeserializer},
     {"D3D12GetInterface", (void*)&trt_D3D12GetInterface},
     {"D3D12EnableExperimentalFeatures", (void*)&trt_D3D12EnableExperimentalFeatures},
-    {"D3D12CoreCreateLayeredDevice", (void*)&trt_D3D12Core_unimpl},
-    {"D3D12CoreGetLayeredDeviceSize", (void*)&trt_D3D12Core_unimpl},
-    {"D3D12CoreRegisterLayers", (void*)&trt_D3D12Core_unimpl},
+    {"D3D12CoreCreateLayeredDevice", (void*)&trt_D3D12Core_CreateLayeredDevice},
+    {"D3D12CoreGetLayeredDeviceSize", (void*)&trt_D3D12Core_GetLayeredDeviceSize},
+    {"D3D12CoreRegisterLayers", (void*)&trt_D3D12Core_RegisterLayers},
     {"D3D12PIXEventsReplaceBlock", (void*)&trt_D3D12PIX_noop},
     {"D3D12PIXGetThreadInfo", (void*)&trt_D3D12PIX_noop},
     {"D3D12PIXNotifyWakeFromFenceSignal", (void*)&trt_D3D12PIX_noop},

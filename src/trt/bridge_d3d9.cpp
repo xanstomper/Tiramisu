@@ -533,6 +533,7 @@ u32 TRT_GUEST_ABI d9_Rel(void* self) {
 
 // ---- IDirect3D9 (17 slots) ----
 int TRT_GUEST_ABI d9_RegisterSoftwareDevice(void*, void*) {
+  trt_core_log("d3d9: IDirect3D9::RegisterSoftwareDevice called (unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 u32 TRT_GUEST_ABI d9_GetAdapterCount(void*) { return 1; }
@@ -1307,10 +1308,13 @@ int TRT_GUEST_ABI dev_GetDisplayMode(void*, u32 swapchain, void* out) {
 // convolution kernels, rect composition).
 int TRT_GUEST_ABI devex_SetConvolutionMonoKernel(void*, u32, u32, const float*,
                                                  const float*) {
+  trt_core_log("d3d9: IDirect3DDevice9Ex::SetConvolutionMonoKernel called "
+               "(unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI devex_ComposeRects(void*, void*, void*, void*, u32, void*,
                                      u32, i32, i32) {
+  trt_core_log("d3d9: IDirect3DDevice9Ex::ComposeRects called (unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI devex_PresentEx(void*, const void*, const void*, const void*,
@@ -1330,6 +1334,8 @@ int TRT_GUEST_ABI devex_WaitForVBlank(void*, u32) {
   return D3D_OK_;
 }
 int TRT_GUEST_ABI devex_CheckResourceResidency(void*, void**, u32) {
+  trt_core_log("d3d9: IDirect3DDevice9Ex::CheckResourceResidency called "
+               "(unimplemented; residency not observable through the hooks)");
   return D3DERR_NOTIMPL_;  // residency is not observable through the hooks
 }
 int TRT_GUEST_ABI devex_SetMaximumFrameLatency(void*, u32 max_latency) {
@@ -1640,6 +1646,7 @@ int TRT_GUEST_ABI res_SetPrivateData(void*, const void*, const void*, u32, u32) 
   return D3D_OK_;
 }
 int TRT_GUEST_ABI res_GetPrivateData(void*, const void*, void*, u32*) {
+  trt_core_log("d3d9: IResource9::GetPrivateData called (unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI res_FreePrivateData(void*, const void*) { return D3D_OK_; }
