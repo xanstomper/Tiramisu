@@ -1732,15 +1732,15 @@ const void* g_mfsrcresolver_vtbl[10] = {
     (const void*)&mfsres_CancelObjectCreation,
 };
 
-// MFCreateFile(eAccessMode, eOpenMode, dwFlags, pwszFileURL, pAttributes,
-//              ppIByteStream) -- SIX parameters. The bridge used to take five,
-// so pAttributes landed in the out slot and the caller's real out pointer was
-// never written: a guest crash no test could see because nothing read the
-// stream. The signature now matches mfapi.h and the stream is file-backed.
+// MFCreateFile(MF_FILE_ACCESSMODE AccessMode, MF_FILE_OPENMODE OpenMode,
+//              MF_FILE_FLAGS fFlags, LPCWSTR pwszFileURL,
+//              IMFByteStream **ppIByteStream) -- FIVE parameters
+// (mfapi.h:129 and Wine dlls/mfplat/mfplat.spec:53). The old six-parameter
+// copy invented a pAttributes that mfapi.h does not have; the thunk popped
+// five, so the extra slot read caller stack garbage.
 i32 TRT_GUEST_ABI mf_MFCreateFile(u32 access_mode, u32 open_mode, u32 flags,
-                                  const u16* url, void* attributes,
-                                  void** out_stream) {
-  (void)flags; (void)attributes;
+                                  const u16* url, void** out_stream) {
+  (void)flags;
   if (!out_stream) return E_POINTER_;
   *out_stream = nullptr;
   auto* bs = new mf_bytestream_obj();

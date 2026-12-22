@@ -689,11 +689,16 @@ int TRT_GUEST_ABI trt_RegEnumKeyExW(u64 hkey, u32 index, u16* name,
   return REG_ERROR_NO_MORE_ITEMS;
 }
 
-int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32 cchMax,
-                                     u32* reserved, u32* lpcchName,
-                                     u32* last_write, u32* type, u8* data,
+// RegEnumValueW(HKEY hKey, DWORD dwIndex, LPWSTR lpValueName,
+//               LPDWORD lpcchValueName, LPDWORD lpReserved, LPDWORD lpType,
+//               LPBYTE lpData, LPDWORD lpcbData) -- EIGHT parameters
+// (winreg.h:413 and Wine dlls/advapi32/advapi32.spec:648). The old
+// 10-parameter copy shifted lpType/lpData/lpcbData by three slots, treated
+// the in/out lpcchValueName as a plain size, and invented a cbDataOut.
+int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32* lpcchName,
+                                     u32* reserved, u32* type, u8* data,
                                      u32* cbData) {
-  (void)reserved; (void)last_write;
+  (void)reserved;
   load_hive();
   reg_key* key = key_for_handle(hkey);
   if (!key) return REG_ERROR_INVALID_HANDLE;
@@ -701,13 +706,16 @@ int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32 cchMax,
   for (reg_value* v = key->values; v; v = v->next) {
     if (n == index) {
       const u32 len = (u32)strlen(v->name) + 1;
-      if (lpcchName) *lpcchName = len;
+      if (lpcchName) {
+        if (name && *lpcchName < len) { *lpcchName = len; return REG_ERROR_MORE_DATA; }
+        *lpcchName = len;
+      }
       if (type) *type = v->type;
       if (cbData) *cbData = v->size;
       if (!name) return REG_SUCCESS;
-      if (cchMax < len) return REG_ERROR_MORE_DATA;
+      if (data && cbData && *cbData < v->size) return REG_ERROR_MORE_DATA;
+      if (data && cbData) memcpy(data, v->data, v->size);
       for (u32 i = 0; i < len; ++i) name[i] = (u16)(u8)v->name[i];
-      if (data && cbData && *cbData >= v->size) memcpy(data, v->data, v->size);
       return REG_SUCCESS;
     }
     ++n;
@@ -715,10 +723,13 @@ int TRT_GUEST_ABI trt_RegEnumValueW(u64 hkey, u32 index, u16* name, u32 cchMax,
   return REG_ERROR_NO_MORE_ITEMS;
 }
 
-// modern API: RegGetValueW(HKEY, subkey, value, flags, type, data, cb, cbOut)
+// RegGetValueW(HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+//              LPDWORD pdwType, PVOID pvData, LPDWORD pcbData) -- SEVEN
+// parameters (winreg.h:415 and Wine dlls/advapi32/advapi32.spec:652). The
+// old 8-parameter copy added a cbDataOut and never wrote the caller's
+// pcbData, so the out-size slot read caller stack garbage.
 int TRT_GUEST_ABI trt_RegGetValueW(u64 hkey, const u16* subkey, const u16* value,
-                                    u32 flags, u32* type, u8* data, u32 cbData,
-                                    u32* cbDataOut) {
+                                    u32 flags, u32* type, u8* data, u32* cbData) {
   (void)flags;
   load_hive();
   reg_key* root = key_for_handle(hkey);
@@ -732,8 +743,11 @@ int TRT_GUEST_ABI trt_RegGetValueW(u64 hkey, const u16* subkey, const u16* value
   reg_value* v = find_value(key, vname);
   if (!v) return REG_ERROR_FILE_NOT_FOUND;
   if (type) *type = v->type;
-  if (cbDataOut) *cbDataOut = v->size;
-  if (data && cbData >= v->size) memcpy(data, v->data, v->size);
+  const u32 have = cbData ? *cbData : 0;
+  if (cbData) *cbData = v->size;
+  if (!data) return REG_SUCCESS;
+  if (have < v->size) return REG_ERROR_MORE_DATA;
+  memcpy(data, v->data, v->size);
   return REG_SUCCESS;
 }
 

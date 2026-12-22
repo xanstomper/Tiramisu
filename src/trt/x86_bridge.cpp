@@ -708,7 +708,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"kernel32","GetSystemInfo",1},{"kernel32","GetSystemDirectoryA",2},
         {"kernel32","GetWindowsDirectoryA",2},{"kernel32","GetTempPathA",2},
         {"kernel32","SetCurrentDirectoryA",1},{"kernel32","GetCurrentDirectoryA",2},
-        {"kernel32","GetEnvironmentVariableA",2},{"kernel32","SetEnvironmentVariableA",2},
+        {"kernel32","GetEnvironmentVariableA",3},{"kernel32","SetEnvironmentVariableA",2},
         {"kernel32","GetEnvironmentStrings",0},{"kernel32","FreeEnvironmentStringsA",1},
         {"kernel32","FindFirstFileA",2},{"kernel32","FindNextFileA",2},
         {"kernel32","FindClose",1},{"kernel32","CreateDirectoryA",2},
@@ -985,7 +985,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"version","GetFileVersionInfoA",4},{"version","GetFileVersionInfoW",4},
         {"version","GetFileVersionInfoExA",5},{"version","GetFileVersionInfoExW",5},
         {"version","VerQueryValueA",4},{"version","VerQueryValueW",4},
-        {"version","VerLanguageNameA",2},{"version","VerLanguageNameW",2},
+        {"version","VerLanguageNameA",3},{"version","VerLanguageNameW",3},
         // activation contexts (kernelbase forwards to kernel32)
         {"kernel32","CreateActCtxA",1},{"kernel32","CreateActCtxW",1},
         {"kernel32","AddRefActCtx",1},{"kernel32","ReleaseActCtx",1},
@@ -1008,7 +1008,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         // d3d / dxgi
         {"d3d9","Direct3DCreate9",1},{"d3d9","Direct3DCreate9Ex",2},
         {"d3d11","D3D11CreateDevice",10},{"d3d11","D3D11CreateDeviceAndSwapChain",12},
-        {"d3d12","D3D12CreateDevice",3},{"dxgi","CreateDXGIFactory",2},
+        {"d3d12","D3D12CreateDevice",4},{"dxgi","CreateDXGIFactory",2},
         {"dxgi","CreateDXGIFactory1",2},{"dxgi","CreateDXGIFactory2",3},
         {"d3dcompiler_47","D3DCompile",10},{"d3dcompiler_47","D3DCompileFromFile",7},
         // input / audio
@@ -1806,7 +1806,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"bink","BinkBufferClose",1},{"bink","BinkBufferLock",1},
         {"bink","BinkBufferOpen",4},{"bink","BinkBufferUnlock",1},
         {"bink","BinkControlBackgroundIO",2},{"bink","BinkCopyToBufferRect",11},
-        {"bink","BinkDoFrameAsyncMulti",2},{"bink","BinkDoFrameAsyncWait",2},
+        {"bink","BinkDoFrameAsyncMulti",3},{"bink","BinkDoFrameAsyncWait",2},
         {"bink","BinkGetFrameBuffersInfo",2},{"bink","BinkOpenDirectSound",2},
         {"bink","BinkOpenWithOptions",3},{"bink","BinkOpenXAudio2",2},
         {"bink","BinkRequestStopAsyncThread",1},{"bink","BinkSetFrameRate",2},

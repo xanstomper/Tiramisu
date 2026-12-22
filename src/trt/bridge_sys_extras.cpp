@@ -1555,7 +1555,12 @@ i32 TRT_GUEST_ABI sc_FailAccessDenied() {
 
 u32 TRT_GUEST_ABI sc_NotifyUnsupported() { return 50u; }
 
-void* TRT_GUEST_ABI sc_RegisterServiceCtrlHandler(const void*, void*, void*) {
+void* TRT_GUEST_ABI sc_RegisterServiceCtrlHandler(const void*, void*) {
+  return (void*)(uintptr_t)0x53430001ULL;
+}
+
+// RegisterServiceCtrlHandlerExA/W take a third dwFlags parameter.
+void* TRT_GUEST_ABI sc_RegisterServiceCtrlHandlerEx(const void*, void*, u32) {
   return (void*)(uintptr_t)0x53430001ULL;
 }
 
@@ -2938,8 +2943,8 @@ extern "C" int trt_bridge_register_sys_extras(void) {
       {"SetServiceStatus", (void*)&sc_FailAccessDenied},
       {"RegisterServiceCtrlHandlerW", (void*)&sc_RegisterServiceCtrlHandler},
       {"RegisterServiceCtrlHandlerA", (void*)&sc_RegisterServiceCtrlHandler},
-      {"RegisterServiceCtrlHandlerExW", (void*)&sc_RegisterServiceCtrlHandler},
-      {"RegisterServiceCtrlHandlerExA", (void*)&sc_RegisterServiceCtrlHandler},
+      {"RegisterServiceCtrlHandlerExW", (void*)&sc_RegisterServiceCtrlHandlerEx},
+      {"RegisterServiceCtrlHandlerExA", (void*)&sc_RegisterServiceCtrlHandlerEx},
       {"NotifyServiceStatusChangeW", (void*)&sc_NotifyUnsupported},
       {"NotifyServiceStatusChangeA", (void*)&sc_NotifyUnsupported},
       {"EventRegister", (void*)&se_EventRegister},

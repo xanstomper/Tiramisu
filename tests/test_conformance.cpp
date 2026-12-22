@@ -152,6 +152,36 @@ int main(int argc, char** argv) {
          with_abi, builtin, with_cdecl);
 
   int failures = 0;
+  // b14-t2: pin the hand-table rows that were stale. Every value here is the
+  // header/Wine-spec arity (winreg.h, winver.h, processenv.h, mfapi.h,
+  // d3d12.h); a drift is an ABI regression the PE32 dispatcher would apply
+  // to every guest importing the symbol.
+  struct AbiPin { const char* mod; const char* sym; int want; };
+  static const AbiPin k_abi_pins[] = {
+      {"advapi32", "RegGetValueA", 7},
+      {"advapi32", "RegGetValueW", 7},
+      {"advapi32", "RegEnumValueW", 8},
+      {"advapi32", "RegisterServiceCtrlHandlerA", 2},
+      {"advapi32", "RegisterServiceCtrlHandlerW", 2},
+      {"bink", "BinkDoFrameAsyncMulti", 3},
+      {"d3d12", "D3D12CreateDevice", 4},
+      {"kernel32", "GetEnvironmentVariableA", 3},
+      {"kernel32", "GetEnvironmentVariableW", 3},
+      {"kernel32", "VerLanguageNameA", 3},
+      {"kernel32", "VerLanguageNameW", 3},
+      {"mf", "MFCreateFile", 5},
+      {"mfplat", "MFCreateFile", 5},
+      {"version", "VerLanguageNameA", 3},
+      {"version", "VerLanguageNameW", 3},
+  };
+  for (const auto& p : k_abi_pins) {
+    int got = trt_abi_arg_count(p.mod, p.sym);
+    if (got != p.want) {
+      printf("FAIL ABI PIN %s!%s = %d, header says %d\n", p.mod, p.sym, got,
+             p.want);
+      ++failures;
+    }
+  }
   if (empty_names) {
     printf("FAIL %d registered entry has an empty module or symbol name\n",
            empty_names);
