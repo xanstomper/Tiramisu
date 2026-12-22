@@ -94,6 +94,29 @@ enum fmod_type : u32 {
   FM_T_SOUND = 2,
   FM_T_CHANNEL = 3,
   FM_T_CHANNELGROUP = 4,
+  FM_T_DSP = 5,
+  FM_T_REVERB = 6,
+  FM_T_DSP_CONNECTION = 7,
+  FM_T_GLOBAL = 8,
+  FM_T_ASYNC = 9,
+};
+
+struct fmod_3d {
+  float pos[3];
+  float vel[3];
+  float orient[3];
+  float cone_orient[3];
+  float cone_outer_gain;
+  float cone_inner_gain;
+  float cone_time;
+  float min_distance;
+  float max_distance;
+  float distance_factor;
+  float doppler;
+  float occlusion;
+  float pan_level;
+  float spread;
+  float audibility;
 };
 
 struct fmod_sound {
@@ -109,7 +132,14 @@ struct fmod_sound {
   u32 length_ms;           // decoded length; 0 for undecoded
   int silent;              // 1 = compressed, named decoder-pending
   char name[128];
+  void* user;              // C++ API user-data pointer
+  u32 open_state;
+  u32 loop_count;
+  u32 format;
+  u32 num_subsounds;
 };
+
+struct fmod_obj;
 
 struct fmod_channel {
   fmod_sound* snd;
@@ -117,6 +147,99 @@ struct fmod_channel {
   int paused;
   int playing;
   u64 voice_id;
+  int mode;
+  float frequency;
+  float pan;
+  float audibility;
+  float mix_level;
+  float delay;
+  u32 delay_type;
+  float input_mix_left;
+  float input_mix_right;
+  float speaker_mix[8];
+  float speaker_levels[8];
+  fmod_3d d3d;
+  float reverb[26];
+  void* user;
+  void* callback;
+  void* callback_user;
+  fmod_obj* dsp_head;
+  fmod_sound* current;
+};
+
+struct fmod_channelgroup {
+  float volume;
+  int mute;
+  int paused;
+  int playing;
+  int pitch;
+  int occlusion;
+  void* user;
+  char name[128];
+  int is_master;
+  void* dsp_head;
+  void* kids[32];
+  int n_kids;
+};
+
+struct fmod_dsp {
+  u32 type;
+  u32 plugin;
+  int active;
+  int bypassed;
+  int num_inputs;
+  int num_outputs;
+  void* user;
+  char name[64];
+};
+
+struct fmod_reverb {
+  int active;
+  float props[26];
+  float ambient[26];
+  float pos[3];
+  float vel[3];
+  float orient[3];
+  void* user;
+};
+
+struct fmod_dsp_connection {
+  float mix;
+  float levels[8];
+  int speaker;
+  int channel;
+  void* dsp;
+};
+
+struct fmod_system {
+  u32 max_channels;
+  u32 flags;
+  u32 output;
+  u32 speaker_mode;
+  u32 dsp_len;
+  u32 dsp_num;
+  u32 software_channels;
+  u32 software_format;
+  u32 resampler;
+  u32 num_3d_listeners;
+  float listener_pos[3];
+  float listener_vel[3];
+  float listener_orient[3];
+  float listener_orient_up[3];
+  float reverb_props[2][26];
+  void* advanced;
+  int driver;
+  void* callback;
+  void* callback_user;
+  int stream_buffer_size;
+};
+
+struct fmod_global {
+  void* system;
+};
+
+struct fmod_async {
+  void* system;
 };
 
 struct fmod_obj {
@@ -125,6 +248,13 @@ struct fmod_obj {
   union {
     fmod_sound snd;
     fmod_channel ch;
+    fmod_channelgroup grp;
+    fmod_dsp dsp;
+    fmod_reverb rev;
+    fmod_dsp_connection conn;
+    fmod_system sys;
+    fmod_global glob;
+    fmod_async async;
   };
 };
 
@@ -695,7 +825,7 @@ int TRT_GUEST_ABI fmod_Sound_GetLength(void* snd, u32* len, u32 unit) {
 // (sys, sound, channelgroup). Fixed to the real order; the Mono door and
 // native games both pass sound second.
 int TRT_GUEST_ABI fmod_System_PlaySound(void* sys, void* sound,
-                                        void* /*channelgroup*/, int paused,
+                                        void* channelgroup, int paused,
                                         void** out) {
   (void)sys;
   if (!out) return FMOD_ERR_INVALID_PARAM_;
@@ -706,6 +836,7 @@ int TRT_GUEST_ABI fmod_System_PlaySound(void* sys, void* sound,
   if (!o) return FMOD_ERR_INVALID_PARAM_;
   fmod_channel* fc = &o->ch;
   {
+  (void)channelgroup;
     std::lock_guard<std::mutex> lk(g_ch_mu);
     fc->snd = &so->snd;
     fc->volume = 1.0f;
@@ -851,6 +982,1920 @@ int TRT_GUEST_ABI fmod_Debug_Initialize(u32 flags, const char* filename,
 }  // extern "C"
 
 // ---- registration ----
+
+
+typedef int FMOD_RESULT;
+typedef void* FMOD_ADVANCED_SETTINGS;
+typedef int  FMOD_CHANNELINDEX;
+typedef int  FMOD_SPEAKER;
+const int FMOD_READY = 0;
+const int FMOD_LOADING = 1;
+const int FMOD_SOUND_TYPE_NORMAL = 0;
+const int FMOD_SOUND_FORMAT_16 = 0;
+const int FMOD_SOUND_FORMAT_32 = 1;
+const int FMOD_DSP_PARAMETER_TYPE_FLOAT = 0;
+typedef void* FMOD_DSP_DESCRIPTION;
+
+// FMOD_VECTOR is {float x,y,z}; the bridge only needs the layout, not the SDK.
+struct fmod_vector { float x, y, z; };
+
+static inline void blob_set(void* dst, const void* src) {
+  if (dst && src) memcpy(dst, src, 26 * sizeof(float));
+}
+static inline void blob_get(void* dst, const void* src) {
+  if (dst && src) memcpy(dst, src, 26 * sizeof(float));
+}
+
+typedef void* FMOD_CHANNEL;
+typedef void* FMOD_CHANNELGROUP;
+typedef void* FMOD_SOUND;
+typedef void* FMOD_DSP;
+typedef void* FMOD_REVERB;
+typedef void* FMOD_DSP_CONNECTION;
+typedef int  FMOD_MODE;
+typedef int  FMOD_TIMEUNIT;
+typedef int  FMOD_DSP_TYPE;
+typedef int  FMOD_SOUND_TYPE;
+typedef int  FMOD_SOUND_FORMAT;
+typedef int  FMOD_SPEAKERMODE;
+typedef int  FMOD_PLUGINTYPE;
+typedef int  FMOD_DSP_RESAMPLER;
+typedef int  FMOD_OPENSTATE;
+typedef int  FMOD_DELAYTYPE;
+typedef int  FMOD_DSP_PARAMETER_TYPE;
+typedef void* FMOD_DSP_PROCESSOR;
+typedef void* FMOD_SYSTEM_CALLBACK;
+typedef void* FMOD_CHANNEL_CALLBACK;
+typedef void* FMOD_FILE_SYSTEM_CALLBACK;
+typedef int  FMOD_SYSTEM_CALLBACK_TYPE;
+typedef void* FMOD_MEMORY_USAGE_DETAILS;
+typedef void* FMOD_3D_ROLLOFF_SCALE;
+typedef int  FMOD_DSP_PARAMETER_TYPE_FLOAT_VALUE_PLACEHOLDER;
+
+static fmod_obj* as_obj(void* h, u32 t) { return obj_check(h, t); }
+static fmod_sound* snd_of(void* h) { fmod_obj* o = as_obj(h, FM_T_SOUND); return o ? &o->snd : nullptr; }
+static fmod_channel* ch_of(void* h) { fmod_obj* o = as_obj(h, FM_T_CHANNEL); return o ? &o->ch : nullptr; }
+static fmod_channelgroup* grp_of(void* h) { fmod_obj* o = as_obj(h, FM_T_CHANNELGROUP); return o ? &o->grp : nullptr; }
+static fmod_dsp* dsp_of(void* h) { fmod_obj* o = as_obj(h, FM_T_DSP); return o ? &o->dsp : nullptr; }
+static fmod_reverb* rev_of(void* h) { fmod_obj* o = as_obj(h, FM_T_REVERB); return o ? &o->rev : nullptr; }
+static fmod_system* sys_of(void* h) { fmod_obj* o = as_obj(h, FM_T_SYSTEM); return o ? &o->sys : nullptr; }
+int TRT_GUEST_ABI fmod_System_GetNumDrivers(void* sys, int* numdrivers) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (numdrivers) *numdrivers = 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetDriverCaps(void* sys, int driver, int* bitdepth, int* channels, FMOD_SPEAKERMODE* speaker_mode) {
+  (void)driver;
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (bitdepth) *bitdepth = 0;
+  if (channels) *channels = 0;
+  if (speaker_mode) *speaker_mode = 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetDriver(void* sys, int driver) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  fmod_system* s = sys_of(sys);
+  s->driver = driver;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetNum3DListeners(void* sys, int* numlisteners) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (numlisteners) *numlisteners = sys_of(sys)->num_3d_listeners;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_Set3DNumListeners(void* sys, int numlisteners) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  sys_of(sys)->num_3d_listeners = numlisteners > 0 ? numlisteners : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_Get3DListenerAttributes(void* sys, int* numlisteners, void* pos, void* vel, void* orient) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (numlisteners) *numlisteners = s->num_3d_listeners;
+  if (pos) memcpy(pos, s->listener_pos, 3 * sizeof(float));
+  if (vel) memcpy(vel, s->listener_vel, 3 * sizeof(float));
+  if (orient) memcpy(orient, s->listener_orient, 3 * sizeof(float));
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_Set3DListenerAttributes(void* sys, int numlisteners,
+                                                     const void* pos,
+                                                     const void* vel,
+                                                     const void* orient) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (pos) memcpy(s->listener_pos, pos, 3 * sizeof(float));
+  if (vel) memcpy(s->listener_vel, vel, 3 * sizeof(float));
+  if (orient) memcpy(s->listener_orient, orient, 3 * sizeof(float));
+  s->num_3d_listeners = numlisteners > 0 ? numlisteners : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_Get3DSettings(void* sys, float* max_distance, float* rolloff_factor, FMOD_3D_ROLLOFF_SCALE* rolloff_scale) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  (void)rolloff_scale;
+  if (max_distance) *max_distance = 0.0f;
+  if (rolloff_factor) *rolloff_factor = 1.0f;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_Set3DSettings(void* sys, const float* max_distance, const float* rolloff_factor, const FMOD_3D_ROLLOFF_SCALE* rolloff_scale) {
+  (void)max_distance;
+  (void)rolloff_factor;
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  (void)rolloff_scale;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetReverbProperties(void* sys, void* props) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  blob_get(props, s->reverb_props[0]);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetReverbProperties(void* sys, const void* props) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  blob_set(s->reverb_props[0], props);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetReverbAmbientProperties(void* sys, void* props) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  blob_get(props, s->reverb_props[1]);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetReverbAmbientProperties(void* sys, const void* props) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  blob_set(s->reverb_props[1], props);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetSpeakerMode(void* sys, FMOD_SPEAKERMODE* mode) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (mode) *mode = (FMOD_SPEAKERMODE)s->speaker_mode;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetSoftwareChannels(void* sys, int* numchannels) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (numchannels) *numchannels = (int)s->software_channels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetSoftwareChannels(void* sys, int numchannels) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  s->software_channels = numchannels > 0 ? (u32)numchannels : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetSoftwareFormat(void* sys, float* frequency, FMOD_SOUND_FORMAT* format, int* channels, FMOD_DSP_RESAMPLER* resampler) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (frequency) *frequency = 0;
+  if (format) *format = (FMOD_SOUND_FORMAT)s->software_format;
+  if (channels) *channels = (int)s->software_channels;
+  if (resampler) *resampler = (FMOD_DSP_RESAMPLER)s->resampler;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetSoftwareFormat(void* sys, int frequency, FMOD_SOUND_FORMAT format,
+                                              int numchannels, FMOD_DSP_RESAMPLER resampler) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  s->software_format = (u32)format;
+  s->software_channels = (u32)numchannels;
+  s->resampler = (u32)resampler;
+  (void)frequency;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetDSPBufferSize(void* sys, u32* len, u32* num) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (len) *len = (int)s->dsp_len;
+  if (num) *num = (int)s->dsp_num;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetStreamBufferSize(void* sys, int len, int num) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  s->stream_buffer_size = len;
+  (void)num;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetDSPClock(void* sys, u64* current, u64* ambient) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (current) *current = 0;
+  if (ambient) *ambient = 0.0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetGeometryOcclusion(void* sys, float* occ, void* obj, void* listener) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (occ) *occ = 0.0f;
+  (void)obj;
+  (void)listener;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetHardwareChannels(void* sys, int* numchannels) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (numchannels) *numchannels = (int)sys_of(sys)->max_channels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetNumPlugins(void* sys, FMOD_PLUGINTYPE type, int* numplugins) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (numplugins) *numplugins = 0;
+  (void)type;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetPluginHandle(void* sys, FMOD_PLUGINTYPE type, int index, int* handle) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (handle) *handle = 0;
+  (void)type;
+  (void)index;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetPluginInfo(void* sys, FMOD_PLUGINTYPE* type, int index, char* name, int namelen, int* handle) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (name && namelen > 0) name[0] = '\0';
+  if (handle) *handle = 0;
+  (void)type;
+  (void)index;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_GetAdvancedSettings(void* sys, FMOD_ADVANCED_SETTINGS* advanced) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  log_line("fmod: GetAdvancedSettings -> zeroed (advanced settings are not "
+           "modelled in the bridge; named)");
+  if (advanced) memset(advanced, 0, 512);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetAdvancedSettings(void* sys, const FMOD_ADVANCED_SETTINGS* advanced) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  (void)advanced;
+  log_line("fmod: SetAdvancedSettings accepted (not modelled; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_CreateDSPByType(void* sys, FMOD_DSP_TYPE type, void* dsp) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (!dsp) return FMOD_ERR_INVALID_PARAM_;
+  fmod_obj* o = (fmod_obj*)obj_make(FM_T_DSP);
+  if (!o) return FMOD_ERR_INVALID_PARAM_;
+  fmod_dsp* d = &o->dsp;
+  d->type = (u32)type;
+  d->plugin = 0;
+  d->active = 1;
+  d->bypassed = 0;
+  d->num_inputs = 2;
+  d->num_outputs = 2;
+  d->user = nullptr;
+  snprintf(d->name, sizeof(d->name), "dsp:%u", (unsigned)type);
+  *(void**)dsp = o;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_CreateDSPByPlugin(void* sys, void* plugin, void* dsp) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (!dsp) return FMOD_ERR_INVALID_PARAM_;
+  fmod_obj* o = (fmod_obj*)obj_make(FM_T_DSP);
+  if (!o) return FMOD_ERR_INVALID_PARAM_;
+  fmod_dsp* d = &o->dsp;
+  d->type = 0;
+  d->plugin = (u32)(unsigned long long)plugin;
+  d->active = 1;
+  d->bypassed = 0;
+  d->num_inputs = 2;
+  d->num_outputs = 2;
+  snprintf(d->name, sizeof(d->name), "dsp:plugin");
+  *(void**)dsp = o;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_CreateDSP(void* sys, const void* desc, void* dsp) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (!dsp) return FMOD_ERR_INVALID_PARAM_;
+  if (!desc) return FMOD_ERR_INVALID_PARAM_;
+  log_line("fmod: System_CreateDSP accepted (DSP description not decoded; the "
+           "DSP handle is real, processing is not wired; named)");
+  fmod_obj* o = (fmod_obj*)obj_make(FM_T_DSP);
+  if (!o) return FMOD_ERR_INVALID_PARAM_;
+  fmod_dsp* d = &o->dsp;
+  d->type = 0;              // FMOD_DSP_TYPE_UNKNOWN
+  d->plugin = 0;
+  d->active = 1;
+  d->bypassed = 0;
+  d->num_inputs = 2;
+  d->num_outputs = 2;
+  snprintf(d->name, sizeof(d->name), "dsp:%u", (unsigned)d->type);
+  *(void**)dsp = o;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_CreateReverb(void* sys, void* reverb) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (!reverb) return FMOD_ERR_INVALID_PARAM_;
+  fmod_obj* o = (fmod_obj*)obj_make(FM_T_REVERB);
+  if (!o) return FMOD_ERR_INVALID_PARAM_;
+  fmod_reverb* r = &o->rev;
+  r->active = 0;
+  memset(r->props, 0, sizeof(r->props));
+  memset(r->ambient, 0, sizeof(r->ambient));
+  memset(r->pos, 0, sizeof(r->pos));
+  memset(r->vel, 0, sizeof(r->vel));
+  memset(r->orient, 0, sizeof(r->orient));
+  r->user = nullptr;
+  *(void**)reverb = o;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_LoadPlugin(void* sys, const char* filename, void* userdata, int* pluginhandle) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  log_line("fmod: System_LoadPlugin accepted (no plugin loading in the bridge; "
+           "named)");
+  if (pluginhandle) *pluginhandle = 0;
+  (void)filename;
+  (void)userdata;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_RegisterDSP(void* sys, const FMOD_DSP_DESCRIPTION* description, int* pluginhandle) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  if (pluginhandle) *pluginhandle = 0;
+  (void)description;
+  log_line("fmod: System_RegisterDSP accepted (plugin registration is a "
+           "named no-op in the bridge)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_PlayDSP(void* sys, FMOD_CHANNELINDEX channel, void* dsp,
+                                     void* associated) {
+  if (!sys_of(sys)) return FMOD_ERR_INVALID_HANDLE_;
+  // `channel` is an index, not a handle; the bridge does not keep a per-index
+  // channel map, so the DSP attach is accepted but not wired (named).
+  (void)channel;
+  (void)dsp;
+  (void)associated;
+  log_line("fmod: System_PlayDSP accepted (DSP attach per channel index not "
+           "wired; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetCallback(void* sys, FMOD_SYSTEM_CALLBACK callback,
+                                         FMOD_SYSTEM_CALLBACK_TYPE callback_mask,
+                                         void* userdata) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  s->callback = (void*)callback;
+  s->callback_user = userdata;
+  (void)callback_mask;
+  log_line("fmod: System_SetCallback accepted; bridge callbacks are not invoked "
+           "(named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_System_SetFileSystem(void* sys, FMOD_FILE_SYSTEM_CALLBACK callbacks,
+                                           void* userdata, void* userdata2,
+                                           void* userdata3, int numstreams) {
+  fmod_system* s = sys_of(sys);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  (void)callbacks;
+  (void)userdata2;
+  (void)userdata3;
+  (void)numstreams;
+  s->callback_user = userdata;
+  log_line("fmod: System_SetFileSystem accepted; the bridge serves files through "
+           "the VFS (named)");
+  return FMOD_OK_;
+}
+
+// ---- Channel ---------------------------------------------------------------
+int TRT_GUEST_ABI fmod_Channel_SetAudibility(void* channel, float audibility) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->audibility = audibility;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetAudibility(void* channel, float* audibility) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (audibility) *audibility = c->audibility;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetCurrentSound(void* channel, FMOD_SOUND** sound) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (sound) *(void**)sound = (void*)(c->current ? (void*)c->current : nullptr);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetDelay(void* channel, FMOD_DELAYTYPE* type, int* delay) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (type) *type = (FMOD_DELAYTYPE)c->delay_type;
+  if (delay) *delay = (int)c->delay;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetDelay(void* channel, FMOD_DELAYTYPE type, int delay) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->delay_type = (u32)type;
+  c->delay = (float)delay;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetFinalFrequency(void* channel, float* frequency) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (frequency) *frequency = c->frequency > 0 ? c->frequency : 44100.0f;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetMode(void* channel, FMOD_MODE mode) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->mode = (u32)mode;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetMode(void* channel, FMOD_MODE* mode) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (mode) *mode = (FMOD_MODE)c->mode;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetPan(void* channel, float pan) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->pan = pan;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetInputChannelMix(void* channel, float left, float right) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->input_mix_left = left;
+  c->input_mix_right = right;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetSpeakerMix(void* channel, FMOD_SPEAKER speaker,
+                                            int numchannels, const void* gain) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (numchannels < 0 || numchannels > 8) return FMOD_ERR_INVALID_PARAM_;
+  if (gain) memcpy(c->speaker_mix + speaker, gain, sizeof(float) * (size_t)numchannels);
+  (void)numchannels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetSpeakerLevels(void* channel, FMOD_SPEAKER speaker,
+                                               int numchannels, const void* level) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (numchannels < 0 || numchannels > 8) return FMOD_ERR_INVALID_PARAM_;
+  if (level) memcpy(c->speaker_levels + speaker, level, sizeof(float) * (size_t)numchannels);
+  (void)numchannels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DAttributes(void* channel, const void* pos,
+                                              const void* vel,
+                                              const void* orient) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (pos) memcpy(c->d3d.pos, pos, sizeof(c->d3d.pos));
+  if (vel) memcpy(c->d3d.vel, vel, sizeof(c->d3d.vel));
+  if (orient) memcpy(c->d3d.orient, orient, sizeof(c->d3d.orient));
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DConeOrientation(void* channel, const void* orient) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (orient) memcpy(c->d3d.cone_orient, orient, sizeof(c->d3d.cone_orient));
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DConeSettings(void* channel, float outer_gain,
+                                                float inner_gain, float time) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.cone_outer_gain = outer_gain;
+  c->d3d.cone_inner_gain = inner_gain;
+  c->d3d.cone_time = time;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DDistanceFilter(void* channel, float distance_factor,
+                                                  float min_distance, float max_distance) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.distance_factor = distance_factor;
+  c->d3d.min_distance = min_distance;
+  c->d3d.max_distance = max_distance;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DDopplerLevel(void* channel, float doppler) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.doppler = doppler;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DMinMaxDistance(void* channel, float min_distance,
+                                                  float max_distance) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.min_distance = min_distance;
+  c->d3d.max_distance = max_distance;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DOcclusion(void* channel, float occ) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.occlusion = occ;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DPanLevel(void* channel, float pan) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.pan_level = pan;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_Set3DSpread(void* channel, float spread) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->d3d.spread = spread;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetReverbProperties(void* channel, const void* props) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  blob_set(c->reverb, props);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetReverbProperties(void* channel, void* props) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  blob_get(props, c->reverb);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetUserData(void* channel, void* userdata) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->user = userdata;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetCallback(void* channel, FMOD_CHANNEL_CALLBACK callback,
+                                          void* userdata) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->callback = (void*)callback;
+  c->callback_user = userdata;
+  log_line("fmod: Channel_SetCallback accepted; bridge callbacks are not invoked "
+           "(named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetChannelGroup(void* channel, void* group) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  (void)group;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetChannelGroup(void* channel, FMOD_CHANNELGROUP** group) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (group) *(void**)group = nullptr;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_AddChannel(void* group, void* channel) {
+  fmod_channelgroup* g = grp_of(group);
+  fmod_channel* c = ch_of(channel);
+  if (!g || !c) return FMOD_ERR_INVALID_HANDLE_;
+  if (g->n_kids < 32) g->kids[g->n_kids++] = channel;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_AddGroup(void* group, void* subgroup) {
+  fmod_channelgroup* g = grp_of(group);
+  fmod_channelgroup* s = grp_of(subgroup);
+  if (!g || !s) return FMOD_ERR_INVALID_HANDLE_;
+  if (g->n_kids < 32) g->kids[g->n_kids++] = subgroup;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_AddDSP(void* group, void* dsp) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  (void)dsp;
+  log_line("fmod: ChannelGroup_AddDSP accepted; DSP graph is not wired in the "
+           "bridge (named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetChannel(void* group, int index, FMOD_CHANNEL** channel) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (!channel) return FMOD_ERR_INVALID_PARAM_;
+  *(void**)channel = (void*)(index >= 0 && index < g->n_kids ? g->kids[index] : nullptr);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetNumChannels(void* group, int* numchannels) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (numchannels) *numchannels = g->n_kids;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetNumGroups(void* group, int* numgroups) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (numgroups) {
+    int n = 0;
+    for (int i = 0; i < g->n_kids; ++i)
+      if (grp_of(g->kids[i])) ++n;
+    *numgroups = n;
+  }
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetDSPHead(void* group, FMOD_DSP** dsp) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (dsp) *(void**)dsp = (void*)g->dsp_head;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_SetMute(void* group, int mute) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  g->mute = mute ? 1 : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetMute(void* group, int* mute) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (mute) *mute = g->mute;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_SetPaused(void* group, int paused) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  g->paused = paused ? 1 : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_SetPitch(void* group, float pitch) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  g->pitch = (int)(pitch * 1000.0f);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_OverrideReverbProperties(void* group, int index,
+                                                            const void* props) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  (void)index;
+  (void)props;
+  log_line("fmod: ChannelGroup_OverrideReverbProperties accepted (per-child "
+           "overrides not modelled; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_OverrideSpeakerMix(void* group, int index,
+                                                      int numspeakers, const void* gain) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  (void)index;
+  (void)numspeakers;
+  (void)gain;
+  log_line("fmod: ChannelGroup_OverrideSpeakerMix accepted (per-child overrides "
+           "not modelled; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_Set3DOcclusion(void* group, int index, float occ) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  (void)index;
+  g->occlusion = (int)(occ * 1000.0f);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetVolume(void* group, float* volume) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (volume) *volume = g->volume;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_Release(void* group) {
+  if (!grp_of(group)) return FMOD_ERR_INVALID_HANDLE_;
+  obj_take(group);
+  return FMOD_OK_;
+}
+
+// ---- Sound ------------------------------------------------------------------
+int TRT_GUEST_ABI fmod_Sound_SetLoopCount(void* sound, int loopcount) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  s->loop_count = (u32)loopcount;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetOpenState(void* sound, FMOD_OPENSTATE* state, int* numsubsounds, int* is_ready) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (state) *state = (FMOD_OPENSTATE)(s->pcm ? FMOD_READY : FMOD_LOADING);
+  if (numsubsounds) *numsubsounds = (int)s->num_subsounds;
+  if (is_ready) *is_ready = s->pcm ? 1 : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetNumSubSounds(void* sound, int* numsubsounds) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (numsubsounds) *numsubsounds = (int)s->num_subsounds;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetNumSyncPoints(void* sound, int* numsyncpoints) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (numsyncpoints) *numsyncpoints = 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetSubSound(void* sound, int index, FMOD_SOUND** subsound) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (subsound) *(void**)subsound = nullptr;
+  (void)index;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_SetSubSound(void* sound, int index, void* subsound) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  (void)index;
+  (void)subsound;
+  log_line("fmod: Sound_SetSubSound accepted (sub-sounds not modelled; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetDefaults(void* sound, float* frequency, float* phase, int* numchannels) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (frequency) *frequency = (float)s->rate;
+  if (phase) *phase = 0.0f;
+  if (numchannels) *numchannels = (int)s->channels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_SetDefaults(void* sound, float frequency, float phase, int numchannels) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  (void)frequency;
+  (void)phase;
+  s->channels = (u32)numchannels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetMemoryInfo(void* sound, int start_type, FMOD_MEMORY_USAGE_DETAILS* info) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (info) {
+    memset(info, 0, 512);  // opaque out-struct; the bridge does not charge one
+  }
+  (void)start_type;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetFormat(void* sound, FMOD_SOUND_TYPE* type, FMOD_SOUND_FORMAT* format, int* channels) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (type) *type = FMOD_SOUND_TYPE_NORMAL;
+  if (format) *format = (FMOD_SOUND_FORMAT)s->is_float ? FMOD_SOUND_FORMAT_32 : FMOD_SOUND_FORMAT_16;
+  if (channels) *channels = (int)s->channels;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetType(void* dsp, FMOD_DSP_TYPE* type) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (type) *type = (FMOD_DSP_TYPE)d->type;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetInfo(void* dsp, char* name, u32* version, FMOD_DSP_TYPE* type, int* num_supports, FMOD_DSP_PROCESSOR* processor) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (name) snprintf(name, 256, "%s", d->name);
+  if (version) *version = 0;
+  if (type) *type = (FMOD_DSP_TYPE)d->type;
+  if (num_supports) *num_supports = 0;
+  if (processor) *(void**)processor = nullptr;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetNumInputs(void* dsp, int* numinputs) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (numinputs) *numinputs = d->num_inputs;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetInput(void* dsp, int index, FMOD_DSP** input) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (input) *(void**)input = nullptr;
+  (void)index;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetOutput(void* dsp, int index, FMOD_DSP** output) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (output) *(void**)output = nullptr;
+  (void)index;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_SetActive(void* dsp, int active) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  d->active = active ? 1 : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_SetBypass(void* dsp, int bypass) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  d->bypassed = bypass ? 1 : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_SetParameter(void* dsp, int index, float value) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  (void)index;
+  (void)value;
+  log_line("fmod: DSP_SetParameter accepted (DSP parameters not modelled; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetParameterInfo(void* dsp, int index, char* name, int namelen, float* min, float* max, float* default_val, FMOD_DSP_PARAMETER_TYPE* type) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (name && namelen > 0) name[0] = '\0';
+  if (min) *min = 0.0f;
+  if (max) *max = 0.0f;
+  if (default_val) *default_val = 0.0f;
+  if (type) *type = FMOD_DSP_PARAMETER_TYPE_FLOAT;
+  (void)index;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetDefaults(void* dsp, float* frequency, float* phase, int* numchannels) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (frequency) *frequency = 44100.0f;
+  if (phase) *phase = 0.0f;
+  if (numchannels) *numchannels = d->num_outputs;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_SetDefaults(void* dsp, float frequency, float phase, int numchannels) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  (void)frequency;
+  (void)phase;
+  d->num_outputs = numchannels > 0 ? numchannels : 2;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_AddInput(void* dsp, void* input) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  (void)input;
+  log_line("fmod: DSP_AddInput accepted (DSP graph not wired; named)");
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_DisconnectFrom(void* dsp, void* target, void* connection) {
+  (void)connection;
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  (void)target;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_DisconnectAll(void* dsp) {
+  if (!dsp_of(dsp)) return FMOD_ERR_INVALID_HANDLE_;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_Release(void* dsp) {
+  if (!dsp_of(dsp)) return FMOD_ERR_INVALID_HANDLE_;
+  obj_take(dsp);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSP_GetUserData(void* dsp, void** userdata) {
+  fmod_dsp* d = dsp_of(dsp);
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (userdata) *userdata = d->user;
+  return FMOD_OK_;
+}
+
+// ---- DSPConnection -----------------------------------------------------------
+int TRT_GUEST_ABI fmod_DSPConnection_SetMix(void* connection, float mix) {
+  fmod_dsp_connection* c = (fmod_dsp_connection*)connection;
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  c->mix = mix;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_DSPConnection_SetLevels(void* connection, FMOD_SPEAKER speaker,
+                                             int numchannels, const void* level) {
+  fmod_dsp_connection* c = (fmod_dsp_connection*)connection;
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (numchannels < 0 || numchannels > 8) return FMOD_ERR_INVALID_PARAM_;
+  if (level) memcpy(c->levels + speaker, level, sizeof(float) * (size_t)numchannels);
+  (void)numchannels;
+  return FMOD_OK_;
+}
+
+// ---- Reverb -------------------------------------------------------------------
+int TRT_GUEST_ABI fmod_Reverb_SetProperties(void* reverb, const void* props) {
+  fmod_reverb* r = rev_of(reverb);
+  if (!r) return FMOD_ERR_INVALID_HANDLE_;
+  blob_set(r->props, props);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Reverb_GetProperties(void* reverb, void* props) {
+  fmod_reverb* r = rev_of(reverb);
+  if (!r) return FMOD_ERR_INVALID_HANDLE_;
+  blob_get(props, r->props);
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Reverb_SetActive(void* reverb, int active) {
+  fmod_reverb* r = rev_of(reverb);
+  if (!r) return FMOD_ERR_INVALID_HANDLE_;
+  r->active = active ? 1 : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Reverb_GetActive(void* reverb, int* active) {
+  fmod_reverb* r = rev_of(reverb);
+  if (!r) return FMOD_ERR_INVALID_HANDLE_;
+  if (active) *active = r->active;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Reverb_Set3DAttributes(void* reverb, const void* pos,
+                                             const void* vel,
+                                             const void* orient) {
+  fmod_reverb* r = rev_of(reverb);
+  if (!r) return FMOD_ERR_INVALID_HANDLE_;
+  if (pos) memcpy(r->pos, pos, 3 * sizeof(float));
+  if (vel) memcpy(r->vel, vel, 3 * sizeof(float));
+  if (orient) memcpy(r->orient, orient, 3 * sizeof(float));
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Reverb_Get3DAttributes(void* reverb, void* pos,
+                                             void* vel, void* orient) {
+  fmod_reverb* r = rev_of(reverb);
+  if (!r) return FMOD_ERR_INVALID_HANDLE_;
+  if (pos) memcpy(pos, r->pos, 3 * sizeof(float));
+  if (vel) memcpy(vel, r->vel, 3 * sizeof(float));
+  if (orient) memcpy(orient, r->orient, 3 * sizeof(float));
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Reverb_Release(void* reverb) {
+  if (!rev_of(reverb)) return FMOD_ERR_INVALID_HANDLE_;
+  obj_take(reverb);
+  return FMOD_OK_;
+}
+
+// ---- System lifecycle remainders --------------------------------------------
+
+
+
+
+
+
+ // ===========================================================================
+// C++ API surface (fmodex64.dll)
+// ---------------------------------------------------------------------------
+// The C++ API is inline wrappers over the C exports, but the DLL also exports
+// the non-inline member functions themselves (MSVC-mangled).  Games such as
+// Sekiro import those mangled symbols directly.  This section implements:
+//   1. the FMOD Ex C API functions the C++ wrappers forward to (many of which
+//      the bridge did not export before),
+//   2. the mangled C++ member functions (generated, see the block at the end),
+//   3. registration of both tables under the five FMOD module names.
+//
+// Object model: the bridge keeps one opaque handle per object (a pointer into
+// g_objs).  The C++ member functions receive that same handle as `this`
+// (FMOD's C++ classes are the C handles), so the generated wrappers and the
+// C functions share one state store.
+// ===========================================================================
+
+
+
+// ---- typed accessors -------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Minimal FMOD type surface for the C++ API block.  The bridge does not ship
+// fmod.h; these aliases give the generated member functions and C wrappers the
+// same signatures the real DLL exports, using layouts the bridge stores
+// (handles are opaque void*, scalars are the FMOD enum widths, reverb
+// properties are the 26-float blob).
+// ---------------------------------------------------------------------------
+
+// ---- System -----------------------------------------------------------------
+
+int TRT_GUEST_ABI fmod_Channel_GetPosition(void* channel, int* position, FMOD_TIMEUNIT unit) {
+  fmod_channel* c = ch_of(channel);
+  if (!c) return FMOD_ERR_INVALID_HANDLE_;
+  if (!position) return FMOD_ERR_INVALID_PARAM_;
+  // The bridge decodes to PCM but does not run a sample clock per channel, so
+  // the playhead is reported as 0 rather than faked (named).
+  log_line("fmod: Channel_GetPosition accepted (no per-channel sample clock; "
+           "named)");
+  *position = 0;
+  (void)unit;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_AsyncThread_addCallback(void* self, void* p0, void* p1, void* p2, void* p3) {
+  (void)self;
+log_line("fmod-cpp: AsyncThread::addCallback -> accepted; the bridge has no guest thread-callback dispatch (named)");
+  (void)p0; (void)p1; (void)p2; (void)p3;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_addDSP(void* self, void* dsp) {{
+  return fmod_ChannelGroup_AddDSP((void*)self, dsp);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_addGroup(void* self, void* subgroup) {{
+  return fmod_ChannelGroup_AddGroup((void*)self, subgroup);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_addInput(void* self, void* input) {{
+  return fmod_DSP_AddInput((void*)self, input);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_close(void* self) {{
+  return fmod_System_Close((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemI_createChannelGroupInternal(void* self, void* p0, void* p1) {
+  (void)self;
+  (void)p0;
+  fmod_obj* grp = (fmod_obj*)obj_make(FM_T_CHANNELGROUP);
+  if (!grp) return FMOD_ERR_INVALID_PARAM_;
+  grp->grp.is_master = 0;
+  *(void**)p1 = grp;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createChannelGroup(void* self, void* p0, void* p1) {
+  (void)self;
+fmod_obj* grp = (fmod_obj*)obj_make(FM_T_CHANNELGROUP);
+  if (!grp) return FMOD_ERR_INVALID_PARAM_;
+  grp->grp.is_master = 0;
+  snprintf(grp->grp.name, sizeof(grp->grp.name), "%s", (const char*)p0);
+  *(void**)p1 = grp;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createDSPByPlugin(void* self, void* plugin, void* dsp) {{
+  return fmod_System_CreateDSPByPlugin((void*)self, plugin, dsp);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createDSPByType(void* self, FMOD_DSP_TYPE type, void* dsp) {{
+  return fmod_System_CreateDSPByType((void*)self, type, dsp);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createDSP(void* self, const void* desc, void* dsp) {{
+  return fmod_System_CreateDSP((void*)self, desc, dsp);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createReverb(void* self, void* reverb) {{
+  return fmod_System_CreateReverb((void*)self, reverb);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemI_createSoundInternal(void* self, const void* name_or_data, u32 mode, void* exinfo, void** out) {
+  return fmod_System_CreateSound(self, name_or_data, mode, exinfo, out);
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createSound(void* self, const void* name_or_data, u32 mode, void* exinfo, void** out) {{
+  return fmod_System_CreateSound((void*)self, name_or_data, mode, exinfo, out);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createStream(void* self, const void* name_or_data, u32 mode, void* exinfo, void** out) {{
+  return fmod_System_CreateStream((void*)self, name_or_data, mode, exinfo, out);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_disconnectAll(void* self) {{
+  return fmod_DSP_DisconnectAll((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_disconnectFrom(void* self, void* target, void* connection) {{
+  return fmod_DSP_DisconnectFrom((void*)self, target, connection);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_FS_convertMultiChannelLevelToSpeakerLevel(void* self, void* p0, void* p1, void* p2) {
+  (void)self;
+log_line("fmod-cpp: FS_convertMultiChannelLevelToSpeakerLevel -> accepted; the bridge mixes through the host mixer and does not build FMOD speaker matrices (named)");
+  (void)p0; (void)p1; (void)p2;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_FS_GetEmulatedChannelsUsed(void* self, void* p0) {
+  (void)self;
+if (p0) *(int*)p0 = 0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_FS_GetHardwareChannelsUsed(void* self, void* p0) {
+  (void)self;
+if (p0) *(int*)p0 = 0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_FS_GetSoftwareChannelsUsed(void* self, void* p0) {
+  (void)self;
+if (p0) *(int*)p0 = 0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_get3DAttributes(void* self, void* pos, void* vel, void* orient) {{
+  return fmod_Reverb_Get3DAttributes((void*)self, pos, vel, orient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_get3DListenerAttributes(void* self, int* numlisteners, void* pos, void* vel, void* orient) {{
+  return fmod_System_Get3DListenerAttributes((void*)self, numlisteners, pos, vel, orient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_get3DNumListeners(void* self, int* numlisteners) {{
+  return fmod_System_GetNum3DListeners((void*)self, numlisteners);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_get3DSettings(void* self, float* max_distance, float* rolloff_factor, FMOD_3D_ROLLOFF_SCALE* rolloff_scale) {{
+  return fmod_System_Get3DSettings((void*)self, max_distance, rolloff_factor, rolloff_scale);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_getActive(void* self, int* active) {{
+  return fmod_Reverb_GetActive((void*)self, active);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getAdvancedSettings(void* self, FMOD_ADVANCED_SETTINGS* advanced) {{
+  return fmod_System_GetAdvancedSettings((void*)self, advanced);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_AsyncThread_getAsyncThread(void* self, void* p0) {
+if (!p0) return FMOD_ERR_INVALID_PARAM_;
+  *(void**)p0 = self;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getAudibility(void* self, float* audibility) {{
+  return fmod_Channel_GetAudibility((void*)self, audibility);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getChannel(void* self, int index, FMOD_CHANNEL** channel) {{
+  return fmod_ChannelGroup_GetChannel((void*)self, index, channel);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getCurrentSound(void* self, FMOD_SOUND** sound) {{
+  return fmod_Channel_GetCurrentSound((void*)self, sound);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getDefaults(void* self, float* frequency, float* phase, int* numchannels) {{
+  return fmod_DSP_GetDefaults((void*)self, frequency, phase, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getDefaults(void* self, float* frequency, float* phase, int* numchannels) {{
+  return fmod_Sound_GetDefaults((void*)self, frequency, phase, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getDelay(void* self, FMOD_DELAYTYPE* type, int* delay) {{
+  return fmod_Channel_GetDelay((void*)self, type, delay);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getDriverCaps(void* self, int driver, int* bitdepth, int* channels, FMOD_SPEAKERMODE* speaker_mode) {{
+  return fmod_System_GetDriverCaps((void*)self, driver, bitdepth, channels, speaker_mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getDSPBufferSize(void* self, u32* len, u32* num) {{
+  return fmod_System_GetDSPBufferSize((void*)self, len, num);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getDSPClock(void* self, u64* current, u64* ambient) {{
+  return fmod_System_GetDSPClock((void*)self, current, ambient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getDSPHead(void* self, FMOD_DSP** dsp) {{
+  return fmod_ChannelGroup_GetDSPHead((void*)self, dsp);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelI_getFinalFrequency(void* self, float* frequency) {{
+  return fmod_Channel_GetFinalFrequency((void*)self, frequency);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getFormat(void* self, FMOD_SOUND_TYPE* type, FMOD_SOUND_FORMAT* format, int* channels) {{
+  return fmod_Sound_GetFormat((void*)self, type, format, channels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getGeometryOcclusion(void* self, float* occ, void* obj, void* listener) {{
+  return fmod_System_GetGeometryOcclusion((void*)self, occ, obj, listener);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemI_getGlobals(void* self, void* p0) {
+  (void)self;
+fmod_obj* g = (fmod_obj*)obj_make(FM_T_GLOBAL);
+  if (!g) return FMOD_ERR_INVALID_PARAM_;
+  if (!p0) return FMOD_ERR_INVALID_PARAM_;
+  *(void**)p0 = g;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getHardwareChannels(void* self, int* numchannels) {{
+  return fmod_System_GetHardwareChannels((void*)self, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getInfo(void* self, char* name, u32* version, FMOD_DSP_TYPE* type, int* num_supports, FMOD_DSP_PROCESSOR* processor) {{
+  return fmod_DSP_GetInfo((void*)self, name, version, type, num_supports, processor);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getInput(void* self, int index, FMOD_DSP** input) {{
+  return fmod_DSP_GetInput((void*)self, index, input);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getLength(void* self, u32* len, u32 unit) {{
+  return fmod_Sound_GetLength((void*)self, len, unit);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getMasterChannelGroup(void* self, void** out) {{
+  return fmod_System_GetMasterChannelGroup((void*)self, out);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getMemoryInfo(void* self, int start_type, FMOD_MEMORY_USAGE_DETAILS* info) {{
+  return fmod_Sound_GetMemoryInfo((void*)self, start_type, info);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemI_getMemoryUsedImpl(void* self, void* p0) {
+  (void)self;
+log_line("fmod-cpp: System::getMemoryUsedImpl -> accepted (0 bytes tracked; the bridge does not charge a memory tracker)");
+  (void)p0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getMode(void* self, FMOD_MODE* mode) {{
+  return fmod_Channel_GetMode((void*)self, mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getMode(void* self, u32* mode) {{
+  return fmod_Sound_GetMode((void*)self, mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getMute(void* self, int* mute) {{
+  return fmod_ChannelGroup_GetMute((void*)self, mute);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getNumChannels(void* self, int* numchannels) {{
+  return fmod_ChannelGroup_GetNumChannels((void*)self, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getNumDrivers(void* self, int* numdrivers) {{
+  return fmod_System_GetNumDrivers((void*)self, numdrivers);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getNumGroups(void* self, int* numgroups) {{
+  return fmod_ChannelGroup_GetNumGroups((void*)self, numgroups);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getNumInputs(void* self, int* numinputs) {{
+  return fmod_DSP_GetNumInputs((void*)self, numinputs);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getNumPlugins(void* self, FMOD_PLUGINTYPE type, int* numplugins) {{
+  return fmod_System_GetNumPlugins((void*)self, type, numplugins);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getNumSubSounds(void* self, int* numsubsounds) {{
+  return fmod_Sound_GetNumSubSounds((void*)self, numsubsounds);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getNumSyncPoints(void* self, int* numsyncpoints) {{
+  return fmod_Sound_GetNumSyncPoints((void*)self, numsyncpoints);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getOpenState(void* self, FMOD_OPENSTATE* state, int* numsubsounds, int* is_ready) {{
+  return fmod_Sound_GetOpenState((void*)self, state, numsubsounds, is_ready);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getOutput(void* self, int index, FMOD_DSP** output) {{
+  return fmod_DSP_GetOutput((void*)self, index, output);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getOutputHandle(void* self, void* p0) {
+if (!p0) return FMOD_ERR_INVALID_PARAM_;
+  *(void**)p0 = (void*)self;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getParameterInfo(void* self, int index, char* name, int namelen, float* min, float* max, float* default_val, FMOD_DSP_PARAMETER_TYPE* type) {{
+  return fmod_DSP_GetParameterInfo((void*)self, index, name, namelen, min, max, default_val, type);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getPaused(void* self, int* paused) {{
+  return fmod_Channel_GetPaused((void*)self, paused);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getPluginHandle(void* self, FMOD_PLUGINTYPE type, int index, int* handle) {{
+  return fmod_System_GetPluginHandle((void*)self, type, index, handle);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getPluginInfo(void* self, FMOD_PLUGINTYPE* type, int index, char* name, int namelen, int* handle) {{
+  return fmod_System_GetPluginInfo((void*)self, type, index, name, namelen, handle);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getPosition(void* self, int* position, FMOD_TIMEUNIT unit) {{
+  return fmod_Channel_GetPosition((void*)self, position, unit);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_getProperties(void* self, void* props) {{
+  return fmod_Reverb_GetProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getReverbAmbientProperties(void* self, void* props) {{
+  return fmod_System_GetReverbAmbientProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getReverbProperties(void* self, void* props) {{
+  return fmod_Channel_GetReverbProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getReverbProperties(void* self, void* props) {{
+  return fmod_System_GetReverbProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getSoftwareChannels(void* self, int* numchannels) {{
+  return fmod_System_GetSoftwareChannels((void*)self, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getSoftwareFormat(void* self, float* frequency, FMOD_SOUND_FORMAT* format, int* channels, FMOD_DSP_RESAMPLER* resampler) {{
+  return fmod_System_GetSoftwareFormat((void*)self, frequency, format, channels, resampler);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getSpeakerMode(void* self, FMOD_SPEAKERMODE* mode) {{
+  return fmod_System_GetSpeakerMode((void*)self, mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getSubSound(void* self, int index, FMOD_SOUND** subsound) {{
+  return fmod_Sound_GetSubSound((void*)self, index, subsound);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getType(void* self, FMOD_DSP_TYPE* type) {{
+  return fmod_DSP_GetType((void*)self, type);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getUserData(void* self, void** userdata) {{
+  return fmod_DSP_GetUserData((void*)self, userdata);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SoundI_getUserDataInternal(void* self, void** p0) {
+  (void)p0;
+fmod_obj* o = obj_check(self, FM_T_SOUND);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  *p0 = o->snd.user;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getVolume(void* self, float* volume) {{
+  return fmod_ChannelGroup_GetVolume((void*)self, volume);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_init(void* self, u32 maxchannels, u32 flags, void* extra) {{
+  return fmod_System_Init((void*)self, maxchannels, flags, extra);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_isPlaying(void* self, int* playing) {{
+  return fmod_Channel_IsPlaying((void*)self, playing);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_loadPlugin(void* self, const char* filename, void* userdata, int* pluginhandle) {{
+  return fmod_System_LoadPlugin((void*)self, filename, userdata, pluginhandle);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_overrideReverbProperties(void* self, int index, const void* props) {{
+  return fmod_ChannelGroup_OverrideReverbProperties((void*)self, index, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_overrideSpeakerMix(void* self, int index, int numspeakers, const void* gain) {{
+  return fmod_ChannelGroup_OverrideSpeakerMix((void*)self, index, numspeakers, gain);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_playDSP(void* self, FMOD_CHANNELINDEX channel, void* dsp, void* associated) {{
+  return fmod_System_PlayDSP((void*)self, channel, dsp, associated);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_playSound(void* self, void* sound, void* channelgroup, int paused, void** out) {{
+  return fmod_System_PlaySound((void*)self, sound, channelgroup, paused, out);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_registerDSP(void* self, const FMOD_DSP_DESCRIPTION* description, int* pluginhandle) {{
+  return fmod_System_RegisterDSP((void*)self, description, pluginhandle);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_release(void* self) {{
+  return fmod_ChannelGroup_Release((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_release(void* self) {{
+  return fmod_DSP_Release((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_release(void* self) {{
+  return fmod_Reverb_Release((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_release(void* self) {{
+  return fmod_Sound_Release((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_release(void* self) {{
+  return fmod_System_Release((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_AsyncThread_removeCallback(void* self, void* p0, void* p1, void* p2, void* p3) {
+  (void)self;
+log_line("fmod-cpp: AsyncThread::removeCallback -> accepted (none wired)");
+  (void)p0; (void)p1; (void)p2; (void)p3;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DAttributes(void* self, const void* pos, const void* vel, const void* orient) {{
+  return fmod_Channel_Set3DAttributes((void*)self, pos, vel, orient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_set3DAttributes(void* self, const void* pos, const void* vel, const void* orient) {{
+  return fmod_Reverb_Set3DAttributes((void*)self, pos, vel, orient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DConeOrientation(void* self, const void* orient) {{
+  return fmod_Channel_Set3DConeOrientation((void*)self, orient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DConeSettings(void* self, float outer_gain, float inner_gain, float time) {{
+  return fmod_Channel_Set3DConeSettings((void*)self, outer_gain, inner_gain, time);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DDistanceFilter(void* self, float distance_factor, float min_distance, float max_distance) {{
+  return fmod_Channel_Set3DDistanceFilter((void*)self, distance_factor, min_distance, max_distance);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DDopplerLevel(void* self, float doppler) {{
+  return fmod_Channel_Set3DDopplerLevel((void*)self, doppler);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_set3DListenerAttributes(void* self, int numlisteners, const void* pos, const void* vel, const void* orient) {{
+  return fmod_System_Set3DListenerAttributes((void*)self, numlisteners, pos, vel, orient);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DMinMaxDistance(void* self, float min_distance, float max_distance) {{
+  return fmod_Channel_Set3DMinMaxDistance((void*)self, min_distance, max_distance);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_set3DNumListeners(void* self, int numlisteners) {{
+  return fmod_System_Set3DNumListeners((void*)self, numlisteners);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DOcclusion(void* self, float occ) {{
+  return fmod_Channel_Set3DOcclusion((void*)self, occ);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_set3DOcclusion(void* self, int index, float occ) {{
+  return fmod_ChannelGroup_Set3DOcclusion((void*)self, index, occ);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DPanLevel(void* self, float pan) {{
+  return fmod_Channel_Set3DPanLevel((void*)self, pan);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DSpread(void* self, float spread) {{
+  return fmod_Channel_Set3DSpread((void*)self, spread);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setActive(void* self, int active) {{
+  return fmod_DSP_SetActive((void*)self, active);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_setActive(void* self, int active) {{
+  return fmod_Reverb_SetActive((void*)self, active);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setAdvancedSettings(void* self, const FMOD_ADVANCED_SETTINGS* advanced) {{
+  return fmod_System_SetAdvancedSettings((void*)self, advanced);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setBypass(void* self, int bypass) {{
+  return fmod_DSP_SetBypass((void*)self, bypass);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setCallback(void* self, FMOD_CHANNEL_CALLBACK callback, void* userdata) {{
+  return fmod_Channel_SetCallback((void*)self, callback, userdata);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setCallback(void* self, FMOD_SYSTEM_CALLBACK callback, FMOD_SYSTEM_CALLBACK_TYPE callback_mask, void* userdata) {{
+  return fmod_System_SetCallback((void*)self, callback, callback_mask, userdata);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setChannelGroup(void* self, void* group) {{
+  return fmod_Channel_SetChannelGroup((void*)self, group);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setDefaults(void* self, float frequency, float phase, int numchannels) {{
+  return fmod_DSP_SetDefaults((void*)self, frequency, phase, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_setDefaults(void* self, float frequency, float phase, int numchannels) {{
+  return fmod_Sound_SetDefaults((void*)self, frequency, phase, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setDelay(void* self, FMOD_DELAYTYPE type, int delay) {{
+  return fmod_Channel_SetDelay((void*)self, type, delay);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setDriver(void* self, int driver) {{
+  return fmod_System_SetDriver((void*)self, driver);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setDSPBufferSize(void* self, u32 len, u32 num) {{
+  return fmod_System_SetDSPBufferSize((void*)self, len, num);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setFileSystem(void* self, void* p0, int p1, void* p2) {
+  (void)self;
+log_line("fmod-cpp: System::setFileSystem -> accepted; the bridge uses the VFS for guest file paths (named)");
+  (void)p0; (void)p1; (void)p2;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setFrequency(void* self, float freq) {{
+  return fmod_Channel_SetFrequency((void*)self, freq);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setInputChannelMix(void* self, float left, float right) {{
+  return fmod_Channel_SetInputChannelMix((void*)self, left, right);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSPConnection_setLevels(void* self, FMOD_SPEAKER speaker, int numchannels, const void* level) {{
+  return fmod_DSPConnection_SetLevels((void*)self, speaker, numchannels, level);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_setLoopCount(void* self, int loopcount) {{
+  return fmod_Sound_SetLoopCount((void*)self, loopcount);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSPConnection_setMix(void* self, float mix) {{
+  return fmod_DSPConnection_SetMix((void*)self, mix);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setMode(void* self, FMOD_MODE mode) {{
+  return fmod_Channel_SetMode((void*)self, mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_setMode(void* self, u32 mode) {{
+  return fmod_Sound_SetMode((void*)self, mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setMute(void* self, int mute) {{
+  return fmod_ChannelGroup_SetMute((void*)self, mute);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setOutput(void* self, u32 output) {{
+  return fmod_System_SetOutput((void*)self, output);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setPan(void* self, float pan) {{
+  return fmod_Channel_SetPan((void*)self, pan);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setParameter(void* self, int index, float value) {{
+  return fmod_DSP_SetParameter((void*)self, index, value);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setPaused(void* self, int paused) {{
+  return fmod_Channel_SetPaused((void*)self, paused);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setPaused(void* self, int paused) {{
+  return fmod_ChannelGroup_SetPaused((void*)self, paused);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setPitch(void* self, float pitch) {{
+  return fmod_ChannelGroup_SetPitch((void*)self, pitch);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setPosition(void* self, u32 pos, u32 unit) {{
+  return fmod_Channel_SetPosition((void*)self, pos, unit);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_setProperties(void* self, const void* props) {{
+  return fmod_Reverb_SetProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setReverbAmbientProperties(void* self, const void* props) {{
+  return fmod_System_SetReverbAmbientProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setReverbProperties(void* self, const void* props) {{
+  return fmod_Channel_SetReverbProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setReverbProperties(void* self, const void* props) {{
+  return fmod_System_SetReverbProperties((void*)self, props);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setSoftwareChannels(void* self, int numchannels) {{
+  return fmod_System_SetSoftwareChannels((void*)self, numchannels);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setSoftwareFormat(void* self, int frequency, FMOD_SOUND_FORMAT format, int numchannels, FMOD_DSP_RESAMPLER resampler) {{
+  return fmod_System_SetSoftwareFormat((void*)self, frequency, format, numchannels, resampler);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setSpeakerLevels(void* self, FMOD_SPEAKER speaker, int numchannels, const void* level) {{
+  return fmod_Channel_SetSpeakerLevels((void*)self, speaker, numchannels, level);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setSpeakerMix(void* self, FMOD_SPEAKER speaker, int numchannels, const void* gain) {{
+  return fmod_Channel_SetSpeakerMix((void*)self, speaker, numchannels, gain);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setSpeakerMode(void* self, u32 mode) {{
+  return fmod_System_SetSpeakerMode((void*)self, mode);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setStreamBufferSize(void* self, int len, int num) {{
+  return fmod_System_SetStreamBufferSize((void*)self, len, num);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_setSubSound(void* self, int index, void* subsound) {{
+  return fmod_Sound_SetSubSound((void*)self, index, subsound);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setUserData(void* self, void* userdata) {{
+  return fmod_Channel_SetUserData((void*)self, userdata);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SoundI_setUserDataInternal(void* self, void* p0) {
+fmod_obj* o = obj_check(self, FM_T_SOUND);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  o->snd.user = p0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setVolume(void* self, float vol) {{
+  return fmod_Channel_SetVolume((void*)self, vol);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setVolume(void* self, float vol) {{
+  return fmod_ChannelGroup_SetVolume((void*)self, vol);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_stop(void* self) {{
+  return fmod_Channel_Stop((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_update(void* self) {{
+  return fmod_System_Update((void*)self);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelI_validate(void* self, void* p0) {
+  (void)p0;
+if (obj_check(self, FM_T_CHANNEL) || obj_check(self, FM_T_CHANNELGROUP))
+    return FMOD_OK_;
+  log_line("fmod-cpp: Channel::validate -> FMOD_ERR_INVALID_HANDLE_");
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_AsyncThread_wakeupThread(void* self) {
+  (void)self;
+log_line("fmod-cpp: AsyncThread::wakeupThread -> accepted (no guest thread parked)");
+  return FMOD_OK_;
+}
+
+static const trt_named_fn k_fmod_cpp_fns[] = {
+       {"?addCallback@AsyncThread@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@H@Z@Z", (void*)&fmodcpp_AsyncThread_addCallback},
+       {"?addDSP@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVDSP@2@PEAPEAVDSPConnection@2@@Z", (void*)&fmodcpp_ChannelGroup_addDSP},
+       {"?addGroup@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAV12@@Z", (void*)&fmodcpp_ChannelGroup_addGroup},
+       {"?addInput@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEAV12@PEAPEAVDSPConnection@2@@Z", (void*)&fmodcpp_DSP_addInput},
+       {"?close@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_System_close},
+       {"?createChannelGroupInternal@SystemI@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDPEAPEAVChannelGroupI@2@_N2@Z", (void*)&fmodcpp_SystemI_createChannelGroupInternal},
+       {"?createChannelGroup@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDPEAPEAVChannelGroup@2@@Z", (void*)&fmodcpp_System_createChannelGroup},
+       {"?createDSPByPlugin@System@FMOD@@QEAA?AW4FMOD_RESULT@@IPEAPEAVDSP@2@@Z", (void*)&fmodcpp_System_createDSPByPlugin},
+       {"?createDSPByType@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_DSP_TYPE@@PEAPEAVDSP@2@@Z", (void*)&fmodcpp_System_createDSPByType},
+       {"?createDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_DSP_DESCRIPTION@@PEAPEAVDSP@2@@Z", (void*)&fmodcpp_System_createDSP},
+       {"?createReverb@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAVReverb@2@@Z", (void*)&fmodcpp_System_createReverb},
+       {"?createSoundInternal@SystemI@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIIIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVFile@2@_NPEAPEAVSoundI@2@@Z", (void*)&fmodcpp_SystemI_createSoundInternal},
+       {"?createSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z", (void*)&fmodcpp_System_createSound},
+       {"?createStream@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDIPEAUFMOD_CREATESOUNDEXINFO@@PEAPEAVSound@2@@Z", (void*)&fmodcpp_System_createStream},
+       {"?disconnectAll@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@_N0@Z", (void*)&fmodcpp_DSP_disconnectAll},
+       {"?disconnectFrom@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEAV12@@Z", (void*)&fmodcpp_DSP_disconnectFrom},
+       {"?FS_convertMultiChannelLevelToSpeakerLevel@System@FMOD@@QEAA?AW4FMOD_RESULT@@QEAY07MQEAY07$$CBMH@Z", (void*)&fmodcpp_System_FS_convertMultiChannelLevelToSpeakerLevel},
+       {"?FS_GetEmulatedChannelsUsed@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_FS_GetEmulatedChannelsUsed},
+       {"?FS_GetHardwareChannelsUsed@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_FS_GetHardwareChannelsUsed},
+       {"?FS_GetSoftwareChannelsUsed@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_FS_GetSoftwareChannelsUsed},
+       {"?get3DAttributes@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_VECTOR@@PEAM1@Z", (void*)&fmodcpp_Reverb_get3DAttributes},
+       {"?get3DListenerAttributes@System@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAUFMOD_VECTOR@@000@Z", (void*)&fmodcpp_System_get3DListenerAttributes},
+       {"?get3DNumListeners@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_get3DNumListeners},
+       {"?get3DSettings@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM00@Z", (void*)&fmodcpp_System_get3DSettings},
+       {"?getActive@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_Reverb_getActive},
+       {"?getAdvancedSettings@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_ADVANCEDSETTINGS@@@Z", (void*)&fmodcpp_System_getAdvancedSettings},
+       {"?getAsyncThread@AsyncThread@FMOD@@SA?AW4FMOD_RESULT@@PEAVSystemI@2@HPEAPEAV12@@Z", (void*)&fmodcpp_AsyncThread_getAsyncThread},
+       {"?getAudibility@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM@Z", (void*)&fmodcpp_Channel_getAudibility},
+       {"?getChannel@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAPEAVChannel@2@@Z", (void*)&fmodcpp_ChannelGroup_getChannel},
+       {"?getCurrentSound@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAVSound@2@@Z", (void*)&fmodcpp_Channel_getCurrentSound},
+       {"?getDefaults@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM00PEAH@Z", (void*)&fmodcpp_DSP_getDefaults},
+       {"?getDefaults@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM00PEAH@Z", (void*)&fmodcpp_Sound_getDefaults},
+       {"?getDelay@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_DELAYTYPE@@PEAI1@Z", (void*)&fmodcpp_Channel_getDelay},
+       {"?getDriverCaps@System@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAIPEAHPEAW4FMOD_SPEAKERMODE@@@Z", (void*)&fmodcpp_System_getDriverCaps},
+       {"?getDSPBufferSize@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAIPEAH@Z", (void*)&fmodcpp_System_getDSPBufferSize},
+       {"?getDSPClock@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAI0@Z", (void*)&fmodcpp_System_getDSPClock},
+       {"?getDSPHead@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAVDSP@2@@Z", (void*)&fmodcpp_ChannelGroup_getDSPHead},
+       {"?getFinalFrequency@ChannelI@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM@Z", (void*)&fmodcpp_ChannelI_getFinalFrequency},
+       {"?getFormat@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAW4FMOD_SOUND_TYPE@@PEAW4FMOD_SOUND_FORMAT@@PEAH2@Z", (void*)&fmodcpp_Sound_getFormat},
+       {"?getGeometryOcclusion@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_VECTOR@@0PEAM1@Z", (void*)&fmodcpp_System_getGeometryOcclusion},
+       {"?getGlobals@SystemI@FMOD@@SA?AW4FMOD_RESULT@@PEAPEAVGlobal@2@@Z", (void*)&fmodcpp_SystemI_getGlobals},
+       {"?getHardwareChannels@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_getHardwareChannels},
+       {"?getInfo@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEADPEAIPEAH22@Z", (void*)&fmodcpp_DSP_getInfo},
+       {"?getInput@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAPEAV12@PEAPEAVDSPConnection@2@@Z", (void*)&fmodcpp_DSP_getInput},
+       {"?getLength@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAII@Z", (void*)&fmodcpp_Sound_getLength},
+       {"?getMasterChannelGroup@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAVChannelGroup@2@@Z", (void*)&fmodcpp_System_getMasterChannelGroup},
+       {"?getMemoryInfo@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@IIPEAIPEAUFMOD_MEMORY_USAGE_DETAILS@@@Z", (void*)&fmodcpp_Sound_getMemoryInfo},
+       {"?getMemoryUsedImpl@SystemI@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVMemoryTracker@2@@Z", (void*)&fmodcpp_SystemI_getMemoryUsedImpl},
+       {"?getMode@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAI@Z", (void*)&fmodcpp_Channel_getMode},
+       {"?getMode@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAI@Z", (void*)&fmodcpp_Sound_getMode},
+       {"?getMute@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_ChannelGroup_getMute},
+       {"?getNumChannels@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_ChannelGroup_getNumChannels},
+       {"?getNumDrivers@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_getNumDrivers},
+       {"?getNumGroups@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_ChannelGroup_getNumGroups},
+       {"?getNumInputs@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_DSP_getNumInputs},
+       {"?getNumPlugins@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_PLUGINTYPE@@PEAH@Z", (void*)&fmodcpp_System_getNumPlugins},
+       {"?getNumSubSounds@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_Sound_getNumSubSounds},
+       {"?getNumSyncPoints@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_Sound_getNumSyncPoints},
+       {"?getOpenState@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAW4FMOD_OPENSTATE@@PEAIPEA_N2@Z", (void*)&fmodcpp_Sound_getOpenState},
+       {"?getOutput@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAPEAV12@PEAPEAVDSPConnection@2@@Z", (void*)&fmodcpp_DSP_getOutput},
+       {"?getOutputHandle@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAX@Z", (void*)&fmodcpp_System_getOutputHandle},
+       {"?getParameterInfo@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAD00HPEAM1@Z", (void*)&fmodcpp_DSP_getParameterInfo},
+       {"?getPaused@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_Channel_getPaused},
+       {"?getPluginHandle@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_PLUGINTYPE@@HPEAI@Z", (void*)&fmodcpp_System_getPluginHandle},
+       {"?getPluginInfo@System@FMOD@@QEAA?AW4FMOD_RESULT@@IPEAW4FMOD_PLUGINTYPE@@PEADHPEAI@Z", (void*)&fmodcpp_System_getPluginInfo},
+       {"?getPosition@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAII@Z", (void*)&fmodcpp_Channel_getPosition},
+       {"?getProperties@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_REVERB_PROPERTIES@@@Z", (void*)&fmodcpp_Reverb_getProperties},
+       {"?getReverbAmbientProperties@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_REVERB_PROPERTIES@@@Z", (void*)&fmodcpp_System_getReverbAmbientProperties},
+       {"?getReverbProperties@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_REVERB_CHANNELPROPERTIES@@@Z", (void*)&fmodcpp_Channel_getReverbProperties},
+       {"?getReverbProperties@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_REVERB_PROPERTIES@@@Z", (void*)&fmodcpp_System_getReverbProperties},
+       {"?getSoftwareChannels@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_System_getSoftwareChannels},
+       {"?getSoftwareFormat@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAHPEAW4FMOD_SOUND_FORMAT@@00PEAW4FMOD_DSP_RESAMPLER@@0@Z", (void*)&fmodcpp_System_getSoftwareFormat},
+       {"?getSpeakerMode@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAW4FMOD_SPEAKERMODE@@@Z", (void*)&fmodcpp_System_getSpeakerMode},
+       {"?getSubSound@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAPEAV12@@Z", (void*)&fmodcpp_Sound_getSubSound},
+       {"?getType@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEAW4FMOD_DSP_TYPE@@@Z", (void*)&fmodcpp_DSP_getType},
+       {"?getUserData@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAX@Z", (void*)&fmodcpp_DSP_getUserData},
+       {"?getUserDataInternal@SoundI@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAX@Z", (void*)&fmodcpp_SoundI_getUserDataInternal},
+       {"?getVolume@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM@Z", (void*)&fmodcpp_ChannelGroup_getVolume},
+       {"?init@System@FMOD@@QEAA?AW4FMOD_RESULT@@HIPEAX@Z", (void*)&fmodcpp_System_init},
+       {"?isPlaying@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_Channel_isPlaying},
+       {"?loadPlugin@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDPEAII@Z", (void*)&fmodcpp_System_loadPlugin},
+       {"?overrideReverbProperties@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_REVERB_CHANNELPROPERTIES@@@Z", (void*)&fmodcpp_ChannelGroup_overrideReverbProperties},
+       {"?overrideSpeakerMix@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@MMMMMMMM@Z", (void*)&fmodcpp_ChannelGroup_overrideSpeakerMix},
+       {"?playDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVDSP@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_System_playDSP},
+       {"?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_System_playSound},
+       {"?registerDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_DSP_DESCRIPTION@@PEAI@Z", (void*)&fmodcpp_System_registerDSP},
+       {"?release@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_ChannelGroup_release},
+       {"?release@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_DSP_release},
+       {"?release@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_Reverb_release},
+       {"?release@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_Sound_release},
+       {"?release@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_System_release},
+       {"?removeCallback@AsyncThread@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@H@Z@Z", (void*)&fmodcpp_AsyncThread_removeCallback},
+       {"?set3DAttributes@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_VECTOR@@0@Z", (void*)&fmodcpp_Channel_set3DAttributes},
+       {"?set3DAttributes@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_VECTOR@@MM@Z", (void*)&fmodcpp_Reverb_set3DAttributes},
+       {"?set3DConeOrientation@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_VECTOR@@@Z", (void*)&fmodcpp_Channel_set3DConeOrientation},
+       {"?set3DConeSettings@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@MMM@Z", (void*)&fmodcpp_Channel_set3DConeSettings},
+       {"?set3DDistanceFilter@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@_NMM@Z", (void*)&fmodcpp_Channel_set3DDistanceFilter},
+       {"?set3DDopplerLevel@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_Channel_set3DDopplerLevel},
+       {"?set3DListenerAttributes@System@FMOD@@QEAA?AW4FMOD_RESULT@@HPEBUFMOD_VECTOR@@000@Z", (void*)&fmodcpp_System_set3DListenerAttributes},
+       {"?set3DMinMaxDistance@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@MM@Z", (void*)&fmodcpp_Channel_set3DMinMaxDistance},
+       {"?set3DNumListeners@System@FMOD@@QEAA?AW4FMOD_RESULT@@H@Z", (void*)&fmodcpp_System_set3DNumListeners},
+       {"?set3DOcclusion@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@MM@Z", (void*)&fmodcpp_Channel_set3DOcclusion},
+       {"?set3DOcclusion@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@MM@Z", (void*)&fmodcpp_ChannelGroup_set3DOcclusion},
+       {"?set3DPanLevel@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_Channel_set3DPanLevel},
+       {"?set3DSpread@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_Channel_set3DSpread},
+       {"?setActive@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_DSP_setActive},
+       {"?setActive@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_Reverb_setActive},
+       {"?setAdvancedSettings@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_ADVANCEDSETTINGS@@@Z", (void*)&fmodcpp_System_setAdvancedSettings},
+       {"?setBypass@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_DSP_setBypass},
+       {"?setCallback@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@PEAUFMOD_CHANNEL@@W4FMOD_CHANNEL_CALLBACKTYPE@@PEAX2@Z@Z", (void*)&fmodcpp_Channel_setCallback},
+       {"?setCallback@System@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@PEAUFMOD_SYSTEM@@W4FMOD_SYSTEM_CALLBACKTYPE@@PEAX2@Z@Z", (void*)&fmodcpp_System_setCallback},
+       {"?setChannelGroup@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVChannelGroup@2@@Z", (void*)&fmodcpp_Channel_setChannelGroup},
+       {"?setDefaults@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@MMMH@Z", (void*)&fmodcpp_DSP_setDefaults},
+       {"?setDefaults@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@MMMH@Z", (void*)&fmodcpp_Sound_setDefaults},
+       {"?setDelay@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_DELAYTYPE@@II@Z", (void*)&fmodcpp_Channel_setDelay},
+       {"?setDriver@System@FMOD@@QEAA?AW4FMOD_RESULT@@H@Z", (void*)&fmodcpp_System_setDriver},
+       {"?setDSPBufferSize@System@FMOD@@QEAA?AW4FMOD_RESULT@@IH@Z", (void*)&fmodcpp_System_setDSPBufferSize},
+       {"?setFileSystem@System@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@PEBDHPEAIPEAPEAX2@ZP6A?AW43@PEAX4@ZP6A?AW43@44I14@ZP6A?AW43@4I4@ZP6A?AW43@PEAUFMOD_ASYNCREADINFO@@4@Z5H@Z", (void*)&fmodcpp_System_setFileSystem},
+       {"?setFrequency@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_Channel_setFrequency},
+       {"?setInputChannelMix@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAMH@Z", (void*)&fmodcpp_Channel_setInputChannelMix},
+       {"?setLevels@DSPConnection@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_SPEAKER@@PEAMH@Z", (void*)&fmodcpp_DSPConnection_setLevels},
+       {"?setLoopCount@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@H@Z", (void*)&fmodcpp_Sound_setLoopCount},
+       {"?setMix@DSPConnection@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_DSPConnection_setMix},
+       {"?setMode@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@I@Z", (void*)&fmodcpp_Channel_setMode},
+       {"?setMode@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@I@Z", (void*)&fmodcpp_Sound_setMode},
+       {"?setMute@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_ChannelGroup_setMute},
+       {"?setOutput@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_OUTPUTTYPE@@@Z", (void*)&fmodcpp_System_setOutput},
+       {"?setPan@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_Channel_setPan},
+       {"?setParameter@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@HM@Z", (void*)&fmodcpp_DSP_setParameter},
+       {"?setPaused@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_Channel_setPaused},
+       {"?setPaused@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_ChannelGroup_setPaused},
+       {"?setPitch@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_ChannelGroup_setPitch},
+       {"?setPosition@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@II@Z", (void*)&fmodcpp_Channel_setPosition},
+       {"?setProperties@Reverb@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_REVERB_PROPERTIES@@@Z", (void*)&fmodcpp_Reverb_setProperties},
+       {"?setReverbAmbientProperties@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_REVERB_PROPERTIES@@@Z", (void*)&fmodcpp_System_setReverbAmbientProperties},
+       {"?setReverbProperties@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_REVERB_CHANNELPROPERTIES@@@Z", (void*)&fmodcpp_Channel_setReverbProperties},
+       {"?setReverbProperties@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_REVERB_PROPERTIES@@@Z", (void*)&fmodcpp_System_setReverbProperties},
+       {"?setSoftwareChannels@System@FMOD@@QEAA?AW4FMOD_RESULT@@H@Z", (void*)&fmodcpp_System_setSoftwareChannels},
+       {"?setSoftwareFormat@System@FMOD@@QEAA?AW4FMOD_RESULT@@HW4FMOD_SOUND_FORMAT@@HHW4FMOD_DSP_RESAMPLER@@@Z", (void*)&fmodcpp_System_setSoftwareFormat},
+       {"?setSpeakerLevels@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_SPEAKER@@PEAMH@Z", (void*)&fmodcpp_Channel_setSpeakerLevels},
+       {"?setSpeakerMix@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@MMMMMMMM@Z", (void*)&fmodcpp_Channel_setSpeakerMix},
+       {"?setSpeakerMode@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_SPEAKERMODE@@@Z", (void*)&fmodcpp_System_setSpeakerMode},
+       {"?setStreamBufferSize@System@FMOD@@QEAA?AW4FMOD_RESULT@@II@Z", (void*)&fmodcpp_System_setStreamBufferSize},
+       {"?setSubSound@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAV12@@Z", (void*)&fmodcpp_Sound_setSubSound},
+       {"?setUserData@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAX@Z", (void*)&fmodcpp_Channel_setUserData},
+       {"?setUserDataInternal@SoundI@FMOD@@QEAA?AW4FMOD_RESULT@@PEAX@Z", (void*)&fmodcpp_SoundI_setUserDataInternal},
+       {"?setVolume@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_Channel_setVolume},
+       {"?setVolume@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_ChannelGroup_setVolume},
+       {"?stop@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_Channel_stop},
+       {"?update@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_System_update},
+       {"?validate@ChannelI@FMOD@@SA?AW4FMOD_RESULT@@PEAVChannel@2@PEAPEAV12@@Z", (void*)&fmodcpp_ChannelI_validate},
+       {"?wakeupThread@AsyncThread@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_AsyncThread_wakeupThread},
+};
+
 int trt_bridge_register_fmod(void) {
   static const trt_named_fn k_fmod_fns[] = {
       {"FMOD_System_Create", (void*)&fmod_System_Create},
@@ -895,11 +2940,24 @@ int trt_bridge_register_fmod(void) {
                       (int)(sizeof(k_fmod_fns) / sizeof(k_fmod_fns[0])));
   trt_module_register("fmodstudioL.dll", TRT_ROUTE_BUILTIN, k_fmod_fns,
                       (int)(sizeof(k_fmod_fns) / sizeof(k_fmod_fns[0])));
-  char line[96];
+  // C++ API: same five module names, keyed by the mangled import names so the
+  // resolver routes each fmodex64 export to its generated wrapper.
+  trt_module_register("fmodex.dll", TRT_ROUTE_BUILTIN, k_fmod_cpp_fns,
+                      (int)(sizeof(k_fmod_cpp_fns) / sizeof(k_fmod_cpp_fns[0])));
+  trt_module_register("fmodex64.dll", TRT_ROUTE_BUILTIN, k_fmod_cpp_fns,
+                      (int)(sizeof(k_fmod_cpp_fns) / sizeof(k_fmod_cpp_fns[0])));
+  trt_module_register("fmod.dll", TRT_ROUTE_BUILTIN, k_fmod_cpp_fns,
+                      (int)(sizeof(k_fmod_cpp_fns) / sizeof(k_fmod_cpp_fns[0])));
+  trt_module_register("fmodstudio.dll", TRT_ROUTE_BUILTIN, k_fmod_cpp_fns,
+                      (int)(sizeof(k_fmod_cpp_fns) / sizeof(k_fmod_cpp_fns[0])));
+  trt_module_register("fmodstudioL.dll", TRT_ROUTE_BUILTIN, k_fmod_cpp_fns,
+                      (int)(sizeof(k_fmod_cpp_fns) / sizeof(k_fmod_cpp_fns[0])));
+  char line[256];
   snprintf(line, sizeof(line),
-           "fmod: registered %d functions across 5 module names (wav/pcm real, "
-           "compressed named-silent)",
-           (int)(sizeof(k_fmod_fns) / sizeof(k_fmod_fns[0])));
+           "fmod: registered %d C + %d C++ functions across 5 module names "
+           "(wav/pcm real, compressed named-silent)",
+           (int)(sizeof(k_fmod_fns) / sizeof(k_fmod_fns[0])),
+           (int)(sizeof(k_fmod_cpp_fns) / sizeof(k_fmod_cpp_fns[0])));
   log_line(line);
   return 0;
 }
