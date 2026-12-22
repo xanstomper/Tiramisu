@@ -5,7 +5,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
-out=tests/out
+out="${OUT:-tests/out}"
 mkdir -p "$out"
 CLANG="${CLANG:-/usr/lib/llvm-19/bin/clang}"
 [[ -x "$CLANG" ]] || CLANG="$HOME/.local/bin/clang-19"
@@ -16,6 +16,13 @@ python3 tools/gen_guest_res.py "$out/guest_res_rsrc.s" "$out/guest_res_rsrc.o"
   -o "$out/guest_res_rsrc.obj"
 "$CLANG" --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
   -c src/guest/guest_res.c -o "$out/guest_res.obj"
+# The gate builds kernel32.lib in SEC 5; build it on demand so this script is
+# also correct standalone (an OUT override on a clean tree must not fail with
+# a missing import lib).
+if [[ ! -s "$out/kernel32.lib" ]]; then
+  "$LLD_LINK" /lib /def:src/guest/kernel32.def /out:"$out/kernel32.lib" \
+    /machine:x64 /noentry
+fi
 "$LLD_LINK" "$out/guest_res.obj" "$out/guest_res_rsrc.obj" \
   "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:guest_res_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \

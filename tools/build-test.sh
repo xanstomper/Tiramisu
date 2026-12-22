@@ -8,6 +8,9 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 out=tests/out
 mkdir -p "$out"
+# shellcheck source=tools/gate_build.sh
+. "$here/tools/gate_build.sh"
+export out
 
 # --- pick the LLVM 19 toolchain (STL/loader parity with the console build) ---
 LLVM_BIN="/usr/lib/llvm-19/bin"
@@ -18,25 +21,23 @@ LLVM_DLLTOOL="$LLVM_BIN/llvm-dlltool"
 [[ -x "$CLANG" ]] || { echo "ERROR: clang 19 not found" >&2; exit 1; }
 "$CLANG" --version | head -1
 
-# --- 0. Precompile src/trt/*.cpp + miniz_tinfl.c in parallel into libtrt.a ---
+# --- 0. Precompile src/trt/*.cpp + vendor C in parallel into libtrt.a ---
+# Objects are content-addressed: unchanged TUs are reused across gates, so a
+# gate after the first does not redo the cold precompile; changed/new TUs build
+# in parallel (TRT_JOBS).  A compile failure is named and aborts the gate.
 objdir="$out/trt_objs"
-mkdir -p "$objdir"
 if [[ -z "${SKIP_PRECOMPILE:-}" || ! -f "$out/libtrt.a" ]]; then
-  rm -rf "$objdir" "$out/libtrt.a"
-  mkdir -p "$objdir"
-  printf '%s\n' src/trt/*.cpp | xargs -P"${TRT_JOBS:-4}" -I{} bash -c '
-    f="$1"
-    base="$(basename "$f" .cpp)"
-    # -Werror: src/trt is clean under -Wall -Wextra, so a new warning is a
-    # regression the gate refuses, not a line to scroll past.
-    clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-pie -Ithird_party/mono/usr/include/mono-2.0 -c "$f" -o "'"$objdir"'/${base}.o"
-  ' _ {}
-  clang -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$objdir/miniz_tinfl.o"
-  clang -std=gnu11 -O2 -fno-pie -c src/trt/mojo_hlsl.c -o "$objdir/mojo_hlsl.o"
-  clang -O2 -Wall -fno-pie -c src/trt/vendor_stb_vorbis.c -o "$objdir/vendor_stb_vorbis.o" -DSTB_VORBIS_NO_STDIO
-  clang -O2 -Wall -fno-pie -c src/trt/vendor_dr_mp3.c -o "$objdir/vendor_dr_mp3.o"
-  ar rcs "$out/libtrt.a" "$objdir"/*.o
+  gate_build_archive "$objdir" "$out/libtrt.a" \
+    "-std=c++20 -O2 -Wall -Wextra -Werror -fno-pie -Ithird_party/mono/usr/include/mono-2.0" \
+    $(printf '%s\n' src/trt/*.cpp) \
+    $(printf '%s\n' src/host/vendor/miniz_tinfl.c src/trt/mojo_hlsl.c src/trt/vendor_stb_vorbis.c src/trt/vendor_dr_mp3.c) || exit 1
+  printf '%s\n' "$(printf '%s\n' "-std=c++20 -O2 -Wall -Wextra -Werror -fno-pie -Ithird_party/mono/usr/include/mono-2.0" $(printf '%s\n' src/trt/*.cpp) src/host/vendor/miniz_tinfl.c src/trt/mojo_hlsl.c src/trt/vendor_stb_vorbis.c src/trt/vendor_dr_mp3.c | sha256sum | cut -d' ' -f1)" > "$out/.trt_libtrt.stamp"
 fi
+# Pre-build the 88 independent test binaries in parallel (TRT_JOBS).  Each
+# section below still builds its test if the prebuild did not produce it, so a
+# prebuild miss or failure degrades to the previous serial behavior, never a
+# missing test.
+gate_prebuild_tests tools/build-test.sh
 
 # --- 1. import library for the guest (tiramisu_host.dll) ---
 rm -f "$out/tiramisu_host.lib"
@@ -58,9 +59,11 @@ rm -f "$out/tiramisu_host.lib"
 file "$out/guest_hello.exe"
 
 # --- 3. host-side loader test on Linux ---
+if [[ ! -x "$out/test_pe_loader" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_pe_loader.cpp "$out/libtrt.a" \
   -o "$out/test_pe_loader"
+fi
 
 "$out/test_pe_loader" "$out/guest_hello.exe" "$out/guest_hello_reloc.exe"
 
@@ -91,9 +94,11 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   /DYNAMICBASE /BASE:0x10000000 /DELAYLOAD:guest_delay32.dll \
   /OUT:"$out/guest_hello32.exe"
 file "$out/guest_hello32.exe"
+if [[ ! -x "$out/test_pe32" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_pe32.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_pe32"
+fi
 "$CLANG" --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
   -c src/guest/guest_libcaller32.c -o "$out/guest_libcaller32.obj"
 "$LLD_LINK" "$out/guest_libcaller32.obj" "$out/guest_lib32.lib" \
@@ -102,10 +107,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 "$out/test_pe32" "$out/guest_hello32.exe" "$out/guest_lib32.dll" "$out/guest_libcaller32.exe"
 
 # --- 3e. Phase 3: PC->Xbox API translator -----------------------------------
+if [[ ! -x "$out/test_pc2xb_translator" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_pc2xb_translator.cpp "$out/libtrt.a" \
   -o "$out/test_pc2xb_translator"
+fi
 "$out/test_pc2xb_translator" "$out/guest_hello.exe"
+if [[ ! -x "$out/test_universal_guest" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie tools/pc2xb.cpp "$out/libtrt.a" \
   -o "$out/pc2xb"
 "$out/pc2xb" "$out/guest_hello.exe" "$out/xb_out"
@@ -114,14 +122,17 @@ clang++ -std=c++20 -O2 -Wall -no-pie tools/pc2xb.cpp "$out/libtrt.a" \
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_universal_guest.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_universal_guest"
+fi
 "$out/test_universal_guest" "$out/guest_hello.exe"
 
 # --- 3d. Universal engine (Phase 1+2): import-surface enumerator + universal
 #         profile mode. Runs the enumerator against the built guest_hello.exe
 #         and asserts trt_synthesize_engine classifies it UNIVERSAL. ---
+if [[ ! -x "$out/test_universal_profile" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_universal_profile.cpp "$out/libtrt.a" \
   -o "$out/test_universal_profile"
+fi
 "$out/test_universal_profile" "$out/guest_hello.exe"
 
 # --- 3c. x86 interpreter EXECUTION gate: the instruction bytes must compute.
@@ -129,15 +140,19 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         0x80 group, REP MOVSB, PUSHA/POPA, FXSAVE/FXRSTOR, ModRM disp/SIB
 #         addressing, contiguous guest VA, and the import dispatcher
 #         (TLS, GetLastError, Interlocked*, stdcall/cdecl metadata). ---
+if [[ ! -x "$out/test_x86_exec" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_x86_exec.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_x86_exec"
+fi
 "$out/test_x86_exec"
 
 # --- 4. input bridge test (user32 surface the guests consume) ---
+if [[ ! -x "$out/test_input" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_input.cpp "$out/libtrt.a" \
   -o "$out/test_input"
+fi
 "$out/test_input"
 
 # --- 5. THE launch-path proof: game-shaped PE through the full pipeline ---
@@ -150,9 +165,11 @@ rm -f "$out/user32.lib"
 "$LLD_LINK" "$out/guest_game.obj" "$out/kernel32.lib" "$out/user32.lib" \
   /NODEFAULTLIB /ENTRY:game_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_game.exe"
+if [[ ! -x "$out/test_game_boot" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_game_boot.cpp "$out/libtrt.a" \
   -o "$out/test_game_boot"
+fi
 "$out/test_game_boot" "$out/guest_game.exe"
 
 # --- 6. real-game load path: api-sets, delay imports, fail-visible stubs ---
@@ -178,9 +195,11 @@ rm -f "$out/delayimp.lib"
   /DYNAMICBASE /BASE:0x1A00000 /DELAYLOAD:d3dcompiler_47.dll \
   /DELAYLOAD:kernel32.dll \
   /OUT:"$out/guest_realload.exe"
+if [[ ! -x "$out/test_real_load" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_real_load.cpp "$out/libtrt.a" \
   -o "$out/test_real_load"
+fi
 "$out/test_real_load" "$out/guest_realload.exe"
 
 # --- 6b. real-game corpus load matrix (hardware-free) -----------------------
@@ -198,9 +217,11 @@ else
 fi
 
 # --- 6d. disc images: ISO9660+Joliet / UDF / raw 2352 -> a mounted drive ---
+if [[ ! -x "$out/test_iso" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_iso.cpp "$out/libtrt.a" \
   -o "$out/test_iso"
+fi
 "$out/test_iso"
 
 # --- 7. guest DLL loading: the DLLs a game ships with it ---
@@ -222,9 +243,11 @@ rm -f "$out/guestdll.lib"
 "$LLD_LINK" "$out/guest_libload.obj" "$out/guestdll.lib" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:libload_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_libload.exe"
+if [[ ! -x "$out/test_libload" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_libload.cpp "$out/libtrt.a" \
   -o "$out/test_libload"
+fi
 "$out/test_libload" "$out/guest_libload.exe" "$out"
 split_dir="$out/test_libload_split"
 mkdir -p "$split_dir/bin" "$split_dir/sub"
@@ -234,20 +257,26 @@ cp "$out/guestdll.dll" "$split_dir/sub/nested.dll"
 cp "$out/guestdll.dll" "$split_dir/sub/guestdll.dll"
 "$out/test_libload" "$split_dir/bin/guest_libload.exe" "$split_dir/bin" "$split_dir" \
   "$split_dir/sub/nested.dll"
+if [[ ! -x "$out/test_formatmessage_alloc" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie tests/test_formatmessage_alloc.cpp "$out/libtrt.a" \
   -lpthread -o "$out/test_formatmessage_alloc"
+fi
 "$out/test_formatmessage_alloc"
+if [[ ! -x "$out/test_modulepath_mount" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_modulepath_mount.cpp "$out/libtrt.a" -lpthread -o "$out/test_modulepath_mount"
+fi
 "$out/test_modulepath_mount"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz.c -o "$out/wx_miniz.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tdef.c -o "$out/wx_miniz_tdef.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$out/wx_miniz_tinfl.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_zip.c -o "$out/wx_miniz_zip.o"
+if [[ ! -x "$out/test_mod_overlay" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_mod_overlay.cpp src/host/mod_manager.cpp src/host/mod_manager_vfs.cpp \
   "$out/wx_miniz.o" "$out/wx_miniz_tdef.o" "$out/wx_miniz_tinfl.o" "$out/wx_miniz_zip.o" \
   "$out/libtrt.a" -lpthread -o "$out/test_mod_overlay"
+fi
 "$out/test_mod_overlay"
 bash tests/test_cycle_loader.sh
 
@@ -278,9 +307,11 @@ rm -f "$out/d3d11.lib" "$out/dxgi.lib"
 "$LLD_LINK" "$out/guest_d3d.obj" "$out/d3d11.lib" "$out/dxgi.lib" \
   /NODEFAULTLIB /ENTRY:d3d_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_d3d.exe"
+if [[ ! -x "$out/test_d3d" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3d.cpp "$out/libtrt.a" \
   -o "$out/test_d3d"
+fi
 "$out/test_d3d" "$out/guest_d3d.exe"
 else
   echo "SKIP graphics bridge suite: no Windows SDK at $SDK"
@@ -308,9 +339,11 @@ rm -f "$out/advapi32.lib"
 "$LLD_LINK" "$out/guest_reg.obj" "$out/advapi32.lib" \
   /NODEFAULTLIB /ENTRY:reg_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_reg.exe"
+if [[ ! -x "$out/test_reg" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_reg.cpp "$out/libtrt.a" \
   -o "$out/test_reg"
+fi
 DRIEC="$out/drive_c"; rm -rf "$DRIEC"; mkdir -p "$DRIEC"
 "$out/test_reg" "$out/guest_reg.exe" "$DRIEC"
 
@@ -369,9 +402,11 @@ rm -f "$out/engine.lib" "$out/engine_u.lib"
 "$LLD_LINK" "$out/guest_seh.obj" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:guest_seh_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /OUT:"$out/guest_seh.exe"
+if [[ ! -x "$out/test_engine" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_engine.cpp "$out/libtrt.a" \
   -o "$out/test_engine"
+fi
 DRIEC="$out/drive_c"; rm -rf "$DRIEC"; mkdir -p "$DRIEC"
 "$out/test_engine" "$out/guest_engine.exe" "$DRIEC" "$out/guest_seh.exe"
 
@@ -391,24 +426,30 @@ DRIEC="$out/drive_c"; rm -rf "$DRIEC"; mkdir -p "$DRIEC"
   /EXPORT:guest_eh_funclet_rethrow \
   /EXPORT:guest_eh_funclet_rethrow_escape \
   /OUT:"$out/guest_eh.exe"
+if [[ ! -x "$out/test_guest_eh" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_guest_eh.cpp "$out/libtrt.a" \
   -o "$out/test_guest_eh"
+fi
 "$out/test_guest_eh" "$out/guest_eh.exe"
 
 # --- 8b. WASAPI pacing + CV wake atomicity (Ultra Pool boot-wedge
 #     regressions: 97%-CPU mix storm, lost SleepConditionVariableSRW wake) ---
+if [[ ! -x "$out/test_wasapi_pacing" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wasapi_pacing.cpp "$out/libtrt.a" \
   -o "$out/test_wasapi_pacing" -lpthread
+fi
 "$out/test_wasapi_pacing"
 
 # --- 8c. Unwinder safety (Go Next/UnityPlayer host-SIGSEGV regression:
 #     corrupt/unmapped unwind metadata -> clean no-handler verdict, never
 #     a host crash) ---
+if [[ ! -x "$out/test_unwind_safety" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_unwind_safety.cpp "$out/libtrt.a" \
   -o "$out/test_unwind_safety" -lpthread
+fi
 "$out/test_unwind_safety"
 
 # --- 9. DirectInput 8: factory -> device -> acquire -> poll -> state ---
@@ -428,9 +469,11 @@ rm -f "$out/dinput.lib"
   "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:dinput_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1B00000 /OUT:"$out/guest_dinput.exe"
+if [[ ! -x "$out/test_dinput" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_dinput.cpp "$out/libtrt.a" \
   -o "$out/test_dinput"
+fi
 "$out/test_dinput" "$out/guest_dinput.exe"
 
 # --- 10. XAudio2: engine -> voices -> PCM submit -> queue state ---
@@ -448,9 +491,11 @@ rm -f "$out/audio.lib"
 "$LLD_LINK" "$out/guest_audio.obj" "$out/audio.lib" \
   /NODEFAULTLIB /ENTRY:audio_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1C00000 /OUT:"$out/guest_audio.exe"
+if [[ ! -x "$out/test_audio" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_audio.cpp "$out/libtrt.a" \
   -o "$out/test_audio"
+fi
 "$out/test_audio" "$out/guest_audio.exe"
 
 # --- 11. Steamworks: the auth bridge (no DRM bypass, ever) ---
@@ -472,16 +517,20 @@ rm -f "$out/steam.lib"
 "$LLD_LINK" "$out/guest_steam.obj" "$out/steam.lib" \
   /NODEFAULTLIB /ENTRY:steam_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_steam.exe"
+if [[ ! -x "$out/test_steam" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_steam.cpp "$out/libtrt.a" \
   -o "$out/test_steam"
+fi
 "$out/test_steam" "$out/guest_steam.exe"
 
 # --- 11b. Steam account/library modules: VDF parsing + OpenID validation ---
 # No network: the transport is replaced by trt_steam_set_http_hook().
+if [[ ! -x "$out/test_steam_auth" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_steam_auth.cpp "$out/libtrt.a" \
   -o "$out/test_steam_auth"
+fi
 "$out/test_steam_auth"
 
 # --- 12. winmm timing: the clock games schedule their frames on -------------
@@ -492,9 +541,11 @@ rm -f "$out/winmm.lib"
 "$LLD_LINK" "$out/guest_winmm.obj" "$out/winmm.lib" \
   /NODEFAULTLIB /ENTRY:guest_winmm_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_winmm.exe"
+if [[ ! -x "$out/test_winmm" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_winmm.cpp "$out/libtrt.a" \
   -o "$out/test_winmm"
+fi
 "$out/test_winmm" "$out/guest_winmm.exe"
 
 # --- 13. d3d9: the D3D9 -> D3D11 bridge (M5) --------------------------------
@@ -505,9 +556,11 @@ rm -f "$out/d3d9.lib"
 "$LLD_LINK" "$out/guest_d3d9.obj" "$out/d3d9.lib" \
   /NODEFAULTLIB /ENTRY:guest_d3d9_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1B00000 /OUT:"$out/guest_d3d9.exe"
+if [[ ! -x "$out/test_d3d9" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3d9.cpp "$out/libtrt.a" \
   -o "$out/test_d3d9"
+fi
 "$out/test_d3d9" "$out/guest_d3d9.exe"
 
 # --- 20. d3d8: the D3D8 -> D3D11 bridge (M7) ---------------------------------
@@ -518,9 +571,11 @@ rm -f "$out/d3d8.lib"
 "$LLD_LINK" "$out/guest_d3d8.obj" "$out/d3d8.lib" \
   /NODEFAULTLIB /ENTRY:guest_d3d8_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1D00000 /OUT:"$out/guest_d3d8.exe"
+if [[ ! -x "$out/test_d3d8" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3d8.cpp "$out/libtrt.a" \
   -o "$out/test_d3d8"
+fi
 "$out/test_d3d8" "$out/guest_d3d8.exe"
 
 # --- 21. openal: the OpenAL 1.1 -> console sink bridge (M7) ------------------
@@ -531,9 +586,11 @@ rm -f "$out/openal32.lib"
 "$LLD_LINK" "$out/guest_openal.obj" "$out/openal32.lib" \
   /NODEFAULTLIB /ENTRY:guest_openal_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1E00000 /OUT:"$out/guest_openal.exe"
+if [[ ! -x "$out/test_openal" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_openal.cpp "$out/libtrt.a" \
   -o "$out/test_openal"
+fi
 "$out/test_openal" "$out/guest_openal.exe"
 
 # --- 22. ole: minimal COM boot + OLEAUT (M7) ----------------------------------
@@ -545,9 +602,11 @@ rm -f "$out/ole32.lib" "$out/oleaut32.lib"
 "$LLD_LINK" "$out/guest_ole.obj" "$out/ole32.lib" "$out/oleaut32.lib" \
   /NODEFAULTLIB /ENTRY:guest_ole_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1F00000 /OUT:"$out/guest_ole.exe"
+if [[ ! -x "$out/test_ole" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_ole.cpp "$out/libtrt.a" \
   -o "$out/test_ole"
+fi
 "$out/test_ole" "$out/guest_ole.exe"
 
 # --- 23. shell: SHGetFolderPath / KnownFolderPath / IMalloc (M7) --------------
@@ -558,9 +617,11 @@ rm -f "$out/shell32.lib"
 "$LLD_LINK" "$out/guest_shell.obj" "$out/shell32.lib" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:guest_shell_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2000000 /OUT:"$out/guest_shell.exe"
+if [[ ! -x "$out/test_shell" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_shell.cpp "$out/libtrt.a" \
   -o "$out/test_shell"
+fi
 "$out/test_shell" "$out/guest_shell.exe"
 
 # --- 24. shlwapi: Path* helpers (M7) ------------------------------------------
@@ -571,9 +632,11 @@ rm -f "$out/shlwapi.lib"
 "$LLD_LINK" "$out/guest_shlwapi.obj" "$out/shlwapi.lib" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:guest_shlwapi_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2100000 /OUT:"$out/guest_shlwapi.exe"
+if [[ ! -x "$out/test_shlwapi" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_shlwapi.cpp "$out/libtrt.a" \
   -o "$out/test_shlwapi"
+fi
 "$out/test_shlwapi" "$out/guest_shlwapi.exe"
 
 # --- 25. comctl: common-controls acceptance + ordinal #380 (OrTMM) ----------
@@ -584,9 +647,11 @@ rm -f "$out/comctl32.lib"
 "$LLD_LINK" "$out/guest_comctl.obj" "$out/comctl32.lib" "$out/user32.lib" \
   /NODEFAULTLIB /ENTRY:guest_comctl_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2200000 /OUT:"$out/guest_comctl.exe"
+if [[ ! -x "$out/test_comctl" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_comctl.cpp "$out/libtrt.a" \
   -o "$out/test_comctl"
+fi
 "$out/test_comctl" "$out/guest_comctl.exe"
 
 # --- 26. gdi: the GDI object/state lifecycle (fonts, DCs, stock objects) ----
@@ -597,9 +662,11 @@ rm -f "$out/gdi32.lib"
 "$LLD_LINK" "$out/guest_gdi.obj" "$out/gdi32.lib" "$out/user32.lib" \
   /NODEFAULTLIB /ENTRY:guest_gdi_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2300000 /OUT:"$out/guest_gdi.exe"
+if [[ ! -x "$out/test_gdi" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_gdi.cpp "$out/libtrt.a" \
   -o "$out/test_gdi"
+fi
 "$out/test_gdi" "$out/guest_gdi.exe"
 
 # --- 26b. desktop-application paint path: window -> WM_PAINT -> GDI raster --
@@ -674,9 +741,11 @@ rm -f "$out/desktop_u.lib" "$out/desktop_g.lib" "$out/desktop_gp.lib" \
   "$out/desktop_gp.lib" "$out/desktop_msimg.lib" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:desktop_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2C00000 /OUT:"$out/guest_desktop.exe"
+if [[ ! -x "$out/test_desktop_paint" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_desktop_paint.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_desktop_paint"
+fi
 "$out/test_desktop_paint" "$out/guest_desktop.exe"
 
 # --- 14. dsound: DirectSound -> console sink (M6 coverage) ------------------
@@ -687,9 +756,11 @@ rm -f "$out/dsound.lib"
 "$LLD_LINK" "$out/guest_dsound.obj" "$out/dsound.lib" \
   /NODEFAULTLIB /ENTRY:guest_dsound_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1C00000 /OUT:"$out/guest_dsound.exe"
+if [[ ! -x "$out/test_dsound" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_dsound.cpp "$out/libtrt.a" \
   -o "$out/test_dsound"
+fi
 "$out/test_dsound" "$out/guest_dsound.exe"
 
 # --- 15. ddraw: DirectDraw -> backend present (M6 coverage) -----------------
@@ -700,9 +771,11 @@ rm -f "$out/ddraw.lib"
 "$LLD_LINK" "$out/guest_ddraw.obj" "$out/ddraw.lib" \
   /NODEFAULTLIB /ENTRY:guest_ddraw_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1D00000 /OUT:"$out/guest_ddraw.exe"
+if [[ ! -x "$out/test_ddraw" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_ddraw.cpp "$out/libtrt.a" \
   -o "$out/test_ddraw"
+fi
 "$out/test_ddraw" "$out/guest_ddraw.exe"
 
 # --- 16. d3dx9: D3DX math + textures + sprite (M6 coverage) -----------------
@@ -713,9 +786,11 @@ rm -f "$out/d3dx9.lib"
 "$LLD_LINK" "$out/guest_d3dx9.obj" "$out/d3dx9.lib" \
   /NODEFAULTLIB /ENTRY:guest_d3dx9_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1E00000 /OUT:"$out/guest_d3dx9.exe"
+if [[ ! -x "$out/test_d3dx9" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3dx9.cpp "$out/libtrt.a" \
   -o "$out/test_d3dx9"
+fi
 "$out/test_d3dx9" "$out/guest_d3dx9.exe"
 
 # --- 17. mmedia: msacm32/msvfw32/winspool probes (M6 coverage) --------------
@@ -728,21 +803,27 @@ rm -f "$out/msacm.lib" "$out/msvfw.lib" "$out/winspool.lib"
 "$LLD_LINK" "$out/guest_mmedia.obj" "$out/msacm.lib" "$out/msvfw.lib" "$out/winspool.lib" \
   /NODEFAULTLIB /ENTRY:guest_mmedia_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1F00000 /OUT:"$out/guest_mmedia.exe"
+if [[ ! -x "$out/test_mmedia" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_mmedia.cpp "$out/libtrt.a" \
   -o "$out/test_mmedia"
+fi
 "$out/test_mmedia" "$out/guest_mmedia.exe"
 
 # --- 18. img: PNG + DDS parsers (M7) -----------------------------------------
+if [[ ! -x "$out/test_img" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_img.cpp "$out/libtrt.a" \
   -o "$out/test_img"
+fi
 "$out/test_img"
 
 # --- 19. d3dx: D3DX10/11 texture/info bridge (M7) -----------------------------
+if [[ ! -x "$out/test_d3dx" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3dx.cpp "$out/libtrt.a" \
   -o "$out/test_d3dx"
+fi
 "$out/test_d3dx"
 
 # --- 27. STAGE 5 boot-determinism bridges ------------------------------------
@@ -784,9 +865,11 @@ rm -f "$out/wininet.lib" "$out/psapi.lib" "$out/iphlpapi.lib" \
 "$LLD_LINK" "$out/guest_dbghelp.obj" "$out/dbghelp.lib" \
   /NODEFAULTLIB /ENTRY:guest_dbghelp_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2900000 /OUT:"$out/guest_dbghelp.exe"
+if [[ ! -x "$out/test_stage5" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_stage5.cpp "$out/libtrt.a" \
   -o "$out/test_stage5"
+fi
 S5DIR="$out/stage5-gamedir"; rm -rf "$S5DIR"; mkdir -p "$S5DIR"
 "$out/test_stage5" "$out/guest_wininet.exe" 0x3ff
 "$out/test_stage5" "$out/guest_psapi.exe" 0x017
@@ -796,21 +879,27 @@ S5DIR="$out/stage5-gamedir"; rm -rf "$S5DIR"; mkdir -p "$S5DIR"
 "$out/test_stage5" "$out/guest_dbghelp.exe" 0x00f "$S5DIR"
 
 # --- 28. Console-pack bridge suite (OpenGL32, HID+SetupAPI, XInput, WASAPI, WinRT) ---
+if [[ ! -x "$out/test_console_pack" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_console_pack.cpp "$out/libtrt.a" \
   -o "$out/test_console_pack"
+fi
 "$out/test_console_pack"
 
 # --- 29. Wave 1 suite (streaming mmap, dynamic tables, VEH, async IO) ---
+if [[ ! -x "$out/test_wave1" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wave1.cpp "$out/libtrt.a" \
   -o "$out/test_wave1"
+fi
 "$out/test_wave1"
 
 # --- 30. Wave 2 suite (D3D12 / DXGI 1.6; extended with MojoShader/d3d8to9/gl4es/MF) ---
+if [[ ! -x "$out/test_wave2" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wave2.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_wave2"
+fi
 "$out/test_wave2"
 
 # --- 31. OpenGL 1.x-4.3 + WGL + GLSL->HLSL translation suite ---
@@ -822,9 +911,11 @@ rm -f "$out/opengl32.lib" "$out/gdi32.lib"
 "$LLD_LINK" "$out/guest_opengl.obj" "$out/opengl32.lib" "$out/gdi32.lib" \
   /NODEFAULTLIB /ENTRY:guest_opengl_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2A00000 /OUT:"$out/guest_opengl.exe"
+if [[ ! -x "$out/test_opengl" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_opengl.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_opengl"
+fi
 "$out/test_opengl" "$out/guest_opengl.exe"
 
 # --- 32. Vulkan 1.0-1.3 + WSI + SPIR-V->HLSL translation suite ---
@@ -835,9 +926,11 @@ rm -f "$out/vulkan-1.lib"
 "$LLD_LINK" "$out/guest_vulkan.obj" "$out/vulkan-1.lib" \
   /NODEFAULTLIB /ENTRY:guest_vulkan_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2B00000 /OUT:"$out/guest_vulkan.exe"
+if [[ ! -x "$out/test_vulkan" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_vulkan.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_vulkan"
+fi
 "$out/test_vulkan" "$out/guest_vulkan.exe"
 
 # --- 33. WebXfer LAN dashboard & streaming folder/zip upload suite ---
@@ -845,51 +938,65 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tdef.c -o "$out/wx_miniz_tdef.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$out/wx_miniz_tinfl.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_zip.c -o "$out/wx_miniz_zip.o"
+if [[ ! -x "$out/test_webxfer" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_webxfer.cpp src/host/webxfer.cpp src/host/settings.cpp src/host/mod_manager.cpp \
   "$out/wx_miniz.o" "$out/wx_miniz_tdef.o" "$out/wx_miniz_tinfl.o" "$out/wx_miniz_zip.o" \
   -lpthread -o "$out/test_webxfer"
+fi
 "$out/test_webxfer"
 
 # --- 34. Host settings: persist, clamp, bridge hooks ---
+if [[ ! -x "$out/test_settings" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_settings.cpp src/host/settings.cpp \
   -o "$out/test_settings"
+fi
 "$out/test_settings"
 
 # --- 34b. Settings linkage: the bridges' weak extern "C" hooks must resolve
 #          to settings.cpp and forward the stored values (they used to stay
 #          null because the getters were namespace-scoped) ---
+if [[ ! -x "$out/test_settings_linkage" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_settings_linkage.cpp src/host/settings.cpp \
   -o "$out/test_settings_linkage"
+fi
 "$out/test_settings_linkage"
 
 # --- 34c. In-game overlay state machine (header-only): open gating, nav,
 #          page flow, actions, guest-exit auto-close ---
+if [[ ! -x "$out/test_overlay" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_overlay.cpp \
   -o "$out/test_overlay"
+fi
 "$out/test_overlay"
 
 # --- 34d. Update check: version parse/compare, release-feed extraction,
 #          show decision, release-notes markdown strip ---
+if [[ ! -x "$out/test_update_check" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_update_check.cpp src/host/update_check.cpp \
   -o "$out/test_update_check"
+fi
 "$out/test_update_check"
 
 # Dashboard appearance drafts, presets, accessibility, and effect controls.
+if [[ ! -x "$out/test_dashboard_motion" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_dashboard_motion.cpp -o "$out/test_dashboard_motion"
+fi
 "$out/test_dashboard_motion"
 
 # --- 35. PE resource directory: .rsrc walk + FindResource/LoadResource/
 #         LockResource/SizeofResource/LoadStringW/EnumResourceNamesW ---
 bash tools/build_guest_res.sh
+if [[ ! -x "$out/test_res" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_res.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_res"
+fi
 "$out/test_res" "$out/guest_res.exe"
 
 # --- 36. D3D12 TRIANGLE GATE: full render path through a real guest PE ---
@@ -905,9 +1012,11 @@ rm -f "$out/d3d12.lib" "$out/dxgi.lib"
   "$out/dxgi.lib" \
   /NODEFAULTLIB /ENTRY:triangle_boot /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_triangle.exe"
+if [[ ! -x "$out/test_d3d12_triangle" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3d12_triangle.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_d3d12_triangle"
+fi
 "$out/test_d3d12_triangle" "$out/guest_triangle.exe"
 
 # --- 37. ntdll native surface: NtCreateFile/NtReadFile onto VFS, NtCreateEvent/
@@ -919,9 +1028,11 @@ rm -f "$out/ntdll.lib"
 "$LLD_LINK" "$out/guest_ntdll.obj" "$out/ntdll.lib" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:guest_ntdll_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x2100000 /OUT:"$out/guest_ntdll.exe"
+if [[ ! -x "$out/test_ntdll" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_ntdll.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_ntdll"
+fi
 "$out/test_ntdll" "$out/guest_ntdll.exe"
 
 # --- 38. kernel32 gap: job objects, console, Toolhelp Module32, mitigation,
@@ -931,71 +1042,89 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 "$LLD_LINK" "$out/guest_kernel32b.obj" "$out/kernel32.lib" \
   /NODEFAULTLIB /ENTRY:guest_k32b_main /SUBSYSTEM:WINDOWS /MACHINE:X64 \
   /DYNAMICBASE /BASE:0x1A00000 /OUT:"$out/guest_kernel32b.exe"
+if [[ ! -x "$out/test_kernel32b" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_kernel32b.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_kernel32b"
+fi
 "$out/test_kernel32b" "$out/guest_kernel32b.exe"
 
 # --- 39. D3D12 descriptor wave: device slots 17-24 (CBV/SRV/UAV/RTV/DSV/
 #         Sampler/CopyDescriptors/CopyDescriptorsSimple), cmdlist binding
 #         slots 28/31/32/37/38, copy slots 15/17, PSO legacy+stream (item 29),
 #         WriteToSubresource/ReadFromSubresource (items 24/25/30) ---
+if [[ ! -x "$out/test_d3d12_desc" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3d12_desc.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_d3d12_desc"
+fi
 "$out/test_d3d12_desc"
 
 # --- 40. memory ceiling + MapViewOfFile LRU eviction (item 35) and
 #         SetUnhandledExceptionFilter + fatal-path filter wiring (item 46) ---
+if [[ ! -x "$out/test_mem_crash" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_mem_crash.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_mem_crash"
+fi
 "$out/test_mem_crash"
 
 # --- 41. 5 GB memory-budget governor: one ledger for VirtualAlloc commit,
 #         heap and mapped views; over-budget refusals named (1455) ---
+if [[ ! -x "$out/test_membudget" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_membudget.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_membudget"
+fi
 "$out/test_membudget"
 
 # --- 41a. 32 MB ESRAM acceleration & memory tiering for Xbox One / One S ---
+if [[ ! -x "$out/test_esram" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_esram.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_esram"
+fi
 "$out/test_esram"
 
 # --- 41a2. last-gen console profile + D3D11 feature-level clamp -----------
 # One-family hardware is not reachable from this gate; the family table,
 # budgets, ESRAM ledger and the levels swapchain_create() requests are.
+if [[ ! -x "$out/test_console_profile" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie -Isrc/host \
   tests/test_console_profile.cpp src/host/console_detect.cpp \
   src/host/settings.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_console_profile"
+fi
 "$out/test_console_profile"
 
 # --- 41b. file-backed read-only views: MapViewOfFile over a real archive
 #          maps the page cache (address space, NOT the 5 GB commit ledger) so
 #          the SSD and RAM overlap; write/COW views, views past EOF and
 #          TRT_MAP_MODE=copy keep the private-copy path ---
+if [[ ! -x "$out/test_mem_mapfile" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_mem_mapfile.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_mem_mapfile"
+fi
 "$out/test_mem_mapfile"
 
 # --- 42. async file-I/O contract: overlapped read -> GQCS packet, the
 #         FILE_SKIP_COMPLETION_PORT_ON_SUCCESS flag honored (no packet),
 #         mode-flag validation, FIFO packet order ---
+if [[ ! -x "$out/test_io_async" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_io_async.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_io_async"
+fi
 "$out/test_io_async"
 
 # --- 43. FMOD bridge: lifecycle + wav decode via VFS + mixer submit + loop
 #         feeder + compressed named-silent + handle discipline ---
+if [[ ! -x "$out/test_fmod" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_fmod.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_fmod"
+fi
 "$out/test_fmod"
 
 # --- 43b. FMOD Studio engine: real bank parsing (RIFF/FEV + FSB5 Vorbis),
@@ -1003,9 +1132,11 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #          (Path B step 4). SKIP when the game banks are absent. ---
 MONO_CELESTE_BANKS="$HOME/celeste-xbox/Celeste/Content/FMOD/Desktop"
 if [[ -f "$MONO_CELESTE_BANKS/sfx.bank" ]]; then
+  if [[ ! -x "$out/test_fmod_studio" ]]; then
   clang++ -std=c++20 -O2 -Wall -no-pie \
     tests/test_fmod_studio.cpp "$out/libtrt.a" -lpthread \
     -o "$out/test_fmod_studio"
+  fi
   "$out/test_fmod_studio"
 else
   echo "SKIP fmod/studio: no game banks at $MONO_CELESTE_BANKS"
@@ -1015,16 +1146,20 @@ fi
 #          allocation or read. This is the door the console heap corruption
 #          came through (a bogus frame count went straight into reserve()), so
 #          it is tested without a game or a console. ---
+if [[ ! -x "$out/test_fsb5_sanity" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_fsb5_sanity.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_fsb5_sanity"
+fi
 "$out/test_fsb5_sanity"
 
 # --- 44. loader fuzzer: malformed PEs must fail NAMED, never crash the host
 #         (the launch path reads untrusted game files) ---
+if [[ ! -x "$out/test_fuzz_loader" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_fuzz_loader.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_fuzz_loader"
+fi
 "$out/test_fuzz_loader"
 
 # --- 45. Mono embedding: Celeste.exe boots to the title screen under the
@@ -1041,9 +1176,11 @@ elif [[ -f "$MONO_CELESTE_EXE" ]]; then
   if command -v xvfb-run >/dev/null; then
     bash third_party/build-fna-stack.sh
     # Door test: flat door calls through dlopen (no Mono needed).
+    if [[ ! -x "$out/test_mono_doors" ]]; then
     clang++ -std=c++20 -O2 -Wall -no-pie \
       tests/test_mono_doors.cpp -ldl -lpthread \
       -o "$out/test_mono_doors"
+    fi
     "$out/test_mono_doors" \
       "$here/third_party/mono-bridges/out/libfmod-real.so" \
       "$here/third_party/mono-bridges/out/libcsteamworks-real.so" \
@@ -1052,9 +1189,11 @@ elif [[ -f "$MONO_CELESTE_EXE" ]]; then
     # trt_trace (FNA3D_CreateDevice brackets); without it the symbol is
     # not in the binary's .dynsym, the lazy binding fails, and ld.so
     # terminates the process with exit code 127.
+    if [[ ! -x "$out/test_mono_celeste" ]]; then
     clang++ -std=c++20 -O2 -Wall -no-pie -rdynamic \
       tests/test_mono_celeste.cpp "$out/libtrt.a" -ldl -lpthread \
       -o "$out/test_mono_celeste"
+    fi
     # FNA's dllmap resolves FNA3D/FAudio by soname; the real bridges +
     # libmono are passed by absolute path and need no LD_LIBRARY_PATH.
     LD_LIBRARY_PATH="$here/third_party/fna3d/out:$here/third_party/faudio/out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
@@ -1083,9 +1222,11 @@ if command -v mcs >/dev/null && [[ -f "$MONO_LIB" ]]; then
   mcs -out:"$out/probe_fna_platform.exe" \
     -r:"$here/third_party/fna/out/Microsoft.Xna.Framework.dll" \
     tests/probe_fna_platform.cs
+  if [[ ! -x "$out/test_fna_platform" ]]; then
   clang++ -std=c++20 -O2 -Wall -no-pie \
     tests/test_fna_platform.cpp "$out/libtrt.a" -ldl -lpthread \
     -o "$out/test_fna_platform"
+  fi
   # FNA's dllmap resolves FNA3D/FAudio by soname for the log hook; the
   # probe itself never creates a graphics device.
   LD_LIBRARY_PATH="$here/third_party/fna3d/out:$here/third_party/faudio/out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
@@ -1101,63 +1242,79 @@ fi
 # --- 47. Autonomous Engine Synthesizer & Dynamic API Synthesizer:
 #         introspection, engine scoring, profile generation, Steam AppID
 #         auto-synthesis, adaptive thunk invocation, arity deduction ---
+if [[ ! -x "$out/test_engine_synthesizer" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_engine_synthesizer.cpp src/host/steam_install.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_engine_synthesizer"
+fi
 "$out/test_engine_synthesizer"
 
 # --- 48. Persistent SPIR-V->HLSL cache: codec round-trip (every field the
 #         pipeline builder reads), key sensitivity, corrupt-entry rejection,
 #         and pruning that never drops the entry the caller is using ---
+if [[ ! -x "$out/test_spirv_cache" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_spirv_cache.cpp src/trt/spirv_cache.cpp \
   -o "$out/test_spirv_cache"
+fi
 "$out/test_spirv_cache"
 
 # --- 49. Crash report bundle: fault/registers/settings/census/log sections,
 #         explicit empty sections, and a bounded report directory ---
+if [[ ! -x "$out/test_crash_report" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_crash_report.cpp src/host/crash_report.cpp \
   -o "$out/test_crash_report"
+fi
 "$out/test_crash_report"
 
 # --- 49b. Anonymous telemetry: queue, JSON shape, caps, opt-out purge ---
+if [[ ! -x "$out/test_telemetry" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_telemetry.cpp src/host/telemetry.cpp src/host/crash_report.cpp \
   src/host/console_detect.cpp src/host/settings.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_telemetry"
+fi
 "$out/test_telemetry"
 
 # --- 50. ABI conformance ratchet: every claimed BUILTIN symbol must answer the
 #         x86 dispatcher's argument-count question. A symbol without an entry
 #         is a silent stack corruption, not a missing feature. The gap set is
 #         compared with tests/abi-gaps.baseline and may only shrink. ---
+if [[ ! -x "$out/test_conformance" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_conformance.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_conformance"
+fi
 "$out/test_conformance"
 
 # --- 51. waveOut is a REAL device: enumerable, readable caps, PCM-only open,
 #         and write/prepare/position honour the WAVEHDR contract ---
+if [[ ! -x "$out/test_waveout" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_waveout.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_waveout"
+fi
 "$out/test_waveout"
 
 # --- 52. msacm32 decodes: hand-computed IMA/MS-ADPCM and u-law/A-law vectors,
 #         PCM format conversion, and the ACMSTREAMHEADER prepare/convert/close
 #         contract (it used to answer NOTPOSSIBLE for everything but PCM) ---
+if [[ ! -x "$out/test_acm" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_acm.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_acm"
+fi
 "$out/test_acm"
 
 # --- 53. waveIn is a REAL capture device: enumerable, readable caps, PCM-only
 #         open, and addBuffer returns a completed WAVEHDR with recorded bytes
 #         (it used to report zero devices, which disabled voice capture) ---
+if [[ ! -x "$out/test_wavein" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wavein.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_wavein"
+fi
 "$out/test_wavein"
 
 # --- 54. D3D12 root-signature round trip: the serializers must carry the real
@@ -1165,9 +1322,11 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         deserializers must hand it back at 1.0 and 1.1, and
 #         CreateRootSignature must be able to see it. They used to return S_OK
 #         with an empty container and E_NOTIMPL respectively. ---
+if [[ ! -x "$out/test_d3d12_rootsig" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_d3d12_rootsig.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_d3d12_rootsig"
+fi
 "$out/test_d3d12_rootsig"
 
 # --- 55. Media Foundation objects and the Steam lifecycle are REAL, and the
@@ -1177,9 +1336,11 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         result table holds and drops entries, and the surfaces that are still
 #         empty (SteamMatchmaking/Networking/UserStats, MFShutdown, the source
 #         reader, shell32 icon extraction) stay named-silent. ---
+if [[ ! -x "$out/test_mf_steam_impl" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_mf_steam_impl.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_mf_steam_impl"
+fi
 "$out/test_mf_steam_impl"
 
 # --- 56. The ordinal imports the corpus actually uses bind and are
@@ -1187,9 +1348,11 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         ordinal 12 is VariantChangeType (it used to clear the destination
 #         and never convert) and ordinal 15 is SafeArrayCreate (it used to
 #         read three scalars where the caller passes one bounds pointer). ---
+if [[ ! -x "$out/test_ordinal_binds" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_ordinal_binds.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_ordinal_binds"
+fi
 "$out/test_ordinal_binds"
 
 # --- 57. Multimedia timers are REAL: timeSetEvent runs a thread that fires the
@@ -1197,35 +1360,45 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         TIME_ONESHOT fires once, TIME_PERIODIC repeats until timeKillEvent
 #         joins it, and an unknown id answers TIMERR_NOCANDO. It used to return
 #         0 ("no timer exists") for every request. ---
+if [[ ! -x "$out/test_winmm_timer" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_winmm_timer.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_winmm_timer"
+fi
 "$out/test_winmm_timer"
 
 # --- 58. WINMM MIDI virtual synthesizer is REAL: midiOutGetNumDevs reports 1
 #         virtual synthesizer device, DevCapsW/A describe the device, and
 #         open/close/shortMsg/longMsg/volume control all succeed with standard
 #         WinMM semantics. ---
+if [[ ! -x "$out/test_winmm_midi" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_winmm_midi.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_winmm_midi"
+fi
 "$out/test_winmm_midi"
 
 # --- activation contexts + .lnk reader (mapped from DesktopMode_uwp, MIT) -----
+if [[ ! -x "$out/test_actctx" ]]; then
 clang++ -std=c++17 -O2 -Wall -no-pie -Isrc/trt tests/test_actctx.cpp \
   -o "$out/test_actctx"
+fi
 "$out/test_actctx"
 
 # --- version.dll bridge (GetFileVersionInfo*/VerQueryValue*; mapped from
 #     DesktopMode_uwp VersionShims, MIT) --------------------------------------
+if [[ ! -x "$out/test_version" ]]; then
 clang++ -std=c++17 -O2 -Wall -no-pie -Isrc/trt tests/test_version.cpp \
   -o "$out/test_version"
+fi
 "$out/test_version" corpus-local/botw-native/BotW-Native-Setup.exe
 
 # --- 59. Middleware bridges: Wwise, Bink, Miles, CriWare ---
+if [[ ! -x "$out/test_middleware_bridges" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_middleware_bridges.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_middleware_bridges"
+fi
 "$out/test_middleware_bridges"
 
 # --- 60. mscoree shim: managed exits are clean, _CorDllMain answers a
@@ -1233,14 +1406,18 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         land on a void function, leaving the guest's return value
 #         undefined) and _CorExeMain posts a clean quit. Links module_table
 #         alone so it still runs when a bridge is in flight.
+if [[ ! -x "$out/test_mscoree" ]]; then
 clang++ -std=c++17 -O2 -Wall -no-pie -Isrc/trt \
   tests/test_mscoree.cpp src/trt/module_table.cpp src/trt/apiset.cpp \
   -o "$out/test_mscoree"
+fi
 "$out/test_mscoree"
 
 # --- 61. Telemetry crash fixes (handles, PE32 CRT/SEH/x87/SSE2, game APIs) ---
+if [[ ! -x "$out/test_telemetry_fixes" ]]; then
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_telemetry_fixes.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_telemetry_fixes"
+fi
 "$out/test_telemetry_fixes"
 

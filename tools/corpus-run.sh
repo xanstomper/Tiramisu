@@ -29,31 +29,24 @@ CLANG="$LLVM_BIN/clang"
 [[ -x "$CLANG" ]] || CLANG="$HOME/.local/bin/clang-19"
 [[ -x "$CLANG" ]] || { echo "ERROR: clang 19 not found" >&2; exit 1; }
 
-# --- build test_corpus_run (compile C translation units with C compiler first) ---
-cobj="$out/run_c_objs"
-mkdir -p "$cobj"
-"$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$cobj/miniz_tinfl.o" || exit 1
-"$CLANG" -std=gnu11 -O2 -fno-pie -c src/trt/mojo_hlsl.c -o "$cobj/mojo_hlsl.o" || exit 1
-"$CLANG" -O2 -Wall -fno-pie -c src/trt/vendor_stb_vorbis.c -o "$cobj/vendor_stb_vorbis.o" -DSTB_VORBIS_NO_STDIO || exit 1
-"$CLANG" -O2 -Wall -fno-pie -c src/trt/vendor_dr_mp3.c -o "$cobj/vendor_dr_mp3.o" || exit 1
+# --- build test_corpus_run: link the gate's libtrt.a (built in parallel by SEC 0) ---
+# SEC 0 builds the 102-TU trt library once, in parallel, with content-addressed
+# objects; this stage links that archive instead of recompiling the 102 TUs.
+# The stamp makes the reuse safe: if libtrt.a is missing or stale (standalone
+# run, or src/trt changed), it is rebuilt here first.  --whole-archive keeps
+# every object in the link, as the old single-command build did.
+# shellcheck source=tools/gate_build.sh
+. "$here/tools/gate_build.sh"
+expected=$(printf '%s\n' "-std=c++20 -O2 -Wall -Wextra -Werror -fno-pie -Ithird_party/mono/usr/include/mono-2.0" $(printf '%s\n' src/trt/*.cpp) src/host/vendor/miniz_tinfl.c src/trt/mojo_hlsl.c src/trt/vendor_stb_vorbis.c src/trt/vendor_dr_mp3.c | sha256sum | cut -d' ' -f1)
+if [[ "$(cat "$out/.trt_libtrt.stamp" 2>/dev/null)" != "$expected" ]]; then
+  gate_build_archive "$out/trt_objs" "$out/libtrt.a" "-std=c++20 -O2 -Wall -Wextra -Werror -fno-pie -Ithird_party/mono/usr/include/mono-2.0" \
+    $(printf '%s\n' src/trt/*.cpp) src/host/vendor/miniz_tinfl.c src/trt/mojo_hlsl.c src/trt/vendor_stb_vorbis.c src/trt/vendor_dr_mp3.c || exit 1
+  printf '%s\n' "$expected" > "$out/.trt_libtrt.stamp"
+fi
 
-clang++ -std=c++17 -O2 -Wall -no-pie -Ithird_party/mono/usr/include/mono-2.0 \
+clang++ -std=c++20 -O2 -Wall -no-pie -Ithird_party/mono/usr/include/mono-2.0 \
   tests/test_corpus_run.cpp tests/corpus_ucrt_wrappers.c \
-  src/trt/dynamic_api.cpp src/trt/engine_synthesizer.cpp \
-  src/trt/x86_exec.cpp src/trt/x86_jit.cpp src/trt/x86_bridge.cpp src/trt/x86_heap.cpp \
-  src/trt/pe_loader.cpp src/trt/module_table.cpp src/trt/apiset.cpp \
-  src/trt/thunk.cpp src/trt/vfs.cpp src/trt/vfs_remote.cpp src/trt/iso.cpp src/trt/images.cpp src/trt/pe_exports.cpp src/trt/bridge_d3d.cpp src/trt/bridge_d3d12.cpp src/trt/bridge_reg.cpp \
-  src/trt/bridge_mem.cpp src/trt/bridge_membudget.cpp src/trt/bridge_esram.cpp src/trt/bridge_thread.cpp src/trt/bridge_sys.cpp \
-  src/trt/bridge_dinput.cpp src/trt/bridge_audio.cpp \
-  src/trt/bridge_steam.cpp src/trt/bridge_winmm.cpp src/trt/bridge_d3d9.cpp src/trt/bridge_dsound.cpp src/trt/bridge_ddraw.cpp src/trt/bridge_d3dx9.cpp src/trt/bridge_mmedia.cpp src/trt/acm_codec.cpp src/trt/bridge_img.cpp src/trt/bridge_d3d8.cpp src/trt/bridge_openal.cpp src/trt/bridge_ole.cpp src/trt/bridge_shell.cpp src/trt/bridge_shlwapi.cpp src/trt/bridge_actctx.cpp src/trt/shell_link.cpp src/trt/bridge_comctl.cpp src/trt/bridge_gdi.cpp src/trt/gdi_raster.cpp src/trt/bridge_wininet.cpp src/trt/bridge_psapi.cpp src/trt/bridge_iphlpapi.cpp src/trt/bridge_imm32.cpp src/trt/bridge_crypt32.cpp src/trt/bridge_dbghelp.cpp src/trt/bridge_d3dx.cpp src/trt/input.cpp src/trt/trt_trace.cpp \
-  src/trt/bridge_heap.cpp src/trt/bridge_kernel32.cpp src/trt/bridge_kernel32_gap.cpp src/trt/bridge_k32_handles.cpp src/trt/bridge_user32.cpp src/trt/bridge_user32_gap.cpp \
-  src/trt/bridge_ntdll.cpp src/trt/bridge_opengl32.cpp src/trt/glsl_hlsl.cpp \
-  src/trt/bridge_vulkan.cpp src/trt/spirv_hlsl.cpp src/trt/bridge_fmod_studio.cpp src/trt/bridge_system_native.cpp src/trt/fna3d_host.cpp src/trt/fna_platform.cpp src/trt/mono_host.cpp src/trt/pc2xb_translator.cpp src/trt/spirv_cache.cpp src/trt/universal_guest.cpp src/trt/bridge_hid.cpp src/trt/bridge_xinput.cpp \
-  src/trt/bridge_wasapi.cpp src/trt/bridge_winrt.cpp src/trt/bridge_ws2.cpp src/trt/bridge_msvcrt.cpp src/trt/bridge_version.cpp src/trt/bridge_prng.cpp src/trt/bridge_console_pack.cpp \
-  src/trt/bridge_sys_extras.cpp src/trt/bridge_mf.cpp src/trt/bridge_gameinput.cpp \
-  src/trt/bridge_gdiplus.cpp src/trt/bridge_nvapi.cpp src/trt/bridge_res.cpp src/trt/bridge_fmod.cpp src/trt/bridge_wldap32.cpp src/trt/bridge_ktmw32.cpp src/trt/steam_auth.cpp src/trt/steam_library.cpp src/trt/x86_32.cpp src/trt/x86_image.cpp \
-  src/trt/bridge_dstorage.cpp src/trt/bridge_eos.cpp src/trt/bridge_bink.cpp src/trt/bridge_oodle.cpp src/trt/bridge_wwise.cpp src/trt/audio_codecs.cpp src/trt/bridge_criware.cpp src/trt/bridge_miles.cpp \
-  "$cobj/miniz_tinfl.o" "$cobj/mojo_hlsl.o" "$cobj/vendor_stb_vorbis.o" "$cobj/vendor_dr_mp3.o" \
+  -Wl,--whole-archive "$out/libtrt.a" -Wl,--no-whole-archive \
   -o "$out/test_corpus_run" || exit 1
 
 # --- smallest-to-largest corpus DLLs (DLLs only: DllMain is the target) ---
