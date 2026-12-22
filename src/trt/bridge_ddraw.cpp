@@ -34,6 +34,7 @@ namespace {
 constexpr int DD_OK_ = 0;
 constexpr int E_NOTIMPL_DD = (int)0x80004001;
 constexpr int DDERR_INVALIDPARAM_ = (int)0x80070057;
+constexpr int DDERR_OUTOFMEMORY_ = (int)0x88760178;
 [[maybe_unused]] constexpr int DDERR_UNSUPPORTED_ = (int)0x80004025;
 
 // display mode the console host runs (the swapchain size)
@@ -57,6 +58,9 @@ struct dd_obj {
   u32 pitch;
   u32 is_primary;
   u32 locked;
+  // clipper state (kind 3)
+  u32 hwnd;
+  i32 rect_dst[4], rect_src[4];
 };
 
 // ---- surfaces ----
@@ -94,7 +98,9 @@ u32 TRT_GUEST_ABI dd_AR(void* self) { return ++((dd_obj*)self)->refcount; }
 u32 TRT_GUEST_ABI dd_Rel(void* self) {
   dd_obj* o = (dd_obj*)self;
   if (o->refcount) --o->refcount;
-  if (o->refcount == 0 && o->kind == 2 && o != g_primary) {
+  if (o->refcount != 0) return o->refcount;
+  if (o->kind == 3) { free(o); return 0; }  // clipper
+  if (o->kind == 2 && o != g_primary) {
     // offscreen surface: free it now (the primary lives for the process)
     for (u32 i = 0; i < k_max_surf; ++i)
       if (g_surf[i] == o) { g_surf[i] = nullptr; break; }
@@ -104,16 +110,49 @@ u32 TRT_GUEST_ABI dd_Rel(void* self) {
   return o->refcount;
 }
 
+// ---- IDirectDrawClipper (7 slots: IUnknown 3 + SetHWnd/GetHWnd/SetRects/
+// GetRects). The old object carried an IUnknown-only table, so the first
+// call past Release read a stale vtable entry: every game that creates a
+// clipper and calls SetHWnd/SetRects crashed or got garbage ----
+int TRT_GUEST_ABI ddcl_SetHWnd(void* self, u32 hwnd) {
+  ((dd_obj*)self)->hwnd = hwnd;
+  return DD_OK_;
+}
+int TRT_GUEST_ABI ddcl_GetHWnd(void* self, u32* out) {
+  if (out) *out = ((dd_obj*)self)->hwnd;
+  return DD_OK_;
+}
+int TRT_GUEST_ABI ddcl_SetRects(void* self, const void* dst, const void* src) {
+  dd_obj* o = (dd_obj*)self;
+  if (dst) memcpy(o->rect_dst, dst, sizeof(o->rect_dst));
+  if (src) memcpy(o->rect_src, src, sizeof(o->rect_src));
+  return DD_OK_;
+}
+int TRT_GUEST_ABI ddcl_GetRects(void* self, void* dst, void* src) {
+  dd_obj* o = (dd_obj*)self;
+  if (dst) memcpy(dst, o->rect_dst, sizeof(o->rect_dst));
+  if (src) memcpy(src, o->rect_src, sizeof(o->rect_src));
+  return DD_OK_;
+}
+
+static const void* k_clipper_vtbl[7] = {
+    (const void*)&dd_QI,               // 0
+    (const void*)&dd_AR,               // 1
+    (const void*)&dd_Rel,              // 2
+    (const void*)&ddcl_SetHWnd,        // 3
+    (const void*)&ddcl_GetHWnd,        // 4
+    (const void*)&ddcl_SetRects,       // 5
+    (const void*)&ddcl_GetRects,       // 6
+};
+
 // ---- IDirectDraw7 (27 slots) ----
 int TRT_GUEST_ABI dd_Compact(void*) { return DD_OK_; }
 int TRT_GUEST_ABI dd_CreateClipper(void*, u32, void** out, void*) {
   if (!out) return DDERR_INVALIDPARAM_;
-  // a bare clipper object: IUnknown-only vtable is enough for engines
-  // that just create one and hand it to SetClipper
-  static const void* k_unk_vtbl[3] = {
-      (const void*)&dd_QI, (const void*)&dd_AR, (const void*)&dd_Rel};
   dd_obj* c = (dd_obj*)malloc(sizeof(dd_obj));
-  c->vtbl = k_unk_vtbl;
+  if (!c) return DDERR_OUTOFMEMORY_;
+  memset(c, 0, sizeof(*c));
+  c->vtbl = k_clipper_vtbl;
   c->refcount = 1;
   c->kind = 3;
   c->pixels = nullptr;
@@ -663,12 +702,12 @@ u32 TRT_GUEST_ABI trt_DirectDrawEnumerateA(void* cb, void* ctx) {
   return DD_OK_;
 }
 int TRT_GUEST_ABI trt_DirectDrawCreateClipper(u32, void** out, void*) {
-  // same bare clipper as the object method
+  // same full clipper as the IDirectDraw7::CreateClipper method
   if (!out) return DDERR_INVALIDPARAM_;
-  static const void* k_unk_vtbl[3] = {
-      (const void*)&dd_QI, (const void*)&dd_AR, (const void*)&dd_Rel};
   dd_obj* c = (dd_obj*)malloc(sizeof(dd_obj));
-  c->vtbl = k_unk_vtbl;
+  if (!c) return DDERR_OUTOFMEMORY_;
+  memset(c, 0, sizeof(*c));
+  c->vtbl = k_clipper_vtbl;
   c->refcount = 1;
   c->kind = 3;
   c->pixels = nullptr;

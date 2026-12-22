@@ -18,6 +18,8 @@
 //   0x200 GetDeviceCaps sane (MaxTextureWidth >= 2048, slot 7)
 //   0x400 CreateVertexShader (75) returns a DWORD handle
 //   0x800 CopyRects (28) OK
+//   0x1000 render target IDirect3DSurface8 Lock(11)/Unlock(12)/GetDesc(13)
+//   0x2000 texture mip GetLevelDesc(14)/GetSurfaceLevel(15) + lock sub-level
 typedef unsigned int u32;
 typedef int i32;
 typedef unsigned char u8;
@@ -169,6 +171,68 @@ u32 GSTD guest_d3d8_main(u64 a, u64 b, u64 c) {
                                  const void*))vmethod(dev, 28))(dev, 0, 0, 0,
                                                                 0, 0);
     if (hr == 0) bits |= 0x800u;
+  }
+
+  // ---- 12. render target through IDirect3DSurface8: Lock (slot 11),
+  //         Unlock (12), GetDesc (13). The old 11-slot surface table had
+  //         GetType at slot 11, so this used to call the wrong function. ----
+  if (dev) {
+    void* rt = 0;
+    const u32 hrr = ((u32 GSTD (*)(void*, u32, u32, u32, u32, u32, void**))
+                    vmethod(dev, 25))(dev, 64, 64, 21, 0, 0, &rt);
+    if (hrr == 0 && rt) {
+      u8 lr[16];
+      for (u32 i = 0; i < 16; ++i) lr[i] = 0;
+      const u32 hrl = ((u32 GSTD (*)(void*, u32, void*, u32, const void*))
+                      vmethod(rt, 11))(rt, 0, lr, 0, 0);
+      void* bits_ptr = *(void**)(lr + 8);
+      const u32 pitch = *(u32*)lr;
+      if (hrl == 0 && bits_ptr && pitch == 64 * 4) {
+        u8* base = (u8*)bits_ptr;
+        for (u32 y = 0; y < 64; ++y)
+          for (u32 x = 0; x < 64; ++x)
+            *(u32*)(base + y * pitch + x * 4) =
+                0xFF000000u | (x << 16) | (y << 8) | 0x40u;
+        if (((u32 GSTD (*)(void*, u32))vmethod(rt, 12))(rt, 0) == 0) {
+          u8 desc[116];
+          for (u32 i = 0; i < 116; ++i) desc[i] = 0;
+          if (((u32 GSTD (*)(void*, void*))vmethod(rt, 13))(rt, desc) == 0 &&
+              *(u32*)desc == 116 && *(u32*)(desc + 8) == 64 &&
+              *(u32*)(desc + 12) == 64 && *(u32*)(desc + 16) == 64 * 4 &&
+              *(u32*)(desc + 72) == 32 && *(u32*)(desc + 84) == 32)
+            bits |= 0x1000u;
+        }
+      }
+    }
+  }
+
+  // ---- 13. texture mip levels: GetLevelDesc (tex slot 14) and
+  //         GetSurfaceLevel (slot 15) were NOTIMPL; both now work ----
+  if (dev) {
+    void* tex2 = 0;
+    if (((u32 GSTD (*)(void*, u32, u32, u32, u32, u32, u32, void**))
+         vmethod(dev, 20))(dev, 64, 64, 2, 0, 21, 1, &tex2) == 0 && tex2) {
+      u8 desc[116];
+      for (u32 i = 0; i < 116; ++i) desc[i] = 0;
+      if (((u32 GSTD (*)(void*, u32, void*))vmethod(tex2, 14))(tex2, 1,
+                                                                  desc) == 0 &&
+          *(u32*)desc == 116 && *(u32*)(desc + 8) == 32 &&
+          *(u32*)(desc + 12) == 32 && *(u32*)(desc + 16) == 32 * 4 &&
+          *(u32*)(desc + 84) == 32) {
+        void* sub = 0;
+        if (((u32 GSTD (*)(void*, u32, void**))vmethod(tex2, 15))(tex2, 1,
+                                                                  &sub) == 0 &&
+            sub) {
+          u8 lr[16];
+          for (u32 i = 0; i < 16; ++i) lr[i] = 0;
+          if (((u32 GSTD (*)(void*, u32, void*, u32, const void*))
+               vmethod(sub, 11))(sub, 1, lr, 0, 0) == 0 &&
+              *(void**)(lr + 8) &&
+              ((u32 GSTD (*)(void*, u32))vmethod(sub, 12))(sub, 1) == 0)
+            bits |= 0x2000u;
+        }
+      }
+    }
   }
 
   return bits;

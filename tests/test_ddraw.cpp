@@ -163,6 +163,8 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x200u, "Flip accepted");
   CHECK(ret & 0x400u, "GetCaps reports blit capability");
   CHECK(ret & 0x800u, "GetDisplayMode round-trips");
+  CHECK(ret & 0x1000u,
+        "clipper: CreateClipper + SetHWnd/GetHWnd/SetRects/GetRects");
 
   // host-side: the frame presentation actually happened
   CHECK(g_present_count >= 2,

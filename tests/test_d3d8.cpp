@@ -235,9 +235,13 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x200u, "GetDeviceCaps sane (D3DCAPS8 layout)");
   CHECK(ret & 0x400u, "CreateVertexShader -> DWORD handle");
   CHECK(ret & 0x800u, "CopyRects (D3D8-only) OK");
+  CHECK(ret & 0x1000u,
+        "render target Lock/Unlock/GetDesc (IDirect3DSurface8 slots 11-13)");
+  CHECK(ret & 0x2000u,
+        "mip GetLevelDesc/GetSurfaceLevel (IDirect3DTexture8 slots 14-15)");
 
   // host-side observation: the hooks actually fired
-  CHECK(g_tex_created == 1, "hook: 1 texture created");
+  CHECK(g_tex_created == 3, "hook: 3 textures created (tex, RT, 2-level tex)");
   CHECK(g_buf_created == 2, "hook: 2 buffers created (vb + ib)");
   CHECK(g_cleared >= 1, "hook: Clear reached the host");
   CHECK(g_presented == 1, "hook: Present reached the host");

@@ -16,6 +16,7 @@
 //   0x200 Flip accepted
 //   0x400 GetCaps reported blit capability
 //   0x800 GetDisplayMode round-trips the mode
+//   0x1000 clipper: CreateClipper + SetHWnd/GetHWnd/SetRects/GetRects
 typedef unsigned int u32;
 typedef int i32;
 typedef unsigned char u8;
@@ -183,6 +184,36 @@ u32 GSTD guest_ddraw_main(u64 a, u64 b, u64 c) {
     if (((u32 GSTD (*)(void*, void*))vmethod(dd, 12))(dd, dm) == 0 &&
         *(u32*)(dm + 8) == 720 && *(u32*)(dm + 12) == 1280)
       bits |= 0x800u;
+  }
+
+  // 13. clipper: CreateClipper (slot 4) must return the full
+  //     IDirectDrawClipper vtable; SetHWnd(3)/GetHWnd(4)/SetRects(5)/
+  //     GetRects(6). The old object had an IUnknown-only table, so slot 3
+  //     was a stale vtable entry (crash/garbage).
+  if (dd) {
+    void* clip = 0;
+    if (((u32 GSTD (*)(void*, u32, void**, void*))vmethod(dd, 4))(dd, 0, &clip,
+                                                                  0) == 0 &&
+        clip) {
+      if (((u32 GSTD (*)(void*, u32))vmethod(clip, 3))(clip, 0x77) == 0) {
+        u32 hwnd = 0;
+        if (((u32 GSTD (*)(void*, u32*))vmethod(clip, 4))(clip, &hwnd) == 0 &&
+            hwnd == 0x77) {
+          i32 dst[4] = {10, 20, 30, 40};
+          i32 src[4] = {1, 2, 3, 4};
+          if (((u32 GSTD (*)(void*, const void*, const void*))vmethod(clip, 5))
+              (clip, dst, src) == 0) {
+            i32 dst2[4] = {0, 0, 0, 0}, src2[4] = {0, 0, 0, 0};
+            if (((u32 GSTD (*)(void*, void*, void*))vmethod(clip, 6))
+                  (clip, dst2, src2) == 0 &&
+                dst2[0] == 10 && dst2[1] == 20 && dst2[2] == 30 &&
+                dst2[3] == 40 && src2[0] == 1 && src2[1] == 2 &&
+                src2[2] == 3 && src2[3] == 4)
+              bits |= 0x1000u;
+          }
+        }
+      }
+    }
   }
 
   return bits;

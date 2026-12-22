@@ -71,6 +71,8 @@ struct d8_obj {
   u32 handle;  // GPU object this wraps (0 = pure interface)
   u32 kind;    // 1 tex, 2 vb, 3 ib, 4 surface, 5 shader
   u32 w, h, fmt;
+  u32 owns;  // 0 = shares a parent GPU handle (texture mip surface)
+  u32 levels;  // requested mip count when no GPU object is bound (offline)
 };
 d8_obj g_pool[k_max_objs];
 u32 g_pool_count = 0;
@@ -86,6 +88,8 @@ d8_obj* obj_alloc(const void** vtbl, u32 handle, u32 kind,
   o->w = w;
   o->h = h;
   o->fmt = fmt;
+  o->owns = 1;
+  o->levels = 1;
   return o;
 }
 void obj_free(d8_obj* o) {
@@ -146,7 +150,7 @@ extern const void* g_dev8_vtbl[97];
 extern const void* g_tex8_vtbl[19];
 extern const void* g_vb8_vtbl[14];
 extern const void* g_ib8_vtbl[14];
-extern const void* g_surf8_vtbl[11];
+extern const void* g_surf8_vtbl[14];
 }
 
 extern "C" {
@@ -173,8 +177,10 @@ u32 TRT_GUEST_ABI d8_Rel(void* self) {
   if (o->refcount) --o->refcount;
   if (o->refcount == 0 && o != (d8_obj*)g_d3d8_root &&
       o != (d8_obj*)g_dev && o != (d8_obj*)g_backbuffer) {
-    if (hooks().release && o->handle) hooks().release(o->handle, hooks().user);
-    if (gpu_at(o->handle)) g_gpu[o->handle - 1].alive = 0;
+    if (o->owns) {
+      if (hooks().release && o->handle) hooks().release(o->handle, hooks().user);
+      if (gpu_at(o->handle)) g_gpu[o->handle - 1].alive = 0;
+    }
     obj_free(o);
   }
   return o->refcount;
@@ -294,6 +300,7 @@ int TRT_GUEST_ABI dev8_CreateTexture(void*, u32 w, u32 h, u32 levels, u32 usage,
                       : gpu_alloc(1, w, h, levels ? levels : 1, 0, usage, fmt);
   d8_obj* o = obj_alloc(g_tex8_vtbl, hnd, 1, w, h, fmt);
   if (!o) return D3DERR_NOTIMPL_;
+  o->levels = levels ? levels : 1;
   *out = o;
   char line[160];
   snprintf(line, sizeof(line), "d3d8: CreateTexture(%ux%u fmt=%u) -> h%u", w,
@@ -461,7 +468,9 @@ int TRT_GUEST_ABI dev8_Reset(void*, void*) {
 int TRT_GUEST_ABI dev8_GetBackBuffer(void*, u32, u32, void** out) {
   if (!out) return D3DERR_INVALIDCALL_;
   if (!g_backbuffer) {
-    g_backbuffer = obj_alloc(g_surf8_vtbl, 0, 4);
+    g_backbuffer = obj_alloc(g_surf8_vtbl, 0, 4,
+                            hooks().width ? hooks().width : 1280,
+                            hooks().height ? hooks().height : 720, 21);
     if (!g_backbuffer) return D3DERR_NOTIMPL_;
   }
   ++g_backbuffer->refcount;
@@ -635,13 +644,114 @@ u32 TRT_GUEST_ABI tex8_SetLOD(void*, u32 lod) { return lod; }
 u32 TRT_GUEST_ABI tex8_GetLOD(void*) { return 0; }
 u32 TRT_GUEST_ABI tex8_GetLevelCount(void* self) {
   const gpu_obj* g = gpu_at(((d8_obj*)self)->handle);
-  return g ? g->levels : 1;
+  if (g) return g->levels;
+  // Offline/test hooks return handles that are not in g_gpu; the object
+  // remembers the mip count it was created with.
+  const d8_obj* o = (d8_obj*)self;
+  return o->levels ? o->levels : 1;
 }
-int TRT_GUEST_ABI tex8_GetLevelDesc(void*, u32, void*) {
-  return D3DERR_NOTIMPL_;
+// ---- D3DSURFACEDESC filling ------------------------------------------------
+// D3D8's IDirect3DTexture8::GetLevelDesc takes a D3DSURFACEDESC* (not a
+// D3DTEXTUREDESC), so the level description uses the same 116-byte layout
+// the DirectDraw surface path already fills.
+u32 d3d8_fmt_bpp(u32 fmt) {
+  switch (fmt) {
+    case 19: return 16;  // R5G6B5 in this tree's enum
+    default: return 32;  // X8R8G8B8 / A8R8G8B8 and the rest are 32bpp
+  }
 }
-int TRT_GUEST_ABI tex8_GetSurfaceLevel(void*, u32, void**) {
-  return D3DERR_NOTIMPL_;
+
+void d3d8_fill_surf_desc(u32 w, u32 h, u32 fmt, u32* d) {
+  const u32 pitch = (u32)trt_d3d9_row_pitch(w, fmt);
+  d[0] = 116;                        // dwSize (DDSURFACEDESC)
+  d[1] = 0x0000100F;                 // HEIGHT|WIDTH|PITCH|PIXELFORMAT|CAPS
+  d[2] = h;
+  d[3] = w;
+  d[4] = pitch;
+  // lpSurface (+32) is intentionally zero: a level description carries no
+  // mapping, and Lock() hands back the real pointer.
+  const u32 bpp = d3d8_fmt_bpp(fmt);
+  u32* pfd = (u32*)((u8*)d + 72);    // DDPIXELFORMAT
+  pfd[0] = 32;
+  pfd[1] = 0x00000040;               // DDPF_RGB
+  pfd[2] = 0;
+  pfd[3] = bpp;
+  if (bpp == 16) {
+    pfd[4] = 0xF800; pfd[5] = 0x07E0; pfd[6] = 0x001F;
+  } else {
+    pfd[4] = 0x00FF0000; pfd[5] = 0x0000FF00; pfd[6] = 0x000000FF;
+  }
+  pfd[7] = 0;
+  // ddsCaps at +104: a plain mip level has no special caps
+  ((u32*)((u8*)d + 104))[0] = 0;
+}
+
+int TRT_GUEST_ABI tex8_GetLevelDesc(void* self, u32 level, void* desc) {
+  if (!desc) return D3DERR_INVALIDCALL_;
+  d8_obj* o = (d8_obj*)self;
+  if (level >= tex8_GetLevelCount(self)) return D3DERR_INVALIDCALL_;
+  const u32 mw = (o->w >> level) ? (o->w >> level) : 1u;
+  const u32 mh = (o->h >> level) ? (o->h >> level) : 1u;
+  d3d8_fill_surf_desc(mw, mh, o->fmt, (u32*)desc);
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI tex8_GetSurfaceLevel(void* self, u32 level, void** out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  d8_obj* o = (d8_obj*)self;
+  if (level >= tex8_GetLevelCount(self)) {
+    *out = nullptr;
+    return D3DERR_INVALIDCALL_;
+  }
+  const u32 mw = (o->w >> level) ? (o->w >> level) : 1u;
+  const u32 mh = (o->h >> level) ? (o->h >> level) : 1u;
+  // The surface shares the texture's GPU handle and level; Lock/Unlock on it
+  // go through surf8_Lock with the level the guest passes.
+  d8_obj* sub = obj_alloc(g_surf8_vtbl, o->handle, 4, mw, mh, o->fmt);
+  if (!sub) return D3DERR_NOTIMPL_;
+  sub->owns = 0;  // shares the parent texture's GPU handle
+  *out = sub;
+  return D3D_OK_;
+}
+
+// ---- IDirect3DSurface8 (14 slots: IUnknown 3 + resource 8 + Lock/Unlock/
+// GetDesc). The old table stopped after the resource methods (11 entries), so
+// slot 11 was GetType where the SDK says Lock: every render target, depth
+// stencil and backbuffer Lock was calling the wrong function. ----
+int TRT_GUEST_ABI surf8_Lock(void* self, u32 level, void* lr, u32 flags,
+                            const void* rects) {
+  (void)flags; (void)rects;
+  if (!lr) return D3DERR_INVALIDCALL_;
+  d8_obj* o = (d8_obj*)self;
+  if (!o->w || !o->h) return D3DERR_INVALIDCALL_;
+  void* bits = nullptr;
+  if (hooks().lock) bits = hooks().lock(o->handle, level, 0, 0, hooks().user);
+  if (!bits) {
+    const u32 pitch = (u32)trt_d3d9_row_pitch(o->w, o->fmt);
+    if ((size_t)pitch * o->h > sizeof(g_scratch)) {
+      char line[128];
+      snprintf(line, sizeof(line),
+               "d3d8: surface Lock %ux%u needs %zu bytes, scratch is %zu",
+               o->w, o->h, (size_t)pitch * o->h, sizeof(g_scratch));
+      trt_core_log(line);
+      return D3DERR_NOTIMPL_;
+    }
+    bits = g_scratch;
+  }
+  i32* p = (i32*)lr;
+  p[0] = (i32)trt_d3d9_row_pitch(o->w, o->fmt);
+  *(void**)(p + 2) = bits;
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI surf8_Unlock(void* self, u32 level) {
+  if (hooks().unlock) hooks().unlock(((d8_obj*)self)->handle, hooks().user);
+  (void)level;
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI surf8_GetDesc(void* self, void* out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  d8_obj* o = (d8_obj*)self;
+  d3d8_fill_surf_desc(o->w, o->h, o->fmt, (u32*)out);
+  return D3D_OK_;
 }
 int TRT_GUEST_ABI tex8_AddDirtyRect(void*, const void*) { return D3D_OK_; }
 
@@ -891,12 +1001,15 @@ const void* g_ib8_vtbl[14] = {
     (const void*)&res8_GetDesc,          // 13
 };
 
-const void* g_surf8_vtbl[11] = {
+const void* g_surf8_vtbl[14] = {
     (const void*)&d8_QI, (const void*)&d8_AR, (const void*)&d8_Rel,
     (const void*)&res8_GetDevice, (const void*)&res8_SetPrivateData,
     (const void*)&res8_GetPrivateData, (const void*)&res8_FreePrivateData,
     (const void*)&res8_SetPriority, (const void*)&res8_GetPriority,
     (const void*)&res8_PreLoad, (const void*)&res8_GetType,
+    (const void*)&surf8_Lock,    // 11
+    (const void*)&surf8_Unlock,  // 12
+    (const void*)&surf8_GetDesc, // 13
 };
 
 int trt_bridge_register_d3d8(void) {
