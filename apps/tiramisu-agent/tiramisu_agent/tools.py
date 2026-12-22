@@ -16,7 +16,7 @@ SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hpp", ".py", ".md", ".ts", ".tsx
 SENSITIVE = re.compile(r"(^|[._-])(auth|credential|credentials|secret|secrets|private|password|token|key)([._-]|$)", re.I)
 DOCS = {
     "compatibility": ("COMPATIBILITY.md", "docs/support-matrix.md", "docs/title-matrix.md"),
-    "graphics": ("src/trt/bridge_d3d.cpp", "src/trt/bridge_d3d12.cpp", "src/trt/bridge_vulkan.cpp", "src/trt/bridge_opengl32.cpp"),
+    "graphics": ("src/trt/bridge_d3d.cpp", "src/trt/bridge_dwmapi.cpp", "src/trt/bridge_d3d12.cpp", "src/trt/bridge_vulkan.cpp", "src/trt/bridge_opengl32.cpp"),
     "apis": ("src/trt/apiset.cpp", "src/trt/bridge_ntdll.cpp", "src/trt/bridge_kernel32.cpp", "src/trt/bridge_user32.cpp"),
     "runtime": ("src/trt/pe_loader.cpp", "src/trt/x86_exec.cpp", "src/trt/x86_jit.cpp", "docs/pe32-execution-report.md"),
     "filesystem": ("src/trt/vfs.cpp", "src/host/game_library.cpp", "src/host/usb_storage.cpp"),

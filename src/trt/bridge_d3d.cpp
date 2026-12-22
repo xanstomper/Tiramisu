@@ -15,6 +15,7 @@
 // IDXGIFactory2 = 25 slots).
 #include "bridge_d3d.h"
 #include "bridge_d3d12.h"
+#include "bridge_dwmapi.h"
 #include "bridge_esram.h"
 #include "input.h"
 #include "thunk.h"
@@ -2142,94 +2143,7 @@ void trt_gpu_get_render_stats(trt_gpu_render_stats* stats) {
 }
 
 int trt_bridge_register_d3d(void) {
-  // ---- dwmapi: the DWM compositor surface UnityPlayer asks for.
-  // On Xbox UWP DWM is the system compositor; DwmGetWindowAttribute is
-  // desktop-only there too, but UnityPlayer boots with the query. v0:
-  // a named no-op answer (attribute unknown -> E_INVALIDARG-shaped), the
-  // API's own failure value, never silent.
-  //
-  // ABI WARNING (measured live, Ultra Pool): every fn here is CALLED BY THE
-  // GUEST with Win64 convention. A plain SysV lambda reads its args from
-  // rdi/rsi (garbage — Win64 passed them in rcx/rdx; the log showed
-  // attr=4306832 instead of 0x21) AND clobbers rdi/rsi/r10/r11 on return —
-  // nonvolatile registers in Win64. The caller's object pointer became
-  // stack garbage and the next frame dereferenced a non-canonical address
-  // (SIGSEGV si_code=SI_KERNEL). All bridge-side guest-called fns must be
-  // TRT_GUEST_ABI (ms_abi) — the macro exists for exactly this.
-  static const trt_named_fn k_dwm_fns[] = {
-      {"DwmGetWindowAttribute",
-       (void*)+[](u64 hwnd, u32 attr, void* out, u32 cap) TRT_GUEST_ABI -> i32 {
-         if (attr == 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */ && out && cap >= 16) {
-           i32 w = 0, h = 0;
-           trt_user32_client_size(reinterpret_cast<void*>(hwnd), &w, &h);
-           if (w <= 0 || h <= 0) { w = 1920; h = 1080; }
-           i32* r = reinterpret_cast<i32*>(out);
-           r[0] = 0; r[1] = 0; r[2] = w; r[3] = h;
-           return 0;
-         }
-         if ((attr == 1 /* DWMWA_NCRENDERING_ENABLED */ ||
-              attr == 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */) && out && cap >= 4) {
-           *reinterpret_cast<u32*>(out) = 1;
-           return 0;
-         }
-         char line[128];
-         snprintf(line, sizeof(line),
-                  "dwm: DwmGetWindowAttribute(attr=%u) -> E_INVALIDARG "
-                  "(no DWM attribute surface: fail-visible)", attr);
-         trt_core_log(line);
-         return (int)0x80070057;
-       }},
-      {"DwmSetWindowAttribute",
-       (void*)+[](u64 hwnd, u32 attr, const void* val, u32 cap) TRT_GUEST_ABI -> i32 {
-         (void)hwnd; (void)val; (void)cap;
-         if (attr == 2 || attr == 3 || attr == 4 || attr == 13 || attr == 20 ||
-             (attr >= 33 && attr <= 36)) {
-           return 0;  // S_OK: harmless window styling / theme attributes accepted
-         }
-         char line[128];
-         snprintf(line, sizeof(line),
-                  "dwm: DwmSetWindowAttribute(attr=%u) -> E_INVALIDARG "
-                  "(no DWM attribute surface: fail-visible)", attr);
-         trt_core_log(line);
-         return (int)0x80070057;
-       }},
-      {"DwmGetColorizationColor",
-       (void*)+[](u32* color, int* opaque) TRT_GUEST_ABI -> i32 {
-         if (color) *color = 0xff0078d7u;  // Windows desktop theme accent color
-         if (opaque) *opaque = 1;
-         return 0;
-       }},
-      {"DwmEnableBlurBehindWindow",
-       (void*)+[](u64 hwnd, const void* bb) TRT_GUEST_ABI -> i32 {
-         (void)hwnd; (void)bb;
-         trt_core_log("dwm: DwmEnableBlurBehindWindow -> E_NOTIMPL "
-                      "(no DWM blur surface on console UWP; fail-visible)");
-         return (int)0x80004001;  // E_NOTIMPL
-       }},
-      {"DwmFlush",
-       (void*)+[](void) TRT_GUEST_ABI -> i32 {
-         return 0;  // S_OK (composition frame paced via DXGI Present)
-       }},
-      {"DwmIsCompositionEnabled",
-       (void*)+[](int* enabled) TRT_GUEST_ABI -> i32 {
-         if (!enabled) return (int)0x80070057;
-         *enabled = 1;
-         return 0;
-       }},
-      {"DwmExtendFrameIntoClientArea",
-       (void*)+[](u64 hwnd, const void* margins) TRT_GUEST_ABI -> i32 {
-         (void)hwnd; (void)margins;
-         return 0;
-       }},
-      {"DwmDefWindowProc",
-       (void*)+[](u64 hwnd, u32 msg, u64 wparam, i64 lparam, i64* res) TRT_GUEST_ABI -> int {
-         (void)hwnd; (void)msg; (void)wparam; (void)lparam;
-         if (res) *res = 0;
-         return 0;
-       }},
-  };
-  trt_module_register("dwmapi.dll", TRT_ROUTE_BUILTIN, k_dwm_fns,
-                      (int)(sizeof(k_dwm_fns) / sizeof(k_dwm_fns[0])));
+  trt_bridge_register_dwmapi();
   trt_module_register("d3d11.dll", TRT_ROUTE_BUILTIN, k_d3d11_fns,
                        (int)(sizeof(k_d3d11_fns) / sizeof(k_d3d11_fns[0])));
   trt_module_register("dxgi.dll", TRT_ROUTE_BUILTIN, k_dxgi_fns,

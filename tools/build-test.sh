@@ -1244,3 +1244,18 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_telemetry_fixes"
 "$out/test_telemetry_fixes"
 
+# --- 62. dwmapi.dll attribute bridge: real DWMWINDOWATTRIBUTE ids
+#         (9/12/20/33-36), get/set-only access, exact-size buffers,
+#         unknown E_NOTIMPL, per-HWND shadow, six d3d exports.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_dwmapi.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_dwmapi"
+"$out/test_dwmapi"
+
+# --- 63. dwmapi routing regression: BUILTIN/REAL and all 8 exports after
+#         boot AND after provisioning (no order-dependent SYSTEM replace).
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_dwmapi_routing.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_dwmapi_routing"
+"$out/test_dwmapi_routing"
+
