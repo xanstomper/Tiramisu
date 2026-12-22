@@ -392,6 +392,12 @@ PINNED_MOD: dict[tuple[str, str], tuple[str, int, int, str]] = {
         (m, "#103"): ("stdcall", 1, 0, "src/trt/bridge_xinput.cpp:221 (XInputPowerOffController)")
         for m in ("xinput1_1", "xinput1_2", "xinput1_3", "xinput1_4", "xinput9_1_0", "xinputuap")
     },
+    # ntdll!_vsnprintf: the CRT formatter is reachable through ntdll on some
+    # Windows 10 builds (Ghost of Tsushima imports it there). Wine's ntdll spec
+    # does not carry the CRT name; the bridge prototype
+    # (bridge_msvcrt.cpp crt__vsnprintf_real) is cdecl with 4 arguments.
+    ("ntdll", "_vsnprintf"): ("cdecl", 4, 0,
+        "src/trt/bridge_msvcrt.cpp crt__vsnprintf_real (cdecl, 4 args)"),
 }
 
 # A parameter of one of these types occupies two 32-bit stack slots (or, for

@@ -37,6 +37,7 @@
 #  include <windows.h>
 #else
 #  include <unistd.h>   // ftruncate
+#  include <sys/uio.h>  // process_vm_readv (IsBadStringPtr probe)
 #endif
 
 #include <atomic>
@@ -3801,6 +3802,137 @@ int TRT_STDCALL trt_MoveFileA(const char* src, const char* dst) {
   return trt_MoveFileW(ws.data(), wd.data());
 }
 
+// ---- ANSI file-API variants (GoW msvcp140 imports these from kernel32) ----
+// Each wrapper converts to UTF-16 and forwards to the existing W
+// implementation, so path handling and error codes are the W path's own.
+// CreateSymbolicLinkA is the one honest limitation: the VFS has no symlink
+// support, so it fails with ERROR_NOT_SUPPORTED plus a named log (the W
+// entry logs the same) instead of inventing a link.
+// Defined in bridge_sys.cpp (C linkage) / bridge_kernel32.cpp (C++).
+extern "C" int trt_CopyFileW(const u16* src, const u16* dst, bool fail);
+extern "C" int trt_RemoveDirectoryW(const u16* path);
+int TRT_STDCALL trt_GetFileAttributesExW(const u16* name, u32 level, void* info);
+
+int TRT_STDCALL trt_CopyFileA(const char* src, const char* dst, bool fail) {
+  if (!src || !dst) { trt_SetLastError(87); return 0; }
+  std::vector<u16> ws(strlen(src) + 1), wd(strlen(dst) + 1);
+  gap_ascii_to_u16(src, ws.data(), ws.size());
+  gap_ascii_to_u16(dst, wd.data(), wd.size());
+  return trt_CopyFileW(ws.data(), wd.data(), fail);
+}
+
+int TRT_STDCALL trt_RemoveDirectoryA(const char* path) {
+  if (!path) { trt_SetLastError(87); return 0; }
+  std::vector<u16> w(strlen(path) + 1);
+  gap_ascii_to_u16(path, w.data(), w.size());
+  return trt_RemoveDirectoryW(w.data());
+}
+
+int TRT_STDCALL trt_CreateHardLinkA(const char* file_name,
+                                   const char* existing_file_name, void* sa) {
+  if (!file_name || !existing_file_name) { trt_SetLastError(87); return 0; }
+  std::vector<u16> wf(strlen(file_name) + 1);
+  std::vector<u16> we(strlen(existing_file_name) + 1);
+  gap_ascii_to_u16(file_name, wf.data(), wf.size());
+  gap_ascii_to_u16(existing_file_name, we.data(), we.size());
+  return trt_CreateHardLinkW(wf.data(), we.data(), sa);
+}
+
+int TRT_STDCALL trt_CreateSymbolicLinkA(const char* symlink_name,
+                                       const char* target_name, u32 flags) {
+  if (!symlink_name || !target_name) { trt_SetLastError(87); return 0; }
+  std::vector<u16> wl(strlen(symlink_name) + 1);
+  std::vector<u16> wt(strlen(target_name) + 1);
+  gap_ascii_to_u16(symlink_name, wl.data(), wl.size());
+  gap_ascii_to_u16(target_name, wt.data(), wt.size());
+  return trt_CreateSymbolicLinkW(wl.data(), wt.data(), flags);
+}
+
+int TRT_STDCALL trt_GetFileAttributesExA(const char* name, u32 level,
+                                        void* info) {
+  if (!name || !info) { trt_SetLastError(87); return 0; }
+  std::vector<u16> w(strlen(name) + 1);
+  gap_ascii_to_u16(name, w.data(), w.size());
+  return trt_GetFileAttributesExW(w.data(), level, info);
+}
+
+namespace {
+
+// Safe readable-range probe: process_vm_readv returns EFAULT for unmapped
+// pages without raising a signal (same contract as the unwinder's
+// page_readable in bridge_kernel32.cpp); Windows uses VirtualQuery.
+bool gap_probe(const void* src, void* dst, u32 n) {
+  if (!src) return false;
+  if (!n) return true;
+#ifdef _WIN32
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!VirtualQuery(src, &mbi, sizeof(mbi))) return false;
+  if (mbi.State != MEM_COMMIT) return false;
+  if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+  const u32 avail = (u32)((char*)mbi.BaseAddress + mbi.RegionSize - (char*)src);
+  if (n > avail) return false;
+  memcpy(dst, src, n);
+  return true;
+#else
+  struct iovec local { dst, n };
+  struct iovec remote { const_cast<void*>(src), n };
+  const int saved = errno;
+  const ssize_t r = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+  errno = saved;
+  return r == (ssize_t)n;
+#endif
+}
+
+bool gap_range_readable(const char* p, u32 len) {
+  char scratch[65536];
+  u32 done = 0;
+  while (done < len) {
+    u32 n = len - done;
+    if (n > sizeof(scratch)) n = sizeof(scratch);
+    if (!gap_probe(p + done, scratch, n)) return false;
+    done += n;
+  }
+  return true;
+}
+
+} // namespace
+
+// IsBadStringPtr is TRUE for an unreadable pointer or a string with no NUL
+// within len characters (the documented contract); the W form counts
+// characters, so it probes len*2 bytes.
+int TRT_STDCALL trt_IsBadStringPtrA(const void* str, u32 len) {
+  if (!str) return 1;
+  const char* p = (const char*)str;
+  if (gap_range_readable(p, len)) {
+    for (u32 i = 0; i < len; ++i)
+      if (p[i] == 0) return 0;
+    return 1;
+  }
+  for (u32 i = 0; i < len; ++i) {
+    char c;
+    if (!gap_probe(p + i, &c, 1)) return 1;
+    if (c == 0) return 0;
+  }
+  return 1;
+}
+
+int TRT_STDCALL trt_IsBadStringPtrW(const void* str, u32 len) {
+  if (!str) return 1;
+  if (len > 0x7FFFFFFFu / 2u) return 1;
+  const u16* p = (const u16*)str;
+  if (gap_range_readable((const char*)p, len * 2u)) {
+    for (u32 i = 0; i < len; ++i)
+      if (p[i] == 0) return 0;
+    return 1;
+  }
+  for (u32 i = 0; i < len; ++i) {
+    u16 c;
+    if (!gap_probe(p + i, &c, sizeof(c))) return 1;
+    if (c == 0) return 0;
+  }
+  return 1;
+}
+
 u32 TRT_STDCALL trt_GetPriorityClass(void* proc) {
   (void)proc;
   return g_proc_priority_class;
@@ -4208,6 +4340,13 @@ static const trt_named_fn k_gap_fns[] = {
   {"SetFileInformationByHandleW", (void*)&trt_SetFileInformationByHandle},
   {"CreateDirectoryA", (void*)&trt_CreateDirectoryA},
   {"MoveFileA", (void*)&trt_MoveFileA},
+  {"CopyFileA", (void*)&trt_CopyFileA},
+  {"RemoveDirectoryA", (void*)&trt_RemoveDirectoryA},
+  {"CreateHardLinkA", (void*)&trt_CreateHardLinkA},
+  {"CreateSymbolicLinkA", (void*)&trt_CreateSymbolicLinkA},
+  {"GetFileAttributesExA", (void*)&trt_GetFileAttributesExA},
+  {"IsBadStringPtrA", (void*)&trt_IsBadStringPtrA},
+  {"IsBadStringPtrW", (void*)&trt_IsBadStringPtrW},
   {"GetPriorityClass", (void*)&trt_GetPriorityClass},
   {"SetPriorityClass", (void*)&trt_SetPriorityClass},
   {"GetProcessWorkingSetSize", (void*)&trt_GetProcessWorkingSetSize},

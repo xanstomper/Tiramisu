@@ -3118,6 +3118,16 @@ extern "C" int trt_bridge_register_msvcrt(void) {
   trt_set_ucrt_open_osfhandle((void*)&trt_ucrt_open_osfhandle);
   trt_module_register("msvcrt.dll", TRT_ROUTE_BUILTIN, k_msvcrt_fns,
                       (int)(sizeof(k_msvcrt_fns) / sizeof(k_msvcrt_fns[0])));
+  // ntdll also exports the CRT formatter: GoW's msvcp140 imports
+  // ntdll.dll!_vsnprintf, which this TU implements.  Boot order has
+  // bridge_ntdll upgrading ntdll to BUILTIN first, so this merges one
+  // entry into its table (a repeat registration is idempotent).
+  if (trt_module_route("ntdll.dll") == TRT_ROUTE_BUILTIN) {
+    static const trt_named_fn k_nt_crt_fns[] = {
+        {"_vsnprintf", (void*)&crt__vsnprintf_real},
+    };
+    trt_module_register("ntdll.dll", TRT_ROUTE_BUILTIN, k_nt_crt_fns, 1);
+  }
   return 0;
 }
 
@@ -3145,6 +3155,47 @@ static void TRT_GUEST_ABI crt__CxxThrowException(void* obj, const void* info) {
   trt_core_log("vcruntime140: _CxxThrowException fallback reached without host EH");
 }
 
+// ---- vcruntime C++ EH accessors (GoW msvcp140 imports these) --------------
+// Tiramisu does not run the MSVC unwind runtime: guest C++ exceptions are
+// reported through _CxxThrowException (logged) and host EH never sees the
+// guest's exception object.  The accessors therefore answer the neutral
+// "no exception in flight" values (nullptr / 0) rather than fabricating an
+// EXCEPTION_RECORD.  __DestructionExceptionObject must run the object's
+// destructor to avoid leaking it; that needs the real vcruntime140 EH
+// tables, so it is a named no-op (logged) rather than a guessed jump.
+static thread_local void* t_crt_current_exception = nullptr;
+static thread_local void* t_crt_current_context = nullptr;
+static thread_local int t_crt_processing_throw = 0;
+static thread_local int t_crt_uncaught_count = 0;
+
+static void* TRT_GUEST_ABI crt___current_exception() {
+  return t_crt_current_exception;
+}
+
+static void* TRT_GUEST_ABI crt___current_exception_context() {
+  return t_crt_current_context;
+}
+
+static int TRT_GUEST_ABI crt___processing_throw() {
+  return t_crt_processing_throw;
+}
+
+static int TRT_GUEST_ABI crt___uncaught_exception() {
+  return t_crt_uncaught_count > 0;
+}
+
+static int TRT_GUEST_ABI crt___uncaught_exceptions() {
+  return t_crt_uncaught_count;
+}
+
+static void TRT_GUEST_ABI crt___DestructionExceptionObject(void* exc) {
+  if (exc) {
+    trt_core_log("vcruntime140: __DestructionExceptionObject reached - "
+                 "object cleanup needs the real vcruntime140 EH runtime "
+                 "(load the shipped vcruntime140.dll or TRT_NATIVE_CRT=1)");
+  }
+}
+
 extern "C" int trt_bridge_register_vcruntime_fallback(void) {
   static const trt_named_fn k_vcr_fns[] = {
       {"memcpy", (void*)&crt_memcpy},
@@ -3164,6 +3215,12 @@ extern "C" int trt_bridge_register_vcruntime_fallback(void) {
       {"__std_type_info_compare", (void*)&crt___std_type_info_compare},
       {"__std_type_info_destroy_list", (void*)&crt___std_type_info_destroy_list},
       {"_CxxThrowException", (void*)&crt__CxxThrowException},
+      {"__current_exception", (void*)&crt___current_exception},
+      {"__current_exception_context", (void*)&crt___current_exception_context},
+      {"__processing_throw", (void*)&crt___processing_throw},
+      {"__uncaught_exception", (void*)&crt___uncaught_exception},
+      {"__uncaught_exceptions", (void*)&crt___uncaught_exceptions},
+      {"__DestructionExceptionObject", (void*)&crt___DestructionExceptionObject},
   };
   const int n = (int)(sizeof(k_vcr_fns) / sizeof(k_vcr_fns[0]));
   trt_module_register("vcruntime140.dll", TRT_ROUTE_SYSTEM, k_vcr_fns, n);
