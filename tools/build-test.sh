@@ -1244,3 +1244,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_telemetry_fixes"
 "$out/test_telemetry_fixes"
 
+
+# --- 62. DirectStorage bridge surface (b04-t27) -----------------------------
+# Functional test of src/trt/bridge_dstorage.cpp through the real dstorage.h
+# vtable slots: factory/file/status/queue creation, a file->memory read with
+# an EnqueueStatus marker, EnqueueSignal (fence slot 10), tag cancellation,
+# Query, GetCompressionSupport, EnqueueSetEvent, close/release.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_dstorage.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_dstorage"
+"$out/test_dstorage"
