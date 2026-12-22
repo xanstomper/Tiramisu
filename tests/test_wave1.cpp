@@ -1608,6 +1608,56 @@ int main() {
         void* addrs2[8] = {};
         const u32 rc2 = pGww(0, gc, 1 << 20, addrs2, &n2, &gran);
         CHECK(rc2 == 0 && n2 == 0, "after ResetWriteWatch the region reports clean");
+        CHECK(gran == 4096, "GetWriteWatch reports 4096-byte granularity");
+
+        // re-dirty: the previous reset cleared the whole process (Linux
+        // clear_refs "4" is process-wide), so pages 0/3 must be written again
+        bytes[0 * 4096] = 3;
+        bytes[3 * 4096] = 4;
+        // overflow: a 1-entry buffer with 2 dirty pages must FAIL nonzero with
+        // ERROR_INSUFFICIENT_BUFFER (122) and report the required count (2),
+        // not a lying success and not the old ERROR_OUT_OF_MEMORY (1455)
+        {
+          u64 ncap = 1;
+          void* one[1] = {nullptr};
+          const u32 rco = pGww(0, gc, 1 << 20, one, &ncap, &gran);
+          CHECK(rco != 0 && trt_GetLastError() == 122 && ncap == 2,
+                "GetWriteWatch small buffer -> nonzero + ERROR_INSUFFICIENT_BUFFER (122), required count 2");
+        }
+        // NULL address buffer is invalid, not a silent "count only" success
+        {
+          u64 nnull = 8;
+          const u32 rcn = pGww(0, gc, 1 << 20, nullptr, &nnull, &gran);
+          CHECK(rcn != 0 && trt_GetLastError() == 87 && nnull == 0,
+                "GetWriteWatch NULL addrs -> FALSE + ERROR_INVALID_PARAMETER (87)");
+        }
+        // WRITE_WATCH_FLAG_RESET reports the dirty pages AND clears the range
+        // (the API returns the addresses, then resets — that is how the GC
+        // fetches and resets in one call), so n3 must be 3 here, and the
+        // follow-up query must be clean.
+        {
+          bytes[5 * 4096] = 5;  // another dirty page in range
+          u64 n3 = 8;
+          void* addrs3[8] = {};
+          const u32 rc3 = pGww(1 /*WRITE_WATCH_FLAG_RESET*/, gc, 1 << 20, addrs3, &n3, &gran);
+          const void* p0 = gc;
+          const void* p3 = (const void*)((u8*)gc + 3 * 4096);
+          const void* p5 = (const void*)((u8*)gc + 5 * 4096);
+          // check the set (order is not contractual)
+          bool has[3] = {false, false, false};
+          for (u64 i = 0; i < n3; ++i) {
+            if (addrs3[i] == p0) has[0] = true;
+            if (addrs3[i] == p3) has[1] = true;
+            if (addrs3[i] == p5) has[2] = true;
+          }
+          CHECK(rc3 == 0 && n3 == 3 && has[0] && has[1] && has[2],
+                "GetWriteWatch(WRITE_WATCH_FLAG_RESET) reports the 3 dirty pages");
+          u64 n4 = 8;
+          void* addrs4[8] = {};
+          const u32 rc4 = pGww(0, gc, 1 << 20, addrs4, &n4, &gran);
+          CHECK(rc4 == 0 && n4 == 0,
+                "range clean after the RESET-flag query");
+        }
         pValloc(gc, 0, 0x8000u /*MEM_RELEASE*/, 0);
       }
     }

@@ -729,17 +729,23 @@ extern "C" int trt_va_try_promote_rx(u64 fault_addr) {
 //     the unprivileged PFN masking — the bit is what GWW needs). Reset via
 //     /proc/self/clear_refs "4".
 // Anything else fails named (never a lying success = GC mis-mark = corruption).
-static u32 ww_host_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs,
-                                 u64* count, u32* gran) {
+// TRUE only when the real kernel32 GetWriteWatch succeeded. NOTE the return
+// convention: the API returns 0 on success and a nonzero value on failure
+// (not BOOL TRUE/FALSE), so "nonzero" is the failure test.
+static bool ww_host_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs,
+                                 u64* count, u32* gran, u32* host_err) {
 #if defined(_WIN32)
   using fn_t = u32(__stdcall*)(u32, void*, u64, void**, u64*, u32*);
   static fn_t fn = (fn_t)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
                                                "GetWriteWatch");
-  if (fn) return fn(flags, addr, bytes, addrs, count, gran);
-  return (u32)-1;
+  if (!fn) return false;
+  const u32 rc = fn(flags, addr, bytes, addrs, count, gran);
+  if (host_err) *host_err = rc ? (u32)GetLastError() : 0u;
+  return rc == 0;  // 0 == success
 #else
   (void)flags; (void)addr; (void)bytes; (void)addrs; (void)count; (void)gran;
-  return (u32)-1;  // no host fallback; caller uses the emulator below
+  if (host_err) *host_err = 0;
+  return false;  // no host fallback; caller uses the emulator below
 #endif
 }
 static bool eh_trace_enabled();
@@ -784,7 +790,7 @@ static bool ww_softdirty_works() {
 }
 u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs,
                                   u64* count, u32* gran) {
-  if (!addr || !count || !gran || (flags & ~1u)) {
+  if (!addr || !count || !gran || !addrs || (flags & ~1u)) {
     if (count) *count = 0;
     if (gran) *gran = 4096;
     set_err_for_current_thread(87);
@@ -802,8 +808,18 @@ u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs
     return (u32)-1;
   }
   // host passthrough first (console truth)
-  if (ww_host_GetWriteWatch(flags, addr, bytes, addrs, count, gran) != (u32)-1) {
+  u32 host_err = 0;
+  if (ww_host_GetWriteWatch(flags, addr, bytes, addrs, count, gran, &host_err))
     return 0;
+  if (host_err) {
+    char t[192];
+    snprintf(t, sizeof(t),
+             "kernel32: GetWriteWatch -> host call failed (ERROR_%u); "
+             "GC falls back to MPROTECT_VDB", host_err);
+    trt_core_log(t);
+    if (count) *count = 0;
+    set_err_for_current_thread(host_err);
+    return (u32)-1;
   }
 #if !defined(_WIN32)
   // soft-dirty emulation: /proc/self/pagemap, one u64 per 4K page.
@@ -840,14 +856,23 @@ u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs
     const off_t off = (off_t)((p / 4096) * sizeof(u64));
     if (pread(pm, &ent, sizeof(ent), off) != sizeof(ent)) continue;
     if (!ww_pagemap_entry_dirty(ent)) continue;
-    if (n < cap && addrs) {
+    if (n < cap) {
       addrs[n] = (void*)p;
-    } else if (n >= cap) {
+    } else {
       overflow = true;
     }
     ++n;
   }
   close(pm);
+  if (overflow) {
+    // Buffer too small: fail (nonzero, per the API's 0=success convention)
+    // with ERROR_INSUFFICIENT_BUFFER and report the REQUIRED count so the
+    // caller can retry with a big enough buffer (the GC does exactly that).
+    // The reset flag is NOT applied on failure — nothing was reported.
+    if (count) *count = n;
+    set_err_for_current_thread(122);  // ERROR_INSUFFICIENT_BUFFER
+    return (u32)-1;
+  }
   if (count) *count = n;
   if ((flags & 1u /*WRITE_WATCH_FLAG_RESET*/) && n > 0) {
     FILE* cr = fopen("/proc/self/clear_refs", "w");
@@ -855,10 +880,6 @@ u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs
       fputs("4\n", cr);
       fclose(cr);
     }
-  }
-  if (overflow) {
-    set_err_for_current_thread(1455);  // ERROR_OUT_OF_MEMORY: buffer too small
-    return (u32)-1;
   }
   if (eh_trace_enabled()) {
     char t[128];
