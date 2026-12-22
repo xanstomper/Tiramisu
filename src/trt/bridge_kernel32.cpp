@@ -11,6 +11,7 @@
 #  include <pthread.h>
 #endif
 #include "iso.h"
+#include "bridge_fmod_event.h"
 #include "vfs_remote.h"
 #include <algorithm>
 #include <memory>
@@ -2009,6 +2010,9 @@ void trt_bridge_boot(const trt_backend* be) {
   trt_bridge_register_gdiplus();
   // fmod: FMOD Ex/Studio audio (wav/pcm real through the host mixer)
   trt_bridge_register_fmod();
+  // fmod_event64.dll: the 48 EventSystem C++ members sekiro imports, plus
+  // fmodex64 advanced/device-set C++ members outside the core set.
+  trt_bridge_register_fmod_event();
   // wwise: Audiokinetic Wwise audio middleware (stubs, AK_Success)
   trt_bridge_register_wwise();
   // bink: RAD Game Tools Bink video (stubs, skip)

@@ -998,6 +998,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_fmod"
 "$out/test_fmod"
 
+# --- 43d. FMOD EventSystem (fmod_event64.dll) bridge: FEV string index,
+#         event start/stop, channel control, named gaps ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_fmod_event.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_fmod_event"
+"$out/test_fmod_event"
+
 # --- 43b. FMOD Studio engine: real bank parsing (RIFF/FEV + FSB5 Vorbis),
 #          event graph, VCA/bus state, real PCM through the voice hook
 #          (Path B step 4). SKIP when the game banks are absent. ---
