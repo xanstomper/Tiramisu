@@ -613,6 +613,7 @@ int TRT_GUEST_ABI res8_SetPrivateData(void*, const void*, const void*, u32, u32)
   return D3D_OK_;
 }
 int TRT_GUEST_ABI res8_GetPrivateData(void*, const void*, void*, u32*) {
+  trt_core_log("d3d8: IResource8::GetPrivateData called (unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI res8_FreePrivateData(void*, const void*) { return D3D_OK_; }
@@ -638,9 +639,11 @@ u32 TRT_GUEST_ABI tex8_GetLevelCount(void* self) {
   return g ? g->levels : 1;
 }
 int TRT_GUEST_ABI tex8_GetLevelDesc(void*, u32, void*) {
+  trt_core_log("d3d8: ITexture8::GetLevelDesc called (unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI tex8_GetSurfaceLevel(void*, u32, void**) {
+  trt_core_log("d3d8: ITexture8::GetSurfaceLevel called (unimplemented)");
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI tex8_AddDirtyRect(void*, const void*) { return D3D_OK_; }
