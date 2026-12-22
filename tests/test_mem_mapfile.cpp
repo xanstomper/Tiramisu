@@ -247,23 +247,34 @@ int run_default() {
   CHECK(trt_mem_budget_committed() == base_committed,
         "misaligned view still costs no commit");
 
-  // --- 3. a WRITE view keeps the private-copy path (write-back semantics) ---
+  // --- 3. a WRITE view on a <=64MiB file now aliases a shared backing ---
+  // New semantics: the first writable (non-COW) view allocates one shared
+  // backing (1 MiB commit + VA) initialised from the file; the view itself
+  // charges VA only. Backing stays until the mapping handle closes.
   const u64 before_write = trt_mem_budget_committed();
+  const u64 reserved_before_write = trt_mem_budget_reserved();
   const u64 file_before_write = trt_mem_budget_file_mapped();
   void* vw = trt_MapViewOfFile(mh, 0x02 /*FILE_MAP_WRITE*/, 0, 0, 16 * KiB);
   CHECK(vw != nullptr, "write view maps");
   CHECK(matches(data, 0, vw, 16 * KiB), "write view is populated from the file");
   CHECK(trt_mem_budget_file_mapped() == file_before_write,
-        "write view is NOT file-backed (writes must not land in the archive)");
-  CHECK(trt_mem_budget_committed() == before_write + 16 * KiB,
-        "write view keeps the copy path's commit charge");
+        "write view is NOT file-backed (writes alias the backing, not the page cache)");
+  CHECK(trt_mem_budget_committed() == before_write + (1ull << 20),
+        "first writable view charges the 1 MiB backing (commit)");
+  CHECK(trt_mem_budget_reserved() == reserved_before_write + (1ull << 20) + 16 * KiB,
+        "backing VA + alias view VA charged");
   CHECK(trt_UnmapViewOfFile(vw) == 1, "write view unmaps");
-  CHECK(trt_mem_budget_committed() == before_write,
-        "write view discharges its copy");
+  CHECK(trt_mem_budget_committed() == before_write + (1ull << 20),
+        "backing stays committed after the alias view unmaps (handle open)");
+  CHECK(trt_mem_budget_reserved() == reserved_before_write + (1ull << 20),
+        "alias VA discharged, backing VA stays");
 
   // --- 3b. a COPY view is guest-writable and stays off the file path ---
+  // Backing already exists (from the write view above), so the COW snapshot
+  // is sourced from the backing; it still charges its own private copy.
   const u64 file_before_cow = trt_mem_budget_file_mapped();
   const u64 commit_before_cow = trt_mem_budget_committed();
+  const u64 reserved_before_cow = trt_mem_budget_reserved();
   void* vc = trt_MapViewOfFile(mh, 0x01 /*FILE_MAP_COPY*/, 0, 0, 8 * KiB);
   CHECK(vc != nullptr, "copy-on-write view maps");
   CHECK(matches(data, 0, vc, 8 * KiB), "COW view is populated from the file");
@@ -271,12 +282,16 @@ int run_default() {
         "COW view is NOT file-backed (the guest can write through it)");
   CHECK(trt_mem_budget_committed() == commit_before_cow + 8 * KiB,
         "COW view keeps the copy path's commit charge");
+  CHECK(trt_mem_budget_reserved() == reserved_before_cow + 8 * KiB,
+        "COW view charges its VA");
   ((u8*)vc)[0] = (u8)(data[0] ^ 0xFF);  // faults on a PROT_READ mapping
   CHECK(((const u8*)vc)[0] == (u8)(data[0] ^ 0xFF),
         "COW view accepts guest writes (private, not the archive)");
   CHECK(trt_UnmapViewOfFile(vc) == 1, "COW view unmaps");
   CHECK(trt_mem_budget_committed() == commit_before_cow,
         "COW view discharges its copy");
+  CHECK(trt_mem_budget_reserved() == reserved_before_cow,
+        "COW view discharges its VA");
 
   // --- 4. a view reaching past EOF keeps the copy path (zero-filled tail) ---
   const u64 mh2 = trt_CreateFileMappingW((u64)(uintptr_t)fh, nullptr, 0x04, 0,
@@ -322,10 +337,10 @@ int run_default() {
   CHECK(trt_UnmapViewOfFile(v2) == 1, "misaligned view unmaps");
   CHECK(trt_mem_budget_file_mapped() == 0,
         "unmap releases the file-backed bytes");
-  CHECK(trt_mem_budget_committed() == base_committed,
-        "commit ledger back to baseline");
-  CHECK(trt_mem_budget_reserved() == base_reserved,
-        "VA ledger back to baseline");
+  CHECK(trt_mem_budget_committed() == base_committed + (1ull << 20),
+        "commit ledger retains the 1 MiB backing until handle close");
+  CHECK(trt_mem_budget_reserved() == base_reserved + (1ull << 20),
+        "VA ledger retains the 1 MiB backing until handle close");
   u32 maps = 0, live = 0;
   u64 view_bytes = 0;
   trt_mem_stats(&maps, &live, &view_bytes);
@@ -333,8 +348,205 @@ int run_default() {
   trt_CloseHandle((void*)(uintptr_t)mh2);
   trt_CloseHandle((void*)(uintptr_t)mh);
   trt_CloseHandle(fh);
+  CHECK(trt_mem_budget_committed() == base_committed,
+        "commit ledger back to baseline after close");
+  CHECK(trt_mem_budget_reserved() == base_reserved,
+        "VA ledger back to baseline after close");
   unlink(host);
   rmdir(tmpdir);
+
+  // ---------------------------------------------------------------------
+  // Anon dual-view live coherence
+  // ---------------------------------------------------------------------
+  {
+    const u64 base_committed = trt_mem_budget_committed();
+    const u64 base_reserved = trt_mem_budget_reserved();
+    const u64 base_mapped = trt_mem_budget_mapped();
+    const u64 base_file = trt_mem_budget_file_mapped();
+
+    const u64 mh = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0, 0x2000,
+                                          nullptr);
+    CHECK(mh != 0, "anon coherence: mapping creates");
+    void* va = trt_MapViewOfFile(mh, 0x02, 0, 0, 0x1000);
+    void* vb = trt_MapViewOfFile(mh, 0x02, 0, 0, 0x1000);
+    CHECK(va && vb && va == vb, "anon dual views return the same ptr");
+    memset(va, 0, 0x1000);
+    ((u8*)va)[0x123] = 0x5A;
+    CHECK(((const u8*)vb)[0x123] == 0x5A,
+          "anon: write via A visible via B without flush");
+
+    trt_UnmapViewOfFile(va);
+    trt_UnmapViewOfFile(vb);
+    void* a = trt_MapViewOfFile(mh, 0x02, 0, 0, 0x1000);
+    void* b = trt_MapViewOfFile(mh, 0x02, 0, 0x800, 0x800);
+    CHECK(a && b, "anon: overlapping views map");
+    memset(a, 0, 0x1000);
+    ((u8*)a)[0x800] = 0x7B;
+    CHECK(((const u8*)b)[0] == 0x7B,
+          "anon: overlapping A[0x800] visible as B[0]");
+    void* rcv = trt_MapViewOfFile(mh, 0x04, 0, 0, 0x1000);
+    CHECK(rcv && ((const u8*)rcv)[0x800] == 0x7B,
+          "anon: read view mapped after write sees it");
+    trt_UnmapViewOfFile(a);
+    CHECK(((const u8*)b)[0] == 0x7B, "anon: B still valid after A unmap");
+    trt_UnmapViewOfFile(b);
+    trt_UnmapViewOfFile(rcv);
+    trt_CloseHandle((void*)(uintptr_t)mh);
+    CHECK(trt_mem_budget_committed() == base_committed,
+          "anon coherence: commit back to baseline");
+    CHECK(trt_mem_budget_reserved() == base_reserved,
+          "anon coherence: reserved back to baseline");
+    CHECK(trt_mem_budget_mapped() == base_mapped,
+          "anon coherence: mapped back to baseline");
+    CHECK(trt_mem_budget_file_mapped() == base_file,
+          "anon coherence: file_mapped back to baseline");
+  }
+
+  // ---------------------------------------------------------------------
+  // Anon >128 MiB
+  // ---------------------------------------------------------------------
+  {
+    const u64 base_committed = trt_mem_budget_committed();
+    const u64 base_reserved = trt_mem_budget_reserved();
+    const u64 base_mapped = trt_mem_budget_mapped();
+    const u64 base_file = trt_mem_budget_file_mapped();
+    const u64 sz = 160ull << 20;
+    const u64 mh = trt_CreateFileMappingW((u64)-1, nullptr, 0x04,
+                                          (u32)(sz >> 32), (u32)sz, nullptr);
+    CHECK(mh != 0, "anon >128MiB: mapping creates");
+    const u64 off = 144ull << 20;
+    void* v1 = trt_MapViewOfFile(mh, 0x02, (u32)(off >> 32), (u32)off,
+                                 0x1000);
+    CHECK(v1 != nullptr, "anon >128MiB: view at 144MiB maps");
+    ((u8*)v1)[0] = 0x11;
+    ((u8*)v1)[0xFFF] = 0x22;
+    void* v2 = trt_MapViewOfFile(mh, 0x02, (u32)(off >> 32), (u32)off,
+                                 0x1000);
+    CHECK(v2 == v1, "anon >128MiB: same offset returns same ptr");
+    CHECK(((const u8*)v2)[0] == 0x11 && ((const u8*)v2)[0xFFF] == 0x22,
+          "anon >128MiB: second view reads live writes");
+    void* v0 = trt_MapViewOfFile(mh, 0x04, 0, 0, 0x1000);
+    CHECK(v0 != nullptr, "anon >128MiB: view at 0 maps");
+    bool zeros = true;
+    for (size_t i = 0; i < 0x1000; ++i) {
+      if (((const u8*)v0)[i] != 0) zeros = false;
+    }
+    CHECK(zeros, "anon >128MiB: view at 0 reads zeros initially");
+    trt_UnmapViewOfFile(v1);
+    trt_UnmapViewOfFile(v2);
+    trt_UnmapViewOfFile(v0);
+    trt_CloseHandle((void*)(uintptr_t)mh);
+    CHECK(trt_mem_budget_committed() == base_committed,
+          "anon >128MiB: commit back to baseline");
+    CHECK(trt_mem_budget_reserved() == base_reserved,
+          "anon >128MiB: reserved back to baseline");
+    CHECK(trt_mem_budget_mapped() == base_mapped,
+          "anon >128MiB: mapped back to baseline");
+    CHECK(trt_mem_budget_file_mapped() == base_file,
+          "anon >128MiB: file_mapped back to baseline");
+  }
+
+  // ---------------------------------------------------------------------
+  // File-backed <=64 MiB coherence
+  // ---------------------------------------------------------------------
+  {
+    char tmpdir2[] = "/tmp/tiramisu_mapfile2_XXXXXX";
+    if (!mkdtemp(tmpdir2)) {
+      printf("  FAIL mkdtemp2\n");
+      ++failures;
+    } else {
+      trt_vfs_mount("d:", tmpdir2);
+      std::vector<u8> data;
+      if (!write_pattern_file(tmpdir2, "assets.pak", &data)) {
+        printf("  FAIL pattern file2\n");
+        ++failures;
+      } else {
+        const u64 base_committed = trt_mem_budget_committed();
+        const u64 base_reserved = trt_mem_budget_reserved();
+        const u64 base_mapped = trt_mem_budget_mapped();
+        const u64 base_file = trt_mem_budget_file_mapped();
+
+        u16 wpath[128];
+        make_u16("D:\\assets.pak", wpath, 128);
+        void* fh = trt_CreateFileW(wpath, 0xC0000000u, 1u, nullptr, 3u, 0u,
+                                   nullptr);
+        CHECK(fh && fh != (void*)(uintptr_t)-1,
+              "file coherence: writable archive handle opens");
+        const u64 mh = trt_CreateFileMappingW((u64)(uintptr_t)fh, nullptr, 0x04,
+                                              0, 0, nullptr);
+        CHECK(mh != 0, "file coherence: mapping creates");
+
+        void* vw = trt_MapViewOfFile(mh, 0x02, 0, 0, 16 * KiB);
+        void* rv = trt_MapViewOfFile(mh, 0x04, 0, 0, 16 * KiB);
+        CHECK(vw && rv, "file coherence: views map");
+        CHECK(vw == rv, "file coherence: writable + read alias same ptr");
+        memset(vw, 0, 16 * KiB);
+        ((u8*)vw)[0x1234] = 0x9C;
+        CHECK(((const u8*)rv)[0x1234] == 0x9C,
+              "file coherence: read view sees write live");
+        CHECK(trt_FlushViewOfFile(vw, 16 * KiB) == 1,
+              "file coherence: flush succeeds");
+
+        trt_UnmapViewOfFile(vw);
+        trt_UnmapViewOfFile(rv);
+        trt_CloseHandle((void*)(uintptr_t)mh);
+        trt_CloseHandle(fh);
+
+        // reopen read-only and verify persistence
+        void* fh2 = trt_CreateFileW(wpath, 0x80000000u, 1u, nullptr, 3u, 0u,
+                                    nullptr);
+        CHECK(fh2 && fh2 != (void*)(uintptr_t)-1, "file coherence: reopen");
+        std::vector<u8> disk(16 * KiB, 0);
+        // read via host file
+        char host[512];
+        snprintf(host, sizeof(host), "%s/assets.pak", tmpdir2);
+        FILE* f = fopen(host, "rb");
+        bool persisted = false;
+        if (f) {
+          const size_t got = fread(disk.data(), 1, disk.size(), f);
+          fclose(f);
+          persisted = got >= 0x1235 && disk[0x1234] == 0x9C;
+        }
+        CHECK(persisted, "file coherence: flush persisted to disk");
+        trt_CloseHandle(fh2);
+
+        // COW snapshot semantics
+        void* fh3 = trt_CreateFileW(wpath, 0xC0000000u, 1u, nullptr, 3u, 0u,
+                                    nullptr);
+        CHECK(fh3, "file coherence: reopen writable for COW");
+        const u64 mh2 = trt_CreateFileMappingW((u64)(uintptr_t)fh3, nullptr,
+                                               0x04, 0, 0, nullptr);
+        CHECK(mh2 != 0, "file coherence: COW mapping");
+        void* wv = trt_MapViewOfFile(mh2, 0x02, 0, 0, 8 * KiB);
+        CHECK(wv, "file coherence: writable view for COW");
+        ((u8*)wv)[0] = 0x33;
+        void* cv = trt_MapViewOfFile(mh2, 0x01, 0, 0, 8 * KiB);
+        CHECK(cv, "file coherence: COW view maps");
+        CHECK(((const u8*)cv)[0] == 0x33,
+              "file coherence: COW sees prior shared write");
+        ((u8*)cv)[0] = 0x44;
+        CHECK(((const u8*)wv)[0] == 0x33,
+              "file coherence: COW write does not leak back");
+        trt_UnmapViewOfFile(cv);
+        trt_UnmapViewOfFile(wv);
+        trt_CloseHandle((void*)(uintptr_t)mh2);
+        trt_CloseHandle(fh3);
+
+        CHECK(trt_mem_budget_committed() == base_committed,
+              "file coherence: commit back to baseline");
+        CHECK(trt_mem_budget_reserved() == base_reserved,
+              "file coherence: reserved back to baseline");
+        CHECK(trt_mem_budget_mapped() == base_mapped,
+              "file coherence: mapped back to baseline");
+        CHECK(trt_mem_budget_file_mapped() == base_file,
+              "file coherence: file_mapped back to baseline");
+      }
+      char host[512];
+      snprintf(host, sizeof(host), "%s/assets.pak", tmpdir2);
+      unlink(host);
+      rmdir(tmpdir2);
+    }
+  }
 
   printf("RESULT: %s (%d failures)\n", failures ? "FAILURES" : "ALL PASS",
          failures);

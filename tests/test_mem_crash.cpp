@@ -289,11 +289,15 @@ int main(int argc, char** argv) {
     u64 h = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0, 0x10000, nullptr);
     CHECK(h != 0, "anon mapping core created");
 
-    // 16 CLEAN views (FILE_MAP_READ -> flush_on_unmap == false)
+    // 16 CLEAN views. FILE_MAP_COPY: private-copy views have unique
+    // addresses and return their pages on eviction, which is what the
+    // use-after-evict checks below measure. (Alias views of a shared
+    // backing return the same ptr per offset and eviction cannot unmap
+    // the core-owned backing; alias ceiling behavior is block B + probes.)
     void* v[16] = {};
     bool all_mapped = true;
     for (int i = 0; i < 16; ++i) {
-      v[i] = trt_MapViewOfFile(h, 0x04 /*READ*/, 0, (u32)(i * 0x1000), 0x1000);
+      v[i] = trt_MapViewOfFile(h, 0x01 /*COPY*/, 0, (u32)(i * 0x1000), 0x1000);
       if (!v[i]) all_mapped = false;
     }
     CHECK(all_mapped, "16 views map under the ceiling (no eviction yet)");
@@ -307,7 +311,7 @@ int main(int argc, char** argv) {
     // below (with a same-size map the allocator would reuse the address and
     // legitimately retire the record).
     char pat[128];
-    void* v17 = trt_MapViewOfFile(h, 0x04, 0, 0, 0x8000);
+    void* v17 = trt_MapViewOfFile(h, 0x01 /*COPY*/, 0, 0, 0x8000);
     CHECK(v17 != nullptr, "17th map SUCCEEDS via eviction (pressure valve)");
     snprintf(pat, sizeof(pat), "evicting LRU view ptr=%p ", v[0]);
     CHECK(log_contains(pat), "named line: ceiling 16 hit, evicted LRU view v[0]");
@@ -326,7 +330,7 @@ int main(int argc, char** argv) {
 
     // Touch v[1] (a flush is a registry touch) -> v[2] becomes the LRU
     CHECK(trt_FlushViewOfFile(v[1], 0) == 1, "flush touches a live view");
-    void* v18 = trt_MapViewOfFile(h, 0x04, 0, 0, 0x1000);
+    void* v18 = trt_MapViewOfFile(h, 0x01 /*COPY*/, 0, 0, 0x1000);
     CHECK(v18 != nullptr, "18th map succeeds");
     snprintf(pat, sizeof(pat), "evicting LRU view ptr=%p ", v[2]);
     CHECK(log_contains(pat),
@@ -506,14 +510,16 @@ int main(int argc, char** argv) {
   printf("block D: use-after-evict raw touch faults (fork-isolated)\n");
   {
     u64 h = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0, 0x10000, nullptr);
-    void* victim = trt_MapViewOfFile(h, 0x04, 0, 0, 0x1000);
+    // FILE_MAP_COPY victim/fillers: private copies return their pages on
+    // eviction (alias views share the core backing and cannot fault).
+    void* victim = trt_MapViewOfFile(h, 0x01 /*COPY*/, 0, 0, 0x1000);
     CHECK(victim != nullptr, "victim view mapped");
     // 16 fillers stay LIVE: victim + 15 fillers = 16, the 16th filler is the
     // 17th map -> ceiling hit -> the LRU view (victim, oldest stamp) evicts.
     void* filler[16] = {};
     int filled = 0;
     for (int i = 0; i < 16; ++i) {
-      filler[i] = trt_MapViewOfFile(h, 0x04, 0, (u32)(((i + 1) % 16) * 0x1000),
+      filler[i] = trt_MapViewOfFile(h, 0x01 /*COPY*/, 0, (u32)(((i + 1) % 16) * 0x1000),
                                     0x1000);
       if (filler[i]) ++filled;
     }

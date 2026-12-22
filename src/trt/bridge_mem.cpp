@@ -5,20 +5,39 @@
 // custom containers) and inspect rolling windows via CreateFileMapping +
 // MapViewOfFile(offset, bytes) + UnmapViewOfFile. On console AppContainer,
 // cross-process file-mapping permissions can be restricted, so a view is never
-// shared with another process. Two backing strategies, chosen per view:
+// shared with another process. Backing strategies, chosen per view:
 //
 //   file (default, read-only): the view IS the file's clean page cache —
-//     mmap(PROT_READ, MAP_PRIVATE) over the host descriptor. The SSD and RAM
+//     mmap(PROT_READ, MAP_SHARED) over the host descriptor. The SSD and RAM
 //     overlap: the window costs address space instead of committed RAM, the
 //     kernel drops its pages under pressure for free and the next touch
 //     re-faults them from the SSD. Read-only has no divergent state to lose.
-//   copy (write/COW views, views past EOF, TRT_MAP_MODE=copy): a private
-//     allocation populated for [offset, offset+len) via 64-bit positional I/O,
-//     released on UnmapViewOfFile (write-back when the view is dirty).
+//   backing alias (anonymous mappings of any size; file-backed mappings up to
+//     64 MiB once a writable view is requested): ALL views of such a core
+//     alias one shared backing store (view ptr = backing + offset), so a write
+//     through one live view is immediately visible through every other live
+//     view (same or overlapping offset) with no flush/unmap in between. The
+//     backing is charged once (commit + VA) and owned by the core; alias views
+//     charge VA only.
+//   file mmap writable (large file-backed >64 MiB, view within EOF, no execute,
+//     Linux, mmap allowed): mmap(PROT_READ|PROT_WRITE, MAP_SHARED) over the
+//     fd — dual views alias the page cache; FlushViewOfFile = msync MS_SYNC.
+//   copy (FILE_MAP_COPY, views past EOF, execute, read views under
+//     TRT_MAP_MODE=copy, or large
+//     files that cannot be shared): a private allocation populated for
+//     [offset, offset+len) via positional I/O, released on UnmapViewOfFile
+//     (write-back when dirty). Large-file copy views are FLUSH-coherent, not
+//     live-coherent: writes propagate to other live views only on
+//     FlushViewOfFile/UnmapViewOfFile (named log line).
+//
+// Same-address alias views return the SAME ptr (backing + offset); the registry
+// keeps one entry per MapViewOfFile call. Alias views are NOT backend-protected
+// (shared pages, conflicting per-view protections; backing stays RW).
 #include "trt.h"
 #include "thunk.h"
 #include "bridge_mem.h"
 
+#include <algorithm>
 #include <mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,24 +51,18 @@
 #endif
 
 extern "C" void TRT_STDCALL trt_SetLastError(u32 e);
-// 5 GB memory-budget governor (bridge_membudget.cpp): mapped views charge
-// the same ledger as VirtualAlloc/heap commit — over-budget maps refuse.
 extern "C" int trt_mem_budget_charge_map(u64 bytes);
 extern "C" void trt_mem_budget_discharge_map(u64 bytes);
-// the anonymous pagefile backing buffer is real committed memory too
 extern "C" int trt_mem_budget_charge_commit(u64 bytes);
 extern "C" void trt_mem_budget_discharge_commit(u64 bytes);
 extern "C" int trt_mem_budget_charge_va(u64 bytes);
 extern "C" void trt_mem_budget_discharge_va(u64 bytes);
-// File-backed read-only views: the view's pages ARE the file's clean page
-// cache, so the mapping charges VA only — never commit.
 extern "C" int trt_mem_budget_charge_file_view(u64 bytes);
 extern "C" void trt_mem_budget_discharge_file_view(u64 bytes);
 extern "C" int trt_mem_budget_register_pressure_cb(u64 (*cb)(int level_pct,
                                                              u64 committed,
                                                              u64 budget));
 static u64 mem_pressure_evict_cb(int level_pct, u64 committed, u64 budget);
-// host descriptor + size behind a guest file handle (bridge_kernel32.cpp)
 extern "C" int trt_file_host_fd(void* handle, u64* size_out);
 extern "C" const char* trt_file_vpath(void* h);
 
@@ -67,11 +80,13 @@ constexpr u32 k_err_already_exists = 183;
 constexpr u32 k_err_file_invalid = 1006;
 
 struct mapping_core {
-  void* file_handle = nullptr;  // retained VFS handle, or nullptr for anon
-  u8* anon_buf = nullptr;
-  u64 anon_cap = 0;
+  void* file_handle = nullptr;
+  u8* backing = nullptr;
+  u64 backing_cap = 0;
+  bool backing_anon = false;
+  bool backing_file = false;
   u64 size = 0;
-  u32 protect = 0x02;           // Win32 PAGE_*
+  u32 protect = 0x02;
   u32 handle_refs = 0;
   u32 view_refs = 0;
   std::string name;
@@ -83,20 +98,21 @@ struct mapping_handle {
 };
 
 struct mapped_view {
+  enum ViewKind { VK_COPY = 0, VK_FILE_MMAP = 1, VK_BACKING_ALIAS = 2 };
   void* ptr = nullptr;
   size_t bytes = 0;
   u64 offset = 0;
   mapping_core* core = nullptr;
   bool flush_on_unmap = false;
   bool from_be = false;
-  u64 stamp = 0;  // LRU recency stamp (g_map_clock at last registry touch)
-  // File-backed read-only views (map, don't copy): map_base/map_span are the
-  // munmap target, charge_span is exactly what the budget ledger was charged
-  // (the mapping span, which exceeds bytes when the offset is page-misaligned).
+  u64 stamp = 0;
   bool file_backed = false;
   void* map_base = nullptr;
   size_t map_span = 0;
   u64 charge_span = 0;
+  ViewKind kind = VK_COPY;
+  bool map_shared = false;
+  bool cow = false;  // FILE_MAP_COPY snapshot: never receives propagation
 };
 
 std::mutex g_mem_mu;
@@ -104,14 +120,8 @@ std::vector<mapping_handle> g_handles;
 std::vector<mapping_core*> g_cores;
 std::vector<mapped_view> g_views;
 
-// Sprint 2 item 35: live-view ceiling + LRU eviction. The registry IS
-// g_views (every map inserts, every unmap removes). The clock ticks once per
-// registry touch (map / flush / unmap), so stamp order == recency order.
 u64 g_map_clock = 0;
 
-// Ceiling: 256 live views by default, TRT_MAX_MAPS overrides (parsed once,
-// clamped 8..4096). Streaming games that open many asset archives hit this
-// ceiling only under severe leakage instead of thrashing the LRU cache.
 unsigned view_ceiling() {
   static const unsigned ceiling = [] {
     unsigned v = 256;
@@ -139,20 +149,14 @@ void log_ceiling_once() {
   trt_core_log(line);
 }
 
-// Use-after-evict detection: an evicted view's pages return to the runtime
-// (the backing allocation is released), so a guest pointer into it is dead.
-// The bridge cannot trap raw guest reads/writes through the stale pointer
-// (backend-allocated views fault visibly; calloc-backed ones are ordinary
-// freed heap), but any later bridge call through the stale pointer is named
-// ONCE per evicted range instead of being silently ignored.
 struct evicted_range {
   uintptr_t ptr;
   size_t bytes;
   u64 offset;
-  u64 age;       // map-clock age at eviction
-  bool reported; // the use-after-evict line is logged once per range
+  u64 age;
+  bool reported;
 };
-std::vector<evicted_range> g_evicted;  // bounded ring: oldest dropped past 128
+std::vector<evicted_range> g_evicted;
 
 size_t find_evicted_idx_locked(uintptr_t va) {
   for (size_t i = 0; i < g_evicted.size(); ++i) {
@@ -163,8 +167,15 @@ size_t find_evicted_idx_locked(uintptr_t va) {
   return SIZE_MAX;
 }
 
-// Returns true (and logs once) when the pointer falls inside an evicted view.
 bool hit_evicted_locked(void* view, const char* op) {
+  // A live view containing this pointer wins: an evicted range that overlaps
+  // a still-live view (e.g. same-ptr alias siblings) is stale.
+  for (const mapped_view& mv : g_views) {
+    const uintptr_t base = (uintptr_t)mv.ptr;
+    if ((uintptr_t)view >= base && (uintptr_t)view < base + mv.bytes) {
+      return false;
+    }
+  }
   const size_t ei = find_evicted_idx_locked((uintptr_t)view);
   if (ei == SIZE_MAX) return false;
   evicted_range& r = g_evicted[ei];
@@ -229,16 +240,28 @@ u64 alloc_handle_locked(mapping_core* core) {
 
 void maybe_destroy_core_locked(mapping_core* core) {
   if (!core || core->handle_refs > 0 || core->view_refs > 0) return;
+  // Flush file-backed backing to disk before releasing the file handle so that
+  // writes made through alias views persist even if the last view was read-only
+  // or evicted.
+  if (core->backing) {
+    if (core->file_handle && core->backing_file && core->backing_cap) {
+      size_t put = 0;
+      (void)trt_file_pwrite(core->file_handle, 0, core->backing,
+                            (size_t)core->backing_cap, &put);
+    }
+    free(core->backing);
+    core->backing = nullptr;
+    if (core->backing_cap) {
+      trt_mem_budget_discharge_commit(core->backing_cap);
+      trt_mem_budget_discharge_va(core->backing_cap);
+    }
+    core->backing_cap = 0;
+    core->backing_anon = false;
+    core->backing_file = false;
+  }
   if (core->file_handle) {
     trt_file_release(core->file_handle);
     core->file_handle = nullptr;
-  }
-  if (core->anon_buf) {
-    free(core->anon_buf);
-    core->anon_buf = nullptr;
-    trt_mem_budget_discharge_commit(core->anon_cap);
-    trt_mem_budget_discharge_va(core->anon_cap);
-    core->anon_cap = 0;
   }
   for (size_t i = 0; i < g_cores.size(); ++i) {
     if (g_cores[i] == core) {
@@ -299,16 +322,6 @@ void free_view_buf(void* p, size_t bytes, bool from_be) {
   free(p);
 }
 
-// ---------------------------------------------------------------------------
-// Read-only views over real files are MAPPED, not copied. The kernel already
-// holds the bytes in the page cache, so the view costs address space instead of
-// committed RAM; clean pages are reclaimable for free under pressure and the
-// next touch re-faults them from the SSD rather than failing an allocation.
-// That is the SSD/RAM overlap: a multi-GB asset archive streams through the
-// 5 GB budget instead of being copied into it. TRT_MAP_MODE=copy restores the
-// private-copy path for diagnosis; write/COW views always copy.
-// ---------------------------------------------------------------------------
-
 bool file_view_mode_enabled() {
   static const bool enabled = [] {
     const char* env = std::getenv("TRT_MAP_MODE");
@@ -336,52 +349,207 @@ bool file_view_mode_enabled() {
                "path)");
 }
 
-// Discharge exactly what the view charged: file-backed views charged VA only
-// (charge_span), copy views charged the full map ledger (bytes).
-void release_view_charge_locked(const mapped_view& mv) {
-  if (mv.file_backed) {
-    trt_mem_budget_discharge_file_view(mv.charge_span);
-    return;
+void log_large_copy_once() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  trt_core_log("trt: mem: large-file writable views on the private-copy path are "
+               "flush-coherent, not live-coherent (writes propagate on "
+               "FlushViewOfFile/UnmapViewOfFile, not on store)");
+}
+
+// Backing allocation helpers (charged once per core).
+bool ensure_anon_backing(mapping_core* core) {
+  if (core->backing) return true;
+  u64 sz = core->size;
+  if (sz == 0) sz = 0x1000ull;
+  if (trt_mem_budget_charge_va(sz) != 0) return false;
+  if (trt_mem_budget_charge_commit(sz) != 0) {
+    trt_mem_budget_discharge_va(sz);
+    return false;
   }
-  trt_mem_budget_discharge_map((u64)mv.bytes);
+  u8* buf = (u8*)calloc(1, (size_t)sz);
+  if (!buf) {
+    trt_mem_budget_discharge_commit(sz);
+    trt_mem_budget_discharge_va(sz);
+    return false;
+  }
+  core->backing = buf;
+  core->backing_cap = sz;
+  core->backing_anon = true;
+  core->backing_file = false;
+  return true;
+}
+
+bool ensure_file_backing(mapping_core* core) {
+  if (core->backing) return true;
+  if (core->size == 0 || core->size > (64ull << 20)) return false;
+  const u64 sz = core->size;
+  if (trt_mem_budget_charge_va(sz) != 0) return false;
+  if (trt_mem_budget_charge_commit(sz) != 0) {
+    trt_mem_budget_discharge_va(sz);
+    return false;
+  }
+  u8* buf = (u8*)calloc(1, (size_t)sz);
+  if (!buf) {
+    trt_mem_budget_discharge_commit(sz);
+    trt_mem_budget_discharge_va(sz);
+    return false;
+  }
+  // Initialize from the file exactly once: pread whole core size, zero past EOF.
+  if (core->file_handle) {
+    size_t got = 0;
+    if (!trt_file_pread(core->file_handle, 0, buf, (size_t)sz, &got)) {
+      free(buf);
+      trt_mem_budget_discharge_commit(sz);
+      trt_mem_budget_discharge_va(sz);
+      return false;
+    }
+    if (got < (size_t)sz) {
+      memset(buf + got, 0, (size_t)(sz - got));
+    }
+  } else {
+    memset(buf, 0, (size_t)sz);
+  }
+  core->backing = buf;
+  core->backing_cap = sz;
+  core->backing_anon = false;
+  core->backing_file = true;
+  return true;
+}
+
+void overlay_from_live_copy_views(mapping_core* core, u64 offset, void* view_ptr,
+                                 u64 req_len) {
+  const u64 r_start = offset;
+  const u64 r_end = offset + req_len;
+  for (const mapped_view& other : g_views) {
+    if (other.core != core) continue;
+    if (other.kind != mapped_view::VK_COPY) continue;
+    if (!other.flush_on_unmap) continue;  // dirty views only
+    const u64 o_start = other.offset;
+    const u64 o_end = other.offset + other.bytes;
+    const u64 ov_start = std::max(r_start, o_start);
+    const u64 ov_end = std::min(r_end, o_end);
+    if (ov_start >= ov_end) continue;
+    memcpy((u8*)view_ptr + (ov_start - r_start),
+           (const u8*)other.ptr + (ov_start - o_start),
+           (size_t)(ov_end - ov_start));
+  }
+}
+
+void propagate_flush_to_live_copy_views(mapping_core* core, u64 core_off,
+                                       const u8* src, size_t len,
+                                       void* self_ptr) {
+  const u64 r_start = core_off;
+  const u64 r_end = core_off + len;
+  for (mapped_view& other : g_views) {
+    if (other.core != core) continue;
+    if (other.kind != mapped_view::VK_COPY) continue;
+    if (other.cow) continue;  // COW snapshot must not be overwritten
+    if (other.ptr == self_ptr) continue;
+    const u64 o_start = other.offset;
+    const u64 o_end = other.offset + other.bytes;
+    const u64 ov_start = std::max(r_start, o_start);
+    const u64 ov_end = std::min(r_end, o_end);
+    if (ov_start >= ov_end) continue;
+    memcpy((u8*)other.ptr + (ov_start - o_start),
+           src + (ov_start - r_start),
+           (size_t)(ov_end - ov_start));
+  }
+}
+
+void release_view_charge_locked(const mapped_view& mv) {
+  switch (mv.kind) {
+    case mapped_view::VK_BACKING_ALIAS:
+      trt_mem_budget_discharge_va((u64)mv.bytes);
+      break;
+    case mapped_view::VK_FILE_MMAP:
+      trt_mem_budget_discharge_file_view(mv.charge_span);
+      break;
+    default:
+      trt_mem_budget_discharge_map((u64)mv.bytes);
+      break;
+  }
 }
 
 void release_view_backing_locked(const mapped_view& mv) {
-  if (mv.file_backed) {
+  switch (mv.kind) {
+    case mapped_view::VK_FILE_MMAP:
 #ifdef __linux__
-    if (mv.map_base && mv.map_span) munmap(mv.map_base, mv.map_span);
+      if (mv.map_base && mv.map_span) munmap(mv.map_base, mv.map_span);
 #endif
-    return;
+      break;
+    case mapped_view::VK_BACKING_ALIAS:
+      // Backing owned by core; nothing to free here.
+      break;
+    default:
+      free_view_buf(mv.ptr, mv.bytes, mv.from_be);
+      break;
   }
-  free_view_buf(mv.ptr, mv.bytes, mv.from_be);
 }
 
 bool flush_view_locked(const mapped_view& v, size_t sub_off, size_t len) {
   if (!v.flush_on_unmap || !v.core || len == 0) return true;
+  if (v.kind == mapped_view::VK_FILE_MMAP) {
+    if (v.map_shared) {
+#ifdef __linux__
+      if (msync(v.map_base, v.map_span, MS_SYNC) != 0) return false;
+#endif
+    }
+    return true;
+  }
+  if (v.kind == mapped_view::VK_BACKING_ALIAS) {
+    if (v.core->file_handle) {
+      const u8* src = (const u8*)v.ptr + sub_off;
+      const u64 core_off = v.offset + sub_off;
+      size_t put = 0;
+      if (!trt_file_pwrite(v.core->file_handle, core_off, src, len, &put)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  // VK_COPY
   const u8* src = (const u8*)v.ptr + sub_off;
   const u64 core_off = v.offset + sub_off;
   if (v.core->file_handle) {
     size_t put = 0;
-    return trt_file_pwrite(v.core->file_handle, core_off, src, len, &put) != 0;
-  }
-  if (v.core->anon_buf && core_off < v.core->anon_cap) {
-    size_t copy_len = len;
-    if (core_off + copy_len > v.core->anon_cap) {
-      copy_len = (size_t)(v.core->anon_cap - core_off);
+    if (!trt_file_pwrite(v.core->file_handle, core_off, src, len, &put)) {
+      return false;
     }
-    memcpy(v.core->anon_buf + core_off, src, copy_len);
+    propagate_flush_to_live_copy_views(v.core, core_off, src, len, v.ptr);
+  }
+  if (v.core->backing && core_off < v.core->backing_cap) {
+    size_t copy_len = len;
+    if (core_off + copy_len > v.core->backing_cap) {
+      copy_len = (size_t)(v.core->backing_cap - core_off);
+    }
+    memcpy(v.core->backing + core_off, src, copy_len);
   }
   return true;
 }
 
-// Sprint 2 item 35: evict one view — pages return to the runtime, the range
-// is recorded for use-after-evict detection, registry bookkeeping unwinds.
 mapped_view evict_view_locked(size_t idx) {
   const mapped_view mv = g_views[idx];
   g_views.erase(g_views.begin() + (ptrdiff_t)idx);
-  if (g_evicted.size() >= 128) g_evicted.erase(g_evicted.begin());
-  g_evicted.push_back({(uintptr_t)mv.ptr, mv.bytes, mv.offset,
-                       g_map_clock - mv.stamp, false});
+  // Skip recording an evicted range still covered by a live view (same-ptr
+  // alias siblings), so a surviving view is not falsely poisoned.
+  bool covered = false;
+  for (const mapped_view& lv : g_views) {
+    const uintptr_t ls = (uintptr_t)lv.ptr;
+    const uintptr_t le = ls + lv.bytes;
+    const uintptr_t es = (uintptr_t)mv.ptr;
+    const uintptr_t ee = es + mv.bytes;
+    if (ls < ee && es < le) {
+      covered = true;
+      break;
+    }
+  }
+  if (!covered) {
+    if (g_evicted.size() >= 128) g_evicted.erase(g_evicted.begin());
+    g_evicted.push_back({(uintptr_t)mv.ptr, mv.bytes, mv.offset,
+                         g_map_clock - mv.stamp, false});
+  }
   release_view_charge_locked(mv);
   release_view_backing_locked(mv);
   if (mv.core && mv.core->view_refs > 0) --mv.core->view_refs;
@@ -389,17 +557,11 @@ mapped_view evict_view_locked(size_t idx) {
   return mv;
 }
 
-// Called on a map that would exceed the ceiling. Evicts the LEAST-RECENTLY-
-// USED view, preferring CLEAN views (flush_on_unmap == false — nothing
-// pending). If every live view is dirty, flush-then-evict the LRU one
-// (flush_view_locked persists the pending bytes first, so no data is lost);
-// a view whose flush FAILS is unevictable and is skipped. Returns false only
-// when nothing could be evicted — the caller fails the map honestly.
 bool evict_lru_for_map_locked(unsigned ceiling) {
   size_t best = SIZE_MAX;
   u64 best_stamp = ~0ull;
   for (size_t i = 0; i < g_views.size(); ++i) {
-    if (g_views[i].flush_on_unmap) continue;  // potentially dirty
+    if (g_views[i].flush_on_unmap) continue;
     if (g_views[i].stamp < best_stamp) {
       best_stamp = g_views[i].stamp;
       best = i;
@@ -418,8 +580,6 @@ bool evict_lru_for_map_locked(unsigned ceiling) {
     return true;
   }
 
-  // Every live view is dirty: flush-then-evict in LRU order. A flush failure
-  // means the pending data cannot be persisted — that view is unevictable.
   std::vector<const void*> skipped;
   for (size_t tries = g_views.size(); tries > 0; --tries) {
     size_t best_d = SIZE_MAX;
@@ -619,10 +779,6 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
   }
   if (req_len == 0) req_len = 0x1000ull;
 
-  // Sprint 2 item 35: live-view ceiling. Before allocating another window,
-  // make room by evicting the least-recently-used view (clean preferred;
-  // dirty views are flushed first so no pending data is lost). If nothing
-  // can be evicted the map fails honestly — never silent, never a crash.
   const unsigned ceiling = view_ceiling();
   log_ceiling_once();
   static const bool s_pressure_reg = (trt_mem_budget_register_pressure_cb(&mem_pressure_evict_cb), true);
@@ -640,80 +796,152 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
     return nullptr;
   }
 
-  // LAYER 1 — map, don't copy. A read-only view over a real file needs no
-  // private copy: the pages already live in the page cache, and mapping them
-  // costs address space, not commit. Under pressure the kernel drops the clean
-  // pages and the next touch re-faults them from the SSD, so a streaming game's
-  // multi-GB asset archive behaves as if it fit inside the 5 GB budget.
-  //
-  // Only a view the guest can solely READ may be mapped: FILE_MAP_COPY (0x01)
-  // is writable through private COW pages, FILE_MAP_WRITE (0x02) needs real
-  // write-back, and FILE_MAP_EXECUTE (0x20) needs executable protection.
-  // Handing any of them a PROT_READ mapping would fault the guest on its first
-  // store (or instruction fetch), so they keep the private-copy path.
+  // FILE_MAP_ALL_ACCESS (0xF001F) contains the 0x01 bit but is not COW.
+  const bool cow_view = (access & 0x01u) != 0 && (access & 0x02u) == 0 &&
+                        access != 0xF001Fu;
+  const bool writable_view = (access & 0x02u) != 0 || access == 0xF001Fu;
+  const bool exec_view = (access & 0x20u) != 0 || ((core->protect & 0xF0u) != 0);
+  const bool flush_back = writable_view && !cow_view;
   const bool read_only_view = (access & (0x01u | 0x02u | 0x20u)) == 0;
-  const bool flush_back =
-      ((access & 0x02u) != 0 || access == 0xF001Fu) && (access != 0x01u);
+  const bool is_anon = (core->file_handle == nullptr);
+
+  bool handled = false;
   bool file_backed = false;
+  bool from_be = false;
   void* view_ptr = nullptr;
   void* map_base = nullptr;
   size_t map_span = 0;
   u64 charge_span = 0;
-  if (read_only_view && !flush_back && core->file_handle &&
-      file_view_mode_enabled()) {
+  mapped_view::ViewKind kind = mapped_view::VK_COPY;
+  bool map_shared = false;
+
+  if (cow_view || exec_view) {
+    // COW snapshots and execute views stay private copies (alias pages are
+    // RW heap, not executable; COW writes must not leak). For anon cores the
+    // backing is still ensured so the snapshot/flush source is the shared
+    // store, not zeros. Flush-coherent via flush_view_locked.
+    if (is_anon && !ensure_anon_backing(core)) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
+    kind = mapped_view::VK_COPY;
+    handled = false;
+  } else if (is_anon) {
+    if (!ensure_anon_backing(core)) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
+    if (trt_mem_budget_charge_va(req_len) != 0) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
+    kind = mapped_view::VK_BACKING_ALIAS;
+    view_ptr = core->backing + offset;
+    handled = true;
+  } else if (writable_view && core->size <= (64ull << 20)) {
+    if (!ensure_file_backing(core)) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
+    if (trt_mem_budget_charge_va(req_len) != 0) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
+    kind = mapped_view::VK_BACKING_ALIAS;
+    view_ptr = core->backing + offset;
+    handled = true;
+  } else if (writable_view && core->size > (64ull << 20) &&
+             file_view_mode_enabled() && !exec_view) {
 #ifdef __linux__
     u64 fsz = 0;
     const int fd = trt_file_host_fd(core->file_handle, &fsz);
-    // Only a view that lies entirely inside the file can be mapped. A view
-    // reaching past EOF (CreateFileMapping with max_size > file size) must
-    // copy, so the tail stays zero-filled instead of faulting on a page the
-    // file does not have.
     if (fd >= 0 && fsz > 0 && offset < fsz && req_len <= fsz - offset) {
       const size_t page = (size_t)sysconf(_SC_PAGESIZE);
       const u64 base_off = offset & ~(u64)(page - 1);
       const size_t delta = (size_t)(offset - base_off);
       const size_t span = delta + (size_t)req_len;
       if (trt_mem_budget_charge_file_view((u64)span) == 0) {
-        void* m = mmap(nullptr, span, PROT_READ, MAP_PRIVATE, fd,
+        void* m = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
                        (off_t)base_off);
         if (m != MAP_FAILED) {
-          // async SSD -> page-cache readahead; the fault path stays lazy
-          if (file_view_readahead_enabled()) {
-            (void)madvise(m, span, MADV_WILLNEED);
-          }
           view_ptr = (u8*)m + delta;
           file_backed = true;
           map_base = m;
           map_span = span;
           charge_span = (u64)span;
-          log_file_view_once();
+          map_shared = true;
+          kind = mapped_view::VK_FILE_MMAP;
+          handled = true;
         } else {
           trt_mem_budget_discharge_file_view((u64)span);
         }
       }
     }
 #endif
+    if (!handled) {
+      log_large_copy_once();
+    }
+  } else if (!writable_view && core->backing) {
+    if (trt_mem_budget_charge_va(req_len) != 0) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
+    kind = mapped_view::VK_BACKING_ALIAS;
+    view_ptr = core->backing + offset;
+    handled = true;
+  } else {
+    // Read-only file mmap attempt (now MAP_SHARED).
+    if (read_only_view && !flush_back && core->file_handle &&
+        file_view_mode_enabled()) {
+#ifdef __linux__
+      u64 fsz = 0;
+      const int fd = trt_file_host_fd(core->file_handle, &fsz);
+      if (fd >= 0 && fsz > 0 && offset < fsz && req_len <= fsz - offset) {
+        const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+        const u64 base_off = offset & ~(u64)(page - 1);
+        const size_t delta = (size_t)(offset - base_off);
+        const size_t span = delta + (size_t)req_len;
+        if (trt_mem_budget_charge_file_view((u64)span) == 0) {
+          void* m = mmap(nullptr, span, PROT_READ, MAP_SHARED, fd,
+                         (off_t)base_off);
+          if (m != MAP_FAILED) {
+            if (file_view_readahead_enabled()) {
+              (void)madvise(m, span, MADV_WILLNEED);
+            }
+            view_ptr = (u8*)m + delta;
+            file_backed = true;
+            map_base = m;
+            map_span = span;
+            charge_span = (u64)span;
+            map_shared = false;
+            kind = mapped_view::VK_FILE_MMAP;
+            handled = true;
+            log_file_view_once();
+          } else {
+            trt_mem_budget_discharge_file_view((u64)span);
+          }
+        }
+      }
+#endif
+    }
   }
 
-  bool from_be = false;
-  if (!file_backed) {
-    // Budget: the view's bytes join the same ledger as VirtualAlloc commit.
-    // Refusal fails the map honestly (named, 1455) — the guest's streaming
-    // layer retries with a smaller window instead of walking off the 5 GB
-    // cliff and getting the whole process killed by the platform.
-    if (trt_mem_budget_charge_map((u64)req_len) != 0) return nullptr;
+  if (!handled) {
+    // Private-copy path.
+    if (core->file_handle && core->size > (64ull << 20) && writable_view) {
+      log_large_copy_once();
+    }
+    if (trt_mem_budget_charge_map((u64)req_len) != 0) {
+      trt_SetLastError(8);
+      return nullptr;
+    }
     view_ptr = alloc_view_buf((size_t)req_len, &from_be);
     if (!view_ptr) {
       trt_mem_budget_discharge_map((u64)req_len);
-      trt_SetLastError(8 /*ERROR_NOT_ENOUGH_MEMORY*/);
+      trt_SetLastError(8);
       return nullptr;
     }
 
-    // The backend may hand back the SAME address an evicted view used to have
-    // (the pages were released). Any evicted-range record overlapping this
-    // live view is stale from this instant — purge it, or every later
-    // unmap/flush of this live view would be falsely named use-after-evict and
-    // refused.
     for (size_t i = 0; i < g_evicted.size();) {
       const uintptr_t s = g_evicted[i].ptr;
       const uintptr_t e = s + g_evicted[i].bytes;
@@ -726,7 +954,20 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
       }
     }
 
-    if (core->file_handle) {
+    if (core->backing) {
+      if (offset < core->backing_cap) {
+        size_t cp = (size_t)req_len;
+        if (offset + cp > core->backing_cap) {
+          cp = (size_t)(core->backing_cap - offset);
+        }
+        memcpy(view_ptr, core->backing + offset, cp);
+        if (cp < (size_t)req_len) {
+          memset((u8*)view_ptr + cp, 0, (size_t)req_len - cp);
+        }
+      } else {
+        memset(view_ptr, 0, (size_t)req_len);
+      }
+    } else if (core->file_handle) {
       size_t got = 0;
       if (!trt_file_pread(core->file_handle, offset, view_ptr,
                           (size_t)req_len, &got)) {
@@ -739,44 +980,17 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
         memset((u8*)view_ptr + got, 0, (size_t)req_len - got);
       }
     } else {
-      // Lazily allocate shared pagefile backing for reasonable anonymous
-      // mappings
-      if (!core->anon_buf && core->size <= (128ull << 20)) {
-        // the backing buffer is real committed memory: charge it (commit +
-        // VA); on refusal leave anon_buf null — the view still works, it
-        // just reads zeros instead of shared backing (existing graceful path)
-        const u64 sz = core->size;
-        bool charged = false;
-        if (trt_mem_budget_charge_va(sz) == 0) {
-          if (trt_mem_budget_charge_commit(sz) == 0) {
-            charged = true;
-          } else {
-            trt_mem_budget_discharge_va(sz);  // commit refused: roll VA back
-          }
-        }
-        if (charged) {
-          core->anon_buf = (u8*)calloc(1, (size_t)sz);
-          if (core->anon_buf) {
-            core->anon_cap = sz;
-          } else {
-            trt_mem_budget_discharge_commit(sz);
-            trt_mem_budget_discharge_va(sz);
-          }
-        }
-      }
-      if (core->anon_buf && offset < core->anon_cap) {
-        size_t cp = (size_t)req_len;
-        if (offset + cp > core->anon_cap) {
-          cp = (size_t)(core->anon_cap - offset);
-        }
-        memcpy(view_ptr, core->anon_buf + offset, cp);
-      }
+      // zeros already (calloc)
     }
-  }  // if (!file_backed)
+    overlay_from_live_copy_views(core, offset, view_ptr, req_len);
 
-  // A file-backed mapping is already PROT_READ; only the copy path needs a
-  // host re-protect.
-  if (!file_backed) {
+    kind = mapped_view::VK_COPY;
+    file_backed = false;
+  }
+
+  // Alias/copy views sharing backing pages are not backend-protected: the
+  // backing stays RW (shared pages, conflicting per-view protections).
+  if (kind == mapped_view::VK_COPY) {
     const int prot_bits = map_access_to_prot_bits(access, core->protect);
     const trt_backend* be = trt_core_backend();
     if (be && be->protect && prot_bits != (PROT_READ_ | PROT_WRITE_)) {
@@ -791,11 +1005,14 @@ void* TRT_STDCALL trt_MapViewOfFileEx(u64 h, u32 access, u32 off_high,
   mv.core = core;
   mv.flush_on_unmap = flush_back;
   mv.from_be = from_be;
-  mv.stamp = ++g_map_clock;  // LRU touch: this map is the most recent use
+  mv.stamp = ++g_map_clock;
   mv.file_backed = file_backed;
   mv.map_base = map_base;
   mv.map_span = map_span;
   mv.charge_span = charge_span;
+  mv.kind = kind;
+  mv.map_shared = map_shared;
+  mv.cow = cow_view;
   ++core->view_refs;
   g_views.push_back(mv);
 
@@ -817,17 +1034,22 @@ void* TRT_STDCALL trt_MapViewOfFile(u64 h, u32 access, u32 off_high,
 int TRT_STDCALL trt_FlushViewOfFile(void* view, u64 bytes) {
   if (!view) return 0;
   std::lock_guard<std::mutex> lk(g_mem_mu);
-  if (hit_evicted_locked(view, "flush")) return 0;  // view was evicted: gone
+  if (hit_evicted_locked(view, "flush")) return 0;
   const uintptr_t va = (uintptr_t)view;
-  for (mapped_view& mv : g_views) {
+  // Same-ptr alias duplicates: prefer a flushable entry so a read alias
+  // mapped first cannot shadow the writable view's flush.
+  for (int pass = 0; pass < 2; ++pass) {
+   for (mapped_view& mv : g_views) {
+    if (pass == 0 && !mv.flush_on_unmap) continue;
     const uintptr_t base = (uintptr_t)mv.ptr;
     if (va >= base && va < base + mv.bytes) {
-      mv.stamp = ++g_map_clock;  // LRU touch: a flush is active use
+      mv.stamp = ++g_map_clock;
       const size_t sub = (size_t)(va - base);
       size_t len = bytes ? (size_t)bytes : (mv.bytes - sub);
       if (sub + len > mv.bytes) len = mv.bytes - sub;
       return flush_view_locked(mv, sub, len) ? 1 : 0;
     }
+   }
   }
   return 0;
 }
@@ -835,7 +1057,7 @@ int TRT_STDCALL trt_FlushViewOfFile(void* view, u64 bytes) {
 int TRT_STDCALL trt_UnmapViewOfFile(void* view) {
   if (!view) return 0;
   std::lock_guard<std::mutex> lk(g_mem_mu);
-  if (hit_evicted_locked(view, "unmap")) return 0;  // view was evicted: gone
+  if (hit_evicted_locked(view, "unmap")) return 0;
   for (size_t i = 0; i < g_views.size(); ++i) {
     if (g_views[i].ptr == view) {
       const mapped_view mv = g_views[i];
@@ -868,7 +1090,6 @@ static void win32_prot_to_trt(u32 page, unsigned* prot, u32* old_code) {
 int TRT_STDCALL trt_VirtualProtect(void* addr, u64 size, u32 new_protect,
                                    u32* old_protect) {
   {
-    // .152 diagnostic: log VirtualProtect calls (was silent on success).
     char line[256];
     snprintf(line, sizeof(line),
              "kernel32: VirtualProtect(addr=%p size=%llu prot=0x%x)",
@@ -896,8 +1117,6 @@ int TRT_STDCALL trt_VirtualProtect(void* addr, u64 size, u32 new_protect,
   if (!trt_va_prepare_data_range(addr, static_cast<size_t>(size))) return 0;
   const int rc = be->protect((void*)page, aligned, prot);
   if (rc != 0) {
-    // W^X two-phase JIT fallback: when host denies RWX (0x40/0x80), arm as RW
-    // and promote to RX on FlushInstructionCache or first NX fault.
     if ((new_protect & 0xFFu) == 0x40u || (new_protect & 0xFFu) == 0x80u) {
       if (be->protect((void*)page, aligned, TRT_PROT_R | TRT_PROT_W) == 0) {
         u32 prev = old_code;
@@ -928,7 +1147,7 @@ static bool is_current_proc_handle(void* proc) {
 int TRT_STDCALL trt_VirtualProtectEx(void* proc, void* addr, u64 size,
                                      u32 new_protect, u32* old_protect) {
   if (!is_current_proc_handle(proc)) {
-    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    trt_SetLastError(5);
     return 0;
   }
   return trt_VirtualProtect(addr, size, new_protect, old_protect);
@@ -980,9 +1199,6 @@ u64 TRT_STDCALL trt_VirtualQueryEx(void* proc, const void* addr, void* mbi_out,
   return trt_VirtualQuery(addr, mbi_out, len);
 }
 
-// Pressure eviction callback registered with bridge_membudget.cpp.
-// Uses try_to_lock so a charge made while MapViewOfFile already holds g_mem_mu
-// never deadlocks (and never evicts sibling views mid-MapViewOfFile).
 static u64 mem_pressure_evict_cb(int level_pct, u64 committed, u64 budget) {
   (void)committed;
   std::unique_lock<std::mutex> lk(g_mem_mu, std::try_to_lock);
@@ -990,7 +1206,9 @@ static u64 mem_pressure_evict_cb(int level_pct, u64 committed, u64 budget) {
 
   size_t clean_count = 0;
   for (const mapped_view& v : g_views) {
-    if (!v.flush_on_unmap && !v.file_backed) ++clean_count;
+    if (v.flush_on_unmap || v.file_backed) continue;
+    if (v.kind == mapped_view::VK_BACKING_ALIAS) continue;
+    ++clean_count;
   }
   const size_t min_keep = (level_pct < 90) ? 1 : 0;
   if (clean_count <= min_keep) return 0;
@@ -1004,6 +1222,7 @@ static u64 mem_pressure_evict_cb(int level_pct, u64 committed, u64 budget) {
     u64 best_stamp = ~0ull;
     for (size_t i = 0; i < g_views.size(); ++i) {
       if (g_views[i].flush_on_unmap || g_views[i].file_backed) continue;
+      if (g_views[i].kind == mapped_view::VK_BACKING_ALIAS) continue;
       if (g_views[i].stamp < best_stamp) {
         best_stamp = g_views[i].stamp;
         best = i;

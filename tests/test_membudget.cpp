@@ -280,20 +280,40 @@ int run_small_budget_probe() {
   }
 
   // --- mapped views join the same ledger ---
+  // Shared-section semantics: an anon core's single backing store is charged
+  // ONCE (commit + VA) at first map; alias views charge VA only and add
+  // nothing to the mapped subclass. Backing lives until the handle closes.
   u64 mf = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0,
-                                  (u32)(16ULL * MB), nullptr);
+                                  (u32)(8ULL * MB), nullptr);
   CHECK(mf != 0, "anon mapping core created");
   void* v = trt_MapViewOfFile(mf, 0x04 /*READ*/, 0, 0, 4ULL * MB);
   CHECK(v != nullptr, "MapViewOfFile 4 MB succeeds");
-  CHECK(trt_mem_budget_mapped() == 4ULL * MB,
-        "mapped-view subclass counts the view bytes");
-  CHECK(trt_mem_budget_committed() == before + 4ULL * MB,
-        "mapped bytes charge the shared ledger");
-  void* v2 = trt_MapViewOfFile(mf, 0x04, 0, 0, 14ULL * MB);
-  CHECK(v2 == nullptr, "map past the remaining budget refuses");
-  CHECK(trt_UnmapViewOfFile(v) == 1, "unmap succeeds");
+  CHECK(trt_mem_budget_mapped() == 0,
+        "alias view adds no mapped-subclass bytes (backing charged once)");
+  CHECK(trt_mem_budget_committed() == before + 8ULL * MB,
+        "backing store charges the shared ledger once (8 MB)");
+  void* v2 = trt_MapViewOfFile(mf, 0x04, 0, 0, 8ULL * MB);
+  CHECK(v2 == v, "second alias view of the same offset returns the same ptr");
+  CHECK(trt_mem_budget_committed() == before + 8ULL * MB,
+        "second alias view adds no commit");
+  CHECK(trt_UnmapViewOfFile(v) == 1 && trt_UnmapViewOfFile(v2) == 1,
+        "both alias views unmap");
+  CHECK(trt_mem_budget_committed() == before + 8ULL * MB,
+        "backing stays committed while the mapping handle is open");
+  CHECK(trt_mem_close_handle((void*)(uintptr_t)mf) == 1,
+        "mapping handle closes");
   CHECK(trt_mem_budget_mapped() == 0 && trt_mem_budget_committed() == before,
-        "unmap discharges the view bytes fully");
+        "close discharges the backing fully");
+  // Honest failure: a backing that cannot fit the budget refuses the map
+  // (never a private/zeros view pretending to be shared).
+  u64 mf_big = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0,
+                                      (u32)(32ULL * MB), nullptr);
+  CHECK(mf_big != 0, "oversized anon mapping core created");
+  CHECK(trt_MapViewOfFile(mf_big, 0x04, 0, 0, 4ULL * MB) == nullptr,
+        "map whose backing exceeds the budget refuses honestly");
+  CHECK(trt_mem_budget_committed() == before,
+        "refused backing charge leaves the ledger untouched");
+  trt_mem_close_handle((void*)(uintptr_t)mf_big);
 
   // --- report line ---
   char rep[256];
@@ -562,28 +582,34 @@ int main(int argc, char** argv) {
     CHECK(trt_mem_budget_committed() == base_committed,
           "ledger returns cleanly to baseline after pressure eviction tests");
 
-    // Clean LRU mapped view eviction under 80% pressure from VirtualAlloc/commit.
-    // Anon mapping backing buffer is 16 MB + two 8 MB clean views = 32 MB committed.
+    // Alias views under 80% pressure: the backing store (16 MB) is charged
+    // once; alias views hold no commit of their own, so the pressure
+    // callback must NOT evict them (eviction would reclaim nothing and
+    // break live shared views). Copy-view pressure eviction is covered by
+    // the ceiling/LRU suite (test_mem_crash).
     g_cb_free_on_100 = false;
+    const u64 pre_ev_c = trt_mem_budget_committed();
     u64 mf_ev = trt_CreateFileMappingW((u64)-1, nullptr, 0x04, 0,
                                        (u32)(16ULL * MB), nullptr);
     void* mv1 = trt_MapViewOfFile(mf_ev, 0x04 /*READ*/, 0, 0, 8ULL * MB);
     void* mv2 = trt_MapViewOfFile(mf_ev, 0x04 /*READ*/, 0, 0, 8ULL * MB);
-    CHECK(mv1 != nullptr && mv2 != nullptr &&
-              trt_mem_budget_mapped() == base_mapped + 16ULL * MB,
-          "two 8 MB clean views map into the 100 MB budget");
-    // Crossing 80% via commit triggers bridge_mem's registered pressure callback,
-    // which evicts the older clean LRU view (mv1) while keeping mv2.
+    CHECK(mv1 != nullptr && mv2 == mv1 &&
+              trt_mem_budget_mapped() == base_mapped &&
+              trt_mem_budget_committed() == pre_ev_c + 16ULL * MB,
+          "two alias views share one 16 MB backing, no mapped-subclass bytes");
     const u64 cur_c = trt_mem_budget_committed();
     const u64 push85 = (85ULL * MB > cur_c) ? (85ULL * MB - cur_c) : 0;
     CHECK(trt_mem_budget_charge_commit(push85) == 0,
-          "commit crosses 80% with two clean views live");
-    CHECK(trt_mem_budget_mapped() == base_mapped + 8ULL * MB,
-          "80% pressure automatically evicts oldest clean LRU view (16 MB -> 8 MB)");
+          "commit crosses 80% with two alias views live");
+    CHECK(trt_mem_budget_mapped() == base_mapped,
+          "80% pressure does not evict alias views (nothing to reclaim)");
     trt_mem_budget_discharge_commit(push85);
-    CHECK(trt_UnmapViewOfFile(mv2) == 1 &&
+    CHECK(trt_UnmapViewOfFile(mv1) == 1 && trt_UnmapViewOfFile(mv2) == 1,
+          "both alias views survive pressure and unmap cleanly");
+    CHECK(trt_mem_close_handle((void*)(uintptr_t)mf_ev) == 1 &&
+              trt_mem_budget_committed() == pre_ev_c &&
               trt_mem_budget_mapped() == base_mapped,
-          "remaining view unmaps cleanly with zero mapped-ledger drift");
+          "close discharges backing with zero ledger drift");
 
     trt_mem_budget_unregister_pressure_cb(test_cb);
 
