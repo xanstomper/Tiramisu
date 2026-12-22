@@ -1321,7 +1321,9 @@ HRESULT STDMETHODCALLTYPE overlay_sc_present1(
   return g_sc_real_present1(self, sync, flags, params);
 }
 
-void install_overlay_present_detour(IDXGISwapChain* sc) {
+// Staged for FNA passthrough guests but not yet wired to any swapchain
+// creation path; [[maybe_unused]] keeps the staged code warning-free.
+[[maybe_unused]] void install_overlay_present_detour(IDXGISwapChain* sc) {
   if (!sc) return;
   void** vtbl = *reinterpret_cast<void***>(sc);
   if (vtbl == g_sc_vtbl_clone) return;  // already detoured

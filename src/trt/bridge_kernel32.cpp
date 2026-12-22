@@ -742,6 +742,7 @@ static u32 ww_host_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs,
   return (u32)-1;  // no host fallback; caller uses the emulator below
 #endif
 }
+#if !defined(_WIN32)
 static bool eh_trace_enabled();
 static bool ww_pagemap_entry_dirty(u64 pagemap_off) {
   // returns 1 dirty, 0 clean, -1 error. Requires PRESENT: this kernel marks
@@ -757,9 +758,6 @@ static bool ww_pagemap_entry_dirty(u64 pagemap_off) {
 // answer "0 dirty pages" to a GC = heap corruption. Probe before trust.
 static bool ww_softdirty_works() {
   static const bool works = [] {
-#if defined(_WIN32)
-    return false;  // console uses real GetWriteWatch passthrough
-#else
     // NO clear_refs here: "4" clears soft-dirty bits PROCESS-WIDE and would
     // wipe the dirty bits of memory the caller already wrote (measured:
     // first GWW call returned n=0 for pages written before it). A fresh
@@ -778,10 +776,11 @@ static bool ww_softdirty_works() {
     close(pm);
     munmap(p, sz);
     return ok;
-#endif
   }();
   return works;
 }
+#endif
+
 u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs,
                                   u64* count, u32* gran) {
   if (!addr || !count || !gran || (flags & ~1u)) {
@@ -5388,12 +5387,14 @@ static_assert(sizeof(trt_dispatcher_ctx) == 88, "Win64 DISPATCHER_CONTEXT size")
 
 
 // Win64 x64 CONTEXT register offsets (verified against mingw winnt.h; 0x4d0 B)
+#if !defined(_WIN32) && defined(__x86_64__)
 constexpr size_t k_ctx_flags  = 0x030;
+constexpr size_t k_ctx_size   = 0x4D0;
+#endif
 constexpr size_t k_ctx_eflags = 0x044;
 constexpr size_t k_ctx_rax    = 0x078;
 constexpr size_t k_ctx_rip    = 0x0F8;
 constexpr size_t k_ctx_xmm0   = 0x1A0;
-constexpr size_t k_ctx_size   = 0x4D0;
 
 inline u64 ctx_gpr(const u8* c, u8 reg) {
   u64 v = 0;

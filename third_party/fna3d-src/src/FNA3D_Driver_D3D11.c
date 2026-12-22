@@ -615,7 +615,7 @@ static void D3D11_INTERNAL_LogError(
 
 	/* Try to get the message from the system errors. */
 #ifdef _WIN32
-	dwChars = FormatMessage(
+	dwChars = FormatMessageA(
 		FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
 		NULL,
 		res,

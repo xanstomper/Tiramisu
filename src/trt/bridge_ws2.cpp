@@ -44,9 +44,9 @@
 
 namespace {
 
-void ws2_log(const char* s) { trt_core_log(s); }
-
 #if !defined(_WIN32)
+
+void ws2_log(const char* s) { trt_core_log(s); }
 
 // ---------- Win64 ABI constants & structs ---------------------------------
 constexpr u64 k_invalid_socket = ~(u64)0;

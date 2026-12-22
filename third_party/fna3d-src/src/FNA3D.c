@@ -152,7 +152,6 @@ uint32_t FNA3D_PrepareWindowAttributes(void)
 	uint32_t result = 0;
 	uint32_t i;
 	const char *hint = SDL_GetHint("FNA3D_FORCE_DRIVER");
-	const char *gpuhint;
 
 	/* We used to have our own Vulkan renderer, but that work is now in SDL
 	 * instead. For maximum compatibility, alias this to SDL_GPU!
@@ -161,6 +160,7 @@ uint32_t FNA3D_PrepareWindowAttributes(void)
 	 * -flibit
 	 */
 #ifdef USE_SDL3
+	const char *gpuhint;
 	if (hint != NULL)
 	{
 		gpuhint = NULL;
