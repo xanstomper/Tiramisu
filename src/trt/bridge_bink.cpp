@@ -24,6 +24,7 @@
 #include "trt.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +35,29 @@ namespace {
 namespace binklog { static void line(const char* s) { trt_core_log(s); } }
 #define log_line(s_) binklog::line(s_)
 
+// The guest-visible BINK prefix. The first 13 u32 (0-48) are the stable
+// Bink 1 header fields; everything after SndSize is the real BINK struct
+// layout (BinkSDK bink.h: FrameRects[8], NumRects, FrameBuffers, MaskPlane,
+// MaskPitch, MaskLength, LargestFrameSize, InternalFrames, NumTracks at 216).
+// The bridge used to stop at SndSize and put NumTracks at 52 (FrameRects[0].Left
+// in the real layout), so a guest reading BINK::NumTracks got host state.
+struct BinkRect {
+  int left, top, width, height;
+};
+struct BinkPlane {
+  int allocate;
+  void* buffer;
+  unsigned int pitch;
+};
+struct BinkFramePlaneSet {
+  BinkPlane y, cr, cb, a;
+};
+struct BinkFrameBuffers {
+  int total_frames;
+  unsigned int ya_width, ya_height, crc_width, crc_height;
+  unsigned int frame_num;
+  BinkFramePlaneSet frames[2];
+};
 struct BinkHeader {
   unsigned int Width;
   unsigned int Height;
@@ -48,8 +72,20 @@ struct BinkHeader {
   unsigned int Size;
   unsigned int FrameSize;
   unsigned int SndSize;
-  unsigned int NumTracks;
+  BinkRect FrameRects[8];
+  int NumRects;
+  BinkFrameBuffers* FrameBuffers;
+  void* MaskPlane;
+  unsigned int MaskPitch;
+  unsigned int MaskLength;
+  unsigned int LargestFrameSize;
+  unsigned int InternalFrames;
+  int NumTracks;
 };
+
+static_assert(offsetof(BinkHeader, NumTracks) == 216, "BINK::NumTracks must be at the real 216-byte offset");
+static_assert(offsetof(BinkHeader, NumRects) == 180, "BINK::NumRects must be at 180");
+static_assert(sizeof(BinkHeader) == 224, "BINK prefix through NumTracks must be 224 bytes");
 
 // BinkSetMemory replaces the allocator the DLL uses for its own blocks; the
 // bridge honours it for the frame-buffer sets it hands out.
@@ -184,6 +220,9 @@ static void bink_parse_header(FILE* fp, BinkHeader* hdr,
   hdr->FrameRateDiv = u32_at(32) ? u32_at(32) : 1u;
   hdr->NumTracks = u32_at(40);
   hdr->SndSize = 0;  // the audio blocks are interleaved; the header has no size
+  hdr->NumRects = 0;         // BinkGetRects is not implemented (named-silent)
+  hdr->LargestFrameSize = hdr->FrameSize;  // header offset 12 = largest frame
+  hdr->InternalFrames = 0;
   hdr->FrameNum = 1;
   hdr->LastFrameNum = 1;
 }

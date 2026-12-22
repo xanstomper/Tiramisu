@@ -68,7 +68,19 @@ struct BinkHeader {
   unsigned int Size;
   unsigned int FrameSize;
   unsigned int SndSize;
-  unsigned int NumTracks;
+  // Real BINK layout (BinkSDK bink.h) through NumTracks: the bridge now
+  // publishes NumTracks at offset 216, not at the old compact 52.
+  struct BinkRect {
+    int left, top, width, height;
+  } FrameRects[8];
+  int NumRects;
+  void* FrameBuffers;
+  void* MaskPlane;
+  unsigned int MaskPitch;
+  unsigned int MaskLength;
+  unsigned int LargestFrameSize;
+  unsigned int InternalFrames;
+  int NumTracks;
 };
 void* TRT_GUEST_ABI bink_BinkOpen(const void* file, unsigned flags);
 void* TRT_GUEST_ABI bink_BinkOpenDirect(const char* name, unsigned flags);
