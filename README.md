@@ -28,7 +28,7 @@ Wine's job, targeting UWP instead of POSIX.
 </div>
 
 > [!IMPORTANT]
-> **New in v0.2.26.0 — out now. Everything below was tested live on a Series S:**
+> **New in v0.2.27.0 — out now. Everything below was tested live on a Series S:**
 > - The in-game menu works now. Press F9, or View+Menu on the controller, while a game is running. Resume, switch to another game, check Steam, or go back home, without closing the game. The game gets no input while the menu is open.
 > - Mods work now. Enabled mods load when a game launches. Manage them on the console in Tools, Mods, or in the dashboard Mod Manager, where you can drop in a zip file or loose files.
 > - Steam is finished. Sign in with a QR code, see your library and the store, and download games. Buying a game shows a QR code and finishes in the Steam app on your phone.
@@ -49,6 +49,11 @@ Wine's job, targeting UWP instead of POSIX.
 >
 > ![Mods](docs/showcase/mods-picker.jpg)
 
+> **Version note:** `master` is v0.2.27.0 (`package/AppxManifest.xml`) plus two
+> README-only commits. Later tags in the `v0.2.28`–`v0.2.54` range, including
+> `v0.2.54.0`, live only on the unmerged
+> `feat/wine-msix-lane1`–`feat/wine-msix-lane10` branches and are not in this
+> tree. See [docs/VERSIONS.md](docs/VERSIONS.md).
 
 ---
 

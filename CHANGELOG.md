@@ -1,5 +1,49 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Offline console pipeline rehearsal: `tests/py_tools/fake_portal.py` (TLS, CSRF,
+  basic auth) + `tests/py_tools/test_console_e2e.py` (install → upload →
+  rerun-skip → launch → proof, plus error paths).
+- Generated title matrix: `tools/title-matrix.py` (`--check`) +
+  `docs/proof/titles.json`, with `<!-- title-matrix:measured -->` markers in
+  `docs/title-matrix.md`. `console.py proof` now points at `proof.json` +
+  the generator.
+- FSB5 hardening: `trt_fsb5_header_sane` / `trt_fsb5_sample_sane` envelope
+  checks, 64-bit name-table compare, `bad_alloc` guards in `fsb_parse` and
+  `get_decoded`. Offline `tests/test_fsb5_sanity.cpp` (15 checks) wired as
+  build-test §43c.
+- Console-usable FSB5 toggle: `fsb_decode` setting (ini key + per-game
+  `tiramisu.profile.ini`), pushed from `main.cpp` via `trt_fsb5_set_console_decode`.
+- `game-stage.py --set KEY=VALUE` for per-game ini + `settings` in `staging.json`.
+- `docs/known-issues.md`, `docs/troubleshooting.md`, `docs/crash-reporting-plan.md`.
+
+### Fixed
+- `console.py` now prints `ERROR: …` on connect failure instead of a traceback.
+- `devportal.py` misleading 401 message corrected.
+
+### Changed
+- `docs/title-matrix.md`, `GAP-MAP.md`, `docs/04-support-roadmap.md`, `README.md`
+  updated to reflect measured vs. unmeasured state.
+
+## [0.2.27.0] — launcher frame pacing, in-app update notifications, and the Agent companion app
+
+`master` is v0.2.27.0 per `package/AppxManifest.xml`; it is two commits after
+the `v0.2.27.0` tag (`000baca`, `35c2c75`), both README-only. The tagged
+release adds the launcher frame-pacing fix, in-app update checking with a
+once-per-version popup and QR code plus a settings toggle, the Tiramisu Agent
+companion app, kernel32 handle/SEH/bridge work, x86 engine updates, and the
+accumulated `[Unreleased]` items listed above (offline console pipeline
+rehearsal, generated title matrix, FSB5 hardening, and documentation updates).
+
+> **Branch divergence:** later tags in the `v0.2.28`–`v0.2.54` range, including
+> `v0.2.54.0`, exist only on the unmerged
+> `feat/wine-msix-lane1`–`feat/wine-msix-lane10` branches. They are not on
+> `master`, and this changelog is not their release history.
+>
+> See [docs/VERSIONS.md](docs/VERSIONS.md).
+
 ## [0.2.5.12] — Cuphead rendering and input
 
 - Fix D3D11 presentation state isolation, DXBC signature blobs, and the Win32 window sizing sequence used by normal Play.
@@ -122,33 +166,6 @@ all subsystems, known limitations, the commit history, and a file inventory.
 Format: [Keep a Changelog](https://keepachangelog.com/). Versions follow the
 AppxManifest `Version` field (`Major.Minor.Patch.Build`).
 
-## [Unreleased]
-
-### Added
-- Offline console pipeline rehearsal: `tests/py_tools/fake_portal.py` (TLS, CSRF,
-  basic auth) + `tests/py_tools/test_console_e2e.py` (install → upload →
-  rerun-skip → launch → proof, plus error paths).
-- Generated title matrix: `tools/title-matrix.py` (`--check`) +
-  `docs/proof/titles.json`, with `<!-- title-matrix:measured -->` markers in
-  `docs/title-matrix.md`. `console.py proof` now points at `proof.json` +
-  the generator.
-- FSB5 hardening: `trt_fsb5_header_sane` / `trt_fsb5_sample_sane` envelope
-  checks, 64-bit name-table compare, `bad_alloc` guards in `fsb_parse` and
-  `get_decoded`. Offline `tests/test_fsb5_sanity.cpp` (15 checks) wired as
-  build-test §43c.
-- Console-usable FSB5 toggle: `fsb_decode` setting (ini key + per-game
-  `tiramisu.profile.ini`), pushed from `main.cpp` via `trt_fsb5_set_console_decode`.
-- `game-stage.py --set KEY=VALUE` for per-game ini + `settings` in `staging.json`.
-- `docs/known-issues.md`, `docs/troubleshooting.md`, `docs/crash-reporting-plan.md`.
-
-### Fixed
-- `console.py` now prints `ERROR: …` on connect failure instead of a traceback.
-- `devportal.py` misleading 401 message corrected.
-
-### Changed
-- `docs/title-matrix.md`, `GAP-MAP.md`, `docs/04-support-roadmap.md`, `README.md`
-  updated to reflect measured vs. unmeasured state.
-
-## [0.2.2.171] — current shipped build
+## [0.2.2.171] — historical baseline
 
 Baseline. See `git log` for prior history.
