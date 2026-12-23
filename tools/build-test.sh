@@ -1475,6 +1475,17 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_conformance"
 "$out/test_conformance"
 
+# --- 50b. Wine-coverage inverse ratchet (PROPOSED, R2 2026-12-22): section
+#         50 proves claimed symbols answer the ABI question; this proves
+#         the unclaimed Wine surface does not grow silently.  Wine export
+#         universe (tests/wine-exports.snapshot + gen_abi_arity.inc)
+#         minus the builtin registry, compared with
+#         tests/wine-coverage-gaps.baseline; fails only on NEW gaps.
+#         Offline, deterministic, no build.  See the tool header for the
+#         universe limits (spec snapshot covers cached specs only). ---
+python3 tools/wine_coverage_ratchet.py --check
+python3 -m unittest tests.py_tools.test_wine_coverage_ratchet
+
 # --- 51. waveOut is a REAL device: enumerable, readable caps, PCM-only open,
 #         and write/prepare/position honour the WAVEHDR contract ---
 clang++ -std=c++20 -O2 -Wall -no-pie \
