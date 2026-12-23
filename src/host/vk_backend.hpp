@@ -123,7 +123,10 @@ struct vk_state {
   std::map<uint64_t, pipe_rec> pipes;
   std::map<uint64_t, buf_rec> bufs;
   std::map<uint64_t, img_rec> imgs;
-  std::map<uint64_t, ID3D11SamplerState*> samps;
+  // Keyed by the FULL normalized sampler desc: distinct guest states
+  // can never collide (the old min/mag/addressUV hash key dropped
+  // anisotropy, compare, LOD and border state).
+  std::map<trt_sampler_desc, ID3D11SamplerState*> samps;
 };
 
 inline vk_state g_vkrt;
@@ -748,28 +751,69 @@ inline bool ensure_dyn_cb(ID3D11Buffer*& cb, uint32_t& cap, uint32_t want_bytes,
   return true;
 }
 
-inline ID3D11SamplerState* get_or_create_sampler(uint32_t minf, uint32_t magf,
-                                                 uint32_t addru, uint32_t addrv) {
-  uint64_t key = 0x517cc1b727220a95ull;
-  key = fnv64_mix(key, minf);
-  key = fnv64_mix(key, magf);
-  key = fnv64_mix(key, addru);
-  key = fnv64_mix(key, addrv);
-  auto it = g_vkrt.samps.find(key);
+// The canonical desc enums carry D3D11 numeric values (sampler_state.h);
+// pin that here where <d3d11.h> is available.
+static_assert(TRT_SAMP_ADDR_WRAP == D3D11_TEXTURE_ADDRESS_WRAP &&
+                  TRT_SAMP_ADDR_MIRROR == D3D11_TEXTURE_ADDRESS_MIRROR &&
+                  TRT_SAMP_ADDR_CLAMP == D3D11_TEXTURE_ADDRESS_CLAMP &&
+                  TRT_SAMP_ADDR_BORDER == D3D11_TEXTURE_ADDRESS_BORDER &&
+                  TRT_SAMP_ADDR_MIRROR_ONCE == D3D11_TEXTURE_ADDRESS_MIRROR_ONCE,
+              "sampler address values must match D3D11");
+static_assert(TRT_SAMP_CMP_NEVER == D3D11_COMPARISON_NEVER &&
+                  TRT_SAMP_CMP_LESS_EQUAL == D3D11_COMPARISON_LESS_EQUAL &&
+                  TRT_SAMP_CMP_ALWAYS == D3D11_COMPARISON_ALWAYS,
+              "sampler compare values must match D3D11");
+static_assert(TRT_SAMP_FILTER_MIN_MAG_MIP_POINT == D3D11_FILTER_MIN_MAG_MIP_POINT &&
+                  TRT_SAMP_FILTER_MIN_MAG_MIP_LINEAR == D3D11_FILTER_MIN_MAG_MIP_LINEAR &&
+                  TRT_SAMP_FILTER_ANISOTROPIC == D3D11_FILTER_ANISOTROPIC &&
+                  TRT_SAMP_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR ==
+                      D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR &&
+                  TRT_SAMP_FILTER_COMPARISON_ANISOTROPIC ==
+                      D3D11_FILTER_COMPARISON_ANISOTROPIC,
+              "sampler filter values must match D3D11");
+
+inline ID3D11SamplerState* get_or_create_sampler(trt_sampler_desc desc) {
+  trt_sampler_normalize(&desc, nullptr);
+  auto it = g_vkrt.samps.find(desc);
   if (it != g_vkrt.samps.end()) return it->second;
 
   D3D11_SAMPLER_DESC sd{};
-  sd.Filter = (minf || magf) ? D3D11_FILTER_MIN_MAG_MIP_LINEAR
-                             : D3D11_FILTER_MIN_MAG_MIP_POINT;
-  sd.AddressU = vk_to_addr(addru);
-  sd.AddressV = vk_to_addr(addrv);
-  sd.AddressW = sd.AddressU;
-  sd.MaxAnisotropy = 1;
-  sd.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
-  sd.MaxLOD = D3D11_FLOAT32_MAX;
+  sd.Filter = (D3D11_FILTER)desc.filter;
+  sd.AddressU = (D3D11_TEXTURE_ADDRESS_MODE)desc.addr_u;
+  sd.AddressV = (D3D11_TEXTURE_ADDRESS_MODE)desc.addr_v;
+  sd.AddressW = (D3D11_TEXTURE_ADDRESS_MODE)desc.addr_w;
+  sd.MipLODBias = desc.mip_lod_bias;
+  sd.MaxAnisotropy = desc.max_anisotropy;
+  sd.ComparisonFunc = (D3D11_COMPARISON_FUNC)desc.compare_func;
+  for (int i = 0; i < 4; ++i) sd.BorderColor[i] = desc.border_color[i];
+  sd.MinLOD = desc.min_lod;
+  sd.MaxLOD = desc.max_lod;
   ID3D11SamplerState* ss = nullptr;
-  g_vkrt.dev->CreateSamplerState(&sd, &ss);
-  g_vkrt.samps[key] = ss;
+  HRESULT hr = g_vkrt.dev->CreateSamplerState(&sd, &ss);
+  if (FAILED(hr) || !ss) {
+    // Named failure + a defined fallback: leaving the previous sampler
+    // bound (the old nullptr behaviour) samples with stale state.
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      char buf[192];
+      snprintf(buf, sizeof(buf),
+               "[vk] CreateSamplerState failed hr=0x%08lx filter=0x%x "
+               "aniso=%u cmp=%u lod=[%g,%g] bias=%g; using trilinear wrap",
+               (unsigned long)hr, desc.filter, desc.max_anisotropy,
+               desc.compare_func, desc.min_lod, desc.max_lod,
+               desc.mip_lod_bias);
+      trt_core_log(buf);
+    }
+    D3D11_SAMPLER_DESC fb{};
+    fb.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    fb.AddressU = fb.AddressV = fb.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    fb.MaxAnisotropy = 1;
+    fb.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+    fb.MaxLOD = D3D11_FLOAT32_MAX;
+    g_vkrt.dev->CreateSamplerState(&fb, &ss);
+  }
+  g_vkrt.samps[desc] = ss;
   return ss;
 }
 
@@ -1571,11 +1615,11 @@ inline void bind_descriptor_table(const trt_vk_desc_binding* bindings, u32 count
       auto iit = g_vkrt.imgs.find(b.img_id);
       if (iit != g_vkrt.imgs.end()) bind_srv(iit->second.srv);
     } else if (b.kind == SPV_BIND_SAMPLER) {
-      bind_smp(reg, get_or_create_sampler(b.min_filter, b.mag_filter, b.addr_u, b.addr_v));
+      bind_smp(reg, get_or_create_sampler(b.sampler));
     } else if (b.kind == SPV_BIND_COMBINED_IMG_SMP) {
       auto iit = g_vkrt.imgs.find(b.img_id);
       if (iit != g_vkrt.imgs.end()) bind_srv(iit->second.srv);
-      bind_smp(b.smp_reg, get_or_create_sampler(b.min_filter, b.mag_filter, b.addr_u, b.addr_v));
+      bind_smp(b.smp_reg, get_or_create_sampler(b.sampler));
     } else if (b.kind == SPV_BIND_STORAGE_IMG) {
       auto iit = g_vkrt.imgs.find(b.img_id);
       if (iit != g_vkrt.imgs.end() && iit->second.uav && is_compute && reg < 8u) {

@@ -587,7 +587,13 @@ struct vk_img_obj {
   u64 mem_off = 0;
 };
 struct vk_img_view_obj { u64 id = 0; u64 image_id = 0; u32 format = 0; };
-struct vk_sampler_obj { u64 id = 0; u32 min_filter = 1; u32 mag_filter = 1; u32 addr_u = 0; u32 addr_v = 0; };
+struct vk_sampler_obj {
+  u64 id = 0;
+  // Full guest sampler state, converted at vkCreateSampler time
+  // (sampler_state.h). sRGB border conversion is applied per-binding
+  // at draw time, where the image view format is known.
+  trt_sampler_desc desc = trt_sampler_desc_default();
+};
 struct vk_shader_obj { u64 id = 0; std::vector<u32> spv; };
 
 struct vk_pipe_binding_map {
@@ -690,6 +696,11 @@ struct vk_device_obj {
   std::map<u64, vk_shader_obj> shaders;
   std::map<u64, vk_pipe_obj> pipes;
   std::map<u64, vk_desc_set_obj> dsets;
+  // Descriptor set layout -> binding -> immutable sampler handle.
+  // Immutable samplers are part of the layout, not the descriptor
+  // write; dropping them (the old behaviour) left those bindings with
+  // no sampler state at all.
+  std::map<u64, std::map<u32, u64>> layout_immutable_samplers;
   std::map<u64, std::vector<vk_desc_tmpl_entry>> desc_templates;
   std::map<u64, vk_rp_obj> rps;
   std::map<u64, vk_fb_obj> fbs;
@@ -853,10 +864,15 @@ static void exec_cmdbuf_state(vk_device_obj* d, const vk_cmdbuf_obj* cb,
       if (val->img_view && d->views.count(val->img_view)) {
         db.img_id = d->views[val->img_view].image_id;
       }
+      db.sampler = trt_sampler_desc_default();
       if (val->sampler && d->samps.count(val->sampler)) {
         const auto& s = d->samps[val->sampler];
-        db.min_filter = s.min_filter; db.mag_filter = s.mag_filter;
-        db.addr_u = s.addr_u; db.addr_v = s.addr_v;
+        u32 view_fmt = 0;
+        if (val->img_view && d->views.count(val->img_view))
+          view_fmt = d->views[val->img_view].format;
+        db.sampler = trt_sampler_apply_srgb_border(
+            s.desc, trt_vk_format_is_srgb(view_fmt), nullptr);
+        db.has_sampler = 1;
       }
       out.push_back(db);
     }
@@ -1337,7 +1353,21 @@ void TRT_GUEST_ABI trt_vkGetPhysicalDeviceProperties(void*, VkPhysicalDeviceProp
   // sparse not bridged: all sparse properties honestly false (zeroed)
 }
 void TRT_GUEST_ABI trt_vkGetPhysicalDeviceProperties2(void* pd, VkPhysicalDeviceProperties2* p2) {
-  if (p2) trt_vkGetPhysicalDeviceProperties(pd, &p2->properties);
+  if (!p2) return;
+  trt_vkGetPhysicalDeviceProperties(pd, &p2->properties);
+  // Walk the chain for the sampler property struct we implement;
+  // unknown structs are left untouched (forward-compat).
+  struct pnext_hdr { u32 sType; const void* pNext; };
+  for (const pnext_hdr* p = (const pnext_hdr*)p2->pNext; p;
+       p = (const pnext_hdr*)p->pNext) {
+    if (p->sType == 1000287001u) {
+      // VkPhysicalDeviceCustomBorderColorPropertiesEXT:
+      // maxCustomBorderColorSamplers at offset 16. Matches the
+      // advertised maxSamplerAllocationCount; the host cache is
+      // keyed by desc and has no smaller structural limit.
+      *(u32*)((u8*)p + 16) = 2048;
+    }
+  }
 }
 // ---- Honest feature reporting (shared by queries + vkCreateDevice) --------
 // Every feature struct here is (sType, pNext, N x VkBool32) with the first
@@ -1376,8 +1406,11 @@ void TRT_GUEST_ABI trt_vkGetPhysicalDeviceProperties2(void* pd, VkPhysicalDevice
 //  - timelineSemaphore: real per-semaphore counters (create/signal/get);
 //    waits are trivially satisfied because submits execute synchronously.
 //  - drawIndirectCount: exec reads the count buffer, clamps, and draws.
-//  - samplerMirrorClampToEdge: vkCreateSampler stores the address modes and
-//    the D3D11 backend maps mode 4 to D3D11_TEXTURE_ADDRESS_MIRROR_ONCE.
+//  - samplerMirrorClampToEdge: vkCreateSampler converts the full sampler
+//    state (sampler_state.h); mode 4 maps to D3D11 MIRROR_ONCE, which is
+//    mirror-once-then-clamp, the same sampling as MIRROR_CLAMP_TO_EDGE.
+//  - customBorderColor (+WithoutFormat): the custom colour is parsed
+//    from the pNext chain into the D3D11 sampler border colour.
 
 // VkStructureType values (Khronos; the KHR aliases share the same value).
 static constexpr u32 VK_STYPE_VULKAN_11_FEATURES_V = 49u;
@@ -1388,6 +1421,7 @@ static constexpr u32 VK_STYPE_TIMELINE_SEMAPHORE_FEATURES_V = 1000207000u;
 static constexpr u32 VK_STYPE_BUFFER_DEVICE_ADDRESS_FEATURES_V = 1000257000u;
 static constexpr u32 VK_STYPE_SYNCHRONIZATION_2_FEATURES_V = 1000314007u;
 static constexpr u32 VK_STYPE_DYNAMIC_RENDERING_FEATURES_V = 1000044003u;
+static constexpr u32 VK_STYPE_CUSTOM_BORDER_COLOR_FEATURES_V = 1000287002u;
 
 // Header shared by every pNext-chained struct: sType at 0, pNext at 8.
 struct vk_pnext_hdr { u32 sType; const void* pNext; };
@@ -1472,6 +1506,15 @@ static void fill_synchronization2_features(VkPhysicalDeviceSynchronization2Featu
 static void fill_timeline_semaphore_features(VkPhysicalDeviceTimelineSemaphoreFeatures* f) {
   f->timelineSemaphore = VK_TRUE;
 }
+static void fill_custom_border_color_features(void* s) {
+  // VkPhysicalDeviceCustomBorderColorFeaturesEXT bools at offset 16:
+  // customBorderColor, customBorderColorWithoutFormat. Both real:
+  // vkCreateSampler parses the custom colour and the D3D11 sampler
+  // border colour is an arbitrary float4 with no format to match.
+  u32* b = (u32*)((u8*)s + 16);
+  b[0] = VK_TRUE;
+  b[1] = VK_TRUE;
+}
 
 // Fills a known feature struct in place (sType/pNext untouched). Returns
 // false for unknown sTypes — the caller leaves those alone.
@@ -1498,6 +1541,9 @@ static bool fill_feature_struct(u32 sType, void* s) {
     case VK_STYPE_TIMELINE_SEMAPHORE_FEATURES_V:
       fill_timeline_semaphore_features((VkPhysicalDeviceTimelineSemaphoreFeatures*)s);
       return true;
+    case VK_STYPE_CUSTOM_BORDER_COLOR_FEATURES_V:
+      fill_custom_border_color_features(s);
+      return true;
     default: return false;
   }
 }
@@ -1516,6 +1562,7 @@ static u32 feature_struct_bool_count(u32 sType) {
     case VK_STYPE_DYNAMIC_RENDERING_FEATURES_V: return 1;
     case VK_STYPE_SYNCHRONIZATION_2_FEATURES_V: return 1;
     case VK_STYPE_TIMELINE_SEMAPHORE_FEATURES_V: return 1;
+    case VK_STYPE_CUSTOM_BORDER_COLOR_FEATURES_V: return 2;
     default: return 0;
   }
 }
@@ -1771,6 +1818,7 @@ static const vk_ext_props k_vk_dev_exts[] = {
     {"VK_KHR_draw_indirect_count", 1},
     {"VK_KHR_buffer_device_address", 1},
     {"VK_KHR_push_descriptor", 2},
+    {"VK_EXT_custom_border_color", 12},
 };
 static constexpr u32 k_vk_dev_ext_count =
     (u32)(sizeof(k_vk_dev_exts) / sizeof(k_vk_dev_exts[0]));
@@ -2330,13 +2378,93 @@ void TRT_GUEST_ABI trt_vkDestroyImageView(void* dev_v, u64 v, const void*) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   if (vk_device_obj* d = dev_from(dev_v)) d->views.erase(v);
 }
+// Log each sampler clamp kind once, by name: a lossy conversion must
+// never be silent (the pre-2026-12-22 path dropped anisotropy, compare
+// func, LOD and border state without a word).
+static void vk_log_sampler_clamps(u32 rep) {
+  static std::atomic<u32> logged{0};
+  const u32 fresh = rep & ~logged.load(std::memory_order_relaxed);
+  if (!fresh) return;
+  logged.fetch_or(rep, std::memory_order_relaxed);
+  struct ent { u32 bit; const char* what; };
+  static const ent kEnts[] = {
+      {TRT_SAMP_CLAMP_ANISO_RANGE, "maxAnisotropy clamped to [1,16]"},
+      {TRT_SAMP_CLAMP_ANISO_FILTER,
+       "anisotropy dropped: filter is not trilinear (D3D11 anisotropic "
+       "filter would force linear mag/mip)"},
+      {TRT_SAMP_CLAMP_LOD_BIAS, "mipLodBias clamped to [-16,15.99]"},
+      {TRT_SAMP_CLAMP_LOD_RANGE, "minLod/maxLod adjusted to a valid range"},
+      {TRT_SAMP_CLAMP_CUBIC_FILTER,
+       "VK_FILTER_CUBIC sampled as LINEAR (feature not advertised)"},
+      {TRT_SAMP_CLAMP_REDUCTION,
+       "sampler reduction min/max sampled as weighted average "
+       "(samplerFilterMinmax not advertised)"},
+      {TRT_SAMP_CLAMP_UNNORMALIZED,
+       "unnormalizedCoordinates sampled with normalized coordinates"},
+      {TRT_SAMP_CLAMP_INVALID, "invalid sampler enum replaced with default"},
+  };
+  for (const auto& e : kEnts) {
+    if (fresh & e.bit) vk_logf("vulkan: sampler clamp: %s", e.what);
+  }
+}
+
 i32 TRT_GUEST_ABI trt_vkCreateSampler(void* dev_v, const vk_sampler_ci* ci, const void*, u64* pS) {
   if (!pS) return VK_ERROR_OUT_OF_HOST_MEMORY_V;
   std::lock_guard<std::mutex> lk(g_vk_mu);
   vk_device_obj* d = dev_from(dev_v);
   u64 id = d->next_h++;
   vk_sampler_obj s{}; s.id = id;
-  if (ci) { s.min_filter = ci->minFilter; s.mag_filter = ci->magFilter; s.addr_u = ci->addressModeU; s.addr_v = ci->addressModeV; }
+  if (ci) {
+    trt_vk_sampler_params p{};
+    p.mag_filter = ci->magFilter;
+    p.min_filter = ci->minFilter;
+    p.mipmap_mode = ci->mipmapMode;
+    p.addr_u = ci->addressModeU;
+    p.addr_v = ci->addressModeV;
+    p.addr_w = ci->addressModeW;
+    p.mip_lod_bias = ci->mipLodBias;
+    p.anisotropy_enable = ci->anisotropyEnable;
+    p.max_anisotropy = ci->maxAnisotropy;
+    p.compare_enable = ci->compareEnable;
+    p.compare_op = ci->compareOp;
+    p.min_lod = ci->minLod;
+    p.max_lod = ci->maxLod;
+    p.border_color = ci->borderColor;
+    p.unnormalized_coordinates = ci->unnormalizedCoordinates;
+    // pNext chain: custom border colour, reduction mode, YCbCr.
+    for (const vk_pnext_hdr* pn = (const vk_pnext_hdr*)ci->pNext; pn;
+         pn = (const vk_pnext_hdr*)pn->pNext) {
+      if (pn->sType == 1000287000u) {
+        // VkSamplerCustomBorderColorCreateInfoEXT: colour union at
+        // offset 16 (float[4] / int32[4] / uint32[4]), format at 32.
+        const u8* raw = (const u8*)pn + 16;
+        if (ci->borderColor == 1000287004u) {  // INT_CUSTOM_EXT
+          for (int i = 0; i < 4; ++i) {
+            i32 v = 0;
+            memcpy(&v, raw + i * 4, 4);
+            p.custom_border[i] = (float)v;
+          }
+        } else {
+          memcpy(p.custom_border, raw, sizeof(p.custom_border));
+        }
+      } else if (pn->sType == 1000130001u) {
+        // VkSamplerReductionModeCreateInfo: reductionMode at offset 16.
+        memcpy(&p.reduction_mode, (const u8*)pn + 16, 4);
+      } else if (pn->sType == 1000156001u) {
+        // VkSamplerYcbcrConversionInfo: conversion is not applied
+        // (feature reported FALSE); name it instead of ignoring it.
+        static bool logged = false;
+        if (!logged) {
+          logged = true;
+          vk_log("vulkan: sampler clamp: YCbCr conversion not applied "
+                 "(samplerYcbcrConversion not advertised)");
+        }
+      }
+    }
+    u32 rep = 0;
+    s.desc = trt_sampler_from_vk(p, &rep);
+    vk_log_sampler_clamps(rep);
+  }
   d->samps[id] = s;
   *pS = id;
   return VK_SUCCESS_V;
@@ -2422,13 +2550,31 @@ i32 TRT_GUEST_ABI trt_vkCreatePipelineLayout(void* dev_v, const void*, const voi
   return VK_SUCCESS_V;
 }
 void TRT_GUEST_ABI trt_vkDestroyPipelineLayout(void*, u64, const void*) {}
-i32 TRT_GUEST_ABI trt_vkCreateDescriptorSetLayout(void* dev_v, const vk_desc_set_layout_ci*,
-                                                 const void*, u64* pOut) {
+i32 TRT_GUEST_ABI trt_vkCreateDescriptorSetLayout(
+    void* dev_v, const vk_desc_set_layout_ci* ci, const void*, u64* pOut) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
-  if (pOut) *pOut = dev_from(dev_v)->next_h++;
+  vk_device_obj* d = dev_from(dev_v);
+  u64 id = d->next_h++;
+  if (ci && ci->pBindings) {
+    for (u32 i = 0; i < ci->bindingCount; ++i) {
+      const auto& b = ci->pBindings[i];
+      // Only element [0] is represented, matching descriptor writes.
+      if (b.pImmutableSamplers && b.descriptorCount > 0 &&
+          b.pImmutableSamplers[0]) {
+        d->layout_immutable_samplers[id][b.binding] =
+            b.pImmutableSamplers[0];
+      }
+    }
+  }
+  if (pOut) *pOut = id;
   return VK_SUCCESS_V;
 }
-void TRT_GUEST_ABI trt_vkDestroyDescriptorSetLayout(void*, u64, const void*) {}
+void TRT_GUEST_ABI trt_vkDestroyDescriptorSetLayout(void* dev_v, u64 layout,
+                                                    const void*) {
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  if (vk_device_obj* d = dev_from(dev_v))
+    d->layout_immutable_samplers.erase(layout);
+}
 i32 TRT_GUEST_ABI trt_vkCreateDescriptorPool(void* dev_v, const void*, const void*, u64* pOut) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   if (pOut) *pOut = dev_from(dev_v)->next_h++;
@@ -2444,6 +2590,16 @@ i32 TRT_GUEST_ABI trt_vkAllocateDescriptorSets(void* dev_v, const vk_desc_set_al
   for (u32 i = 0; i < ai->descriptorSetCount; ++i) {
     u64 id = d->next_h++;
     d->dsets[id].id = id;
+    // Seed immutable samplers from the layout: those bindings carry
+    // their sampler in the layout, and writes to them may legally
+    // leave the sampler handle null.
+    if (ai->pSetLayouts) {
+      auto lit = d->layout_immutable_samplers.find(ai->pSetLayouts[i]);
+      if (lit != d->layout_immutable_samplers.end()) {
+        for (const auto& kv : lit->second)
+          d->dsets[id].entries[kv.first].sampler = kv.second;
+      }
+    }
     pSets[i] = id;
   }
   return VK_SUCCESS_V;
@@ -2467,7 +2623,11 @@ static void apply_desc_write(std::map<u32, vk_desc_binding_val>& entries,
     e.buf_range = w.pBufferInfo[0].range;
   }
   if (w.pImageInfo && w.descriptorCount > 0) {
-    e.sampler = w.pImageInfo[0].sampler;
+    // A null sampler handle in a write to an immutable-sampler binding
+    // means "the layout's sampler"; keep the seeded handle. (Null
+    // descriptors proper need a feature this ICD does not advertise.)
+    if (w.pImageInfo[0].sampler || !e.sampler)
+      e.sampler = w.pImageInfo[0].sampler;
     e.img_view = w.pImageInfo[0].imageView;
   }
 }

@@ -182,6 +182,23 @@ static constexpr u32 GL_TEXTURE_1D_V = 0x0DE0;
 [[maybe_unused]] static constexpr u32 GL_TEXTURE_WRAP_T_V = 0x2803;
 [[maybe_unused]] static constexpr u32 GL_TEXTURE_WRAP_R_V = 0x8072;
 [[maybe_unused]] static constexpr u32 GL_TEXTURE_COMPARE_MODE_V = 0x884C;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_COMPARE_FUNC_V = 0x884D;
+[[maybe_unused]] static constexpr u32 GL_COMPARE_REF_TO_TEXTURE_V = 0x884E;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_MIN_LOD_V = 0x813A;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_MAX_LOD_V = 0x813B;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_BASE_LEVEL_V = 0x813C;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_MAX_LEVEL_V = 0x813D;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_LOD_BIAS_V = 0x8501;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_MAX_ANISOTROPY_V = 0x84FE;
+[[maybe_unused]] static constexpr u32 GL_MAX_TEXTURE_MAX_ANISOTROPY_V = 0x84FF;
+[[maybe_unused]] static constexpr u32 GL_MAX_TEXTURE_LOD_BIAS_V = 0x84FD;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_BORDER_COLOR_V = 0x1004;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_SRGB_DECODE_V = 0x8A48;
+[[maybe_unused]] static constexpr u32 GL_DECODE_V = 0x8A49;
+[[maybe_unused]] static constexpr u32 GL_SKIP_DECODE_V = 0x8A4A;
+[[maybe_unused]] static constexpr u32 GL_DEPTH_TEXTURE_MODE_V = 0x884B;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_SWIZZLE_R_V = 0x8E42;
+[[maybe_unused]] static constexpr u32 GL_LEQUAL_V = 0x0203;
 [[maybe_unused]] static constexpr u32 GL_NEAREST_V = 0x2600;
 [[maybe_unused]] static constexpr u32 GL_LINEAR_V = 0x2601;
 [[maybe_unused]] static constexpr u32 GL_NEAREST_MIPMAP_NEAREST_V = 0x2700;
@@ -342,6 +359,8 @@ static const char* k_gl_exts[] = {
     "GL_ARB_framebuffer_sRGB",
     "GL_EXT_texture_compression_s3tc",
     "GL_EXT_texture_filter_anisotropic",
+    "GL_EXT_texture_sRGB_decode",
+    "GL_ARB_texture_mirror_clamp_to_edge",
     "GL_KHR_debug",
 };
 
@@ -446,19 +465,99 @@ struct gl_buf_obj {
   u32 map_access = 0;
 };
 
+// Full GL sampler parameter state (texture object and sampler object
+// share it; base/max level are texture-only and ignored for sampler
+// objects). Defaults are the GL spec defaults. Before 2026-12-22 only
+// min/mag/wrap/compare-mode were kept, so anisotropy, compare func,
+// LOD bias/clamp, border colour and wrap R never reached the host.
+struct gl_samp_params {
+  u32 min_filter = GL_NEAREST_MIPMAP_LINEAR_V;
+  u32 mag_filter = GL_LINEAR_V;
+  u32 wrap_s = GL_REPEAT_V;
+  u32 wrap_t = GL_REPEAT_V;
+  u32 wrap_r = GL_REPEAT_V;
+  u32 compare_mode = 0;  // GL_NONE
+  u32 compare_func = GL_LEQUAL_V;
+  float max_anisotropy = 1.0f;
+  float lod_bias = 0.0f;
+  float min_lod = -1000.0f;
+  float max_lod = 1000.0f;
+  i32 base_level = 0;
+  i32 max_level = 1000;
+  float border_color[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  i32 border_color_i[4] = {0, 0, 0, 0};
+  bool border_is_int = false;
+  u32 srgb_decode = GL_DECODE_V;
+  // Stored + queried, but not applied by the D3D11 path (named log at
+  // set time when non-default): depth-texture mode is legacy fixed
+  // function state, swizzle would need per-swizzle SRVs.
+  u32 depth_texture_mode = 0x1909;  // GL_LUMINANCE
+  u32 swizzle[4] = {0x1903, 0x1904, 0x1905, 0x1906};  // R,G,B,A
+};
+
+// Log each sampler clamp kind once, by name (never silent wrong state).
+static void gl_log_sampler_clamps(u32 rep) {
+  static u32 logged = 0;
+  const u32 fresh = rep & ~logged;
+  if (!fresh) return;
+  logged |= rep;
+  struct ent { u32 bit; const char* what; };
+  static const ent kEnts[] = {
+      {TRT_SAMP_CLAMP_ANISO_RANGE, "TEXTURE_MAX_ANISOTROPY clamped to [1,16]"},
+      {TRT_SAMP_CLAMP_ANISO_FILTER,
+       "anisotropy dropped: filter is not trilinear (D3D11 anisotropic "
+       "filter would force linear mag/mip)"},
+      {TRT_SAMP_CLAMP_LOD_BIAS, "TEXTURE_LOD_BIAS clamped to [-16,15.99]"},
+      {TRT_SAMP_CLAMP_LOD_RANGE, "TEXTURE_MIN/MAX_LOD adjusted to a valid range"},
+      {TRT_SAMP_CLAMP_BASE_LEVEL,
+       "TEXTURE_BASE/MAX_LEVEL folded into the LOD clamp (lambda not "
+       "shifted; base>0 minifies sharper than GL)"},
+      {TRT_SAMP_CLAMP_LEGACY_CLAMP,
+       "legacy GL_CLAMP/mirror-clamp wrap approximated (no D3D11 "
+       "half-texel border blend)"},
+      {TRT_SAMP_CLAMP_INVALID, "invalid sampler enum replaced with default"},
+  };
+  for (const auto& e : kEnts) {
+    if (fresh & e.bit) {
+      char buf[256];
+      snprintf(buf, sizeof(buf), "opengl32: sampler clamp: %s", e.what);
+      opengl_log(buf);
+    }
+  }
+}
+
+static trt_sampler_desc gl_samp_to_desc(const gl_samp_params& s,
+                                        bool tex_is_srgb) {
+  trt_gl_sampler_params p{};
+  p.min_filter = s.min_filter;
+  p.mag_filter = s.mag_filter;
+  p.wrap_s = s.wrap_s;
+  p.wrap_t = s.wrap_t;
+  p.wrap_r = s.wrap_r;
+  p.compare_mode = s.compare_mode;
+  p.compare_func = s.compare_func;
+  p.max_anisotropy = s.max_anisotropy;
+  p.lod_bias = s.lod_bias;
+  p.min_lod = s.min_lod;
+  p.max_lod = s.max_lod;
+  p.base_level = s.base_level;
+  p.max_level = s.max_level;
+  for (int i = 0; i < 4; ++i) p.border_color[i] = s.border_color[i];
+  p.srgb_decode = s.srgb_decode;
+  p.tex_is_srgb = tex_is_srgb;
+  u32 rep = 0;
+  trt_sampler_desc d = trt_sampler_from_gl(p, &rep);
+  gl_log_sampler_clamps(rep);
+  return d;
+}
+
 struct gl_tex_obj {
   bool alive = false;
   u32 target = TRT_GL_TARGET_2D;
   u32 fmt = TRT_GL_TEX_RGBA8;
   u32 w = 0, h = 0, depth = 1;
   u32 mip_levels = 1;
-  u32 min_filter = GL_NEAREST_MIPMAP_LINEAR_V;
-  u32 mag_filter = GL_LINEAR_V;
-  u32 wrap_s = GL_REPEAT_V;
-  u32 wrap_t = GL_REPEAT_V;
-  u32 wrap_r = GL_REPEAT_V;
-  u32 compare_mode = 0;
-  i32 border_color[4] = {0, 0, 0, 0};
+  gl_samp_params samp;
   float priority = 1.0f;
   std::vector<u8> level0_rgba;
   u32 version = 0;
@@ -466,11 +565,7 @@ struct gl_tex_obj {
 
 struct gl_sampler_obj {
   bool alive = false;
-  u32 min_filter = GL_NEAREST_MIPMAP_LINEAR_V;
-  u32 mag_filter = GL_LINEAR_V;
-  u32 wrap_s = GL_REPEAT_V;
-  u32 wrap_t = GL_REPEAT_V;
-  u32 compare_mode = 0;
+  gl_samp_params samp;
 };
 
 struct gl_rbo_obj {
@@ -1258,6 +1353,35 @@ static void push_ff_and_compat_uniforms(wgl_ctx* c, gl_prog_obj* p) {
   }
 }
 
+// Effective sampler desc for one texture unit: a bound sampler object
+// overrides the texture's sampling parameters, except base/max level
+// which are always texture state in GL.
+static trt_sampler_desc make_sampler_desc(wgl_ctx* c, u32 unit, u32 tex_id) {
+  gl_samp_params params;
+  bool tex_is_srgb = false;
+  const gl_tex_obj* tex = nullptr;
+  if (tex_id) {
+    auto tit = c->share->texs.find(tex_id);
+    if (tit != c->share->texs.end()) tex = &tit->second;
+  }
+  if (tex) {
+    params = tex->samp;
+    tex_is_srgb = tex->fmt == TRT_GL_TEX_SRGBA8;
+  }
+  u32 sid = c->bound_samplers[unit];
+  if (sid) {
+    auto sit = c->share->samps.find(sid);
+    if (sit != c->share->samps.end()) {
+      const i32 base = params.base_level;
+      const i32 top = params.max_level;
+      params = sit->second.samp;
+      params.base_level = base;
+      params.max_level = top;
+    }
+  }
+  return gl_samp_to_desc(params, tex_is_srgb);
+}
+
 static void fill_sampler_and_ubo_state(wgl_ctx* c, const gl_prog_obj& p,
                                        trt_gl_draw_cmd& cmd) {
   cmd.vs_tex_count = 0;
@@ -1271,31 +1395,7 @@ static void fill_sampler_and_ubo_state(wgl_ctx* c, const gl_prog_obj& p,
     if (!tex_id) tex_id = c->bound_tex_3d[unit];
     trt_gl_sampler_slot slot{};
     slot.gl_tex = tex_id;
-    slot.min_filter = GL_LINEAR_V;
-    slot.mag_filter = GL_LINEAR_V;
-    slot.wrap_s = GL_REPEAT_V;
-    slot.wrap_t = GL_REPEAT_V;
-    if (tex_id) {
-      auto tit = c->share->texs.find(tex_id);
-      if (tit != c->share->texs.end()) {
-        slot.min_filter = tit->second.min_filter;
-        slot.mag_filter = tit->second.mag_filter;
-        slot.wrap_s = tit->second.wrap_s;
-        slot.wrap_t = tit->second.wrap_t;
-        slot.compare_mode = tit->second.compare_mode;
-      }
-    }
-    u32 sid = c->bound_samplers[unit];
-    if (sid) {
-      auto sit = c->share->samps.find(sid);
-      if (sit != c->share->samps.end()) {
-        slot.min_filter = sit->second.min_filter;
-        slot.mag_filter = sit->second.mag_filter;
-        slot.wrap_s = sit->second.wrap_s;
-        slot.wrap_t = sit->second.wrap_t;
-        slot.compare_mode = sit->second.compare_mode;
-      }
-    }
+    slot.sampler = make_sampler_desc(c, unit, tex_id);
     if (u.vs_tex >= 0 && u.vs_tex < 16) {
       cmd.vs_tex[u.vs_tex] = slot;
       cmd.vs_tex_count = std::max(cmd.vs_tex_count, (u32)(u.vs_tex + 1));
@@ -1997,6 +2097,8 @@ static int gl_scalar_integer(wgl_ctx* c, u32 pname) {
     case GL_NUM_EXTENSIONS_V: return (int)(sizeof(k_gl_exts) / sizeof(k_gl_exts[0]));
     case GL_MAX_TEXTURE_SIZE_V: return 16384;
     case GL_MAX_TEXTURE_IMAGE_UNITS_V: return 16;
+    case GL_MAX_TEXTURE_MAX_ANISOTROPY_V: return 16;
+    case GL_MAX_TEXTURE_LOD_BIAS_V: return 16;
     case GL_MAX_VERTEX_ATTRIBS_V: return 16;
     case GL_MAX_COLOR_ATTACHMENTS_V:
     case GL_MAX_DRAW_BUFFERS_V: return 8;
@@ -3365,9 +3467,7 @@ static void upload_tex_sub(wgl_ctx* c, u32 tid, u32 target, int level, int layer
   desc.target = tx.target; desc.fmt = tx.fmt;
   desc.w = tx.w; desc.h = tx.h; desc.depth = tx.depth;
   desc.mip_count = tx.mip_levels;
-  desc.min_filter = tx.min_filter; desc.mag_filter = tx.mag_filter;
-  desc.wrap_s = tx.wrap_s; desc.wrap_t = tx.wrap_t; desc.wrap_r = tx.wrap_r;
-  desc.compare_mode = tx.compare_mode;
+  desc.sampler = gl_samp_to_desc(tx.samp, tx.fmt == TRT_GL_TEX_SRGBA8);
   if (g_gl_hooks_set && g_gl_hooks.sync_texture) {
     g_gl_hooks.sync_texture(tid, &desc, upload_ptr, upload_bytes,
                             (u32)std::max(0, level), (u32)std::max(0, layer),
@@ -3446,38 +3546,274 @@ static bool texture_parameter_target(u32 target) {
          target == GL_TEXTURE_2D_ARRAY_V;
 }
 
-static u32 gl_tex_obj::* texture_parameter_member(u32 pname) {
+// ---- Sampler parameter state (shared by texture + sampler objects) ----
+// Setters return 0 on success or a GL error code. `is_texture` gates
+// the texture-only parameters (base/max level, depth mode, swizzle).
+static bool gl_samp_valid_min_filter(u32 v) {
+  return v == 0x2600 || v == 0x2601 || (v >= 0x2700 && v <= 0x2703);
+}
+static bool gl_samp_valid_wrap(u32 v) {
+  return v == 0x2900 || v == 0x2901 || v == 0x812D || v == 0x812F ||
+         v == 0x8370 || v == 0x8742 || v == 0x8743 || v == 0x8912;
+}
+static u32 gl_samp_set_i(gl_samp_params& s, u32 pname, i32 v, bool is_texture) {
   switch (pname) {
-    case GL_TEXTURE_MIN_FILTER_V: return &gl_tex_obj::min_filter;
-    case GL_TEXTURE_MAG_FILTER_V: return &gl_tex_obj::mag_filter;
-    case GL_TEXTURE_WRAP_S_V: return &gl_tex_obj::wrap_s;
-    case GL_TEXTURE_WRAP_T_V: return &gl_tex_obj::wrap_t;
-    case GL_TEXTURE_WRAP_R_V: return &gl_tex_obj::wrap_r;
-    case GL_TEXTURE_COMPARE_MODE_V: return &gl_tex_obj::compare_mode;
-    default: return nullptr;
+    case GL_TEXTURE_MIN_FILTER_V:
+      if (!gl_samp_valid_min_filter((u32)v)) return GL_INVALID_ENUM_V;
+      s.min_filter = (u32)v; return 0;
+    case GL_TEXTURE_MAG_FILTER_V:
+      if (v != 0x2600 && v != 0x2601) return GL_INVALID_ENUM_V;
+      s.mag_filter = (u32)v; return 0;
+    case GL_TEXTURE_WRAP_S_V:
+      if (!gl_samp_valid_wrap((u32)v)) return GL_INVALID_ENUM_V;
+      s.wrap_s = (u32)v; return 0;
+    case GL_TEXTURE_WRAP_T_V:
+      if (!gl_samp_valid_wrap((u32)v)) return GL_INVALID_ENUM_V;
+      s.wrap_t = (u32)v; return 0;
+    case GL_TEXTURE_WRAP_R_V:
+      if (!gl_samp_valid_wrap((u32)v)) return GL_INVALID_ENUM_V;
+      s.wrap_r = (u32)v; return 0;
+    case GL_TEXTURE_COMPARE_MODE_V:
+      if (v != 0 && (u32)v != GL_COMPARE_REF_TO_TEXTURE_V)
+        return GL_INVALID_ENUM_V;
+      s.compare_mode = (u32)v; return 0;
+    case GL_TEXTURE_COMPARE_FUNC_V:
+      if (v < 0x0200 || v > 0x0207) return GL_INVALID_ENUM_V;
+      s.compare_func = (u32)v; return 0;
+    case GL_TEXTURE_SRGB_DECODE_V:
+      if ((u32)v != GL_DECODE_V && (u32)v != GL_SKIP_DECODE_V)
+        return GL_INVALID_ENUM_V;
+      s.srgb_decode = (u32)v; return 0;
+    case GL_TEXTURE_BASE_LEVEL_V:
+      if (!is_texture) return GL_INVALID_ENUM_V;
+      if (v < 0) return GL_INVALID_VALUE_V;
+      s.base_level = v; return 0;
+    case GL_TEXTURE_MAX_LEVEL_V:
+      if (!is_texture) return GL_INVALID_ENUM_V;
+      if (v < 0) return GL_INVALID_VALUE_V;
+      s.max_level = v; return 0;
+    case GL_DEPTH_TEXTURE_MODE_V: {
+      if (!is_texture) return GL_INVALID_ENUM_V;
+      s.depth_texture_mode = (u32)v;
+      static bool logged = false;
+      if (!logged && (u32)v != 0x1909) {
+        logged = true;
+        opengl_log("opengl32: sampler clamp: DEPTH_TEXTURE_MODE stored "
+                   "but not applied (legacy depth sampling mode)");
+      }
+      return 0;
+    }
+    case GL_TEXTURE_SWIZZLE_R_V:
+    case GL_TEXTURE_SWIZZLE_R_V + 1:
+    case GL_TEXTURE_SWIZZLE_R_V + 2:
+    case GL_TEXTURE_SWIZZLE_R_V + 3: {
+      if (!is_texture) return GL_INVALID_ENUM_V;
+      s.swizzle[pname - GL_TEXTURE_SWIZZLE_R_V] = (u32)v;
+      static bool logged = false;
+      const u32 ident[4] = {0x1903, 0x1904, 0x1905, 0x1906};
+      if (!logged && (u32)v != ident[pname - GL_TEXTURE_SWIZZLE_R_V]) {
+        logged = true;
+        opengl_log("opengl32: sampler clamp: TEXTURE_SWIZZLE stored "
+                   "but not applied (no per-swizzle SRV)");
+      }
+      return 0;
+    }
+    case 0x8E46: {  // TEXTURE_SWIZZLE_RGBA (vector form handled by caller
+                    // only for the first component via scalar entry)
+      if (!is_texture) return GL_INVALID_ENUM_V;
+      return GL_INVALID_ENUM_V;
+    }
+    // Float parameters set through the integer entry point.
+    case GL_TEXTURE_MAX_ANISOTROPY_V:
+    case GL_TEXTURE_LOD_BIAS_V:
+    case GL_TEXTURE_MIN_LOD_V:
+    case GL_TEXTURE_MAX_LOD_V:
+      return 0xFFFFFFFFu;  // caller retries as float
+    default:
+      return GL_INVALID_ENUM_V;
   }
+}
+static u32 gl_samp_set_f(gl_samp_params& s, u32 pname, float v,
+                         bool is_texture) {
+  switch (pname) {
+    case GL_TEXTURE_MAX_ANISOTROPY_V:
+      // EXT_texture_filter_anisotropic: clamp to [1, max] (16 here).
+      if (std::isnan(v)) return GL_INVALID_VALUE_V;
+      s.max_anisotropy = std::max(1.0f, std::min(16.0f, v));
+      return 0;
+    case GL_TEXTURE_LOD_BIAS_V:
+      if (std::isnan(v)) return GL_INVALID_VALUE_V;
+      s.lod_bias = std::max(-16.0f, std::min(16.0f, v));
+      return 0;
+    case GL_TEXTURE_MIN_LOD_V:
+      if (std::isnan(v)) return GL_INVALID_VALUE_V;
+      s.min_lod = v; return 0;
+    case GL_TEXTURE_MAX_LOD_V:
+      if (std::isnan(v)) return GL_INVALID_VALUE_V;
+      s.max_lod = v; return 0;
+    default: {
+      u32 r = gl_samp_set_i(s, pname, (i32)v, is_texture);
+      return r == 0xFFFFFFFFu ? GL_INVALID_ENUM_V : r;
+    }
+  }
+}
+static void gl_samp_set_border_f(gl_samp_params& s, const float* v) {
+  for (int i = 0; i < 4; ++i) {
+    s.border_color[i] = v[i];
+    s.border_color_i[i] = (i32)std::lround(
+        std::max(-2147483648.0f, std::min(2147483647.0f, v[i])));
+  }
+  s.border_is_int = false;
+}
+static void gl_samp_set_border_i(gl_samp_params& s, const i32* v, bool raw) {
+  for (int i = 0; i < 4; ++i) {
+    s.border_color_i[i] = v[i];
+    // TexParameterIiv values are raw integers (integer textures);
+    // TexParameteriv values convert like glColor (INT_MAX -> 1.0).
+    s.border_color[i] = raw ? (float)v[i]
+                            : (float)((double)v[i] / 2147483647.0);
+  }
+  s.border_is_int = raw;
+}
+static void gl_samp_set_border_u(gl_samp_params& s, const u32* v) {
+  for (int i = 0; i < 4; ++i) {
+    s.border_color_i[i] = (i32)v[i];
+    s.border_color[i] = (float)v[i];
+  }
+  s.border_is_int = true;
+}
+// Scalar getter: returns false for unknown/texture-only-on-sampler
+// pnames and for the border colour (vector, handled by callers).
+static bool gl_samp_get(const gl_samp_params& s, u32 pname, bool is_texture,
+                        double* out) {
+  switch (pname) {
+    case GL_TEXTURE_MIN_FILTER_V: *out = s.min_filter; return true;
+    case GL_TEXTURE_MAG_FILTER_V: *out = s.mag_filter; return true;
+    case GL_TEXTURE_WRAP_S_V: *out = s.wrap_s; return true;
+    case GL_TEXTURE_WRAP_T_V: *out = s.wrap_t; return true;
+    case GL_TEXTURE_WRAP_R_V: *out = s.wrap_r; return true;
+    case GL_TEXTURE_COMPARE_MODE_V: *out = s.compare_mode; return true;
+    case GL_TEXTURE_COMPARE_FUNC_V: *out = s.compare_func; return true;
+    case GL_TEXTURE_SRGB_DECODE_V: *out = s.srgb_decode; return true;
+    case GL_TEXTURE_MAX_ANISOTROPY_V: *out = s.max_anisotropy; return true;
+    case GL_TEXTURE_LOD_BIAS_V: *out = s.lod_bias; return true;
+    case GL_TEXTURE_MIN_LOD_V: *out = s.min_lod; return true;
+    case GL_TEXTURE_MAX_LOD_V: *out = s.max_lod; return true;
+    case GL_TEXTURE_BASE_LEVEL_V:
+      if (!is_texture) return false;
+      *out = s.base_level; return true;
+    case GL_TEXTURE_MAX_LEVEL_V:
+      if (!is_texture) return false;
+      *out = s.max_level; return true;
+    case GL_DEPTH_TEXTURE_MODE_V:
+      if (!is_texture) return false;
+      *out = s.depth_texture_mode; return true;
+    case GL_TEXTURE_SWIZZLE_R_V:
+    case GL_TEXTURE_SWIZZLE_R_V + 1:
+    case GL_TEXTURE_SWIZZLE_R_V + 2:
+    case GL_TEXTURE_SWIZZLE_R_V + 3:
+      if (!is_texture) return false;
+      *out = s.swizzle[pname - GL_TEXTURE_SWIZZLE_R_V]; return true;
+    default: return false;
+  }
+}
+
+static gl_tex_obj* tex_param_obj(wgl_ctx* c, u32 target, bool create_default) {
+  u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
+  auto tex = c->share->texs.find(tid);
+  if (tex != c->share->texs.end()) return &tex->second;
+  if (!texture_parameter_target(target)) return nullptr;
+  if (!create_default && !c->default_textures.count(target)) return nullptr;
+  return &c->default_textures[target];
 }
 
 void TRT_GUEST_ABI trt_glTexParameteri(u32 target, u32 pname, int param) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c) return;
-  u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
-  auto member = texture_parameter_member(pname);
-  if (!member) return;
-  if (tid) {
-    auto tex = c->share->texs.find(tid);
-    if (tex != c->share->texs.end()) {
-      tex->second.*member = (u32)param;
-      return;
-    }
+  if (!texture_parameter_target(target)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
   }
-  if (texture_parameter_target(target))
-    c->default_textures[target].*member = (u32)param;
+  gl_tex_obj* t = tex_param_obj(c, target, true);
+  if (!t) return;
+  u32 r = gl_samp_set_i(t->samp, pname, param, true);
+  if (r == 0xFFFFFFFFu) r = gl_samp_set_f(t->samp, pname, (float)param, true);
+  if (r) set_gl_err(c, r);
 }
-void TRT_GUEST_ABI trt_glTexParameterf(u32 t, u32 p, float v) { trt_glTexParameteri(t, p, (int)v); }
-void TRT_GUEST_ABI trt_glTexParameteriv(u32 t, u32 p, const int* v) { if (v) trt_glTexParameteri(t, p, *v); }
-void TRT_GUEST_ABI trt_glTexParameterfv(u32 t, u32 p, const float* v) { if (v) trt_glTexParameteri(t, p, (int)*v); }
+void TRT_GUEST_ABI trt_glTexParameterf(u32 target, u32 pname, float v) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (!texture_parameter_target(target)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  gl_tex_obj* t = tex_param_obj(c, target, true);
+  if (!t) return;
+  u32 r = gl_samp_set_f(t->samp, pname, v, true);
+  if (r) set_gl_err(c, r);
+}
+void TRT_GUEST_ABI trt_glTexParameteriv(u32 target, u32 pname, const int* v) {
+  if (!v) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    if (gl_tex_obj* t = tex_param_obj(c, target, true))
+      gl_samp_set_border_i(t->samp, v, false);
+    return;
+  }
+  if (pname == 0x8E46) {  // TEXTURE_SWIZZLE_RGBA
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    if (gl_tex_obj* t = tex_param_obj(c, target, true)) {
+      for (int i = 0; i < 4; ++i)
+        gl_samp_set_i(t->samp, GL_TEXTURE_SWIZZLE_R_V + i, v[i], true);
+    }
+    return;
+  }
+  trt_glTexParameteri(target, pname, *v);
+}
+void TRT_GUEST_ABI trt_glTexParameterfv(u32 target, u32 pname, const float* v) {
+  if (!v) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    if (gl_tex_obj* t = tex_param_obj(c, target, true))
+      gl_samp_set_border_f(t->samp, v);
+    return;
+  }
+  trt_glTexParameterf(target, pname, *v);
+}
+void TRT_GUEST_ABI trt_glTexParameterIiv(u32 target, u32 pname,
+                                         const int* params) {
+  if (!params) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    if (gl_tex_obj* t = tex_param_obj(c, target, true))
+      gl_samp_set_border_i(t->samp, params, true);
+    return;
+  }
+  trt_glTexParameteriv(target, pname, params);
+}
+void TRT_GUEST_ABI trt_glTexParameterIuiv(u32 target, u32 pname,
+                                          const u32* params) {
+  if (!params) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    if (gl_tex_obj* t = tex_param_obj(c, target, true))
+      gl_samp_set_border_u(t->samp, params);
+    return;
+  }
+  trt_glTexParameteri(target, pname, (int)params[0]);
+}
 void TRT_GUEST_ABI trt_glTexEnvi(u32 target, u32 pname, int param) {
   if (target != GL_TEXTURE_ENV_V || pname != GL_TEXTURE_ENV_MODE_V) return;
   std::lock_guard<std::mutex> lk(g_gl_mu);
@@ -3501,6 +3837,12 @@ void TRT_GUEST_ABI trt_glTexEnvf(u32 target, u32 pname, float param) {
 void TRT_GUEST_ABI trt_glTexEnvfv(u32 target, u32 pname, const float* params) {
   if (params) trt_glTexEnvi(target, pname, (int)params[0]);
 }
+static const gl_samp_params* tex_param_query(wgl_ctx* c, u32 target) {
+  gl_tex_obj* t = tex_param_obj(c, target, false);
+  if (t) return &t->samp;
+  static const gl_samp_params kDefault;
+  return &kDefault;
+}
 void TRT_GUEST_ABI trt_glGetTexParameteriv(u32 target, u32 pname, int* params) {
   if (!params) return;
   std::lock_guard<std::mutex> lk(g_gl_mu);
@@ -3510,70 +3852,53 @@ void TRT_GUEST_ABI trt_glGetTexParameteriv(u32 target, u32 pname, int* params) {
     set_gl_err(c, GL_INVALID_OPERATION_V);
     return;
   }
-  auto member = texture_parameter_member(pname);
-  if (!texture_parameter_target(target) || !member) {
+  if (!texture_parameter_target(target)) {
     set_gl_err(c, GL_INVALID_ENUM_V);
     return;
   }
-  const int value = [&]() {
-    u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
-    auto tex = c->share->texs.find(tid);
-    if (tex != c->share->texs.end()) return (int)(tex->second.*member);
-    auto defaults = c->default_textures.find(target);
-    if (defaults != c->default_textures.end()) return (int)(defaults->second.*member);
-    return (int)(gl_tex_obj{}.*member);
-  }();
-  memcpy(params, &value, sizeof(value));
-}
-void TRT_GUEST_ABI trt_glGetTexLevelParameteriv(u32 target, int, u32 pname, int* params) {
-  if (!params) return;
-  std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = cur_ctx();
-  u32 tid = c ? bound_tex_for_target(c, target, c->active_tex_unit) : 0;
-  if (!tid) { *params = 0; return; }
-  const auto& tx = c->share->texs[tid];
-  if (pname == 0x1000) *params = (int)tx.w;
-  else if (pname == 0x1001) *params = (int)tx.h;
-  else *params = 0;
-}
-
-// Integer texture parameters (WEBFISHING GL3 surface): border color is
-// stored per-texture (4 components); every other pname routes into the
-// same state glTexParameteri maintains, first component wins.
-constexpr u32 GL_TEXTURE_BORDER_COLOR_V = 0x1004u;
-static gl_tex_obj* tex_param_obj(wgl_ctx* c, u32 target, bool create_default) {
-  u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
-  auto tex = c->share->texs.find(tid);
-  if (tex != c->share->texs.end()) return &tex->second;
-  if (!texture_parameter_target(target)) return nullptr;
-  if (!create_default && !c->default_textures.count(target)) return nullptr;
-  return &c->default_textures[target];
-}
-void TRT_GUEST_ABI trt_glTexParameterIiv(u32 target, u32 pname,
-                                         const int* params) {
-  if (!params) return;
-  if (pname != GL_TEXTURE_BORDER_COLOR_V) {
-    trt_glTexParameteri(target, pname, params[0]);
+  const gl_samp_params& s = *tex_param_query(c, target);
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    for (int i = 0; i < 4; ++i)
+      params[i] = (int)std::lround(
+          std::max(-1.0f, std::min(1.0f, s.border_color[i])) *
+          2147483647.0f);
     return;
   }
+  if (pname == 0x8E46) {
+    for (int i = 0; i < 4; ++i) params[i] = (int)s.swizzle[i];
+    return;
+  }
+  double v = 0;
+  if (!gl_samp_get(s, pname, true, &v)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  params[0] = (int)std::lround(v);
+}
+void TRT_GUEST_ABI trt_glGetTexParameterfv(u32 target, u32 pname, float* params) {
+  if (!params) return;
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c) return;
-  if (gl_tex_obj* t = tex_param_obj(c, target, true))
-    memcpy(t->border_color, params, sizeof(t->border_color));
-}
-void TRT_GUEST_ABI trt_glTexParameterIuiv(u32 target, u32 pname,
-                                          const u32* params) {
-  if (!params) return;
-  if (pname != GL_TEXTURE_BORDER_COLOR_V) {
-    trt_glTexParameteri(target, pname, (int)params[0]);
+  if (c->in_begin) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
     return;
   }
-  std::lock_guard<std::mutex> lk(g_gl_mu);
-  wgl_ctx* c = cur_ctx();
-  if (!c) return;
-  if (gl_tex_obj* t = tex_param_obj(c, target, true))
-    memcpy(t->border_color, params, sizeof(t->border_color));
+  if (!texture_parameter_target(target)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  const gl_samp_params& s = *tex_param_query(c, target);
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    for (int i = 0; i < 4; ++i) params[i] = s.border_color[i];
+    return;
+  }
+  double v = 0;
+  if (!gl_samp_get(s, pname, true, &v)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  params[0] = (float)v;
 }
 void TRT_GUEST_ABI trt_glGetTexParameterIiv(u32 target, u32 pname,
                                             int* params) {
@@ -3585,9 +3910,8 @@ void TRT_GUEST_ABI trt_glGetTexParameterIiv(u32 target, u32 pname,
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c) return;
-  gl_tex_obj* t = tex_param_obj(c, target, false);
-  if (t) memcpy(params, t->border_color, sizeof(t->border_color));
-  else memset(params, 0, sizeof(i32) * 4);
+  const gl_samp_params& s = *tex_param_query(c, target);
+  for (int i = 0; i < 4; ++i) params[i] = s.border_color_i[i];
 }
 void TRT_GUEST_ABI trt_glGetTexParameterIuiv(u32 target, u32 pname,
                                              u32* params) {
@@ -3601,33 +3925,19 @@ void TRT_GUEST_ABI trt_glGetTexParameterIuiv(u32 target, u32 pname,
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
   if (!c) return;
-  gl_tex_obj* t = tex_param_obj(c, target, false);
-  if (t) memcpy(params, t->border_color, sizeof(t->border_color));
-  else memset(params, 0, sizeof(u32) * 4);
+  const gl_samp_params& s = *tex_param_query(c, target);
+  for (int i = 0; i < 4; ++i) params[i] = (u32)s.border_color_i[i];
 }
-void TRT_GUEST_ABI trt_glGetTexParameterfv(u32 target, u32 pname, float* params) {
+void TRT_GUEST_ABI trt_glGetTexLevelParameteriv(u32 target, int, u32 pname, int* params) {
   if (!params) return;
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
-  if (!c) return;
-  if (c->in_begin) {
-    set_gl_err(c, GL_INVALID_OPERATION_V);
-    return;
-  }
-  auto member = texture_parameter_member(pname);
-  if (!texture_parameter_target(target) || !member) {
-    set_gl_err(c, GL_INVALID_ENUM_V);
-    return;
-  }
-  const float value = [&]() {
-    u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
-    auto tex = c->share->texs.find(tid);
-    if (tex != c->share->texs.end()) return (float)(int)(tex->second.*member);
-    auto defaults = c->default_textures.find(target);
-    if (defaults != c->default_textures.end()) return (float)(int)(defaults->second.*member);
-    return (float)(int)(gl_tex_obj{}.*member);
-  }();
-  memcpy(params, &value, sizeof(value));
+  u32 tid = c ? bound_tex_for_target(c, target, c->active_tex_unit) : 0;
+  if (!tid) { *params = 0; return; }
+  const auto& tx = c->share->texs[tid];
+  if (pname == 0x1000) *params = (int)tx.w;
+  else if (pname == 0x1001) *params = (int)tx.h;
+  else *params = 0;
 }
 void TRT_GUEST_ABI trt_glGetTexLevelParameterfv(u32 target, int, u32 pname, float* params) {
   if (!params) return;
@@ -3703,23 +4013,178 @@ void TRT_GUEST_ABI trt_glDeleteSamplers(int n, const u32* s) {
   if (!c) return;
   for (int i = 0; i < n; ++i) c->share->samps.erase(s[i]);
 }
+u8 TRT_GUEST_ABI trt_glIsSampler(u32 sid) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  return (c && sid && c->share->samps.count(sid)) ? 1 : 0;
+}
 void TRT_GUEST_ABI trt_glBindSampler(u32 unit, u32 sampler) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) c->bound_samplers[std::min(unit, 31u)] = sampler;
 }
+// Sampler-object parameters: the same state as texture parameters
+// minus the texture-only ones. Unknown sampler ids are created on
+// demand (tolerant, matching the pre-existing bridge behaviour for
+// titles that skip glGenSamplers); sid 0 is INVALID_OPERATION.
+static gl_sampler_obj* sampler_param_obj(wgl_ctx* c, u32 sid) {
+  if (!sid) return nullptr;
+  auto& s = c->share->samps[sid];
+  s.alive = true;
+  return &s;
+}
 void TRT_GUEST_ABI trt_glSamplerParameteri(u32 sid, u32 pname, int param) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   wgl_ctx* c = cur_ctx();
-  if (!c || !sid) return;
-  auto& s = c->share->samps[sid];
-  if (pname == GL_TEXTURE_MIN_FILTER_V) s.min_filter = (u32)param;
-  else if (pname == GL_TEXTURE_MAG_FILTER_V) s.mag_filter = (u32)param;
-  else if (pname == GL_TEXTURE_WRAP_S_V) s.wrap_s = (u32)param;
-  else if (pname == GL_TEXTURE_WRAP_T_V) s.wrap_t = (u32)param;
-  else if (pname == GL_TEXTURE_COMPARE_MODE_V) s.compare_mode = (u32)param;
+  if (!c) return;
+  gl_sampler_obj* s = sampler_param_obj(c, sid);
+  if (!s) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  u32 r = gl_samp_set_i(s->samp, pname, param, false);
+  if (r == 0xFFFFFFFFu) r = gl_samp_set_f(s->samp, pname, (float)param, false);
+  if (r) set_gl_err(c, r);
 }
-void TRT_GUEST_ABI trt_glSamplerParameterf(u32 s, u32 p, float v) {
-  trt_glSamplerParameteri(s, p, (int)v);
+void TRT_GUEST_ABI trt_glSamplerParameterf(u32 sid, u32 pname, float v) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  gl_sampler_obj* s = sampler_param_obj(c, sid);
+  if (!s) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+  u32 r = gl_samp_set_f(s->samp, pname, v, false);
+  if (r) set_gl_err(c, r);
+}
+void TRT_GUEST_ABI trt_glSamplerParameteriv(u32 sid, u32 pname, const int* v) {
+  if (!v) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    gl_sampler_obj* s = sampler_param_obj(c, sid);
+    if (!s) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+    gl_samp_set_border_i(s->samp, v, false);
+    return;
+  }
+  trt_glSamplerParameteri(sid, pname, *v);
+}
+void TRT_GUEST_ABI trt_glSamplerParameterfv(u32 sid, u32 pname, const float* v) {
+  if (!v) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    gl_sampler_obj* s = sampler_param_obj(c, sid);
+    if (!s) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+    gl_samp_set_border_f(s->samp, v);
+    return;
+  }
+  trt_glSamplerParameterf(sid, pname, *v);
+}
+void TRT_GUEST_ABI trt_glSamplerParameterIiv(u32 sid, u32 pname,
+                                             const int* v) {
+  if (!v) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    gl_sampler_obj* s = sampler_param_obj(c, sid);
+    if (!s) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+    gl_samp_set_border_i(s->samp, v, true);
+    return;
+  }
+  trt_glSamplerParameteriv(sid, pname, v);
+}
+void TRT_GUEST_ABI trt_glSamplerParameterIuiv(u32 sid, u32 pname,
+                                              const u32* v) {
+  if (!v) return;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    std::lock_guard<std::mutex> lk(g_gl_mu);
+    wgl_ctx* c = cur_ctx();
+    if (!c) return;
+    gl_sampler_obj* s = sampler_param_obj(c, sid);
+    if (!s) { set_gl_err(c, GL_INVALID_OPERATION_V); return; }
+    gl_samp_set_border_u(s->samp, v);
+    return;
+  }
+  trt_glSamplerParameteri(sid, pname, (int)v[0]);
+}
+void TRT_GUEST_ABI trt_glGetSamplerParameteriv(u32 sid, u32 pname, int* v) {
+  if (!v) return;
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto it = c->share->samps.find(sid);
+  if (!sid || it == c->share->samps.end()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  const gl_samp_params& s = it->second.samp;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    for (int i = 0; i < 4; ++i)
+      v[i] = (int)std::lround(
+          std::max(-1.0f, std::min(1.0f, s.border_color[i])) *
+          2147483647.0f);
+    return;
+  }
+  double out = 0;
+  if (!gl_samp_get(s, pname, false, &out)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  v[0] = (int)std::lround(out);
+}
+void TRT_GUEST_ABI trt_glGetSamplerParameterfv(u32 sid, u32 pname, float* v) {
+  if (!v) return;
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto it = c->share->samps.find(sid);
+  if (!sid || it == c->share->samps.end()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  const gl_samp_params& s = it->second.samp;
+  if (pname == GL_TEXTURE_BORDER_COLOR_V) {
+    for (int i = 0; i < 4; ++i) v[i] = s.border_color[i];
+    return;
+  }
+  double out = 0;
+  if (!gl_samp_get(s, pname, false, &out)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  v[0] = (float)out;
+}
+void TRT_GUEST_ABI trt_glGetSamplerParameterIiv(u32 sid, u32 pname, int* v) {
+  if (!v) return;
+  if (pname != GL_TEXTURE_BORDER_COLOR_V) {
+    trt_glGetSamplerParameteriv(sid, pname, v);
+    return;
+  }
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto it = c->share->samps.find(sid);
+  if (!sid || it == c->share->samps.end()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  for (int i = 0; i < 4; ++i) v[i] = it->second.samp.border_color_i[i];
+}
+void TRT_GUEST_ABI trt_glGetSamplerParameterIuiv(u32 sid, u32 pname, u32* v) {
+  if (!v) return;
+  if (pname != GL_TEXTURE_BORDER_COLOR_V) {
+    int out = 0;
+    trt_glGetSamplerParameteriv(sid, pname, &out);
+    v[0] = (u32)out;
+    return;
+  }
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto it = c->share->samps.find(sid);
+  if (!sid || it == c->share->samps.end()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  for (int i = 0; i < 4; ++i) v[i] = (u32)it->second.samp.border_color_i[i];
 }
 
 // ---- Buffers & VAOs --------------------------------------------------------
@@ -4892,7 +5357,12 @@ void TRT_GUEST_ABI trt_glDispatchCompute(u32 gx, u32 gy, u32 gz) {
     for (const auto& u : it->second.uniforms) {
       if (u.is_sampler && u.cs_tex >= 0 && u.cs_tex < 16) {
         u32 unit = (u32)std::max(0, std::min(31, u.sampler_unit));
-        texs[u.cs_tex].gl_tex = c->bound_tex_2d[unit];
+        u32 tex_id = c->bound_tex_2d[unit];
+        if (!tex_id) tex_id = c->bound_tex_cube[unit];
+        if (!tex_id) tex_id = c->bound_tex_arr[unit];
+        if (!tex_id) tex_id = c->bound_tex_3d[unit];
+        texs[u.cs_tex].gl_tex = tex_id;
+        texs[u.cs_tex].sampler = make_sampler_desc(c, unit, tex_id);
         tc = std::max(tc, (u32)u.cs_tex + 1u);
       }
     }
@@ -5436,6 +5906,15 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glBindSampler", (void*)&trt_glBindSampler},
     {"glSamplerParameteri", (void*)&trt_glSamplerParameteri},
     {"glSamplerParameterf", (void*)&trt_glSamplerParameterf},
+    {"glSamplerParameteriv", (void*)&trt_glSamplerParameteriv},
+    {"glSamplerParameterfv", (void*)&trt_glSamplerParameterfv},
+    {"glSamplerParameterIiv", (void*)&trt_glSamplerParameterIiv},
+    {"glSamplerParameterIuiv", (void*)&trt_glSamplerParameterIuiv},
+    {"glGetSamplerParameteriv", (void*)&trt_glGetSamplerParameteriv},
+    {"glGetSamplerParameterfv", (void*)&trt_glGetSamplerParameterfv},
+    {"glGetSamplerParameterIiv", (void*)&trt_glGetSamplerParameterIiv},
+    {"glGetSamplerParameterIuiv", (void*)&trt_glGetSamplerParameterIuiv},
+    {"glIsSampler", (void*)&trt_glIsSampler},
 
     {"glGenBuffers", (void*)&trt_glGenBuffers},
     {"glGenBuffersARB", (void*)&trt_glGenBuffers},

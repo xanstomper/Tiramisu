@@ -5,6 +5,7 @@
 #define TIRAMISU_BRIDGE_VULKAN_H
 
 #include "trt.h"
+#include "sampler_state.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -77,10 +78,12 @@ struct trt_vk_desc_binding {
   u64 buf_off;
   u64 buf_range;
   u64 img_id;
-  u32 min_filter;
-  u32 mag_filter;
-  u32 addr_u;
-  u32 addr_v;
+  // Full guest sampler state (sampler_state.h), already converted and
+  // normalized; has_sampler=0 when the descriptor carried no sampler
+  // (separate texture whose sampler is its own binding).
+  trt_sampler_desc sampler;
+  u8 has_sampler;
+  u8 pad_samp[7];
 };
 
 struct trt_vk_rp_begin {

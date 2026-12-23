@@ -1090,6 +1090,12 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_vulkan"
 "$out/test_vulkan" "$out/guest_vulkan.exe"
 
+# --- 32a. Sampler-state completeness (VK+GL -> D3D11 desc conversion) ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_sampler_state.cpp \
+  -o "$out/test_sampler_state"
+"$out/test_sampler_state"
+
 # --- 33. WebXfer LAN dashboard & streaming folder/zip upload suite ---
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz.c -o "$out/wx_miniz.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tdef.c -o "$out/wx_miniz_tdef.o"

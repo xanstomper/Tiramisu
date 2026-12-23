@@ -164,6 +164,8 @@ struct obs_state {
   int presents = 0;
   u32 last_push_bytes = 0;
   u32 last_binding_count = 0;
+  trt_sampler_desc last_sampler = trt_sampler_desc_default();
+  bool last_has_sampler = false;
   u32 last_draw_verts = 0;
   u32 last_gx = 0;
   std::string last_vs;
@@ -195,6 +197,13 @@ void vk_draw(const trt_vk_draw_cmd* c, void*) {
   g_obs.last_push_bytes = c->push_bytes;
   g_obs.last_binding_count = c->binding_count;
   g_obs.last_draw_verts = c->vtx_count;
+  g_obs.last_has_sampler = false;
+  for (u32 i = 0; i < c->binding_count; ++i) {
+    if (c->bindings[i].has_sampler) {
+      g_obs.last_sampler = c->bindings[i].sampler;
+      g_obs.last_has_sampler = true;
+    }
+  }
 }
 void vk_dispatch(const trt_vk_dispatch_cmd* c, void*) {
   ++g_obs.dispatches;
@@ -922,6 +931,147 @@ int main(int argc, char** argv) {
     ((VkSubmit_t)fn("vkQueueSubmit"))(q, 1, &push_subi, 0);
     CHECK(g_obs.draws == draws_before2 + 1 && g_obs.last_binding_count == 0u,
           "binding a descriptor set replaces the pushed set");
+
+    // --- Sampler completeness: full state reaches the draw binding ---
+    // PS with a combined image sampler at set 0 binding 1; sampler is
+    // a shadow sampler (compare LESS_OR_EQUAL) with anisotropy, LOD
+    // bias/clamp, distinct address modes and a custom border colour,
+    // bound through an immutable-sampler layout (write leaves the
+    // sampler handle null). Before fix 8 the backend saw only
+    // min/mag/addressUV with aniso=1 and compare ALWAYS.
+    {
+      spv_builder sb;
+      sb.begin();
+      u32 s_fn = sb.id(), s_inUv = sb.id(), s_out = sb.id(), s_var = sb.id();
+      u32 s_tVoid = sb.id(), s_tFn = sb.id(), s_tF32 = sb.id(), s_tV2 = sb.id(),
+          s_tV4 = sb.id();
+      u32 s_tImg = sb.id(), s_tSmp = sb.id(), s_tPtrS = sb.id(),
+          s_tPtrIn = sb.id(), s_tPtrOut = sb.id();
+      u32 s_lbl = sb.id(), s_uv = sb.id(), s_tex = sb.id(), s_res = sb.id();
+      sb.emit(17, {1u});
+      sb.emit(14, {0u, 1u});
+      sb.emit_str(15, {4u /*Fragment*/, s_fn}, "main", {s_inUv, s_out});
+      sb.emit(16, {s_fn, 7u /*OriginUpperLeft*/});
+      sb.emit(71, {s_inUv, 30u, 0u});
+      sb.emit(71, {s_out, 30u, 0u});
+      sb.emit(71, {s_var, 34u /*DescriptorSet*/, 0u});
+      sb.emit(71, {s_var, 33u /*Binding*/, 1u});
+      sb.emit(19, {s_tVoid});
+      sb.emit(33, {s_tFn, s_tVoid});
+      sb.emit(22, {s_tF32, 32u});
+      sb.emit(23, {s_tV2, s_tF32, 2u});
+      sb.emit(23, {s_tV4, s_tF32, 4u});
+      sb.emit(25, {s_tImg, s_tF32, 1u, 0u, 0u, 0u, 1u, 0u});
+      sb.emit(27, {s_tSmp, s_tImg});
+      sb.emit(32, {s_tPtrS, 0u, s_tSmp});
+      sb.emit(32, {s_tPtrIn, 1u, s_tV2});
+      sb.emit(32, {s_tPtrOut, 3u, s_tV4});
+      sb.emit(59, {s_tPtrS, s_var, 0u});
+      sb.emit(59, {s_tPtrIn, s_inUv, 1u});
+      sb.emit(59, {s_tPtrOut, s_out, 3u});
+      sb.emit(54, {s_tVoid, s_fn, 0u, s_tFn});
+      sb.emit(248, {s_lbl});
+      sb.emit(61, {s_tV2, s_uv, s_inUv});
+      sb.emit(61, {s_tSmp, s_tex, s_var});
+      sb.emit(87, {s_tV4, s_res, s_tex, s_uv});
+      sb.emit(62, {s_out, s_res});
+      sb.emit(253, {});
+      sb.emit(56, {});
+      sb.finish();
+      struct { u32 sType; const void* pNext; u32 flags; size_t sz; const u32* code; }
+          sps_ci{15u, nullptr, 0, sb.w.size() * 4, sb.w.data()};
+      u64 sps_mod = 0;
+      ((VkCreateSm_t)fn("vkCreateShaderModule"))(dev, &sps_ci, nullptr, &sps_mod);
+      struct { u32 sType; const void* pNext; u32 flags; u32 stage; u64 module; const char* pName; const void* pSpec; }
+          samp_stages[2] = {{18u, nullptr, 0, 0x1u, vs_mod, "main", nullptr},
+                            {18u, nullptr, 0, 0x10u, sps_mod, "main", nullptr}};
+      struct { u32 sType; const void* pNext; u32 flags; u32 stageCount; const void* pStages; const void* pvi, *pia, *pt, *pv, *pr, *pm, *pds, *pcb, *pdy; u64 layout, rp; u32 sp; u64 bh; i32 bi; }
+          samp_gpci{28u, nullptr, 0, 2u, samp_stages, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                    push_layout};
+      u64 samp_pipe = 0;
+      i32 rc_samp_pipe = ((VkCreateGp_t)gdpa(dev, "vkCreateGraphicsPipelines"))(
+          dev, 0, 1, &samp_gpci, nullptr, &samp_pipe);
+      CHECK(rc_samp_pipe == 0 && samp_pipe != 0,
+            "sampler test graphics pipeline created");
+
+      // Custom border colour pNext + shadow/aniso/LOD/address state.
+      struct { u32 sType; const void* pNext; float color[4]; u32 fmt; }
+          custom_border{1000287000u, nullptr, {0.5f, 0.25f, 0.0f, 1.0f}, 0u};
+      struct { u32 sType; const void* pNext; u32 flags; u32 mag, min, mip;
+               u32 addrU, addrV, addrW; float bias; u32 anisoEn; float aniso;
+               u32 cmpEn; u32 cmpOp; float minLod, maxLod; u32 border;
+               u32 unnorm; }
+          samp_ci{31u, &custom_border, 0, 1u, 1u, 1u,
+                  3u /*CLAMP_TO_BORDER*/, 2u /*CLAMP_TO_EDGE*/,
+                  4u /*MIRROR_CLAMP_TO_EDGE*/, -1.5f, 1u, 8.0f,
+                  1u, 3u /*LESS_OR_EQUAL*/, 0.5f, 6.0f,
+                  1000287003u /*FLOAT_CUSTOM_EXT*/, 0u};
+      using VkCreateSamp_t = i32(TRT_GUEST_ABI*)(void*, const void*,
+                                                 const void*, u64*);
+      u64 samp = 0;
+      i32 rc_samp = ((VkCreateSamp_t)fn("vkCreateSampler"))(dev, &samp_ci,
+                                                            nullptr, &samp);
+      CHECK(rc_samp == 0 && samp != 0, "vkCreateSampler shadow+aniso+custom border");
+
+      // sRGB image view: border colour must arrive linear-converted.
+      struct { u32 sType; const void* pNext; u32 flags; u64 img; u32 vt; u32 fmt; u32 c[4]; u32 sr[5]; }
+          srgb_iv_ci{15u, nullptr, 0, img, 1u, 43u /*R8G8B8A8_SRGB*/};
+      u64 srgb_iv = 0;
+      ((VkCreateIv_t)fn("vkCreateImageView"))(dev, &srgb_iv_ci, nullptr, &srgb_iv);
+
+      // Immutable sampler in the layout; the write's sampler is null.
+      struct { u32 binding, type, count, stages; const u64* imm; }
+          lay_bind{1u, 1u /*COMBINED_IMAGE_SAMPLER*/, 1u, 0x10u, &samp};
+      struct { u32 sType; const void* pNext; u32 flags; u32 cnt; const void* binds; }
+          lay_ci{32u, nullptr, 0, 1u, &lay_bind};
+      using VkCreateDsl_t = i32(TRT_GUEST_ABI*)(void*, const void*,
+                                                const void*, u64*);
+      u64 samp_layout = 0;
+      ((VkCreateDsl_t)fn("vkCreateDescriptorSetLayout"))(dev, &lay_ci, nullptr,
+                                                         &samp_layout);
+      u64 samp_set = 0;
+      struct { u32 sType; const void* pNext; u64 pool; u32 cnt; const u64* layouts; }
+          samp_dsai{30u, nullptr, dpool, 1u, &samp_layout};
+      ((VkAllocDs_t)fn("vkAllocateDescriptorSets"))(dev, &samp_dsai, &samp_set);
+      struct { u64 sampler; u64 view; u32 layout; } samp_ii{0, srgb_iv, 5u};
+      struct { u32 sType; const void* pNext; u64 dst; u32 binding, elem, cnt,
+                   type; const void* pImg; const void* pBuf; const void* pTex; }
+          samp_w{35u, nullptr, samp_set, 1u, 0u, 1u, 1u, &samp_ii, nullptr,
+                 nullptr};
+      using VkUpdDs_t = void(TRT_GUEST_ABI*)(void*, u32, const void*, u32,
+                                             const void*);
+      ((VkUpdDs_t)fn("vkUpdateDescriptorSets"))(dev, 1u, &samp_w, 0u, nullptr);
+
+      int draws_before3 = g_obs.draws;
+      ((VkBeginCb_t)fn("vkBeginCommandBuffer"))(cb, &cbbi);
+      ((VkBindPipe_t)fn("vkCmdBindPipeline"))(cb, 0u, samp_pipe);
+      ((VkBindDs_t)fn("vkCmdBindDescriptorSets"))(cb, 0u, push_layout, 0u, 1u,
+                                                  &samp_set, 0u, nullptr);
+      ((VkDraw_t)fn("vkCmdDraw"))(cb, 3u, 1u, 0u, 0u);
+      ((VkEndCb_t)fn("vkEndCommandBuffer"))(cb);
+      ((VkSubmit_t)fn("vkQueueSubmit"))(q, 1, &push_subi, 0);
+      CHECK(g_obs.draws == draws_before3 + 1 && g_obs.last_has_sampler,
+            "immutable sampler reaches the draw binding");
+      const trt_sampler_desc& sd = g_obs.last_sampler;
+      CHECK(sd.filter == TRT_SAMP_FILTER_COMPARISON_ANISOTROPIC &&
+                sd.max_anisotropy == 8,
+            "draw sampler is comparison+anisotropic x8 (not aniso=1)");
+      CHECK(sd.compare_func == TRT_SAMP_CMP_LESS_EQUAL,
+            "draw sampler compare func LESS_OR_EQUAL (not ALWAYS)");
+      CHECK(sd.addr_u == TRT_SAMP_ADDR_BORDER &&
+                sd.addr_v == TRT_SAMP_ADDR_CLAMP &&
+                sd.addr_w == TRT_SAMP_ADDR_MIRROR_ONCE,
+            "draw sampler address U/V/W distinct");
+      CHECK(sd.mip_lod_bias == -1.5f && sd.min_lod == 0.5f &&
+                sd.max_lod == 6.0f,
+            "draw sampler LOD bias/min/max preserved");
+      // Custom border (0.5,0.25,0,1) sRGB -> linear (~0.214,~0.0509,0,1).
+      CHECK(sd.border_color[0] > 0.20f && sd.border_color[0] < 0.23f &&
+                sd.border_color[1] > 0.04f && sd.border_color[1] < 0.06f &&
+                sd.border_color[3] == 1.0f,
+            "draw sampler custom border colour sRGB->linear for sRGB view");
+    }
 
 
     // --- Format contract, exact memory, sync and timestamp queries ---

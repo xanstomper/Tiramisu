@@ -13,9 +13,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <vector>
+
+extern "C" void trt_core_log(const char* line);  // thunk.h (included later)
 
 namespace longan { void draw_guest_pointer(); }
 extern "C" void trt_telemetry_note_present(int hr);
@@ -48,6 +51,9 @@ struct tex_rec {
   ID3D11Texture2D* tex2d = nullptr;
   ID3D11Texture3D* tex3d = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
+  // UNORM view of an sRGB texture, for GL TEXTURE_SRGB_DECODE_EXT=
+  // SKIP_DECODE_EXT (sampler state D3D11 expresses via the SRV format).
+  ID3D11ShaderResourceView* srv_unorm = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
   ID3D11DepthStencilView* dsv = nullptr;
   ID3D11UnorderedAccessView* uav = nullptr;
@@ -82,7 +88,8 @@ struct gl_state {
   std::map<uint32_t, tex_rec> texs;
   std::map<uint32_t, fbo_rec> fbos;
   std::map<uint64_t, ID3D11InputLayout*> ils;
-  std::map<uint64_t, ID3D11SamplerState*> samps;
+  // Keyed by the FULL normalized sampler desc (see vk_backend.hpp).
+  std::map<trt_sampler_desc, ID3D11SamplerState*> samps;
   std::map<uint64_t, ID3D11RasterizerState*> rss;
   std::map<uint64_t, ID3D11DepthStencilState*> dsss;
   std::map<uint64_t, ID3D11BlendState*> bss;
@@ -411,6 +418,7 @@ inline void free_tex_rec(tex_rec& tr) {
     trt_esram_release_surface(tr.desc.w, tr.desc.h, (uint32_t)gl_to_dxgi_fmt(tr.desc.fmt, tr.dsv != nullptr));
   }
   if (tr.srv) { tr.srv->Release(); tr.srv = nullptr; }
+  if (tr.srv_unorm) { tr.srv_unorm->Release(); tr.srv_unorm = nullptr; }
   if (tr.rtv) { tr.rtv->Release(); tr.rtv = nullptr; }
   if (tr.dsv) { tr.dsv->Release(); tr.dsv = nullptr; }
   if (tr.uav) { tr.uav->Release(); tr.uav = nullptr; }
@@ -432,6 +440,12 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
     const bool is_bc = (desc->fmt == TRT_GL_TEX_BC1 || desc->fmt == TRT_GL_TEX_BC2 ||
                         desc->fmt == TRT_GL_TEX_BC3);
     DXGI_FORMAT fmt = gl_to_dxgi_fmt(desc->fmt, is_ds);
+    // sRGB textures are created TYPELESS so both an sRGB SRV (decode,
+    // the GL default) and a UNORM SRV (SKIP_DECODE_EXT) can view them;
+    // the RTV keeps the sRGB format so framebuffer-sRGB writes encode.
+    const bool is_srgb = desc->fmt == TRT_GL_TEX_SRGBA8;
+    const DXGI_FORMAT res_fmt =
+        is_srgb ? DXGI_FORMAT_R8G8B8A8_TYPELESS : fmt;
     if (desc->target == TRT_GL_TARGET_3D) {
       D3D11_TEXTURE3D_DESC td{};
       td.Width = desc->w; td.Height = desc->h; td.Depth = std::max(1u, desc->depth);
@@ -446,7 +460,7 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
       td.Width = desc->w; td.Height = desc->h;
       td.MipLevels = std::max(1u, desc->mip_count);
       td.ArraySize = (desc->target == TRT_GL_TARGET_CUBE) ? 6u : 1u;
-      td.Format = fmt;
+      td.Format = res_fmt;
       td.SampleDesc.Count = 1;
       td.Usage = D3D11_USAGE_DEFAULT;
       td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -473,16 +487,32 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
                              : D3D11_SRV_DIMENSION_TEXTURE2D;
       sd.Texture2D.MipLevels = td.MipLevels;
       g_glrt.dev->CreateShaderResourceView(tr.tex2d, &sd, &tr.srv);
+      if (is_srgb) {
+        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g_glrt.dev->CreateShaderResourceView(tr.tex2d, &sd, &tr.srv_unorm);
+      }
       if (is_ds) {
         D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
         dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
         dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
         g_glrt.dev->CreateDepthStencilView(tr.tex2d, &dd, &tr.dsv);
       } else if (td.BindFlags & D3D11_BIND_RENDER_TARGET) {
-        g_glrt.dev->CreateRenderTargetView(tr.tex2d, nullptr, &tr.rtv);
+        if (is_srgb) {
+          D3D11_RENDER_TARGET_VIEW_DESC rd{};
+          rd.Format = fmt;
+          rd.ViewDimension = (desc->target == TRT_GL_TARGET_CUBE)
+                                 ? D3D11_RTV_DIMENSION_TEXTURE2DARRAY
+                                 : D3D11_RTV_DIMENSION_TEXTURE2D;
+          if (desc->target == TRT_GL_TARGET_CUBE) {
+            rd.Texture2DArray.ArraySize = 6;
+          }
+          g_glrt.dev->CreateRenderTargetView(tr.tex2d, &rd, &tr.rtv);
+        } else {
+          g_glrt.dev->CreateRenderTargetView(tr.tex2d, nullptr, &tr.rtv);
+        }
       }
       if (trt_esram_is_active() && (td.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL))) {
-        trt_esram_qualify_and_alloc(td.Width, td.Height, (uint32_t)td.Format, td.BindFlags, "gl_surface");
+        trt_esram_qualify_and_alloc(td.Width, td.Height, (uint32_t)fmt, td.BindFlags, "gl_surface");
       }
       if (td.BindFlags & D3D11_BIND_UNORDERED_ACCESS) {
         g_glrt.dev->CreateUnorderedAccessView(tr.tex2d, nullptr, &tr.uav);
@@ -595,30 +625,64 @@ inline bool hk_write_pixels(u32 fbo, int x, int y, int w, int h, const void* in,
   return transfer_pixels(fbo, x, y, w, h, nullptr, in);
 }
 
+// Canonical desc enums carry D3D11 numeric values (sampler_state.h).
+static_assert(TRT_SAMP_ADDR_BORDER == D3D11_TEXTURE_ADDRESS_BORDER &&
+                  TRT_SAMP_CMP_GREATER == D3D11_COMPARISON_GREATER &&
+                  TRT_SAMP_FILTER_COMPARISON_ANISOTROPIC ==
+                      D3D11_FILTER_COMPARISON_ANISOTROPIC,
+              "sampler desc values must match D3D11");
+
 inline ID3D11SamplerState* get_sampler(const trt_gl_sampler_slot& s) {
-  uint64_t key = fnv64_mix(fnv64_mix(fnv64_mix(s.min_filter, s.mag_filter),
-                                     s.wrap_s),
-                           ((uint64_t)s.wrap_t << 32) | s.compare_mode);
-  auto it = g_glrt.samps.find(key);
+  trt_sampler_desc desc = s.sampler;
+  trt_sampler_normalize(&desc, nullptr);
+  auto it = g_glrt.samps.find(desc);
   if (it != g_glrt.samps.end()) return it->second;
   D3D11_SAMPLER_DESC sd{};
-  const bool lin = (s.mag_filter == 0x2601u || s.min_filter == 0x2601u ||
-                    s.min_filter == 0x2703u);
-  if (s.compare_mode) sd.Filter = lin ? D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR
-                                      : D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
-  else sd.Filter = lin ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
-  auto wrap = [](uint32_t w) {
-    if (w == 0x812Fu) return D3D11_TEXTURE_ADDRESS_CLAMP;
-    if (w == 0x8370u) return D3D11_TEXTURE_ADDRESS_MIRROR;
-    return D3D11_TEXTURE_ADDRESS_WRAP;
-  };
-  sd.AddressU = wrap(s.wrap_s); sd.AddressV = wrap(s.wrap_t); sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-  sd.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
-  sd.MaxLOD = D3D11_FLOAT32_MAX;
+  sd.Filter = (D3D11_FILTER)desc.filter;
+  sd.AddressU = (D3D11_TEXTURE_ADDRESS_MODE)desc.addr_u;
+  sd.AddressV = (D3D11_TEXTURE_ADDRESS_MODE)desc.addr_v;
+  sd.AddressW = (D3D11_TEXTURE_ADDRESS_MODE)desc.addr_w;
+  sd.MipLODBias = desc.mip_lod_bias;
+  sd.MaxAnisotropy = desc.max_anisotropy;
+  sd.ComparisonFunc = (D3D11_COMPARISON_FUNC)desc.compare_func;
+  for (int i = 0; i < 4; ++i) sd.BorderColor[i] = desc.border_color[i];
+  sd.MinLOD = desc.min_lod;
+  sd.MaxLOD = desc.max_lod;
   ID3D11SamplerState* ss = nullptr;
-  g_glrt.dev->CreateSamplerState(&sd, &ss);
-  g_glrt.samps[key] = ss;
+  HRESULT hr = g_glrt.dev->CreateSamplerState(&sd, &ss);
+  if (FAILED(hr) || !ss) {
+    // Named failure + defined fallback (never leave a stale sampler).
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      char buf[192];
+      snprintf(buf, sizeof(buf),
+               "[gl] CreateSamplerState failed hr=0x%08lx filter=0x%x "
+               "aniso=%u cmp=%u lod=[%g,%g] bias=%g; using trilinear wrap",
+               (unsigned long)hr, desc.filter, desc.max_anisotropy,
+               desc.compare_func, desc.min_lod, desc.max_lod,
+               desc.mip_lod_bias);
+      trt_core_log(buf);
+    }
+    D3D11_SAMPLER_DESC fb{};
+    fb.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    fb.AddressU = fb.AddressV = fb.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    fb.MaxAnisotropy = 1;
+    fb.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+    fb.MaxLOD = D3D11_FLOAT32_MAX;
+    g_glrt.dev->CreateSamplerState(&fb, &ss);
+  }
+  g_glrt.samps[desc] = ss;
   return ss;
+}
+
+// SRV for a slot, honouring SKIP_DECODE_EXT on sRGB textures.
+inline ID3D11ShaderResourceView* slot_srv(const trt_gl_sampler_slot& s) {
+  if (!s.gl_tex || !g_glrt.texs.count(s.gl_tex)) return nullptr;
+  const tex_rec& tr = g_glrt.texs[s.gl_tex];
+  if ((s.sampler.flags & TRT_SAMP_F_SRGB_SKIP_DECODE) && tr.srv_unorm)
+    return tr.srv_unorm;
+  return tr.srv;
 }
 
 inline void apply_render_states(const trt_gl_render_state& rs, UINT rw, UINT rh) {
@@ -748,9 +812,7 @@ inline void hk_draw(const trt_gl_draw_cmd* cmd, void*) {
     ID3D11ShaderResourceView* srvs[16] = {};
     ID3D11SamplerState* smps[16] = {};
     for (u32 i = 0; i < cnt && i < 16; ++i) {
-      if (sl[i].gl_tex && g_glrt.texs.count(sl[i].gl_tex)) {
-        srvs[i] = g_glrt.texs[sl[i].gl_tex].srv;
-      }
+      srvs[i] = slot_srv(sl[i]);
       smps[i] = get_sampler(sl[i]);
     }
     if (vs_stage) {
@@ -894,10 +956,14 @@ inline void hk_dispatch_compute(u32 gl_prog, u32 gx, u32 gy, u32 gz,
   }
   if (texs && tex_count) {
     ID3D11ShaderResourceView* srvs[16] = {};
-    for (u32 i = 0; i < tex_count && i < 16; ++i) {
-      if (texs[i].gl_tex && g_glrt.texs.count(texs[i].gl_tex)) srvs[i] = g_glrt.texs[texs[i].gl_tex].srv;
+    ID3D11SamplerState* smps[16] = {};
+    const u32 n = std::min<u32>(tex_count, 16u);
+    for (u32 i = 0; i < n; ++i) {
+      srvs[i] = slot_srv(texs[i]);
+      smps[i] = get_sampler(texs[i]);
     }
-    g_glrt.ctx->CSSetShaderResources(0, tex_count, srvs);
+    g_glrt.ctx->CSSetShaderResources(0, n, srvs);
+    g_glrt.ctx->CSSetSamplers(0, n, smps);
   }
   if (image_uavs && image_count) {
     ID3D11UnorderedAccessView* uavs[8] = {};

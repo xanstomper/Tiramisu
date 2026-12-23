@@ -417,6 +417,89 @@ int main(int argc, char** argv) {
       delete_tex(1, &name);
       get_tex(texture_2d, wrap_s, &value);
       CHECK(value == clamp_to_edge, "query returns to default state when the bound texture is deleted");
+
+      // Sampler completeness: full texture + sampler-object state.
+      {
+        auto set_texf = (void(TRT_GUEST_ABI*)(u32, u32, float))gpa("glTexParameterf");
+        auto set_texfv = (void(TRT_GUEST_ABI*)(u32, u32, const float*))gpa("glTexParameterfv");
+        auto get_texfv = (void(TRT_GUEST_ABI*)(u32, u32, float*))gpa("glGetTexParameterfv");
+        auto gen_samp = (void(TRT_GUEST_ABI*)(int, u32*))gpa("glGenSamplers");
+        auto bind_samp = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glBindSampler");
+        auto samp_i = (void(TRT_GUEST_ABI*)(u32, u32, int))gpa("glSamplerParameteri");
+        auto samp_f = (void(TRT_GUEST_ABI*)(u32, u32, float))gpa("glSamplerParameterf");
+        auto samp_fv = (void(TRT_GUEST_ABI*)(u32, u32, const float*))gpa("glSamplerParameterfv");
+        auto get_samp_i = (void(TRT_GUEST_ABI*)(u32, u32, int*))gpa("glGetSamplerParameteriv");
+        auto get_samp_f = (void(TRT_GUEST_ABI*)(u32, u32, float*))gpa("glGetSamplerParameterfv");
+        auto is_samp = (u8(TRT_GUEST_ABI*)(u32))gpa("glIsSampler");
+        auto get_int = (void(TRT_GUEST_ABI*)(u32, int*))gpa("glGetIntegerv");
+        CHECK(set_texf && set_texfv && get_texfv && gen_samp && bind_samp &&
+                  samp_i && samp_f && samp_fv && get_samp_i && get_samp_f &&
+                  is_samp && get_int,
+              "sampler parameter procs resolve");
+        if (set_texf && gen_samp && samp_i && get_samp_i) {
+          u32 tname = 0;
+          gen_tex(1, &tname);
+          bind_tex(texture_2d, tname);
+          set_tex(texture_2d, 0x884C, 0x884E);  // COMPARE_MODE=REF_TO_TEXTURE
+          set_tex(texture_2d, 0x884D, 0x0204);  // COMPARE_FUNC=GREATER
+          set_texf(texture_2d, 0x84FE, 8.0f);   // MAX_ANISOTROPY
+          set_texf(texture_2d, 0x8501, -1.5f);  // LOD_BIAS
+          set_tex(texture_2d, 0x2803, 0x812D);  // WRAP_T=CLAMP_TO_BORDER
+          const float border[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+          set_texfv(texture_2d, 0x1004, border);  // BORDER_COLOR
+          int iv = 0;
+          get_tex(texture_2d, 0x884D, &iv);
+          CHECK(iv == 0x0204, "texture COMPARE_FUNC round-trips (not fixed LEQUAL)");
+          float fv = 0;
+          get_texfv(texture_2d, 0x84FE, &fv);
+          CHECK(fv == 8.0f, "texture MAX_ANISOTROPY round-trips");
+          get_texfv(texture_2d, 0x8501, &fv);
+          CHECK(fv == -1.5f, "texture LOD_BIAS round-trips");
+          float bc[4] = {};
+          get_texfv(texture_2d, 0x1004, bc);
+          CHECK(bc[0] == 0.25f && bc[1] == 0.5f && bc[2] == 0.75f && bc[3] == 1.0f,
+                "texture BORDER_COLOR float round-trips");
+          set_tex(texture_2d, 0x884D, 0x9999);
+          CHECK(get_error() == 0x0500, "invalid COMPARE_FUNC -> GL_INVALID_ENUM");
+          get_tex(texture_2d, 0x884D, &iv);
+          CHECK(iv == 0x0204, "invalid COMPARE_FUNC leaves state unchanged");
+
+          u32 sid = 0;
+          gen_samp(1, &sid);
+          CHECK(sid != 0 && is_samp(sid) == 1, "glGenSamplers + glIsSampler");
+          samp_i(sid, min_filter, 0x2703);       // LINEAR_MIPMAP_LINEAR
+          samp_i(sid, 0x2802, 0x8370);           // WRAP_S=MIRRORED_REPEAT
+          samp_i(sid, 0x8072, 0x812F);           // WRAP_R=CLAMP_TO_EDGE
+          samp_f(sid, 0x84FE, 4.0f);             // MAX_ANISOTROPY
+          samp_f(sid, 0x813A, 1.0f);             // MIN_LOD
+          samp_f(sid, 0x813B, 5.0f);             // MAX_LOD
+          samp_i(sid, 0x884C, 0x884E);           // COMPARE_MODE
+          samp_i(sid, 0x884D, 0x0201);           // COMPARE_FUNC=LESS
+          const float sborder[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+          samp_fv(sid, 0x1004, sborder);
+          get_samp_i(sid, 0x8072, &iv);
+          CHECK(iv == 0x812F, "sampler object WRAP_R round-trips");
+          get_samp_i(sid, 0x884D, &iv);
+          CHECK(iv == 0x0201, "sampler object COMPARE_FUNC round-trips");
+          get_samp_f(sid, 0x84FE, &fv);
+          CHECK(fv == 4.0f, "sampler object MAX_ANISOTROPY round-trips");
+          get_samp_f(sid, 0x813B, &fv);
+          CHECK(fv == 5.0f, "sampler object MAX_LOD round-trips");
+          float sbc[4] = {};
+          get_samp_f(sid, 0x1004, sbc);
+          CHECK(sbc[0] == 1.0f && sbc[3] == 1.0f,
+                "sampler object BORDER_COLOR round-trips");
+          samp_i(sid, 0x813C, 2);  // BASE_LEVEL: texture-only
+          CHECK(get_error() == 0x0500,
+                "sampler object BASE_LEVEL -> GL_INVALID_ENUM");
+          bind_samp(0, sid);
+          bind_samp(0, 0);
+          int max_aniso = 0;
+          get_int(0x84FF, &max_aniso);  // MAX_TEXTURE_MAX_ANISOTROPY_EXT
+          CHECK(max_aniso == 16, "MAX_TEXTURE_MAX_ANISOTROPY_EXT=16");
+          delete_tex(1, &tname);
+        }
+      }
     }
 
     // Blameless fixed-function set: scalar light/material variants, texgen,
