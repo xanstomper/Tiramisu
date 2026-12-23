@@ -6,7 +6,7 @@ void draw_motion_panel() {
   {
     motion_transform xf(D2D1::Matrix3x2F::Scale(.53f, .53f) *
                         D2D1::Matrix3x2F::Translation(sx(32), sy(176)));
-    draw_home_backdrop(g_selected, trt_settings_title_background());
+    draw_home_backdrop(g_selected, style.titles);
     draw_home_screen();
   }
   if (ed.tab == 0) {

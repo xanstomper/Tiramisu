@@ -103,7 +103,7 @@ inline constexpr Field fields[] = {
     {&Config::damping, 50, 100, 5, L"Spring damping (%)"},
     {&Config::flags, 0, (1 << interaction_count) - 1, 1, L"Interactions"},
     {&Config::adaptive, 0, 1, 1, L"Adaptive quality"},
-    {&Config::theme, -1, 8, 1, L"Dashboard theme"},
+    {&Config::theme, -1, 12, 1, L"Dashboard theme"},
     {&Config::lowTint, 0, 8, 1, L"Shadow color"},
     {&Config::highTint, 0, 8, 1, L"Highlight color"}};
 inline void validate(Config& c) {

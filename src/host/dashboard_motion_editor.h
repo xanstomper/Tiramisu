@@ -106,7 +106,8 @@ struct Editor {
         if (row.index == 18) {
           constexpr const wchar_t* themes[] = {
               L"Use dashboard setting", L"Champagne", L"Azure",  L"Crimson", L"Emerald",
-              L"Ultraviolet",           L"Sunset",    L"Sakura", L"Ghost"};
+              L"Ultraviolet",           L"Sunset",    L"Sakura", L"Ghost", L"Graphite", L"Christmas",
+              L"Halloween", L"Midnight", L"Northern Lights"};
           return themes[v + 1];
         }
         if (row.index == 19 || row.index == 20) {

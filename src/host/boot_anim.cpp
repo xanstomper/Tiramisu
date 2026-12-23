@@ -2,6 +2,7 @@
 // Self-contained HD boot animation player for Xbox Series X|S UWP.
 #include "boot_anim.h"
 #include "audio.h"
+#include "settings.h"
 #include "host_log.h"
 #include "vendor/stb_image.h"
 
@@ -73,6 +74,8 @@ bool decode_frame_locked(uint32_t idx) {
   if (off + len > g_anim.raw.size() || len < 16) return false;
 
   int w = 0, h = 0, ch = 0;
+  if (!stbi_info_from_memory(g_anim.raw.data()+off,int(len),&w,&h,&ch) ||
+      w<=0 || h<=0 || w>3840 || h>2160) return false;
   unsigned char* rgba =
       stbi_load_from_memory(g_anim.raw.data() + off, (int)len, &w, &h, &ch, 4);
   if (!rgba || w <= 0 || h <= 0) {
@@ -154,7 +157,9 @@ bool boot_anim_start(const std::string& tanim_path) {
   const uint32_t ach = rd_u32(buf.data() + 24);
   const uint32_t abytes = rd_u32(buf.data() + 28);
   const size_t table_end = 32u + (size_t)nframes * 4u;
-  if (nframes == 0 || nframes > 2400 || table_end > got) {
+  if (!w || !h || w>3840 || h>2160 || fps>120 ||
+      (abytes && (ach<1 || ach>2 || arate<8000 || arate>96000)) ||
+      nframes == 0 || nframes > 2400 || table_end > got) {
     log_line("boot_anim: invalid header");
     return false;
   }
@@ -183,7 +188,7 @@ bool boot_anim_start(const std::string& tanim_path) {
   g_anim.height = h;
   g_anim.audio_rate = arate;
   g_anim.audio_channels = ach;
-  g_anim.audio_bytes = clamped_abytes;
+  g_anim.audio_bytes = dashboard_preferences_get().sounds == 2 ? 0 : clamped_abytes;
   g_anim.raw = std::move(buf);
   g_anim.frame_off = std::move(foff);
   g_anim.frame_len = std::move(flen);
@@ -192,7 +197,7 @@ bool boot_anim_start(const std::string& tanim_path) {
   g_anim.start_ms = GetTickCount64();
   g_anim.decoded_idx = -1;
   g_anim.frame_ver = 0;
-  decode_frame_locked(0);
+  if (!decode_frame_locked(0)) { release_locked(); return false; }
   pump_audio_locked(0.0);
 
   char msg[160];

@@ -2,7 +2,7 @@
 // Automated regression tests for controller-first UI overhaul:
 //   1. Launch Failed modal: default Dismiss focus, B/A dismiss, L/R button focus
 //      cycling, focus trap, and game selection focus restoration.
-//   2. Settings two-zone navigation: 100% reachability of all 47 rows (0..46,
+//   2. Settings two-zone navigation: 100% reachability of all 64 rows (0..63,
 //      including previously orphaned row 28 "Play startup animation"), sidebar
 //      category navigation + Reset Defaults reachability, automatic viewport
 //      scrolling across 15-row Display section, and B back-out semantics.
@@ -11,8 +11,13 @@
 //      D-pad priority over stick drift, stick deadzone + hysteresis (no
 //      chatter), and dominant-axis cardinal lock (no diagonal double-fire).
 #include "../src/host/ui_controller.h"
+#include "../src/host/ui_sfx.h"
 
+#include "../src/host/dashboard_console.h"
+#include "../src/host/dashboard_art_budget.h"
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <set>
 
@@ -27,6 +32,44 @@ static int g_pass = 0, g_fail = 0;
       printf("  FAIL: %s (line %d)\n", (msg), __LINE__); \
     }                                                    \
   } while (0)
+
+// Capture the actual UI mixer input without an XAudio device.
+namespace longan {
+static dashboard_preferences test_prefs{};
+static std::vector<int16_t> captured;
+static float gain;
+dashboard_preferences dashboard_preferences_get() { return test_prefs; }
+void audio_play_pcm_chunk(uint64_t, const void* pcm, uint32_t bytes,
+                          uint32_t rate, uint32_t channels, uint32_t bps, float volume) {
+  CHECK(rate==48000 && channels==2 && bps==2, "audio test sends stereo PCM16");
+  const auto* data=static_cast<const int16_t*>(pcm);
+  captured.assign(data,data+bytes/sizeof(int16_t));
+  gain=volume;
+}
+}
+
+static void test_audio_tool() {
+  using namespace longan;
+  test_prefs.menu_volume=50;
+  CHECK(ui_sfx_stereo_check() && std::abs(gain-.21f)<.001f, "audio test respects volume");
+  bool left=false, right=false, bleed=false;
+  for (size_t i=0;i+1<captured.size();i+=2) {
+    if (i<48000) {
+      left |= captured[i]!=0;
+      bleed |= captured[i+1]!=0;
+    } else {
+      right |= captured[i+1]!=0;
+      bleed |= captured[i]!=0;
+    }
+  }
+  CHECK(left && right && !bleed, "left and right play separately in order");
+  captured.clear();
+  test_prefs.sounds=2;
+  CHECK(!ui_sfx_stereo_check() && captured.empty(), "silent pack stays silent");
+  test_prefs.sounds=0;
+  test_prefs.menu_volume=0;
+  CHECK(!ui_sfx_stereo_check() && captured.empty(), "zero volume stays silent");
+}
 
 static void test_launch_failure_modal() {
   using namespace longan;
@@ -66,7 +109,7 @@ static void test_launch_failure_modal() {
 static void test_settings_100pct_reachability_and_scroll() {
   using namespace longan;
 
-  // Verify exact bijection: every row 0..46 appears in exactly one section.
+  // Verify exact bijection: every row 0..63 appears in exactly one section.
   std::array<int, k_settings_total_rows> seen{};
   int total_listed = 0;
   for (int s = 0; s < k_settings_section_count; ++s) {
@@ -74,14 +117,14 @@ static void test_settings_100pct_reachability_and_scroll() {
     CHECK(sec.row_count > 0 && sec.row_count <= 16, "section row count valid");
     for (int r = 0; r < sec.row_count; ++r) {
       const int id = sec.rows[r];
-      CHECK(id >= 0 && id < k_settings_total_rows, "row id in bounds 0..46");
+      CHECK(id >= 0 && id < k_settings_total_rows, "row id in bounds 0..63");
       if (id >= 0 && id < k_settings_total_rows) ++seen[id];
       ++total_listed;
     }
   }
-  CHECK(total_listed == k_settings_total_rows, "all 47 settings listed across sections");
+  CHECK(total_listed == k_settings_total_rows, "all 64 settings listed across sections");
   for (int id = 0; id < k_settings_total_rows; ++id) {
-    CHECK(seen[id] == 1, "each setting row 0..46 appears exactly once (incl. row 28)");
+    CHECK(seen[id] == 1, "each setting row 0..63 appears exactly once (incl. row 28)");
   }
 
   // Walk EVERY single setting AND Reset Defaults using ONLY D-pad + A + B!
@@ -89,12 +132,13 @@ static void test_settings_100pct_reachability_and_scroll() {
   nav.set_visible_rows(7);
   nav.select_section(0, false);  // start in sidebar at Input
 
+  CHECK(nav.step_vertical(-1)==settings_nav_action::none &&
+        nav.step_horizontal(-1,false)==settings_nav_action::none, "top left does not wrap");
   std::set<int> visited_rows;
   for (int s = 0; s < k_settings_section_count; ++s) {
     CHECK(nav.in_sidebar(), "in sidebar before entering section");
     CHECK(nav.active_section() == s, "sidebar aligned with section");
-    // Enter rows with D-pad Right
-    CHECK(nav.step_horizontal(1, false) == settings_nav_action::moved, "Right enters rows");
+    CHECK(nav.activate() == settings_nav_action::moved, "A opens the focused tile");
     CHECK(!nav.in_sidebar(), "now in rows zone");
 
     const auto& sec = k_settings_section_defs[s];
@@ -117,17 +161,24 @@ static void test_settings_100pct_reachability_and_scroll() {
       CHECK(nav.scroll_offset() == 0, "Display section scrolled back to top (offset 0)");
     }
 
-    // B returns cleanly from Rows to Sidebar
-    CHECK(nav.back() == settings_nav_action::moved, "B returns from rows to sidebar");
-    CHECK(nav.in_sidebar(), "back in sidebar");
-    // Move down to next sidebar item
-    CHECK(nav.step_vertical(1) == settings_nav_action::moved, "Down moves to next sidebar item");
+    CHECK(nav.back()==settings_nav_action::moved && nav.in_sidebar() &&
+          nav.sidebar_index()==s, "B returns to the same tile");
+    if (s==3) {
+      CHECK(nav.step_horizontal(1,false)==settings_nav_action::none, "right edge does not wrap");
+      CHECK(nav.step_vertical(1)==settings_nav_action::moved && nav.on_reset_button(),
+            "Down moves to the same column on row two");
+      CHECK(nav.step_vertical(1)==settings_nav_action::none, "bottom edge does not wrap");
+      for(int i=0;i<3;++i)
+        CHECK(nav.step_horizontal(-1,false)==settings_nav_action::moved, "Left moves across row two");
+    } else {
+      CHECK(nav.step_horizontal(1,false)==settings_nav_action::moved, "Right moves one tile");
+    }
   }
 
   CHECK(static_cast<int>(visited_rows.size()) == k_settings_total_rows,
-        "100% of all 47 settings reached via D-pad");
+        "100% of all 64 settings reached via D-pad");
 
-  // After the 7th section, Down landed directly on Reset Defaults (index 7)!
+  // After the 7th section, Right landed directly on Reset Defaults (index 7)!
   CHECK(nav.on_reset_button(), "D-pad reaches Reset Defaults button in sidebar");
   CHECK(nav.activate() == settings_nav_action::reset_defaults,
         "A on Reset Defaults triggers reset_defaults");
@@ -198,14 +249,17 @@ static void test_dpad_and_stick_repeater() {
 }
 
 static void test_tool_grid() {
-  using longan::tool_neighbor;
-  for (int i = 0; i < 8; ++i) {
-    CHECK(tool_neighbor(i, 8, true, -1, 0) == i - i % 2, "left stays on row");
-    CHECK(tool_neighbor(i, 8, true, 1, 0) == i - i % 2 + 1, "right stays on row");
-    CHECK(tool_neighbor(i, 8, true, 0, 1) == (i < 6 ? i + 2 : i), "down stays in column");
-    CHECK(tool_neighbor(i, 8, true, 0, -1) == (i >= 2 ? i - 2 : i), "up stays in column");
-    CHECK(tool_neighbor(i, 8, false, 1, 0) == i, "mods ignore horizontal input");
-    CHECK(tool_neighbor(i, 8, false, 0, 1) == std::min(i + 1, 7), "mods advance one row");
+  using namespace longan;
+  std::set<tool_action> seen;
+  for (int i=0;i<tool_count;++i) {
+    CHECK(tool_index(tool_catalog[i].action)==i,"back restores the action tile");
+    CHECK(seen.insert(tool_catalog[i].action).second,"tool actions are unique");
+    CHECK(tool_neighbor(i,tool_count,true,-1,0)==(i%3?i-1:i),"left stays on row");
+    CHECK(tool_neighbor(i,tool_count,true,1,0)==(i%3==2?i:i+1),"right stays on row");
+    CHECK(tool_neighbor(i,tool_count,true,0,1)==(i<tool_count-3?i+3:i),"down stays in column");
+    CHECK(tool_neighbor(i,tool_count,true,0,-1)==(i>=3?i-3:i),"up stays in column");
+    CHECK(tool_neighbor(i,tool_count,false,1,0)==i,"mods ignore horizontal input");
+    CHECK(tool_neighbor(i,tool_count,false,0,1)==std::min(i+1,tool_count-1),"mods advance one row");
   }
 }
 
@@ -221,7 +275,259 @@ static void test_title_preview() {
   }
 }
 
+static void test_vertical_games() {
+  using namespace longan;
+  CHECK(game_neighbor(0, 0, 0, 1) == 0, "empty library stays put");
+  CHECK(game_neighbor(3, 16, 1, 0) == 3, "right edge does not page sideways");
+  CHECK(game_neighbor(4, 16, -1, 0) == 4, "left edge stays in row");
+  CHECK(game_neighbor(3, 16, 0, 1) == 7, "down keeps the same column");
+  CHECK(game_neighbor(7, 16, 0, -1) == 3, "up restores the previous row");
+  CHECK(game_neighbor(7, 10, 0, 1) == 9, "short final row clamps to last cover");
+  CHECK(game_neighbor(8, 10, 0, 1) == 8, "down cannot drift sideways at the end");
+  CHECK(game_neighbor(2, 10, 0, -1) == 2, "up cannot drift sideways at the top");
+  row_scroll scroll;
+  scroll.advance(1, .08f, false);
+  const float halfway = scroll.position;
+  CHECK(halfway > 0 && halfway < 1, "scroll animates through intermediate rows");
+  scroll.advance(2, 0, false);
+  CHECK(scroll.position == halfway, "fast repeats preserve the visible position");
+  scroll.advance(2, .24f, false);
+  CHECK(scroll.position == 2, "scroll settles on the requested row");
+  scroll.advance(0, .02f, true);
+  CHECK(scroll.position == 0, "reduced motion snaps immediately");
+  for (auto [w,h] : {std::array{460.f,215.f}, std::array{616.f,353.f},
+                      std::array{600.f,900.f}, std::array{1920.f,620.f}}) {
+    const auto fit = fit_cover(324, 152, w, h);
+    CHECK(fit.x >= -.001f && fit.y >= -.001f && fit.x + fit.w <= 324.001f &&
+          fit.y + fit.h <= 152.001f, "all four edges remain inside the card");
+    CHECK(std::abs(fit.w / fit.h - w / h) < .001f, "artwork keeps its aspect ratio");
+    CHECK(fit.x < .001f || fit.y < .001f, "artwork fills the limiting dimension");
+  }
+}
+
+static void test_home_lineup() {
+  using namespace longan;
+  struct Game { std::string name; };
+  std::vector<Game> library;
+  std::vector<std::string> history;
+  home_lineup home;
+  home.rebuild(library, history);
+  CHECK(home.count == 0 && home.move(0, 0, 1) == 0, "empty Home stays at Transfer");
+  for (int n = 1; n <= 37; ++n) {
+    library.push_back({std::to_string(n)});
+    home.rebuild(library, history);
+    CHECK(home.count == std::min(n, 8), "Home stays capped at two rows");
+    CHECK(home.recent_count == 0, "no invented play history");
+    CHECK(home.move(0, 0, 1) == (n > 4 ? 4 : 0), "second row only if available");
+    const int last = home.count - 1;
+    CHECK(home.move(last, 0, 1) == last, "repeated Down cannot expose row three");
+    CHECK(home.move(last, 1, 0) == last, "end of shelf cannot wrap");
+  }
+  for (int n = 1; n <= 14; ++n) remember_game(history, std::to_string(n));
+  remember_game(history, "11");
+  CHECK(history.size() == 8 && history.front() == "11", "replays move to front without duplicates");
+  remember_game(history, "not installed");
+  remember_game(history, "");
+  remember_game(history, "bad\nname");
+  home.rebuild(library, history);
+  CHECK(home.recent_count == 7, "offline games are skipped");
+  CHECK(home.games[0] == 10 && home.games[7] == 0, "unplayed installed games fill open slots");
+  CHECK(home.row(10) == 0 && home.row(0) == 1, "use Home position rather than Library index");
+  CHECK(home.move(10, 0, 1) == home.games[4], "down follows visible column after reordering");
+  CHECK(home.move(home.games[4], 0, -1) == 10, "up returns to the same game");
+  CHECK(home.move(10, 1, 0) == 13, "right follows recency order");
+  CHECK(game_neighbor(10, int(library.size()), 0, 1) == 14, "Library retains its own order");
+  library.erase(library.begin());
+  home.rebuild(library, history);
+  CHECK(home.games[0] == 9 && library[home.games[0]].name == "11", "rescan remaps launch index");
+  CHECK(home.slot(36) == -1, "unlisted games do not alias a visible slot");
+}
+
+static void test_console() {
+  using namespace longan;
+  console_state ui;
+  for (auto page : {console_page::manage, console_page::sources}) {
+    ui.show(page);
+    CHECK(ui.drawer() && ui.count()==5 && !ui.move(0,-1), "library panel opens at the first action");
+    for (int i=1;i<5;++i) ui.move(0,1);
+    CHECK(ui.focus==4 && !ui.move(0,1), "last library action never wraps");
+    ui.back();
+    CHECK(!ui.open() && !ui.drawer(), "back dismisses the library panel");
+  }
+  for (int id : {1,2,14,15,16,18,24,32,36,44,49,50,54,55}) {
+    const auto r=slider_range(id);
+    CHECK(r.high>r.low && r.value_at(-.1f)==r.low && r.value_at(1.1f)==r.high, "slider endpoints");
+    int previous=r.low;
+    for (int i=0;i<=100;++i) {
+      const int value=r.value_at(i*.01f);
+      CHECK(value>=previous && value<=r.high,"slider values increase within range");
+      previous=value;
+    }
+  }
+  CHECK(slider_range(14).value_at(.5f)==4608 && slider_range(44).value_at(.52f)==35,
+        "memory and dimming snap to supported steps");
+  for (int i=0;i<890;++i) ui.advance(1.f/60,true,false);
+  CHECK(!ui.fade, "Home stays interactive until 15 seconds");
+  for (int i=0;i<80;++i) ui.advance(1.f/60,true,false);
+  CHECK(ui.fade==1 && ui.wake() && !ui.wake(), "only the wake press is consumed");
+  for (int i=0;i<200;++i) ui.advance(.1f,true,false,30);
+  CHECK(!ui.fade,"longer gallery delay survives original threshold");
+  for (int i=0;i<120;++i) ui.advance(.1f,true,false,30);
+  CHECK(ui.fade==1 && ui.wake(),"custom gallery delay activates");
+  ui.show(console_page::guide);
+  ui.recent_count=3;
+  for (int i=0;i<1100;++i) ui.advance(1.f/60,true,false);
+  CHECK(!ui.fade && ui.count()==9, "guide inhibits idle and supports three recent games");
+  ui.show(console_page::power);
+  ui.back();
+  CHECK(ui.focus==8 && !ui.move(0,1), "guide restores last selection");
+  ui.show(console_page::framing);
+  for (int i=0;i<15;++i) ui.move(-1,1);
+  CHECK(ui.draft.x==0 && ui.draft.y==100, "crop focus remains in bounds");
+  ui.back();
+  CHECK(ui.page==console_page::game && ui.focus==2 && ui.count()==5, "media hidden without an ID; collection actions remain");
+  ui.media=true;
+  CHECK(ui.move(1,0) && ui.focus==3,"valid title has media");
+  ui.close();
+  ui.advance(.03f,false,true);
+  CHECK(!ui.open() && !ui.fade,"close and disable idle");
+  bool fits=true;
+  for (int x : {0,50,100}) for (int y : {0,50,100})
+    for (int h : {620,1080,2880}) for (int f=0;f<1200;++f) {
+      auto box=crop_art(1920,float(h),1440,810,x,y,true,f*.1f,-1,1);
+      fits &= box.left>=0 && box.top>=0 && box.right<=1920 && box.bottom<=h &&
+              std::abs((box.right-box.left)/(box.bottom-box.top)-16.f/9)<.001f;
+    }
+  CHECK(fits,"all animated crops preserve aspect and stay inside the art");
+  uint8_t pix[] = {2,10,235,255};
+  CHECK(artwork_color(pix,1,1)>>16==255,"accent uses decoded BGRA ordering");
+  title_history log;
+  log.begin("Test",500);
+  log.tick(1550,true);
+  log.tick(2600,false);
+  log.tick(8800,true);
+  log.tick(9800,true);
+  CHECK(log.titles["Test"].seconds==2,"play time excludes hidden and suspended frames");
+  // A user upgrading from 0.2.68 should keep their framing and play history.
+  const auto folder=std::filesystem::temp_directory_path() /
+      ("tiramisu-history-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const bool created=std::filesystem::create_directory(folder);
+  CHECK(created,"create isolated history fixture");
+  if (created) {
+    const auto file=(folder/"history.txt").string();
+    std::ofstream(file) << R"("Hollow Knight" 34 76 48240 17 1 2 "First steps")" << '\n';
+    title_history previous;
+    previous.load(file);
+    auto& entry=previous.titles["Hollow Knight"];
+    CHECK(entry.seconds==48240 && entry.sessions==17 && !entry.favorite &&
+          !entry.collection && !entry.last_played,"legacy history gets neutral collection defaults");
+    entry.favorite=true;
+    entry.collection=1;
+    entry.last_played=1797552000;
+    CHECK(previous.save(),"replace legacy history");
+    title_history upgraded;
+    upgraded.load(file);
+    const auto& saved=upgraded.titles["Hollow Knight"];
+    CHECK(saved.favorite && saved.collection==1 && saved.last_played==1797552000 &&
+          saved.seconds==48240 && saved.sessions==17 && saved.latest=="First steps" &&
+          saved.x==34 && saved.y==76,"history survives adding a favorite to Up next");
+    std::filesystem::remove(file);
+    std::filesystem::remove(folder);
+  }
+  struct title { std::string name; };
+  const std::vector<title> games{{"Hades"},{"Celeste"},{"Hollow Knight"},{"Cuphead"},{"Fez"}};
+  const std::vector<std::string> recent{"Hades","Cuphead"};
+  log.titles["Hades"].favorite=true;
+  log.titles["Hollow Knight"].collection=1;
+  library_catalog browser;
+  CHECK(browser.rebuild(games,log.titles,recent,0)==0 && browser.game(0)==1,
+        "alphabetic browsing preserves the selected install index");
+  browser.key(2);
+  CHECK(browser.rebuild(games,log.titles,recent,3)==0 && browser.count()==1,
+        "favorites update the selection to a visible game");
+  browser.key(3);
+  browser.query="hOLLOW";
+  CHECK(browser.rebuild(games,log.titles,recent,0)==2, "search combines with collection");
+  browser.key(4);
+  browser.rebuild(games,log.titles,recent,2);
+  CHECK(browser.count()==0 && browser.slot(2)==-1, "empty result excludes the old selection");
+  browser.key(9);
+  browser.key(1);
+  browser.rebuild(games,log.titles,recent,0);
+  CHECK(browser.game(0)==0 && browser.game(1)==3,"older recent installs stay in order");
+  browser.query="caf\xC3\xA9";
+  browser.erase();
+  CHECK(browser.query=="caf", "erase removes an entire UTF-8 character");
+  ui.show(console_page::find);
+  for(int i=0;i<50;++i) for(int dx=-1;dx<=1;++dx) for(int dy=-1;dy<=1;++dy) {
+    const auto next=library_catalog::neighbor(i,dx,dy);
+    CHECK(next>=0 && next<ui.count(),"find keyboard has bounded focus");
+  }
+}
+
+static void test_appearance_pages() {
+  using namespace longan;
+  settings_nav_state nav;
+  int expected=0;
+  for (int p=0;p<int(appearance_pages.size());++p) {
+    const auto page=appearance_pages[p];
+    nav.open_appearance_page(p);
+    CHECK(nav.active_section()==appearance_section && !nav.in_sidebar() &&
+          nav.row_slot()==expected, "appearance jump focuses first row");
+    for (;expected<page.end;++expected) {
+      CHECK(appearance_page_at(nav.row_slot())==p && nav.row_slot()==expected, "D-pad reaches each page row");
+      nav.step_vertical(1);
+    }
+    if (p<2) CHECK(appearance_page_at(nav.row_slot())==p+1,"Down crosses to next panel");
+  }
+  CHECK(expected==13 && nav.selected_row_id()==46,"short startup is the last setting");
+  nav.open_appearance_page(1);
+  nav.step_vertical(-1);
+  CHECK(nav.selected_row_id()==24 && appearance_page_at(nav.row_slot())==0,"Up returns to brightness");
+  nav.sync_to_row_id(44);
+  CHECK(appearance_page_at(nav.row_slot())==1,"direct navigation shows game art");
+  nav.back();
+  CHECK(nav.in_sidebar() && nav.active_section()==appearance_section,"back to Appearance");
+}
+
+static void test_dashboard_art_limits() {
+  using namespace longan;
+  using gen=xbox_console_generation;
+  struct slot { uint64_t last_used; };
+  for (auto target : {gen::xbox_one,gen::xbox_one_s,gen::xbox_one_x,
+                      gen::xbox_series_s,gen::xbox_series_x,gen::unknown}) {
+    const auto budget=dashboard_art_budget(target);
+    art_clock clock;
+    std::unordered_map<int,slot> entries;
+    unsigned retired=0;
+    bool valid=true;
+    for (unsigned frame=0;frame<300;++frame) {
+      clock.begin(frame*16,budget);
+      for (unsigned i=0;i<budget.uploads;++i) valid &= clock.admit();
+      valid &= !clock.admit();
+      for (unsigned item=0;item<16;++item) entries[frame*4+item]={clock.frame};
+      trim_dashboard_art(entries,budget.covers,clock.frame,[&](slot& s){
+        valid &= s.last_used<clock.frame;
+        ++retired;
+      });
+      valid &= entries.size()<=budget.covers && entries.count(frame*4+15);
+    }
+    CHECK(valid && retired+entries.size()==1212,"retirement protects visible art and bounds residency");
+    std::unordered_map<int,slot> heroes{{0,{2}},{1,{1}},{2,{3}}};
+    trim_dashboard_art(heroes,2,3,[](slot&){});
+    CHECK(!heroes.count(1) && heroes.size()==2,"evict oldest unused art first");
+    trim_dashboard_art(heroes,0,3,[](slot&){});
+    CHECK(heroes.size()==1 && heroes.count(2),"allow current draw to finish before reclaiming");
+  }
+}
+
 int main() {
+  test_audio_tool();
+  test_appearance_pages();
+  test_dashboard_art_limits();
+  test_console();
+  test_home_lineup();
+  test_vertical_games();
   test_title_preview();
   test_tool_grid();
   test_launch_failure_modal();

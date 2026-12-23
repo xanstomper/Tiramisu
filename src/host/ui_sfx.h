@@ -5,6 +5,7 @@
 #define TIRAMISU_HOST_UI_SFX_H
 
 #include "audio.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,8 +27,11 @@ inline uint64_t next_voice_id() {
   return 0x5549534658000000ULL + (seq.fetch_add(1) % 6u);
 }
 
-inline void emit_tone(double dur_sec, double f0, double f1, double f2_ratio,
-                      double attack_sec, double decay_exp, float vol) {
+inline std::vector<int16_t> make_tone(int pack,double dur_sec,double f0,double f1,double f2_ratio,
+                                       double attack_sec,double decay_exp) {
+  if (pack == 1) {
+    f0 *= .56; f1 *= .56; f2_ratio = 2.01; attack_sec = .005;
+  }
   const uint32_t frames =
       std::max(64u, static_cast<uint32_t>(dur_sec * (double)k_rate));
   std::vector<int16_t> pcm((size_t)frames * 2u);
@@ -49,13 +53,26 @@ inline void emit_tone(double dur_sec, double f0, double f1, double f2_ratio,
     pcm[(size_t)i * 2u + 0u] = s;
     pcm[(size_t)i * 2u + 1u] = s;
   }
-  audio_play_pcm_chunk(next_voice_id(), pcm.data(),
-                       static_cast<uint32_t>(pcm.size() * sizeof(int16_t)),
-                       k_rate, 2u, 2u, vol);
+  return pcm;
+}
+
+inline void play_tone(const std::vector<int16_t>& pcm,float volume) {
+  audio_play_pcm_chunk(next_voice_id(),pcm.data(),uint32_t(pcm.size()*sizeof(int16_t)),k_rate,2,2,volume*dashboard_preferences_get().menu_volume*.01f);
+}
+
+inline void emit_tone(double dur_sec,double f0,double f1,double f2_ratio,
+                      double attack_sec,double decay_exp,float volume) {
+  const int pack=dashboard_preferences_get().sounds;
+  if(pack==2) return;
+  play_tone(make_tone(pack,dur_sec,f0,f1,f2_ratio,attack_sec,decay_exp),
+            pack==1?volume*.68f:volume);
 }
 
 inline void emit_chord(double dur_sec, double fa, double fb, double fc,
                        float vol) {
+  const int pack = dashboard_preferences_get().sounds;
+  if (pack == 2) return;
+  if (pack == 1) { fa *= .67; fb *= .67; fc *= .67; vol *= .68f; }
   const uint32_t frames =
       std::max(64u, static_cast<uint32_t>(dur_sec * (double)k_rate));
   std::vector<int16_t> pcm((size_t)frames * 2u);
@@ -79,14 +96,37 @@ inline void emit_chord(double dur_sec, double fa, double fb, double fc,
   }
   audio_play_pcm_chunk(next_voice_id(), pcm.data(),
                        static_cast<uint32_t>(pcm.size() * sizeof(int16_t)),
-                       k_rate, 2u, 2u, vol);
+                       k_rate, 2u, 2u, vol*dashboard_preferences_get().menu_volume*.01f);
 }
 
 } // namespace ui_sfx_detail
 
-// Crisp 24ms PSP-style focus tick
+// Synthesize the frequent focus sound once for each pack.
 inline void ui_sfx_move() {
-  ui_sfx_detail::emit_tone(0.055, 920.0, 1340.0, 2.0, 0.002, 7.5, 0.50f);
+  const int pack=dashboard_preferences_get().sounds;
+  if(pack==2) return;
+  if(pack==1) {
+    static const auto velvet=ui_sfx_detail::make_tone(1,.044,630,860,1.92,.005,6.8);
+    ui_sfx_detail::play_tone(velvet,.28f);
+  } else {
+    static const auto glass=ui_sfx_detail::make_tone(0,.041,700,1055,1.82,.003,7.2);
+    ui_sfx_detail::play_tone(glass,.39f);
+  }
+}
+
+// The explicit sound check follows the same mute and volume as navigation.
+inline bool ui_sfx_stereo_check() {
+  const auto prefs=dashboard_preferences_get();
+  if (prefs.sounds==2 || !prefs.menu_volume) return false;
+  using namespace ui_sfx_detail;
+  const auto tone=make_tone(prefs.sounds,.32,440,660,1.5,.012,3.5);
+  std::vector<int16_t> stereo(k_rate+tone.size());
+  for(size_t i=0;i<tone.size();i+=2) {
+    stereo[i]=tone[i];
+    stereo[k_rate+i+1]=tone[i];
+  }
+  play_tone(stereo,.42f);
+  return true;
 }
 
 // Smooth 55ms airy glass tab-switch chime
@@ -96,7 +136,7 @@ inline void ui_sfx_tab() {
 
 // Warm PlayStation-style confirm chime
 inline void ui_sfx_confirm() {
-  ui_sfx_detail::emit_chord(0.150, 587.33, 880.0, 1174.66, 0.60f);
+  ui_sfx_detail::emit_chord(0.140, 493.88, 739.99, 987.77, 0.46f);
 }
 
 // Soft descending muted back tone
@@ -106,7 +146,7 @@ inline void ui_sfx_back() {
 
 // Cinematic game-launch power chord
 inline void ui_sfx_launch() {
-  ui_sfx_detail::emit_chord(0.320, 523.25, 783.99, 1046.50, 0.65f);
+  ui_sfx_detail::emit_chord(0.340, 392.0, 587.33, 880.0, 0.50f);
 }
 
 // Two-note rise when the launch loader confirms one real stage is done.

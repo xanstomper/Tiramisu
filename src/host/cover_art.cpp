@@ -43,6 +43,7 @@ struct fetch_job {
   uint32_t appid = 0;
   bool portrait = false;
   bool logo = false;
+  bool gallery = false;
 };
 
 std::mutex g_mu;
@@ -117,6 +118,8 @@ bool decode_to_bgra(const uint8_t* data, size_t len,
                     std::vector<uint8_t>* out_bgra, unsigned* out_w,
                     unsigned* out_h) {
   int w = 0, h = 0, ch = 0;
+  if (!stbi_info_from_memory(data,int(len),&w,&h,&ch) || w<=0 || h<=0 || w>4096 || h>4096)
+    return false;
   unsigned char* rgba =
       stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4);
   if (!rgba || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
@@ -396,6 +399,45 @@ void load_wordmark(const fetch_job& job) {
   }
 }
 
+// On the existing artwork worker. A new selection invalidates the old
+// response before it can replace the current game's screenshots.
+uint32_t gallery_id = 0;
+bool gallery_loading = false;
+uint64_t gallery_version = 0;
+std::vector<cover_entry> gallery_frames;
+
+void load_gallery(uint32_t appid) {
+  try {
+    const auto id = std::to_string(appid);
+    std::string body;
+    if (http_get_text("https://store.steampowered.com/api/appdetails?appids="+id,&body)) {
+      const auto app = winrt::Windows::Data::Json::JsonObject::Parse(winrt::hstring(u8to16(body)))
+                       .GetNamedObject(winrt::hstring(u8to16(id))).GetNamedObject(L"data");
+      const auto shots = app.GetNamedArray(L"screenshots");
+      for (unsigned i=0;i<shots.Size() && i<4;++i) {
+        {
+          std::lock_guard<std::mutex> lk(g_mu);
+          if (gallery_id != appid) return;
+        }
+        auto url = u16to8(std::wstring(shots.GetObjectAt(i).GetNamedString(L"path_thumbnail").c_str()));
+        if (url.rfind("https://",0)!=0) continue;
+        const auto host = url.substr(8,url.find('/',8)-8);
+        if (!host.ends_with(".steamstatic.com") && !host.ends_with(".steamcontent.com")) continue;
+        std::vector<uint8_t> raw;
+        cover_entry shot;
+        if (!http_get_bytes(url,&raw) || !decode_to_bgra(raw.data(),raw.size(),&shot.bgra,&shot.w,&shot.h)
+            || shot.w>1280 || shot.h>800) continue;
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (gallery_id != appid) return;
+        shot.version = ++gallery_version;
+        gallery_frames.push_back(std::move(shot));
+      }
+    }
+  } catch (...) { /* The QR handoff is available even when screenshots fail. */ }
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (gallery_id == appid) gallery_loading = false;
+}
+
 void cover_worker_loop() {
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
   while (true) {
@@ -410,6 +452,7 @@ void cover_worker_loop() {
       g_jobs.pop_front();
     }
 
+    if (job.gallery) { load_gallery(job.appid); continue; }
     if (job.logo) {
       load_wordmark(job);
       continue;
@@ -571,20 +614,20 @@ void cover_worker_loop() {
       }
     };
 
-    // 1) Card cover art (prefer crisp 616x353 capsule -> 460x215 header)
+    // 1) Card artwork matches the 460x215 shelf. Keep capsules as a fallback.
     if (!have_cover) {
       std::vector<std::string> urls;
       if (resolved_id > 0) {
         const std::string id_s = std::to_string(resolved_id);
         urls.push_back(
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" +
-            id_s + "/capsule_616x353.jpg");
-        urls.push_back(
-            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" +
             id_s + "/header.jpg");
         urls.push_back(
             "https://cdn.akamai.steamstatic.com/steam/apps/" + id_s +
             "/header.jpg");
+        urls.push_back(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" +
+            id_s + "/capsule_616x353.jpg");
       }
       if (!fallback_img_url.empty()) urls.push_back(fallback_img_url);
 
@@ -688,6 +731,7 @@ void cover_art_reset_queue() {
   g_cache.clear();
   g_hero_cache.clear();
   g_wordmarks.clear();
+  gallery_id = 0; gallery_frames.clear(); gallery_loading = false;
   g_title_sources.clear();
   g_requested_titles.clear();
   g_portrait_cache.clear();
@@ -809,6 +853,44 @@ bool cover_art_get_portrait_bgra(const std::string& key,
   if (out_h) *out_h = it->second.h;
   if (out_bgra) *out_bgra = it->second.bgra;
   return true;
+}
+
+void cover_art_request_gallery(uint32_t appid) {
+  if (!appid || appid == 480) return;
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (gallery_id == appid && (gallery_loading || !gallery_frames.empty())) return;
+    gallery_id = appid;
+    gallery_frames.clear();
+    gallery_loading = true;
+    for (auto it=g_jobs.begin();it!=g_jobs.end();)
+      if (it->gallery) it = g_jobs.erase(it); else ++it;
+    g_jobs.push_front({{}, {}, appid, false, false, true});
+  }
+  if (!g_worker_started.exchange(true)) std::thread(cover_worker_loop).detach();
+}
+
+int cover_art_gallery_size(uint32_t appid) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (appid != gallery_id) return 0;
+  return gallery_loading && gallery_frames.empty() ? -1 : int(gallery_frames.size());
+}
+
+bool cover_art_gallery_frame(const std::string& slot, std::vector<uint8_t>* bgra,
+                             unsigned* w, unsigned* h, uint64_t* version) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (slot.size()!=1 || slot[0]<'0' || size_t(slot[0]-'0')>=gallery_frames.size()) return false;
+  const auto& image = gallery_frames[slot[0]-'0'];
+  *w = image.w; *h = image.h; *version = image.version;
+  if (bgra) *bgra = image.bgra;
+  return true;
+}
+
+uint32_t cover_art_appid(const std::string& game_name) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto it = g_title_sources.find(lower_key(game_name));
+  if (it == g_title_sources.end() || it->second.appid == 480) return 0;
+  return it->second.appid;
 }
 
 void cover_art_request_wordmark(const std::string& game_name) {

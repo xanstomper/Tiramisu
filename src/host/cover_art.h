@@ -43,6 +43,12 @@ bool cover_art_get_hero_bgra(const std::string& game_name,
                              unsigned* out_h, uint64_t* out_version);
 
 // Transparent title logo, if available. No fallback to opaque cover art.
+// On-demand Steam gallery. One title and at most four thumbnails are retained.
+void cover_art_request_gallery(uint32_t appid);
+int cover_art_gallery_size(uint32_t appid);
+bool cover_art_gallery_frame(const std::string& slot, std::vector<uint8_t>* bgra,
+                             unsigned* w, unsigned* h, uint64_t* version);
+uint32_t cover_art_appid(const std::string& game_name);
 void cover_art_request_wordmark(const std::string& game_name);
 bool cover_art_get_wordmark_bgra(const std::string& game_name,
                              std::vector<uint8_t>* out_bgra, unsigned* out_w,

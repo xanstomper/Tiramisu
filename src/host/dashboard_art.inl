@@ -1,11 +1,12 @@
 // Device-owned geometry is created once and released along with the UI brushes.
 #include "dashboard_icons.inl"
-winrt::com_ptr<ID2D1PathGeometry> section_icons[18];
+winrt::com_ptr<ID2D1PathGeometry> section_icons[26];
 void draw_section_icon(int i, float x, float y, ID2D1Brush* brush, float size = 21.12f) {
   static constexpr const unsigned char* paths[] = {
       kSection0, kSection1, kSection2, kSection3, kSection4, kSection5, kSection6,
       kSection7, kSection8, kSection9, kSection10, kSection11, kSection12, kSection13,
-      kSection14, kSection15, kSection16, kSection17};
+      kSection14, kSection15, kSection16, kSection17, kSection18, kSection19, kSection20,
+      kSection21, kSection22, kSection23, kSection24, kSection25};
   static_assert(std::size(paths) == std::size(section_icons));
   if (i < 0 || i >= int(std::size(paths)) || !g_factory) return;
   auto& icon = section_icons[i];
@@ -78,7 +79,8 @@ void draw_home_backdrop(int index, int mode) {
   if (!mode || index < 0 || index >= int(g_games.size())) return;
   const auto& key = g_games[index].key_utf8;
   auto* art = get_hero_bitmap(key);
-  const bool library = g_screen == UI_LIBRARY;
+  const bool library = g_screen == UI_LIBRARY && (!console_ui.open() || console_ui.drawer());
+  const bool framing = console_ui.page == console_page::framing;
   if (!art) art = get_cover_bitmap(key);
   if (!art) return;
   const bool full = mode == 2;
@@ -95,12 +97,17 @@ void draw_home_backdrop(int index, int mode) {
     g_ctx->PushLayer(D2D1::LayerParameters1(bounds, nullptr, D2D1_ANTIALIAS_MODE_ALIASED,
       D2D1::IdentityMatrix(), 1, mask, D2D1_LAYER_OPTIONS1_NONE), nullptr);
   }
-  auto draw = [&](ID2D1Bitmap* image, float opacity) {
+  auto draw = [&](ID2D1Bitmap* image, float opacity, const std::string& title) {
     const auto size = image->GetSize();
-    const float scale = std::max(g_w / size.width, h / size.height);
-    const float dx = (size.width - g_w / scale) * .5f;
-    const float dy = (size.height - h / scale) * .5f;
-    const D2D1_RECT_F src{dx, dy, size.width - dx, size.height - dy};
+    const auto record=dashboard_history.titles.find(title);
+    const title_record centered{};
+    const auto& crop=framing ? console_ui.draft :
+        record==dashboard_history.titles.end() ? centered : record->second;
+    const bool move = style.drift && !motion::reduced() && !framing;
+    const bool point = !g_controller_active && g_ptr_x >= 0 && g_ptr_y >= 0;
+    const auto box = crop_art(size.width,size.height,g_w,h,crop.x,crop.y,move,console_ui.clock,
+                              point ? motion::pointer_x*2-1 : 0,point ? motion::pointer_y*2-1 : 0);
+    const D2D1_RECT_F src{box.left,box.top,box.right,box.bottom};
     g_ctx->DrawBitmap(image, &bounds, opacity, D2D1_INTERPOLATION_MODE_LINEAR, &src);
   };
   ID2D1Bitmap* previous = nullptr;
@@ -108,8 +115,31 @@ void draw_home_backdrop(int index, int mode) {
     previous = get_hero_bitmap(g_hero_prev_key);
     if (!previous) previous = get_cover_bitmap(g_hero_prev_key);
   }
-  if (previous) draw(previous, 1);
-  draw(art, previous ? ease_out_quart(g_hero_xfade_t) : 1);
+  const float blend = previous ? g_hero_xfade_t*g_hero_xfade_t*(3-2*g_hero_xfade_t) : 1;
+  if (previous) draw(previous,1,g_hero_prev_key);
+  draw(art,blend,key);
+  if (style.accent) {
+    auto color = [&](const std::string& name) {
+      const auto hero = g_hero_bmps.find(name), card = g_cover_bmps.find(name);
+      uint32_t rgb = hero != g_hero_bmps.end() ? hero->second.accent : 0;
+      if (!rgb && card != g_cover_bmps.end()) rgb = card->second.accent;
+      return rgb ? D2D1::ColorF(rgb,1.f) : D2D1::ColorF(g_br_accent->GetColor().r,
+          g_br_accent->GetColor().g,g_br_accent->GetColor().b);
+    };
+    auto to = color(key);
+    if (previous) {
+      const auto from = color(g_hero_prev_key);
+      to.r = from.r + (to.r-from.r)*blend;
+      to.g = from.g + (to.g-from.g)*blend;
+      to.b = from.b + (to.b-from.b)*blend;
+    }
+    g_br_accent->SetColor(to);
+  }
+  if (style.dim > 0) {
+    g_br_ink->SetOpacity(.01f*style.dim);
+    g_ctx->FillRectangle(bounds,g_br_ink);
+    g_br_ink->SetOpacity(1.f);
+  }
   const D2D1_GRADIENT_STOP lr[] = {
       {0,D2D1::ColorF(.025f,.028f,.045f,.93f)}, {.22f,D2D1::ColorF(.025f,.028f,.045f,.73f)},
       {.65f,D2D1::ColorF(.025f,.028f,.045f,.03f)}, {1,D2D1::ColorF(.025f,.028f,.045f,.07f)}};
@@ -135,8 +165,10 @@ void draw_home_backdrop(int index, int mode) {
         {.32f,D2D1::ColorF(.025f,.028f,.045f,.52f)},
         {.65f,D2D1::ColorF(.025f,.028f,.045f,.70f)},
         {1.f,D2D1::ColorF(.025f,.028f,.045f,.94f)}};
-    if (auto* b = position_gradient(full_art_shade, bottom, {0,sy(library ? 120 : 296)}, {0,h}))
+    if (auto* b = position_gradient(full_art_shade,bottom,{0,sy(library ? 120 : 296)}, {0,h})) {
+      b->SetOpacity(framing ? .55f : 1.f-.65f*console_ui.fade);
       g_ctx->FillRectangle(bounds,b);
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 // Native dashboard drawing helpers. Included inside ui.cpp's private namespace.
-motion::Spring nav_spring, library_scroll, stat_count, tab_morph;
+motion::Spring nav_spring, library_scroll, tab_morph;
 float ripple_time = 1.f, ripple_x = .5f, ripple_y = .5f;
 struct motion_transform {
   D2D1::Matrix3x2F original;
@@ -9,6 +9,8 @@ struct motion_transform {
   }
   ~motion_transform() { g_ctx->SetTransform(original); }
 };
+winrt::com_ptr<ID2D1RadialGradientBrush> card_spotlight;
+winrt::com_ptr<ID2D1LinearGradientBrush> card_glare, card_border;
 void card_light(float x, float y, float w, float h, bool active) {
   if (!active)
     return;
@@ -18,23 +20,25 @@ void card_light(float x, float y, float w, float h, bool active) {
   if (motion::enabled(motion::spotlight) || motion::enabled(motion::glare)) {
     D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(.86f, .9f, 1.f, .24f)},
                                   {1, D2D1::ColorF(.55f, .72f, 1.f, 0.f)}};
-    winrt::com_ptr<ID2D1GradientStopCollection> colors;
-    if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 2, colors.put()))) {
-      if (motion::enabled(motion::spotlight)) {
-        winrt::com_ptr<ID2D1RadialGradientBrush> brush;
-        if (SUCCEEDED(g_ctx->CreateRadialGradientBrush(
-                D2D1::RadialGradientBrushProperties(center, {0, 0}, w * .54f, h * .88f),
-                colors.get(), brush.put())))
-          fill_rrect(x, y, w, h, sc(18), brush.get());
+    if (motion::enabled(motion::spotlight)) {
+      if (!card_spotlight) {
+        winrt::com_ptr<ID2D1GradientStopCollection> colors;
+        if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops,2,colors.put())))
+          g_ctx->CreateRadialGradientBrush(
+              D2D1::RadialGradientBrushProperties(center,{0,0},w*.54f,h*.88f),
+              colors.get(),card_spotlight.put());
       }
-      if (motion::enabled(motion::glare)) {
-        float a = x + w * (.5f + .43f * std::sin(g_anim_time * .85f));
-        winrt::com_ptr<ID2D1LinearGradientBrush> brush;
-        if (SUCCEEDED(g_ctx->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties({a, y}, {a + w * .20f, y + h * .15f}),
-                colors.get(), brush.put())))
-          fill_rrect(x, y, w, h, sc(18), brush.get());
+      if (card_spotlight) {
+        card_spotlight->SetCenter(center);
+        card_spotlight->SetRadiusX(w*.54f);
+        card_spotlight->SetRadiusY(h*.88f);
+        fill_rrect(x,y,w,h,sc(18),card_spotlight.get());
       }
+    }
+    if (motion::enabled(motion::glare)) {
+      const float a=x+w*(.5f+.43f*std::sin(g_anim_time*.85f));
+      if (auto* brush=position_gradient(card_glare,stops,{a,y},{a+w*.20f,y+h*.15f}))
+        fill_rrect(x,y,w,h,sc(18),brush);
     }
   }
   if (motion::enabled(motion::focus_glow)) {
@@ -48,14 +52,8 @@ void card_light(float x, float y, float w, float h, bool active) {
     D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(1, 1, 1, 0)},
                                   {.5f, D2D1::ColorF(.8f, .9f, 1, .9f)},
                                   {1, D2D1::ColorF(1, 1, 1, 0)}};
-    winrt::com_ptr<ID2D1GradientStopCollection> colors;
-    winrt::com_ptr<ID2D1LinearGradientBrush> brush;
-    if (SUCCEEDED(g_ctx->CreateGradientStopCollection(stops, 3, colors.put())) &&
-        SUCCEEDED(g_ctx->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties({x + (a - .35f) * w, y},
-                                                {x + (a + .35f) * w, y + h}),
-            colors.get(), brush.put())))
-      stroke_rrect(x, y, w, h, sc(18), brush.get(), sc(2.2f));
+    if (auto* brush=position_gradient(card_border,stops,{x+(a-.35f)*w,y},{x+(a+.35f)*w,y+h}))
+      stroke_rrect(x,y,w,h,sc(18),brush,sc(2.2f));
   }
 }
 D2D1::Matrix3x2F card_tilt(float x, float y, float w, float h, bool active) {

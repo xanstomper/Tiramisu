@@ -86,9 +86,25 @@ int main() {
   s.bg_style = 2;
   s.bg_motion = false;
   s.title_background = 1;
+  s.art_drift = s.art_accent = s.idle_gallery = s.quick_intro = false;
+  s.nav_haptics = true;
+  s.art_dim = 30;
+  s.sound_pack = 1;
+  s.clock_24h=true;
+  s.menu_volume=40;
+  s.idle_seconds=90;
+  s.mods_enabled=false;
+  s.dev_drive_games=false;
+  s.tfx_disable_depth=s.tfx_disable_hud=s.tfx_disable_camera=true;
   s.log_lines = 30;
   s.deferred_vmem_threshold_mb = 32;
   longan::settings_store(s, root);
+  const auto appearance=longan::dashboard_preferences_get();
+  CHECK(appearance.preset==longan::trt_settings_theme_preset() &&
+        appearance.background==longan::trt_settings_bg_style() &&
+        appearance.brightness==longan::trt_settings_bg_brightness() &&
+        !appearance.animate && !appearance.drift && appearance.titles==1 && appearance.dim==30,
+        "dashboard frame snapshot agrees with settings");
   CHECK(read_file(root + "/settings.ini").find("mouse_speed=88") !=
             std::string::npos,
         "settings.ini written");
@@ -101,6 +117,8 @@ int main() {
             r.win11_personality && r.deferred_vmem_threshold_mb == 32 && r.startup_animation,
         "round-trip restores every field");
 
+  CHECK(!r.art_drift && !r.art_accent && !r.idle_gallery && !r.quick_intro &&
+        r.nav_haptics && r.art_dim == 30 && r.sound_pack == 1, "console options persist");
   CHECK(r.title_background == 1, "title banner survives save with motion disabled");
   {
     longan::host_settings art{};
@@ -113,11 +131,40 @@ int main() {
           "web response includes art preference");
     CHECK(!longan::apply_dashboard_settings(R"({"title_background":"oops"})",art)
         && art.title_background == 2, "reject unknown modes");
+    art.apply_ini("sound_pack=99\nart_dim=-8\n");
+    CHECK(art.sound_pack==2 && !art.art_dim, "clamp sound and dimming");
     art.apply_ini("title_background=-1\n");
     CHECK(art.title_background == 0, "invalid negative wallpaper setting clamped");
   }
+  CHECK(r.clock_24h && r.menu_volume==40 && r.idle_seconds==90 && !r.mods_enabled &&
+        !r.dev_drive_games && r.tfx_disable_depth && r.tfx_disable_hud && r.tfx_disable_camera,
+        "expanded console settings survive reload");
+  CHECK(appearance.clock_24h && appearance.menu_volume==40 && appearance.idle_seconds==90 &&
+        !appearance.show_qr, "live console options match saved values");
   CHECK(r.theme_preset == 8 && r.bg_style == 2 && !r.bg_motion,
         "existing Graphite and reduced background motion preferences survive reload");
+
+  {
+    auto holiday=s;
+    CHECK(longan::apply_dashboard_settings(R"({"theme_preset":"Christmas"})",holiday) &&
+          holiday.theme_preset==longan::christmas_theme, "Christmas selectable by name");
+    CHECK(longan::settings_store(holiday,root), "write Christmas theme");
+    longan::settings_load(root);
+    CHECK(longan::dashboard_preferences_get().preset==9 && !longan::dashboard_preferences_get().animate &&
+          std::string(longan::trt_theme_at(9).name)=="Christmas", "Christmas persists with snow off");
+    for (const int id : {longan::halloween_theme,longan::midnight_theme,longan::aurora_theme}) {
+      const std::string patch=std::string("{\"theme_preset\":\"")+longan::trt_theme_at(id).name+
+                              "\",\"bg_style\":\"Custom wallpaper\"}";
+      CHECK(longan::apply_dashboard_settings(patch,holiday) && holiday.theme_preset==id &&
+            holiday.bg_style==longan::custom_wallpaper, "seasonal theme and custom wallpaper selectable");
+      CHECK(longan::settings_store(holiday,root), "save theme and wallpaper choice");
+      longan::settings_load(root);
+      CHECK(longan::dashboard_preferences_get().preset==id &&
+            longan::dashboard_preferences_get().background==longan::custom_wallpaper,
+            "seasonal theme and wallpaper choice persist");
+    }
+    longan::settings_store(s,root);
+  }
 
   // 3. bridge getters see the same values
   int mj = 0, mn = 0, bd = 0;
@@ -152,11 +199,13 @@ int main() {
   wild.mouse_speed = -5;
   wild.wheel_speed = 5000;
   wild.log_lines = 9999;
+  wild.idle_seconds=300;
+  wild.menu_volume=-5;
   wild.os_major = 99;
   wild.default_input = "bogus";
   longan::settings_store(wild, root);
   const auto c = longan::settings_get();
-  CHECK(c.mouse_speed == 1 && c.wheel_speed == 100 && c.log_lines == 40 &&
+  CHECK(c.mouse_speed == 1 && c.wheel_speed == 100 && c.log_lines == 40 && c.idle_seconds==120 && c.menu_volume==0 &&
             c.os_major == 12 && c.default_input == "auto",
         "store clamps out-of-range values and bad choices");
 

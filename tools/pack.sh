@@ -51,6 +51,7 @@ else
   cp package/AppxManifest.xml "$out/layout/AppxManifest.xml"
 fi
 mkdir -p "$out/layout/Assets"
+cp package/branding/christmas.jpg "$out/layout/christmas.jpg"
 cp tests/out/guest_hello.exe "$out/layout/guest_hello.exe"
 if [[ -f "package/branding/boot_anim.tanim" ]]; then
   cp package/branding/boot_anim.tanim "$out/layout/boot_anim.tanim"
@@ -125,6 +126,8 @@ osslsigncode verify -in "$out/$pkg_name.msix" -CAfile "$cert_prefix-ca.pem" \
   || { echo "FATAL: signature verification FAILED" >&2; exit 4; }
 rm -rf /tmp/msix-rt.$$ && makemsix unpack -p "$out/$pkg_name.msix" -d "/tmp/msix-rt.$$" -ac >/dev/null 2>&1 \
   || { echo "FATAL: round-trip unpack FAILED" >&2; exit 4; }
+cmp package/branding/christmas.jpg "/tmp/msix-rt.$$/christmas.jpg" \
+  || { echo "FATAL: Christmas wallpaper missing or corrupted" >&2; exit 4; }
 grep -q 'Executable="tiramisu.exe"' "/tmp/msix-rt.$$/AppxManifest.xml" \
   || { echo "FATAL: packed manifest lost the entry point" >&2; exit 4; }
 if [[ "$spoof" == "1" ]]; then

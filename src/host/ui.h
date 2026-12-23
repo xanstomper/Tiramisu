@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "dashboard_status.h"
+#include "dashboard_console.h"
 #include "launch_verdict.h"
 #include "vendor/qrcodegen.h"
 #include "overlay_state.h"
@@ -25,6 +26,7 @@ struct ui_game {
   bool win32_readable = true;
   std::wstring source_badge; // e.g. L"USB E: · NTFS" or L"Internal SSD"
   std::wstring mod_badge;    // e.g. L"Mods: 2 active (default)" or L"Mods: vanilla"
+  bool has_alternate_exe = false;
 };
 
 struct ui_usb_item {
@@ -108,8 +110,11 @@ void ui_set_input_mode(bool controller_active, dashboard_input active_input, con
 void ui_set_pointer_pos(int x, int y);
 void ui_set_cursor_visible(bool visible);
 bool ui_can_draw_cursor();
+int ui_console_hit(int x, int y);
+void ui_console_steam(bool friends);
 int ui_settings_step(int direction);
 int ui_settings_next_section();
+int ui_settings_shortcut();
 int ui_settings_prev_section();
 settings_nav_action ui_settings_nav_vertical(int dir);
 settings_nav_action ui_settings_nav_horizontal(int dir, bool current_row_adjustable);
@@ -184,6 +189,8 @@ void ui_set_tools(const std::vector<ui_tool_item>& tools, int selected,
 void ui_set_tools_title(std::wstring title);
 void ui_tools_move(int dx, int dy);
 int ui_tools_selected();
+bool ui_tool_expanded();
+void ui_tool_expand(bool open);
 
 // One editable setting row on the Settings screen
 struct ui_setting {
@@ -198,6 +205,10 @@ int32_t ui_init(unsigned width, unsigned height, void* d2d_factory_v,
              void* dwrite_factory_v, void* d2d_device_v, void* swapchain_v);
 void ui_set_swapchain(void* swapchain_v);
 void ui_shutdown();
+void ui_return_from_game();
+void ui_set_custom_wallpaper_path(const std::string& path);
+void ui_set_winter_path(const std::string& path);
+void ui_set_home_lineup(const home_lineup& lineup);
 void ui_set_games(std::vector<ui_game> games, int selected);
 void ui_set_game_selection(int selected);
 void ui_set_selected_mod_badge(std::wstring badge);
@@ -291,6 +302,10 @@ enum class ui_click_type {
   steam_refresh,
   run_tool,
   quick_menu_item,
+  game_details,
+  dashboard_guide,
+  library_sources, library_manage, library_find,
+  setting_less, setting_more, set_slider, choose_theme,
   library_filter,
   install_usb_game,
   pick_usb_folder,
@@ -310,6 +325,7 @@ enum class ui_click_type {
 struct ui_click {
   ui_click_type type;
   int index;
+  int value = 0;
 };
 ui_click ui_hit_test(int x, int y);
 ui_click ui_steam_activate();

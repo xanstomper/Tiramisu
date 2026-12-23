@@ -2,6 +2,7 @@
 // Pure, WinRT-free controller navigation state machines shared by main.cpp,
 // ui.cpp, and offline regression tests (tests/test_ui_controller.cpp).
 #pragma once
+#include "dashboard_tools.h"
 
 #include <algorithm>
 #include <array>
@@ -9,17 +10,107 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <vector>
+#include <string>
 
 namespace longan {
 
-// Root tools use two columns. Mod lists stay vertical, including eight-item lists.
-inline int tool_neighbor(int index, int count, bool grid, int dx, int dy) {
-  if (!dy && grid && ((dx < 0 && index % 2 == 0) || (dx > 0 && index % 2 == 1)))
-    return index;
-  const int next = index + (grid ? (dy ? 2 * dy : dx) : dy);
-  return next >= 0 && next < count ? next : index;
+// Home and Library share four fixed columns. Neither axis wraps at an edge.
+constexpr int game_columns = 4;
+constexpr int game_neighbor(int index, int count, int dx, int dy) {
+  if (count <= 0) return 0;
+  index = std::clamp(index, 0, count - 1);
+  const int row = index / game_columns;
+  if (dy) {
+    const int next_row = row + dy;
+    if (next_row < 0 || next_row > (count - 1) / game_columns) return index;
+    return std::min(count - 1, next_row * game_columns + index % game_columns);
+  }
+  return std::clamp(index + dx, row * game_columns,
+                    std::min(count, (row + 1) * game_columns) - 1);
 }
 
+// Home is a bounded view into the full collection. Every action uses the
+// original library index, even when the visible cards are in a different order.
+constexpr int home_capacity = 2 * game_columns;
+struct home_lineup {
+  std::array<int, home_capacity> games{};
+  int count = 0;
+  int recent_count = 0;
+
+  int slot(int game) const {
+    for (int i = 0; i < count; ++i)
+      if (games[i] == game) return i;
+    return -1;
+  }
+  int row(int game) const { return slot(game) >= game_columns ? 1 : 0; }
+  int move(int game, int dx, int dy) const {
+    if (!count) return 0;
+    return games[game_neighbor(slot(game), count, dx, dy)];
+  }
+  template<class Entries>
+  void rebuild(const Entries& library, const std::vector<std::string>& history) {
+    count = 0;
+    for (const auto& name : history) {
+      if (count == home_capacity) break;
+      for (int i = 0; i < int(library.size()); ++i) {
+        if (library[i].name != name) continue;
+        if (slot(i) < 0) games[count++] = i;
+        break;
+      }
+    }
+    recent_count = count;
+    for (int i = 0; count < home_capacity && i < int(library.size()); ++i)
+      if (slot(i) < 0) games[count++] = i;
+  }
+};
+
+inline void remember_game(std::vector<std::string>& history, const std::string& name) {
+  if (name.empty() || name.find_first_of("\r\n") != std::string::npos) return;
+  history.erase(std::remove(history.begin(), history.end(), name), history.end());
+  history.insert(history.begin(), name);
+  if (history.size() > home_capacity) history.resize(home_capacity);
+}
+
+// Row units keep a running transition stable across resolution changes.
+// Retarget from the displayed position when a stick or wheel repeats.
+struct row_scroll {
+  float position = 0, start = 0, progress = 1;
+  int target = 0;
+  void snap(int row) {
+    target = row;
+    position = start = float(row);
+    progress = 1;
+  }
+  void advance(int row, float seconds, bool instant) {
+    if (instant) { snap(row); return; }
+    if (row != target) {
+      target = row;
+      start = position;
+      progress = 0;
+    }
+    if (progress >= 1) return;
+    progress = std::clamp(progress + seconds / .24f, 0.f, 1.f);
+    const float t = 1 - progress;
+    position = float(target) + (start - float(target)) * t * t * t;
+  }
+};
+
+// Aspect-preserving foreground, with a separate full-bleed backing when needed.
+struct cover_fit { float x, y, w, h; };
+constexpr cover_fit fit_cover(float w, float h, float image_w, float image_h) {
+  if (image_w <= 0 || image_h <= 0) return {0, 0, w, h};
+  const float scale = std::min(w / image_w, h / image_h);
+  const float fw = image_w * scale, fh = image_h * scale;
+  return {(w - fw) * .5f, (h - fh) * .5f, fw, fh};
+}
+
+// A vertical mod list never inherits root-grid navigation.
+inline int tool_neighbor(int index, int count, bool grid, int dx, int dy) {
+  const int cols = grid ? tool_columns : 1;
+  const int next = index + (dy ? cols * dy : dx);
+  if (!dy && index/cols != next/cols) return index;
+  return next >= 0 && next < count ? next : index;
+}
 
 // ============================================================================
 // 1. Responsive Console-Standard D-Pad & Left-Stick Navigation Repeater
@@ -270,21 +361,55 @@ struct title_preview {
   }
 };
 
-// Single source of truth for all 47 settings rows (0..46) across 7 sections,
+// Single source of truth for all 64 settings rows (0..63) across 7 sections,
 // including row 28 ("Play startup animation") in Appearance.
 // - Zone 0 (sidebar): 7 categories + Reset Defaults (index 7)
 // - Zone 1 (rows): scrollable row list with automatic viewport tracking
 inline constexpr int k_title_background_row = 39;
-// Controller remap rows, appended so existing row ids never renumber.
-// Button map and invert-X are profile/web-only (no TV text editor).
-inline constexpr int k_pad_swap_sticks_row = 40;
-inline constexpr int k_pad_invert_ly_row = 41;
-inline constexpr int k_pad_invert_ry_row = 42;
-inline constexpr int k_pad_swap_triggers_row = 43;
-inline constexpr int k_pad_trigger_threshold_row = 44;
-inline constexpr int k_pad_deadzone_row = 45;
-inline constexpr int k_pad_sensitivity_row = 46;
+// Controller remap rows, appended after the dashboard rows so existing
+// row ids never renumber. Button map and invert-X are profile/web-only.
+inline constexpr int k_pad_swap_sticks_row = 57;
+inline constexpr int k_pad_invert_ly_row = 58;
+inline constexpr int k_pad_invert_ry_row = 59;
+inline constexpr int k_pad_swap_triggers_row = 60;
+inline constexpr int k_pad_trigger_threshold_row = 61;
+inline constexpr int k_pad_deadzone_row = 62;
+inline constexpr int k_pad_sensitivity_row = 63;
 inline constexpr int k_settings_total_rows = k_pad_sensitivity_row + 1;
+
+// Controller steps and the pointer's slider share limits. The first two
+// speed settings also allow a final partial step to either endpoint.
+struct setting_range {
+  int low, high, step;
+  constexpr int value_at(float fraction) const {
+    if (fraction<=0) return low;
+    if (fraction>=1) return high;
+    const float target = low + fraction*(high-low);
+    return std::clamp(int(target/step+.5f)*step,low,high);
+  }
+};
+constexpr setting_range slider_range(int row) {
+  switch (row) {
+    case 1: return {1,100,2};
+    case 2: return {1,100,5};
+    case 14: return {1024,8192,128};
+    case 15: return {0,50,5};
+    case 16: return {10,50,5};
+    case 18: return {50,200,10};
+    case 24: return {50,100,5};
+    case 32: return {0,100,5};
+    case 36: return {1,50,1};
+    case 44: return {0,65,5};
+    case 49: return {4,40,1};
+    case 50: return {1,512,1};
+    case 54: return {0,100,5};
+    case 55: return {5,120,5};
+    case 61: return {0,250,5};
+    case 62: return {0,50,5};
+    case 63: return {10,200,10};
+    default: return {0,0,1};
+  }
+}
 inline constexpr int k_settings_section_count = 7;
 inline constexpr int k_settings_reset_sidebar_idx = k_settings_section_count;  // 7
 inline constexpr int k_settings_sidebar_item_count = k_settings_section_count + 1;  // 8
@@ -299,36 +424,36 @@ struct settings_section_def {
 inline constexpr std::array<settings_section_def, k_settings_section_count>
     k_settings_section_defs = {{
         {L"Input",
-         L"Default controls, cursor speed and controller response.",
-         12,
-         {0, 1, 2, 3, 15, k_pad_swap_sticks_row, k_pad_invert_ly_row,
+         L"Set how the sticks move the pointer and when the controller vibrates.",
+         13,
+         {0, 1, 2, 3, 43, 15, k_pad_swap_sticks_row, k_pad_invert_ly_row,
           k_pad_invert_ry_row, k_pad_swap_triggers_row,
           k_pad_trigger_threshold_row, k_pad_deadzone_row,
           k_pad_sensitivity_row}},
         {L"Display",
-         L"Frame pacing, render scale, TFX upscaling, streaming and overlays.",
+         L"Adjust frame rate and image quality. Scroll down for streaming and performance overlays.",
          15,
          {12, 13, 18, 19, 29, 30, 31, 32, 33, 34, 35, 36, 37, 9, 10}},
         {L"Appearance",
-         L"Choose a theme and how your games appear on Home and Library.",
-         7,
-         {22, 23, 25, k_title_background_row, 24, 26, 28}},
+         L"Choose a theme and see how game artwork will look on Home.",
+         13,
+         {22, 23, 25, 24, k_title_background_row, 40, 41, 44, 26, 42, 55, 28, 46}},
         {L"Audio",
-         L"Audio buffer latency and FMOD decoding options.",
-         2,
-         {16, 20}},
+         L"Choose menu sounds and adjust the delay between game action and audio.",
+         4,
+         {45, 54, 16, 20}},
         {L"Console",
          L"Steam linking, LAN dashboard, updates and in-game menu.",
-         4,
-         {7, 8, 11, 27}},
+         7,
+         {56, 7, 8, 11, 27, 47, 48}},
         {L"Compatibility",
-         L"Guest Windows personality, memory budget and shader cache.",
-         5,
-         {4, 5, 6, 14, 17}},
+         L"Change the Windows version games see, adjust memory limits and reuse compiled shaders.",
+         9,
+         {4, 5, 6, 14, 17, 50, 51, 52, 53}},
         {L"Help & Feedback",
          L"Send feedback or manage anonymous crash and launch reports.",
-         2,
-         {38, 21}},
+         3,
+         {38, 21, 49}},
     }};
 
 enum class settings_focus_zone : int {
@@ -345,6 +470,23 @@ enum class settings_nav_action : int {
   reset_defaults = 5,
   exit_to_home = 6,
 };
+
+// The D-pad crosses page boundaries naturally. X and pointer shortcuts
+// land on the first setting without activating it.
+inline constexpr int appearance_section = 2;
+struct appearance_page {
+  const wchar_t* title;
+  int first, end;
+};
+inline constexpr std::array<appearance_page,3> appearance_pages{{
+    {L"Theme",0,4}, {L"Game art",4,8}, {L"Motion",8,13}
+}};
+static_assert(appearance_pages.back().end==k_settings_section_defs[appearance_section].row_count);
+constexpr int appearance_page_at(int slot) {
+  for (int i=0;i<int(appearance_pages.size());++i)
+    if (slot<appearance_pages[i].end) return i;
+  return 0;
+}
 
 class settings_nav_state {
  public:
@@ -364,6 +506,13 @@ class settings_nav_state {
     const auto& sec = k_settings_section_defs[active_section_];
     const int slot = std::clamp(row_slot_, 0, sec.row_count - 1);
     return sec.rows[slot];
+  }
+
+  void open_appearance_page(int page) {
+    if (page<0 || page>=int(appearance_pages.size())) return;
+    select_section(appearance_section,true);
+    row_slot_=appearance_pages[page].first;
+    clamp_scroll();
   }
 
   void set_visible_rows(int vis) {
@@ -406,18 +555,7 @@ class settings_nav_state {
 
   settings_nav_action step_vertical(int dir) {
     if (dir == 0) return settings_nav_action::none;
-    if (zone_ == settings_focus_zone::sidebar) {
-      const int next = std::clamp(sidebar_idx_ + dir, 0, k_settings_sidebar_item_count - 1);
-      if (next == sidebar_idx_) return settings_nav_action::none;
-      sidebar_idx_ = next;
-      if (sidebar_idx_ < k_settings_section_count) {
-        active_section_ = sidebar_idx_;
-        row_slot_ = 0;
-        scroll_offset_ = 0;
-      }
-      clamp_scroll();
-      return settings_nav_action::moved;
-    }
+    if (in_sidebar()) return move_tile(0,dir);
     const auto& sec = k_settings_section_defs[active_section_];
     const int next = std::clamp(row_slot_ + dir, 0, sec.row_count - 1);
     if (next == row_slot_) return settings_nav_action::none;
@@ -428,17 +566,7 @@ class settings_nav_state {
 
   settings_nav_action step_horizontal(int dir, bool current_row_adjustable) {
     if (dir == 0) return settings_nav_action::none;
-    if (zone_ == settings_focus_zone::sidebar) {
-      if (dir > 0) {
-        if (sidebar_idx_ >= k_settings_section_count) {
-          sidebar_idx_ = active_section_;
-        }
-        zone_ = settings_focus_zone::rows;
-        clamp_scroll();
-        return settings_nav_action::moved;
-      }
-      return settings_nav_action::none;
-    }
+    if (in_sidebar()) return move_tile(dir,0);
     // In rows zone:
     if (current_row_adjustable) {
       return (dir < 0) ? settings_nav_action::adjust_left : settings_nav_action::adjust_right;
@@ -485,6 +613,15 @@ class settings_nav_state {
   }
 
  private:
+  // The old sidebar zone is now a four-column console category grid.
+  settings_nav_action move_tile(int dx,int dy) {
+    const int next=game_neighbor(sidebar_idx_,k_settings_sidebar_item_count,dx,dy);
+    if (next==sidebar_idx_) return settings_nav_action::none;
+    if (next==k_settings_reset_sidebar_idx) sidebar_idx_=next;
+    else select_section(next);
+    return settings_nav_action::moved;
+  }
+
   void clamp_scroll() {
     const int count = k_settings_section_defs[active_section_].row_count;
     row_slot_ = std::clamp(row_slot_, 0, std::max(0, count - 1));

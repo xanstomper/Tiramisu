@@ -120,9 +120,19 @@ struct host_settings {
   bool mods_enabled = true;            // master toggle for mod overlays
 
   // ---- theme & background ----
-  int theme_preset = 0;                // 0..8, index into the theme table
-  int bg_style = 0;                    // 0=Waves, 1=Gradient, 2=Solid, 3=Aurora, 4=Starfield, 5=Particles, 6=Plasma, 7=Neon Grid
+  int theme_preset = 0;                // Index into the theme table
+  int bg_style = 0;                    // 0=Waves, 1=Gradient, 2=Solid, 3=Aurora, 4=Starfield, 5=Particles, 6=Plasma, 7=Neon Grid, 8=Custom wallpaper
   int bg_brightness = 100;             // 50..100 percent
+  bool art_drift = true;
+  bool art_accent = true;
+  bool idle_gallery = true;
+  bool nav_haptics = false;
+  int art_dim = 0;
+  int sound_pack = 0;
+  int menu_volume = 100;
+  int idle_seconds = 15;
+  bool clock_24h = false;
+  bool quick_intro = true;
   int title_background = 2;            // 0=theme only, 1=short banner, 2=full screen
   bool bg_motion = true;               // animate background shader
   bool startup_animation = false;     // enter the dashboard directly by default
@@ -133,6 +143,9 @@ struct host_settings {
   int apply_ini(const std::string& text);
 };
 
+inline constexpr int christmas_theme = 9;
+inline constexpr int halloween_theme = 10, midnight_theme = 11, aurora_theme = 12;
+inline constexpr int custom_wallpaper = 8;
 struct trt_theme_def {
   const char* name;
   float accent[3];
@@ -257,6 +270,15 @@ int trt_settings_theme_preset();
 int trt_settings_bg_style();
 int trt_settings_bg_brightness();
 bool trt_settings_bg_motion();
+struct dashboard_preferences {
+  bool drift, accent, gallery, haptics;
+  int dim, sounds;
+  int preset, background, brightness, titles;
+  bool animate;
+  int menu_volume=100, idle_seconds=15;
+  bool clock_24h=false, show_qr=true;
+};
+dashboard_preferences dashboard_preferences_get();
 int trt_settings_title_background();
 // Directory for the persistent SPIR-V->HLSL cache (<LocalState>\cache\shaders).
 // C linkage so the bridge can take it as a weak symbol.

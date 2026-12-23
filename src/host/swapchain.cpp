@@ -322,6 +322,15 @@ float4 main(VSOut i) : SV_Target {
             + sin(length(uv - 0.5) * 9.0 - t * 0.8);
     float c = 0.5 + 0.5 * sin(v * 1.4);
     col = base + tint * c * 0.10 + tint.gbr * (1.0 - c) * 0.04;
+  } else if (uTheme.w >= 7.5) {
+    // Halloween moon and drifting fog, shaded directly on the existing background surface.
+    float2 p = (uv-float2(.79,.34))*float2(uTimeRes.y/max(uTimeRes.z,1.0),1.0);
+    float moon = 1.0-smoothstep(.121,.125,length(p));
+    float halo = exp(-11.0*length(p));
+    float wind = .5+.5*sin(4.6*uv.x+uv.y*20.0+t*.22);
+    float fog = exp(-abs(uv.y-.7-.07*sin(uv.x*4.0-t*.13))*10.0)*wind;
+    col = float3(.039,.023,.078)+float3(.66,.24,.10)*(moon*.34+halo*.22);
+    col += float3(.39,.19,.32)*fog*.27;
   } else {
     // Style 7: Neon Grid — dark synthwave horizon
     float3 tint = uTheme.rgb;
@@ -3620,9 +3629,21 @@ void swapchain_render_frame(double t, bool draw_background) {
     return;
   }
 
-  const int preset = motion::theme_index(trt_settings_theme_preset());
+  const auto prefs = dashboard_preferences_get();
+  const int preset = motion::theme_index(prefs.preset);
   const auto& theme = trt_theme_at(preset);
-  const bool animate = trt_settings_bg_motion();
+  if (preset==christmas_theme && !motion::session.editing) {
+    if (motion::gallery_page<1) motion::gpu.suspend();
+    const float night[]={.012f,.045f,.094f,1.f};
+    g_ctx->ClearRenderTargetView(g_rtv.get(),night);
+    return;
+  }
+  if(prefs.background==custom_wallpaper && !motion::session.editing) {
+    if (motion::gallery_page<1) motion::gpu.suspend();
+    g_ctx->ClearRenderTargetView(g_rtv.get(),clear);
+    return;
+  }
+  const bool animate = prefs.animate;
   const bool custom_background = motion::session.current().effect != motion::classic;
   bool drawn = false;
   if (custom_background) {
@@ -3635,8 +3656,14 @@ void swapchain_render_frame(double t, bool draw_background) {
     // Let the dashboard present and process input while bytecode is compiling.
     g_ctx->ClearRenderTargetView(g_rtv.get(), clear);
   } else if (!drawn) {
-    g_classic_background.draw(t, preset, std::clamp(trt_settings_bg_style(), 0, 7),
-        std::clamp(trt_settings_bg_brightness(), 50, 100), animate && !motion::reduced());
+    int background=std::clamp(prefs.background,0,7);
+    if(!background && !motion::session.editing) {
+      if(preset==halloween_theme) background=8;
+      if(preset==midnight_theme) background=4;
+      if(preset==aurora_theme) background=3;
+    }
+    g_classic_background.draw(t, preset, background,
+        std::clamp(prefs.brightness, 50, 100), animate && !motion::reduced());
   }
   if (motion::gallery_page >= 1 || drawn)
     motion::gpu.gallery(g_device.get(), g_ctx.get(), g_rtv.get(), g_w, g_h, float(t),

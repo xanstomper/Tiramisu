@@ -118,6 +118,12 @@ struct dashboard_setting {
   T host_settings::*member;
 };
 constexpr dashboard_setting<bool> dashboard_flags[] = {
+    {"art_drift", &host_settings::art_drift},
+    {"art_accent", &host_settings::art_accent},
+    {"idle_gallery", &host_settings::idle_gallery},
+    {"clock_24h", &host_settings::clock_24h},
+    {"nav_haptics", &host_settings::nav_haptics},
+    {"quick_intro", &host_settings::quick_intro},
     {"pad_vibration", &host_settings::pad_vibration},
     {"pad_swap_sticks", &host_settings::pad_swap_sticks},
     {"pad_swap_triggers", &host_settings::pad_swap_triggers},
@@ -144,6 +150,10 @@ constexpr dashboard_setting<bool> dashboard_flags[] = {
     {"dev_drive_games", &host_settings::dev_drive_games},
 };
 constexpr dashboard_setting<int> dashboard_numbers[] = {
+    {"idle_seconds", &host_settings::idle_seconds},
+    {"menu_volume", &host_settings::menu_volume},
+    {"art_dim", &host_settings::art_dim},
+    {"sound_pack", &host_settings::sound_pack},
     {"mouse_speed", &host_settings::mouse_speed},
     {"wheel_speed", &host_settings::wheel_speed},
     {"os_major", &host_settings::os_major},
@@ -530,6 +540,16 @@ std::string host_settings::to_ini() const {
            "theme_preset=%d\nbg_style=%d\nbg_brightness=%d\n",
            theme_preset, bg_style, bg_brightness);
   s += buf;
+  s += "art_drift=" + std::to_string(art_drift) + "\n";
+  s += "art_accent=" + std::to_string(art_accent) + "\n";
+  s += "idle_gallery=" + std::to_string(idle_gallery) + "\n";
+  s += "nav_haptics=" + std::to_string(nav_haptics) + "\n";
+  s += "clock_24h=" + std::to_string(clock_24h) + "\n";
+  s += "idle_seconds=" + std::to_string(idle_seconds) + "\n";
+  s += "menu_volume=" + std::to_string(menu_volume) + "\n";
+  s += "art_dim=" + std::to_string(art_dim) + "\n";
+  s += "sound_pack=" + std::to_string(sound_pack) + "\n";
+  s += "quick_intro=" + std::to_string(quick_intro) + "\n";
   s += "title_background=" + std::to_string(title_background) + "\n";
   s += bg_motion ? "bg_motion=1\n" : "bg_motion=0\n";
   s += startup_animation ? "startup_animation=1\n" : "startup_animation=0\n";
@@ -694,9 +714,29 @@ int host_settings::apply_ini(const std::string& text) {
     } else if (key == "theme_preset") {
       theme_preset = clampi(parse_ini_int(val), 0, trt_theme_count() - 1);
     } else if (key == "bg_style") {
-      bg_style = clampi(parse_ini_int(val), 0, 7);
+      bg_style = clampi(parse_ini_int(val), 0, custom_wallpaper);
     } else if (key == "bg_brightness") {
       bg_brightness = clampi(parse_ini_int(val), 50, 100);
+    } else if (key == "art_drift") {
+      art_drift = (val == "1" || val == "true");
+    } else if (key == "art_accent") {
+      art_accent = (val == "1" || val == "true");
+    } else if (key == "idle_gallery") {
+      idle_gallery = (val == "1" || val == "true");
+    } else if (key == "nav_haptics") {
+      nav_haptics = (val == "1" || val == "true");
+    } else if (key == "clock_24h") {
+      clock_24h = (val=="1" || val=="true");
+    } else if (key == "idle_seconds") {
+      idle_seconds = clampi(parse_ini_int(val), 5, 120);
+    } else if (key == "menu_volume") {
+      menu_volume = clampi(parse_ini_int(val), 0, 100);
+    } else if (key == "art_dim") {
+      art_dim = clampi(parse_ini_int(val), 0, 65);
+    } else if (key == "sound_pack") {
+      sound_pack = clampi(parse_ini_int(val), 0, 2);
+    } else if (key == "quick_intro") {
+      quick_intro = (val == "1" || val == "true");
     } else if (key == "title_background") {
       title_background = clampi(parse_ini_int(val), 0, 2);
     } else if (key == "bg_motion") {
@@ -747,6 +787,8 @@ static std::string settings_environment_ini() {
       "record_height",  "record_fps",
       "mod_profile",    "mod_path",           "mods_enabled",
       "theme_preset",   "bg_style",           "bg_brightness",
+      "clock_24h", "idle_seconds", "menu_volume",
+      "art_drift", "art_accent", "idle_gallery", "nav_haptics", "art_dim", "sound_pack", "quick_intro",
       "bg_motion", "title_background", "startup_animation"};
   std::string text;
   for (const char* key : k_keys) {
@@ -1448,10 +1490,10 @@ bool apply_dashboard_settings(std::string_view input, host_settings& settings) {
           else if (text == "Full screen") updated.title_background = 2;
           else return false;
         } else if (key == "bg_style") {
-          static const char* const k_bg_names[8] = {
+          static const char* const k_bg_names[] = {
               "Waves", "Gradient", "Solid", "Aurora",
-              "Starfield", "Particles", "Plasma", "Neon Grid"};
-          for (int k = 0; k < 8; ++k) {
+              "Starfield", "Particles", "Plasma", "Neon Grid", "Custom wallpaper"};
+          for (int k = 0; k < int(std::size(k_bg_names)); ++k) {
             if (text == k_bg_names[k]) { updated.bg_style = k; break; }
           }
         }
@@ -1483,6 +1525,8 @@ bool apply_dashboard_settings(std::string_view input, host_settings& settings) {
   }
   skip_json_space(input);
   if (!input.empty()) return false;
+  updated.art_dim = clampi(updated.art_dim, 0, 65);
+  updated.sound_pack = clampi(updated.sound_pack, 0, 2);
   updated.title_background = clampi(updated.title_background, 0, 2);
   settings = std::move(updated);
   return true;
@@ -1855,6 +1899,14 @@ int trt_settings_bg_brightness() {
   return g_live.bg_brightness;
 }
 
+dashboard_preferences dashboard_preferences_get() {
+  std::lock_guard<std::mutex> lk(g_mu);
+  return {g_base.art_drift && g_base.bg_motion, g_base.art_accent, g_base.idle_gallery,
+          g_base.nav_haptics && g_base.pad_vibration, g_base.art_dim, g_base.sound_pack,
+          g_live.theme_preset, g_live.bg_style, g_live.bg_brightness, g_live.title_background,
+          g_live.bg_motion, g_base.menu_volume, g_base.idle_seconds, g_base.clock_24h, g_base.show_qr};
+}
+
 int trt_settings_title_background() {
   std::lock_guard<std::mutex> lk(g_mu);
   return g_live.title_background;
@@ -1939,6 +1991,20 @@ const trt_theme_def k_themes[] = {
      {0.110f, 0.125f, 0.102f},
      {0.141f, 0.161f, 0.137f},
      {0.843f, 0.925f, 0.659f}},
+    {"Christmas",
+     {1.000f, 0.826f, 0.492f},
+     {0.980f, 0.326f, 0.334f},
+     {1.000f, 0.930f, 0.805f},
+     {0.786f, 0.530f, 0.212f},
+     {0.073f, 0.158f, 0.285f},
+     {0.119f, 0.225f, 0.382f},
+     {0.330f, 0.720f, 0.780f}},
+    {"Halloween", {.98f,.65f,.29f}, {.76f,.43f,.93f}, {.99f,.77f,.52f}, {.54f,.26f,.16f},
+     {.13f,.08f,.19f}, {.24f,.13f,.28f}, {.92f,.48f,.24f}},
+    {"Midnight", {.67f,.79f,.99f}, {.56f,.68f,.96f}, {.81f,.90f,1.f}, {.27f,.35f,.59f},
+     {.065f,.085f,.14f}, {.13f,.18f,.29f}, {.31f,.39f,.77f}},
+    {"Northern Lights", {.52f,.92f,.78f}, {.60f,.66f,.98f}, {.66f,1.f,.88f}, {.16f,.50f,.47f},
+     {.06f,.13f,.16f}, {.10f,.24f,.23f}, {.28f,.85f,.61f}},
 };
 } // namespace
 

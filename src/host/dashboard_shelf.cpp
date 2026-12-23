@@ -190,7 +190,7 @@ void dashboard_shelf::update(const std::vector<game_entry>& games, uint64_t game
       }
       rows.push_back({host_u82ws(entry.name), std::move(display), host_u82ws(entry.input_mode),
                        infer_engine_label(entry), entry.name, entry.is_external,
-                       entry.win32_readable, host_u82ws(entry.source_label), {}});
+                       entry.win32_readable, host_u82ws(entry.source_label), {}, entry.exes.size() > 1});
     }
     ui_set_games(std::move(rows), selected);
   } else if (selection_changed) {

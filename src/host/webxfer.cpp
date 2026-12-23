@@ -100,6 +100,9 @@
 #endif
 
 #include "vendor/miniz.h"
+#ifdef TIRAMISU_UWP_HOST
+#include "vendor/stb_image.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -2600,6 +2603,54 @@ bool handle_one_request(sock_t s, bool* out_keep_alive) {
     respond(s, "404 Not Found", "text/plain", "no cover");
     return false;
   }
+
+#ifdef TIRAMISU_UWP_HOST
+  if (strcmp(method, "PUT") == 0 && url_path == "/api/wallpaper") {
+    if (content_len < 16 || content_len > 4 * 1024 * 1024 || g_local_state_dir.empty()) {
+      respond(s, "400 Bad Request", "text/plain", "Choose a JPEG under 4 MB.");
+      return false;
+    }
+    if (expect_100) send_all(s, "HTTP/1.1 100 Continue\r\n\r\n", 25);
+    std::vector<uint8_t> image(static_cast<size_t>(content_len));
+    size_t taken = std::min(pre_len,image.size());
+    if (taken) std::memcpy(image.data(),pre,taken);
+    while (taken < image.size() && !g_stop) {
+      const int n = recv(s,reinterpret_cast<char*>(image.data()+taken),int(image.size()-taken),0);
+      if (n<=0) break;
+      taken+=size_t(n);
+    }
+    int w=0,h=0,channels=0;
+    if (taken!=image.size() || image[0]!=0xff || image[1]!=0xd8 ||
+        !stbi_info_from_memory(image.data(),int(image.size()),&w,&h,&channels) ||
+        w<=0 || h<=0 || w>2048 || h>1200) {
+      respond(s, "400 Bad Request", "text/plain", "Choose a JPEG up to 2048 × 1200.");
+      return false;
+    }
+    auto* pixels=stbi_load_from_memory(image.data(),int(image.size()),&w,&h,&channels,4);
+    if (!pixels) {
+      respond(s, "400 Bad Request", "text/plain", "This JPEG could not be read.");
+      return false;
+    }
+    stbi_image_free(pixels);
+    static std::mutex wallpaper_write;
+    bool saved=false;
+    {
+      std::lock_guard<std::mutex> lock(wallpaper_write);
+      const auto path=g_local_state_dir + "\\wallpaper.jpg";
+      const auto temporary=path + ".tmp";
+      if (FILE* file=fopen(temporary.c_str(),"wb")) {
+        const bool written=fwrite(image.data(),1,image.size(),file)==image.size();
+        const bool closed=fclose(file)==0;
+        saved=written && closed && MoveFileExA(temporary.c_str(),path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        if (!saved) remove(temporary.c_str());
+      }
+    }
+    if (saved) respond(s,"200 OK","application/json","{\"ok\":true}");
+    else respond(s,"500 Internal Server Error","text/plain","Could not save wallpaper.");
+    return false;
+  }
+#endif
 
   if ((strcmp(method, "PUT") == 0 || strcmp(method, "POST") == 0) &&
       url_path.rfind("/api/cover/", 0) == 0) {

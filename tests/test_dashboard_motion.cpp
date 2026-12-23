@@ -1,4 +1,5 @@
 #include "../src/host/dashboard_motion_editor.h"
+#include "../src/host/dashboard_winter_motion.h"
 #include "../src/host/dashboard_dissolve.h"
 #include "../src/host/dashboard_motion_flow.h"
 #include "../src/host/dashboard_frame.h"
@@ -13,6 +14,22 @@
 using namespace longan::motion;
 int main() {
   using namespace longan;
+  namespace winter=longan::winter_motion;
+  for (int i=0;i<125;++i) {
+    const auto start=winter::snow(0,i);
+    const auto end=winter::snow(winter::angle(winter::period),i);
+    assert(std::abs(start.x-end.x)<.001f && std::abs(start.y-end.y)<.001f);
+    for (int frame=0;frame<480;++frame) {
+      const auto f=winter::snow(winter::angle(frame/30.f),i);
+      assert(f.x>=-20 && f.x<=1460 && f.y>=-15 && f.y<=825);
+      assert(f.radius>0 && f.radius<3 && f.opacity>0 && f.opacity<=1);
+    }
+  }
+  for (int i=0;i<int(std::size(winter::bulbs));++i) {
+    const auto p=winter::bulbs[i];
+    assert(p.x>1280 && p.x<1672 && p.y>0 && p.y<941);
+    assert(std::abs(winter::light(0,i)-winter::light(winter::tau,i))<.0001f);
+  }
   using console = xbox_console_generation;
   static_assert(dashboard_background_extent(console::xbox_one, 1920, 1080) ==
                 dashboard_extent{640, 360});

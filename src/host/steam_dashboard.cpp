@@ -54,7 +54,7 @@ void steam_dashboard::update(uint64_t now_ms, bool quick_menu) {
     const int nf=trt_steam_get_friend_count();
     for (int i=0; i<nf; ++i) {
       trt_steam_friend_info fi{};
-      if (trt_steam_get_friend_at(i,&fi)==0)
+      if (trt_steam_get_friend_at(i,&fi)!=0)
         ui_friends.push_back({host_u82ws(fi.persona),fi.state,host_u82ws(fi.game_name)});
     }
   }
@@ -86,7 +86,7 @@ void steam_dashboard::update(uint64_t now_ms, bool quick_menu) {
   const int na = trt_steam_get_achievement_count();
   for (int i = 0; i < na; ++i) {
     trt_steam_achievement_info ai{};
-    if (trt_steam_get_achievement_at(i, &ai) == 0) {
+    if (trt_steam_get_achievement_at(i, &ai) != 0) {
       ui_achs.push_back(
           {host_u82ws(ai.name), ai.achieved, ai.cur_progress, ai.max_progress});
     }
