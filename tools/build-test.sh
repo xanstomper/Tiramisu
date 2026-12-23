@@ -1710,3 +1710,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wine_networking.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_wine_networking"
 "$out/test_wine_networking"
+
+# --- 67. Honest surfaces (R5/R6/R11): DirectShow/DirectMusic CLSIDs and
+#         exports fail named (REGDB_E_CLASSNOTREG / CLASS_E_CLASSNOTAVAILABLE
+#         / E_NOTIMPL), sensapi answers from a live probe, rasapi32
+#         enumeration is truthful-empty, httpapi/websocket refuse named,
+#         and the preflight names DirectShow/DirectMusic without blocking. --
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_honest_surfaces.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_honest_surfaces"
+"$out/test_honest_surfaces"

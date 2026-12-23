@@ -770,6 +770,33 @@ const impl_override k_impl_classes[] = {
     // printers).
     {"msvfw32.dll", nullptr, TRT_IMPL_NAMED_SILENT},
     {"winspool.drv", nullptr, TRT_IMPL_NAMED_SILENT},
+    // DirectShow/DirectMusic/httpapi/websocket/rasapi32 honest
+    // surfaces (bridge_honest_surfaces, R5/R6/R11): named failure
+    // or truthful empty everywhere except the real error-text
+    // formatters. sensapi is absent here on purpose: its probe
+    // answers are REAL, which is the default class.
+    {"quartz.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"quartz.dll", "AMGetErrorTextA", TRT_IMPL_REAL},
+    {"quartz.dll", "AMGetErrorTextW", TRT_IMPL_REAL},
+    {"devenum.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"strmiids.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"qcap.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"qedit.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"amstream.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"msdmo.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmusic.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmime.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmband.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmloader.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmstyle.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmscript.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmsynth.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"dmusic32.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"rasapi32.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"rasapi32.dll", "RasGetErrorStringA", TRT_IMPL_REAL},
+    {"rasapi32.dll", "RasGetErrorStringW", TRT_IMPL_REAL},
+    {"httpapi.dll", nullptr, TRT_IMPL_NAMED_SILENT},
+    {"websocket.dll", nullptr, TRT_IMPL_NAMED_SILENT},
 };
 
 bool g_impl_applied = false;
@@ -1206,6 +1233,12 @@ const mod_default k_defaults[] = {
     // server exists on a console, so STUB binds them fail-visible instead
     // of killing the load. Any call names itself in the log.
     {"wldap32.dll", TRT_ROUTE_STUB},
+    // sensapi/rasapi32/httpapi/websocket honest surfaces (R11):
+    // sensapi answers from a real probe; the rest fail named.
+    {"sensapi.dll", TRT_ROUTE_BUILTIN},
+    {"rasapi32.dll", TRT_ROUTE_BUILTIN},
+    {"httpapi.dll", TRT_ROUTE_BUILTIN},
+    {"websocket.dll", TRT_ROUTE_BUILTIN},
 
     // ---- crypto / security / services ----
     {"bcrypt.dll", TRT_ROUTE_SYSTEM},
@@ -1301,6 +1334,24 @@ const mod_default k_defaults[] = {
     {"mfuuid.dll", TRT_ROUTE_BUILTIN},
     {"evr.dll", TRT_ROUTE_BUILTIN},
     {"dxva2.dll", TRT_ROUTE_BUILTIN},
+    // DirectShow + DirectMusic honest-fail surfaces
+    // (bridge_honest_surfaces, R5/R6): BUILTIN so imports bind
+    // and CoCreateInstance fails named, never synthesized.
+    {"quartz.dll", TRT_ROUTE_BUILTIN},
+    {"devenum.dll", TRT_ROUTE_BUILTIN},
+    {"strmiids.dll", TRT_ROUTE_BUILTIN},
+    {"qcap.dll", TRT_ROUTE_BUILTIN},
+    {"qedit.dll", TRT_ROUTE_BUILTIN},
+    {"amstream.dll", TRT_ROUTE_BUILTIN},
+    {"msdmo.dll", TRT_ROUTE_BUILTIN},
+    {"dmusic.dll", TRT_ROUTE_BUILTIN},
+    {"dmime.dll", TRT_ROUTE_BUILTIN},
+    {"dmband.dll", TRT_ROUTE_BUILTIN},
+    {"dmloader.dll", TRT_ROUTE_BUILTIN},
+    {"dmstyle.dll", TRT_ROUTE_BUILTIN},
+    {"dmscript.dll", TRT_ROUTE_BUILTIN},
+    {"dmsynth.dll", TRT_ROUTE_BUILTIN},
+    {"dmusic32.dll", TRT_ROUTE_BUILTIN},
     // Legacy XAudio2/X3DAudio/XAPOFX (overridden BUILTIN by bridge_audio)
     {"xaudio2_7.dll", TRT_ROUTE_BUILTIN},
     {"xaudio2_6.dll", TRT_ROUTE_BUILTIN},

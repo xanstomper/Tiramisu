@@ -279,6 +279,19 @@ int trt_engine_launch_preflight(const trt_engine_profile* prof,
 // Names the profile's chosen graphics API is expected to fail on this build.
 const char* trt_preflight_blocker_name(unsigned flag);
 
+// Pure name classifiers for the honest-fail media families
+// (case-insensitive import DLL names). The preflight names these
+// in its notes -- not as blockers, because titles commonly
+// continue without cutscene video or a DirectMusic score -- and
+// CoCreateInstance for their CLSIDs fails REGDB_E_CLASSNOTREG
+// (bridge_honest_surfaces.cpp). Naming follows the verdict-
+// honesty branch's trt_directplay_module_name convention; that
+// branch is not in this base, so when it merges, its detector-
+// version bump is the integration point for surfacing these
+// notes in the stored verdict.
+bool trt_directshow_module_name(const char* module_name);
+bool trt_directmusic_module_name(const char* module_name);
+
 // Seed missing Unreal GameUserSettings.ini files with the synthesized screen.
 // Existing files in Saved/Config/<platform> are preserved. drive_c is the
 // guest's mounted C: directory. Returns 1 and reports the last created file

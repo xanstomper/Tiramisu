@@ -51,6 +51,7 @@
 #include "bridge_msi.h"
 #include "bridge_ktmw32.h"
 #include "bridge_wldap32.h"
+#include "bridge_honest_surfaces.h"
 #include "bridge_sys_extras.h"
 #include "bridge_psapi.h"
 #include "bridge_ws2.h"
@@ -2061,6 +2062,7 @@ int trt_autonomous_provision_runtime(const trt_backend* be, const trt_engine_pro
   trt_bridge_register_msi();
   trt_bridge_register_ktmw32();
   trt_bridge_register_wldap32();
+  trt_bridge_register_honest_surfaces();
   trt_bridge_register_sys_extras();
   trt_bridge_register_avifil32();
 
@@ -2204,6 +2206,40 @@ static int preflight_core_module(const char* m) {
   return 0;
 }
 
+// DirectShow / DirectMusic honest-fail families (R5/R6): import
+// names only; CoCreateInstance-only titles are named by the
+// bridge's CLSID personalities at call time instead.
+static bool module_name_in(const std::string& m,
+                           const char* const* names, size_t count) {
+  const std::string base = lower_str(m.substr(
+      m.find_last_of("/\\") == std::string::npos
+          ? 0
+          : m.find_last_of("/\\") + 1));
+  for (size_t i = 0; i < count; ++i)
+    if (base == names[i]) return true;
+  return false;
+}
+static bool directshow_module_lower(const std::string& m) {
+  static const char* const k_names[] = {
+      "quartz.dll", "devenum.dll", "strmiids.dll", "qcap.dll",
+      "qedit.dll",  "amstream.dll", "msdmo.dll"};
+  return module_name_in(m, k_names,
+                        sizeof(k_names) / sizeof(k_names[0]));
+}
+static bool directmusic_module_lower(const std::string& m) {
+  static const char* const k_names[] = {
+      "dmusic.dll", "dmime.dll",   "dmband.dll", "dmloader.dll",
+      "dmstyle.dll", "dmscript.dll", "dmsynth.dll", "dmusic32.dll"};
+  return module_name_in(m, k_names,
+                        sizeof(k_names) / sizeof(k_names[0]));
+}
+extern "C" bool trt_directshow_module_name(const char* module_name) {
+  return module_name && directshow_module_lower(module_name);
+}
+extern "C" bool trt_directmusic_module_name(const char* module_name) {
+  return module_name && directmusic_module_lower(module_name);
+}
+
 extern "C" const char* trt_preflight_blocker_name(unsigned flag) {
   switch (flag) {
     case TRT_PRE_NOT_A_PE: return "not_a_pe";
@@ -2329,6 +2365,7 @@ extern "C" int trt_engine_launch_preflight(const trt_engine_profile* prof,
   // 5. Anti-cheat and known stub routes. A missing route can still resolve
   //    through the guest's own DLLs or an available host provider.
   std::vector<std::string> ac, stub_core, optional_stubs;
+  std::vector<std::string> directshow, directmusic;
   auto on_disk = [&](const std::string& m) {
     for (const std::string* dir : {&prof->game_dir}) {
       if (!dir || dir->empty()) continue;
@@ -2376,6 +2413,8 @@ extern "C" int trt_engine_launch_preflight(const trt_engine_profile* prof,
         m.find("beclient") != std::string::npos) {
       ac.push_back(m);
     }
+    if (directshow_module_lower(m)) directshow.push_back(m);
+    if (directmusic_module_lower(m)) directmusic.push_back(m);
     if (trt_runtime_depot_has_source(m.c_str()) && !on_disk(m)) {
       char path[1024];
       if (trt_runtime_find_depot_dll(m.c_str(), path, sizeof(path)) == 0 &&
@@ -2392,6 +2431,22 @@ extern "C" int trt_engine_launch_preflight(const trt_engine_profile* prof,
       optional_stubs.push_back(m);
     else
       stub_core.push_back(m);
+  }
+  // DirectShow/DirectMusic are notes, not blockers: the honest
+  // failure lets titles skip cutscenes / run silent, as on a PC
+  // without them. Naming them here is the plain-words reason
+  // before first launch, not a NOT SUPPORTED verdict.
+  if (!directshow.empty()) {
+    note("uses DirectShow video (" + join(directshow, 3) +
+         "): DirectShow filter-graph cutscenes are not supported "
+         "here; the title gets a named failure and must skip or "
+         "fall back");
+  }
+  if (!directmusic.empty()) {
+    note("uses DirectMusic (" + join(directmusic, 3) +
+         "): the DirectMusic score is not supported here "
+         "(silent); the title gets a named failure and must "
+         "continue without it");
   }
   if (!ac.empty()) {
     block(TRT_PRE_ANTI_CHEAT,

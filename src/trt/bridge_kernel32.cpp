@@ -95,6 +95,7 @@ extern "C" int trt_cs_size_for_guest(void);
 #include "bridge_gameinput.h"
 #include "bridge_wldap32.h"
 #include "bridge_ktmw32.h"
+#include "bridge_honest_surfaces.h"
 
 // ---- 5 GB memory-budget governor (bridge_membudget.cpp): every host-side
 // byte that stands in for guest commit charges one ledger. Over-budget
@@ -2242,6 +2243,10 @@ void trt_bridge_boot(const trt_backend* be) {
   trt_bridge_register_wldap32();
   // ktmw32: transaction handles (discord_game_sdk imports 2 at LOAD time)
   trt_bridge_register_ktmw32();
+  // DirectShow/DirectMusic/sensapi/rasapi32/httpapi/websocket:
+  // registered honest-fail surfaces (R5/R6/R11), never synthesized
+  // fake success.
+  trt_bridge_register_honest_surfaces();
   trt_bridge_set_cmd_args("");
   g_err_epoch.fetch_add(1, std::memory_order_release);
   t_last_error = 0;

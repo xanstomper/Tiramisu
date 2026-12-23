@@ -1209,6 +1209,28 @@ static unsigned lookup_wide_mask(const char* module, const char* symbol) {
     unsigned wide = 0;
     lookup_generated_abi(module, symbol, nullptr, &wide);
     if (wide) return wide;
+    // httpapi u64 ID parameters (HTTP_SERVER_SESSION_ID / URL group /
+    // request / connection IDs and the URL context) arrive as two guest
+    // slots each; bit i marks parameter i wide.
+    if (mod_eq(module, "httpapi")) {
+        static const struct { const char* sym; unsigned mask; } k_http_wide[] = {
+        {"HttpCloseServerSession", 1},
+        {"HttpCreateUrlGroup", 1},
+        {"HttpCloseUrlGroup", 1},
+        {"HttpAddUrlToUrlGroup", 5},
+        {"HttpRemoveUrlFromUrlGroup", 1},
+        {"HttpReceiveHttpRequest", 2},
+        {"HttpSendHttpResponse", 2},
+        {"HttpCancelHttpRequest", 2},
+        {"HttpWaitForDisconnect", 2},
+        {"HttpSetUrlGroupProperty", 1},
+        {"HttpQueryUrlGroupProperty", 1},
+        {"HttpSetServerSessionProperty", 1},
+        {"HttpQueryServerSessionProperty", 1},
+        };
+        for (const auto& e : k_http_wide)
+            if (sym_eq(symbol, e.sym)) return e.mask;
+    }
     // run113: oleaut32 DATE doubles (parameter 0 is two guest slots).
     if (mod_eq(module, "oleaut32") &&
         (sym_eq(symbol, "VarBstrFromDate") || sym_eq(symbol, "#114") ||
@@ -3738,6 +3760,146 @@ static int lookup_arg_count(const char* module, const char* symbol) {
             return k_extra_args[i].n;
         }
     }
+
+
+    // Honest surfaces (bridge_honest_surfaces, R5/R6/R11): stdcall pops
+    // for DirectShow/DirectMusic/sensapi/rasapi32/httpapi/websocket.
+    ARGENTRY("quartz", "DllCanUnloadNow", 0)
+    ARGENTRY("quartz", "DllGetClassObject", 3)
+    ARGENTRY("quartz", "DllRegisterServer", 0)
+    ARGENTRY("quartz", "DllUnregisterServer", 0)
+    ARGENTRY("quartz", "DllInstall", 2)
+    ARGENTRY("quartz", "AMGetErrorTextA", 3)
+    ARGENTRY("quartz", "AMGetErrorTextW", 3)
+    ARGENTRY("devenum", "DllCanUnloadNow", 0)
+    ARGENTRY("devenum", "DllGetClassObject", 3)
+    ARGENTRY("devenum", "DllRegisterServer", 0)
+    ARGENTRY("devenum", "DllUnregisterServer", 0)
+    ARGENTRY("devenum", "DllInstall", 2)
+    ARGENTRY("qcap", "DllCanUnloadNow", 0)
+    ARGENTRY("qcap", "DllGetClassObject", 3)
+    ARGENTRY("qcap", "DllRegisterServer", 0)
+    ARGENTRY("qcap", "DllUnregisterServer", 0)
+    ARGENTRY("qcap", "DllInstall", 2)
+    ARGENTRY("qedit", "DllCanUnloadNow", 0)
+    ARGENTRY("qedit", "DllGetClassObject", 3)
+    ARGENTRY("qedit", "DllRegisterServer", 0)
+    ARGENTRY("qedit", "DllUnregisterServer", 0)
+    ARGENTRY("qedit", "DllInstall", 2)
+    ARGENTRY("amstream", "DllCanUnloadNow", 0)
+    ARGENTRY("amstream", "DllGetClassObject", 3)
+    ARGENTRY("amstream", "DllRegisterServer", 0)
+    ARGENTRY("amstream", "DllUnregisterServer", 0)
+    ARGENTRY("amstream", "DllInstall", 2)
+    ARGENTRY("msdmo", "DllCanUnloadNow", 0)
+    ARGENTRY("msdmo", "DllGetClassObject", 3)
+    ARGENTRY("msdmo", "DllRegisterServer", 0)
+    ARGENTRY("msdmo", "DllUnregisterServer", 0)
+    ARGENTRY("msdmo", "DllInstall", 2)
+    ARGENTRY("msdmo", "DMOEnum", 7)
+    ARGENTRY("msdmo", "DMOGetName", 2)
+    ARGENTRY("msdmo", "DMOGetTypes", 7)
+    ARGENTRY("msdmo", "DMORegister", 8)
+    ARGENTRY("msdmo", "DMOUnregister", 2)
+    ARGENTRY("dmusic", "DllCanUnloadNow", 0)
+    ARGENTRY("dmusic", "DllGetClassObject", 3)
+    ARGENTRY("dmusic", "DllRegisterServer", 0)
+    ARGENTRY("dmusic", "DllUnregisterServer", 0)
+    ARGENTRY("dmusic", "DllInstall", 2)
+    ARGENTRY("dmusic", "DirectMusicCreate", 3)
+    ARGENTRY("dmime", "DllCanUnloadNow", 0)
+    ARGENTRY("dmime", "DllGetClassObject", 3)
+    ARGENTRY("dmime", "DllRegisterServer", 0)
+    ARGENTRY("dmime", "DllUnregisterServer", 0)
+    ARGENTRY("dmime", "DllInstall", 2)
+    ARGENTRY("dmband", "DllCanUnloadNow", 0)
+    ARGENTRY("dmband", "DllGetClassObject", 3)
+    ARGENTRY("dmband", "DllRegisterServer", 0)
+    ARGENTRY("dmband", "DllUnregisterServer", 0)
+    ARGENTRY("dmband", "DllInstall", 2)
+    ARGENTRY("dmloader", "DllCanUnloadNow", 0)
+    ARGENTRY("dmloader", "DllGetClassObject", 3)
+    ARGENTRY("dmloader", "DllRegisterServer", 0)
+    ARGENTRY("dmloader", "DllUnregisterServer", 0)
+    ARGENTRY("dmloader", "DllInstall", 2)
+    ARGENTRY("dmstyle", "DllCanUnloadNow", 0)
+    ARGENTRY("dmstyle", "DllGetClassObject", 3)
+    ARGENTRY("dmstyle", "DllRegisterServer", 0)
+    ARGENTRY("dmstyle", "DllUnregisterServer", 0)
+    ARGENTRY("dmstyle", "DllInstall", 2)
+    ARGENTRY("dmscript", "DllCanUnloadNow", 0)
+    ARGENTRY("dmscript", "DllGetClassObject", 3)
+    ARGENTRY("dmscript", "DllRegisterServer", 0)
+    ARGENTRY("dmscript", "DllUnregisterServer", 0)
+    ARGENTRY("dmscript", "DllInstall", 2)
+    ARGENTRY("dmsynth", "DllCanUnloadNow", 0)
+    ARGENTRY("dmsynth", "DllGetClassObject", 3)
+    ARGENTRY("dmsynth", "DllRegisterServer", 0)
+    ARGENTRY("dmsynth", "DllUnregisterServer", 0)
+    ARGENTRY("dmsynth", "DllInstall", 2)
+    ARGENTRY("dmusic32", "DllCanUnloadNow", 0)
+    ARGENTRY("dmusic32", "DllGetClassObject", 3)
+    ARGENTRY("dmusic32", "DllRegisterServer", 0)
+    ARGENTRY("dmusic32", "DllUnregisterServer", 0)
+    ARGENTRY("dmusic32", "DllInstall", 2)
+    ARGENTRY("sensapi", "IsNetworkAlive", 1)
+    ARGENTRY("sensapi", "IsDestinationReachableA", 2)
+    ARGENTRY("sensapi", "IsDestinationReachableW", 2)
+    ARGENTRY("rasapi32", "RasDialA", 6)
+    ARGENTRY("rasapi32", "RasDialW", 6)
+    ARGENTRY("rasapi32", "RasEnumConnectionsA", 3)
+    ARGENTRY("rasapi32", "RasEnumConnectionsW", 3)
+    ARGENTRY("rasapi32", "RasEnumEntriesA", 5)
+    ARGENTRY("rasapi32", "RasEnumEntriesW", 5)
+    ARGENTRY("rasapi32", "RasEnumDevicesA", 3)
+    ARGENTRY("rasapi32", "RasEnumDevicesW", 3)
+    ARGENTRY("rasapi32", "RasGetConnectStatusA", 2)
+    ARGENTRY("rasapi32", "RasGetConnectStatusW", 2)
+    ARGENTRY("rasapi32", "RasHangUpA", 1)
+    ARGENTRY("rasapi32", "RasHangUpW", 1)
+    ARGENTRY("rasapi32", "RasGetProjectionInfoA", 4)
+    ARGENTRY("rasapi32", "RasGetProjectionInfoW", 4)
+    ARGENTRY("rasapi32", "RasGetEntryPropertiesA", 6)
+    ARGENTRY("rasapi32", "RasGetEntryPropertiesW", 6)
+    ARGENTRY("rasapi32", "RasValidateEntryNameA", 2)
+    ARGENTRY("rasapi32", "RasValidateEntryNameW", 2)
+    ARGENTRY("rasapi32", "RasGetCountryInfoA", 2)
+    ARGENTRY("rasapi32", "RasGetCountryInfoW", 2)
+    ARGENTRY("rasapi32", "RasGetErrorStringA", 3)
+    ARGENTRY("rasapi32", "RasGetErrorStringW", 3)
+    ARGENTRY("httpapi", "HttpInitialize", 3)
+    ARGENTRY("httpapi", "HttpTerminate", 2)
+    ARGENTRY("httpapi", "HttpCreateHttpHandle", 2)
+    ARGENTRY("httpapi", "HttpCreateRequestQueue", 5)
+    ARGENTRY("httpapi", "HttpCloseRequestQueue", 1)
+    ARGENTRY("httpapi", "HttpCreateServerSession", 3)
+    ARGENTRY("httpapi", "HttpCloseServerSession", 1)
+    ARGENTRY("httpapi", "HttpCreateUrlGroup", 3)
+    ARGENTRY("httpapi", "HttpCloseUrlGroup", 1)
+    ARGENTRY("httpapi", "HttpAddUrlToUrlGroup", 4)
+    ARGENTRY("httpapi", "HttpRemoveUrlFromUrlGroup", 3)
+    ARGENTRY("httpapi", "HttpReceiveHttpRequest", 7)
+    ARGENTRY("httpapi", "HttpSendHttpResponse", 10)
+    ARGENTRY("httpapi", "HttpCancelHttpRequest", 3)
+    ARGENTRY("httpapi", "HttpWaitForDisconnect", 3)
+    ARGENTRY("httpapi", "HttpSetUrlGroupProperty", 4)
+    ARGENTRY("httpapi", "HttpQueryUrlGroupProperty", 5)
+    ARGENTRY("httpapi", "HttpSetServerSessionProperty", 4)
+    ARGENTRY("httpapi", "HttpQueryServerSessionProperty", 5)
+    ARGENTRY("httpapi", "HttpSetRequestQueueProperty", 4)
+    ARGENTRY("httpapi", "HttpQueryRequestQueueProperty", 5)
+    ARGENTRY("websocket", "WebSocketCreateClientHandle", 3)
+    ARGENTRY("websocket", "WebSocketCreateServerHandle", 3)
+    ARGENTRY("websocket", "WebSocketBeginClientHandshake", 7)
+    ARGENTRY("websocket", "WebSocketEndClientHandshake", 8)
+    ARGENTRY("websocket", "WebSocketBeginServerHandshake", 7)
+    ARGENTRY("websocket", "WebSocketEndServerHandshake", 1)
+    ARGENTRY("websocket", "WebSocketSend", 4)
+    ARGENTRY("websocket", "WebSocketReceive", 4)
+    ARGENTRY("websocket", "WebSocketGetAction", 7)
+    ARGENTRY("websocket", "WebSocketCompleteAction", 3)
+    ARGENTRY("websocket", "WebSocketAbortHandle", 1)
+    ARGENTRY("websocket", "WebSocketDeleteHandle", 1)
 
     if (symbol && symbol[0] == '?') {
         int mn = 0;
