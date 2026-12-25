@@ -5688,6 +5688,63 @@ int TRT_STDCALL trt_SetConsoleScreenBufferSize(void* h, u32 size_packed) {
   return gap_is_std_handle(h) ? 1 : (trt_SetLastError(6), 0);
 }
 
+// run416 (Marvel's Spider-Man Remastered os-fallback): CONSOLE_FONT_INFOEX is
+// 84 bytes on both 32- and 64-bit Windows. No host console exists behind the
+// headless console record, so the font selection is stored in a console state
+// record: SetCurrentConsoleFontEx accepts a valid request and
+// GetCurrentConsoleFontEx reads the same record back (default before any set).
+struct console_font_infoex {
+  u32 cb_size;
+  u32 n_font;
+  u16 font_width, font_height;  // COORD dwFontSize
+  u32 font_family;
+  u32 font_weight;
+  u16 face_name[32];
+};
+static_assert(sizeof(console_font_infoex) == 84,
+              "CONSOLE_FONT_INFOEX is 84 bytes");
+console_font_infoex g_console_font = {
+    84, 0, 8, 16, 0x36, 400,
+    {'C', 'o', 'n', 's', 'o', 'l', 'a', 's', 0}};
+
+int TRT_STDCALL trt_SetCurrentConsoleFontEx(void* h, int maximum_window,
+                                            const void* info_in) {
+  (void)maximum_window;
+  if (!gap_is_std_handle(h)) { trt_SetLastError(6); return 0; }
+  const console_font_infoex* f = (const console_font_infoex*)info_in;
+  if (!f || f->cb_size < sizeof(console_font_infoex)) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  g_console_font.n_font = f->n_font;
+  g_console_font.font_width = f->font_width;
+  g_console_font.font_height = f->font_height;
+  g_console_font.font_family = f->font_family;
+  g_console_font.font_weight = f->font_weight;
+  for (u32 i = 0; i < 32; ++i) g_console_font.face_name[i] = f->face_name[i];
+  g_console_font.face_name[31] = 0;
+  return 1;
+}
+
+int TRT_STDCALL trt_GetCurrentConsoleFontEx(void* h, int maximum_window,
+                                            void* info_out) {
+  (void)maximum_window;
+  if (!gap_is_std_handle(h)) { trt_SetLastError(6); return 0; }
+  console_font_infoex* f = (console_font_infoex*)info_out;
+  if (!f || f->cb_size < sizeof(console_font_infoex)) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  f->cb_size = sizeof(console_font_infoex);
+  f->n_font = g_console_font.n_font;
+  f->font_width = g_console_font.font_width;
+  f->font_height = g_console_font.font_height;
+  f->font_family = g_console_font.font_family;
+  f->font_weight = g_console_font.font_weight;
+  for (u32 i = 0; i < 32; ++i) f->face_name[i] = g_console_font.face_name[i];
+  return 1;
+}
+
 int TRT_STDCALL trt_SetConsoleOutputCP(u32 cp) {
   (void)cp;
   return 1;
@@ -7616,6 +7673,8 @@ static const trt_named_fn k_gap_fns[] = {
   {"SetConsoleTextAttribute", (void*)&trt_SetConsoleTextAttribute},
   {"SetConsoleTitleW", (void*)&trt_SetConsoleTitleW},
   {"SetConsoleScreenBufferSize", (void*)&trt_SetConsoleScreenBufferSize},
+  {"SetCurrentConsoleFontEx", (void*)&trt_SetCurrentConsoleFontEx},
+  {"GetCurrentConsoleFontEx", (void*)&trt_GetCurrentConsoleFontEx},
   {"SetConsoleOutputCP", (void*)&trt_SetConsoleOutputCP},
   {"TransactNamedPipe", (void*)&trt_TransactNamedPipe},
   {"QueryFullProcessImageNameW", (void*)&trt_QueryFullProcessImageNameW},

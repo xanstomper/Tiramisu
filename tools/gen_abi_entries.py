@@ -462,6 +462,11 @@ PINNED: dict[str, tuple[str, int, int, str]] = {
     "OpenInputDesktop": ("stdcall", 3, 0, "Windows SDK winuser.h OpenInputDesktop(DWORD, BOOL, ACCESS_MASK)"),
     "StackWalkEx": ("stdcall", 10, 0x1F8, "Windows SDK dbghelp.h StackWalkEx(DWORD, HANDLE, HANDLE, LPSTACKFRAME_EX, PVOID, PREAD_PROCESS_MEMORY_ROUTINE64, PFUNCTION_TABLE_ACCESS_ROUTINE64, PGET_MODULE_BASE_ROUTINE64, PTRANSLATE_ADDRESS_ROUTINE64, DWORD)"),
     "__crtSetUnhandledExceptionFilter": ("cdecl", 1, 0x1, "MSVC CRT internal __crtSetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER)"),
+    # run416: Spider-Man Remastered console font + SetupDi interface surface.
+    "SetCurrentConsoleFontEx": ("stdcall", 3, 0x4, "Windows SDK wincon.h SetCurrentConsoleFontEx(HANDLE, BOOL, PCONSOLE_FONT_INFOEX)"),
+    "GetCurrentConsoleFontEx": ("stdcall", 3, 0x4, "Windows SDK wincon.h GetCurrentConsoleFontEx(HANDLE, BOOL, PCONSOLE_FONT_INFOEX)"),
+    "SetupDiOpenDeviceInterfaceW": ("stdcall", 4, 0xB, "Windows SDK setupapi.h SetupDiOpenDeviceInterfaceW(HDEVINFO, LPCWSTR, DWORD, PSP_DEVICE_INTERFACE_DATA)"),
+    "SetupDiGetDeviceInterfacePropertyW": ("stdcall", 8, 0x5F, "Windows SDK setupapi.h SetupDiGetDeviceInterfacePropertyW(HDEVINFO, PSP_DEVICE_INTERFACE_DATA, const DEVPROPKEY*, DEVPROPTYPE*, PBYTE, DWORD, PDWORD, DWORD)"),
     "ImmCreateContext": ("stdcall", 0, 0, "Windows SDK imm.h ImmCreateContext(void)"),
     "ConvertIpv4MaskToLength": ("stdcall", 2, 0, "Windows SDK netioapi.h NETIOAPI_API ConvertIpv4MaskToLength(ULONG Mask, PUCHAR MaskLength)"),
     "ImmDestroyContext": ("stdcall", 1, 0, "Windows SDK imm.h ImmDestroyContext(HIMC)"),

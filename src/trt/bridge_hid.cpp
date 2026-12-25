@@ -2293,6 +2293,57 @@ int TRT_GUEST_ABI trt_SetupDiGetDevicePropertyA(void* dev_info, void* dev_data,
   return trt_SetupDiGetDevicePropertyW(dev_info, dev_data, key, ptype, buf,
                                        size, required, flags);
 }
+int TRT_GUEST_ABI trt_SetupDiOpenDeviceInterfaceW(void* dev_info,
+                                                  const u16* path,
+                                                  u32 open_flags,
+                                                  void* iface_data_out) {
+  // run416 (Spider-Man Remastered os-fallback): resolve a device-interface
+  // path against the HID interfaces this bridge enumerates. Only a present
+  // HID interface opens; an unknown path is ERROR_FILE_NOT_FOUND.
+  (void)open_flags;
+  devinfo_set* s = find_devset(dev_info);
+  if (!s) { hid_set_error(6); return 0; }
+  if (!path || !iface_data_out) { hid_set_error(87); return 0; }
+  sp_device_interface_data* d = (sp_device_interface_data*)iface_data_out;
+  if (d->cb_size != sizeof(sp_device_interface_data) && d->cb_size != 28) {
+    hid_set_error(87); return 0;
+  }
+  int idx = hid_dev_from_path(path);
+  if (!s->hid_only || idx < 0 || idx >= kHidDeviceCount ||
+      !hid_device_present(idx)) {
+    hid_set_error(2);  // ERROR_FILE_NOT_FOUND
+    return 0;
+  }
+  d->iface_class_guid = kGuidHid;
+  d->flags = 1;  // SPINT_ACTIVE
+  d->reserved = (void*)(uintptr_t)(idx + 1);
+  s->last_iface_idx = idx;
+  return 1;
+}
+int TRT_GUEST_ABI trt_SetupDiGetDeviceInterfacePropertyW(
+    void* dev_info, void* iface_data, const void* key, u32* ptype,
+    u8* buf, u32 size, u32* required, u32 flags) {
+  // run416: same property table as SetupDiGetDevicePropertyW, resolved to
+  // the device carried by the SP_DEVICE_INTERFACE_DATA.
+  (void)flags;
+  devinfo_set* s = find_devset(dev_info);
+  if (!s) { hid_set_error(6); return 0; }
+  if (!iface_data || !key) { hid_set_error(87); return 0; }
+  int idx = -1;
+  {
+    uintptr_t r = (uintptr_t)((sp_device_interface_data*)iface_data)->reserved;
+    if (r >= 1 && r <= (uintptr_t)kHidDeviceCount) idx = (int)r - 1;
+  }
+  if (idx < 0) idx = s->last_iface_idx;
+  if (idx < 0 || !hid_device_present(idx)) { hid_set_error(1168); return 0; }
+  u32 need = 0;
+  int rc = hid_devprop_value(idx, (const devpropkey*)key, ptype, buf, size,
+                             &need);
+  if (rc == 0) { hid_set_error(1168); return 0; }  // ERROR_NOT_FOUND
+  if (required) *required = need;
+  if (rc < 0) { hid_set_error(122); return 0; }  // ERROR_INSUFFICIENT_BUFFER
+  return 1;
+}
 
 // ---------------------------------------------------------------------------
 // SetupAPI INF parsing subset (real parser over the guest file).
@@ -3044,6 +3095,8 @@ int trt_bridge_register_hid(void) {
       {"SetupDiOpenDevRegKey", (void*)&trt_SetupDiOpenDevRegKey},
       {"SetupDiGetDevicePropertyW", (void*)&trt_SetupDiGetDevicePropertyW},
       {"SetupDiGetDevicePropertyA", (void*)&trt_SetupDiGetDevicePropertyA},
+      {"SetupDiOpenDeviceInterfaceW", (void*)&trt_SetupDiOpenDeviceInterfaceW},
+      {"SetupDiGetDeviceInterfacePropertyW", (void*)&trt_SetupDiGetDeviceInterfacePropertyW},
       {"SetupOpenInfFileW", (void*)&trt_SetupOpenInfFileW},
       {"SetupOpenInfFileA", (void*)&trt_SetupOpenInfFileA},
       {"SetupCloseInfFile", (void*)&trt_SetupCloseInfFile},

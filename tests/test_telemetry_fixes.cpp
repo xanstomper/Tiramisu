@@ -16386,6 +16386,190 @@ static void test_run413_stickfight_megabonk_ilomilo(void) {
         "run413: msvcr120 __crtSetUnhandledExceptionFilter resolves");
 }
 
+// run416: Spider-Man Remastered os-fallback surface -- SetCurrentConsoleFontEx
+// (+ GetCurrentConsoleFontEx round-trip), SetupDiOpenDeviceInterfaceW,
+// SetupDiGetDeviceInterfacePropertyW.
+static void test_run416_spiderman_console_setupapi(void) {
+  printf("[test_run416] SetCurrentConsoleFontEx / SetupDi interface surface\n");
+  struct console_font_infoex {
+    u32 cb_size;
+    u32 n_font;
+    u16 font_width, font_height;
+    u32 font_family;
+    u32 font_weight;
+    u16 face_name[32];
+  };
+  using GetStdHandleFn = void*(TRT_GUEST_ABI*)(u32);
+  using SetFontFn = i32(TRT_GUEST_ABI*)(void*, i32, void*);
+  using GetFontFn = i32(TRT_GUEST_ABI*)(void*, i32, void*);
+  auto get_std = resolve_fn<GetStdHandleFn>("kernel32.dll", "GetStdHandle");
+  auto set_font = resolve_fn<SetFontFn>("kernel32.dll", "SetCurrentConsoleFontEx");
+  auto get_font = resolve_fn<GetFontFn>("kernel32.dll", "GetCurrentConsoleFontEx");
+  check(set_font && get_font,
+        "run416: kernel32 Set/GetCurrentConsoleFontEx resolve");
+  if (set_font && get_font) {
+    void* hout = get_std ? get_std(0xFFFFFFF5u) : nullptr;
+    check(hout != nullptr, "run416: GetStdHandle returns output handle");
+    console_font_infoex font{};
+    font.cb_size = sizeof(font);
+    font.n_font = 7;
+    font.font_width = 9;
+    font.font_height = 18;
+    font.font_family = 0x36;
+    font.font_weight = 700;
+    const char* face = "Courier New";
+    for (u32 i = 0; face[i] && i < 31; ++i) font.face_name[i] = (u16)(u8)face[i];
+    check(set_font(nullptr, 0, &font) == 0,
+          "run416: SetCurrentConsoleFontEx null handle fails");
+    check(set_font(hout, 0, nullptr) == 0,
+          "run416: SetCurrentConsoleFontEx null struct fails");
+    console_font_infoex small{};
+    small.cb_size = 8;
+    check(set_font(hout, 0, &small) == 0,
+          "run416: SetCurrentConsoleFontEx short cbSize fails");
+    check(trt_GetLastError() == 87,
+          "run416: short cbSize sets ERROR_INVALID_PARAMETER");
+    check(set_font(hout, 0, &font) == 1,
+          "run416: SetCurrentConsoleFontEx valid call succeeds");
+    console_font_infoex out{};
+    out.cb_size = sizeof(out);
+    check(get_font(nullptr, 0, &out) == 0,
+          "run416: GetCurrentConsoleFontEx null handle fails");
+    check(get_font(hout, 0, nullptr) == 0,
+          "run416: GetCurrentConsoleFontEx null struct fails");
+    out.cb_size = 4;
+    check(get_font(hout, 0, &out) == 0,
+          "run416: GetCurrentConsoleFontEx short cbSize fails");
+    out = {};
+    out.cb_size = sizeof(out);
+    check(get_font(hout, 0, &out) == 1,
+          "run416: GetCurrentConsoleFontEx valid call succeeds");
+    bool same = out.cb_size == sizeof(out) && out.n_font == 7 &&
+                out.font_width == 9 && out.font_height == 18 &&
+                out.font_family == 0x36 && out.font_weight == 700;
+    for (u32 i = 0; same && i < 32; ++i) {
+      if (out.face_name[i] != font.face_name[i]) same = false;
+    }
+    check(same, "run416: console font getter round-trips the set font");
+  }
+
+  struct sp_iface_data {
+    u32 cb_size;
+    u8 guid[16];
+    u32 flags;
+    void* reserved;
+  };
+  using HidGuidFn = void (TRT_GUEST_ABI*)(void*);
+  using GetClassDevsFn = void*(TRT_GUEST_ABI*)(const void*, const void*, void*, u32);
+  using DestroyFn = i32(TRT_GUEST_ABI*)(void*);
+  using EnumInterfacesFn = i32(TRT_GUEST_ABI*)(void*, void*, const void*, u32, void*);
+  using DetailWFn = i32(TRT_GUEST_ABI*)(void*, void*, void*, u32, u32*, void*);
+  using OpenIfaceFn = i32(TRT_GUEST_ABI*)(void*, const u16*, u32, void*);
+  using IfacePropFn = i32(TRT_GUEST_ABI*)(void*, void*, const void*, u32*,
+                                          u8*, u32, u32*, u32);
+  auto hid_guid_fn = resolve_fn<HidGuidFn>("hid.dll", "HidD_GetHidGuid");
+  auto get_class_devs = resolve_fn<GetClassDevsFn>("setupapi.dll",
+                                                   "SetupDiGetClassDevsW");
+  auto destroy_list = resolve_fn<DestroyFn>("setupapi.dll",
+                                            "SetupDiDestroyDeviceInfoList");
+  auto enum_ifaces = resolve_fn<EnumInterfacesFn>("setupapi.dll",
+                                                  "SetupDiEnumDeviceInterfaces");
+  auto detail_w = resolve_fn<DetailWFn>("setupapi.dll",
+                                        "SetupDiGetDeviceInterfaceDetailW");
+  auto open_iface = resolve_fn<OpenIfaceFn>("setupapi.dll",
+                                            "SetupDiOpenDeviceInterfaceW");
+  auto get_iface_prop = resolve_fn<IfacePropFn>(
+      "setupapi.dll", "SetupDiGetDeviceInterfacePropertyW");
+  check(hid_guid_fn && get_class_devs && destroy_list && enum_ifaces &&
+            detail_w && open_iface && get_iface_prop,
+        "run416: setupapi interface open/property surface resolves");
+  if (hid_guid_fn && get_class_devs && destroy_list && enum_ifaces &&
+      detail_w && open_iface && get_iface_prop) {
+    u8 hid_guid[16] = {};
+    hid_guid_fn(hid_guid);
+    void* list = get_class_devs(hid_guid, nullptr, nullptr, 0x12u);
+    check(list && list != (void*)-1,
+          "run416: SetupDiGetClassDevsW returns a device set");
+    if (list && list != (void*)-1) {
+      sp_iface_data ifd{};
+      ifd.cb_size = sizeof(ifd);
+      bool got_iface = enum_ifaces(list, nullptr, hid_guid, 0, &ifd) == 1;
+      check(got_iface, "run416: enumerates one HID interface");
+      u16 path[512] = {};
+      if (got_iface) {
+        u32 req = 0;
+        u8 detail[1024] = {};
+        check(detail_w(list, &ifd, nullptr, 0, &req, nullptr) == 0 &&
+                  req > 4,
+              "run416: interface detail reports required size");
+        *(u32*)detail = 6;  // cbSize for the W variant
+        check(detail_w(list, &ifd, detail, req, nullptr, nullptr) == 1,
+              "run416: interface detail fills the device path");
+        const u16* p = (const u16*)(detail + 4);
+        u32 n = 0;
+        for (; p[n] && n < 511; ++n) path[n] = p[n];
+      }
+      sp_iface_data opened{};
+      opened.cb_size = sizeof(opened);
+      check(open_iface(nullptr, path, 0, &opened) == 0,
+            "run416: OpenDeviceInterface invalid set fails");
+      check(open_iface(list, path, 0, nullptr) == 0,
+            "run416: OpenDeviceInterface null interface data fails");
+      u16 bogus[512] = {};
+      const char* b = "\\\\?\\HID#VID_FFFF&PID_FFFF#6&9&0&0000#"
+                      "{4D1E55B2-F16F-11CF-88CB-001111000030}";
+      for (u32 i = 0; b[i] && i < 511; ++i) bogus[i] = (u16)(u8)b[i];
+      check(open_iface(list, bogus, 0, &opened) == 0 &&
+                trt_GetLastError() == 2,
+            "run416: OpenDeviceInterface bogus path -> ERROR_FILE_NOT_FOUND");
+      opened = {};
+      opened.cb_size = sizeof(opened);
+      bool opened_ok = got_iface && open_iface(list, path, 0, &opened) == 1;
+      check(opened_ok, "run416: OpenDeviceInterface valid path succeeds");
+      if (opened_ok) {
+        check(memcmp(opened.guid, hid_guid, 16) == 0 &&
+                  (opened.flags & 1u) != 0,
+              "run416: OpenDeviceInterface fills HID class GUID + active flag");
+        // DEVPKEY_Device_EnumeratorName (SPDRP_ENUMERATOR_NAME + 2 = 24).
+        struct propkey_t { u8 fmtid[16]; u32 pid; };
+        const propkey_t enums = {
+            {0x4e, 0x25, 0x5c, 0xa4, 0x1c, 0xdf, 0xfd, 0x4e, 0x80, 0x20,
+             0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0},
+            24};
+        u32 ptype = 0, required = 0;
+        check(get_iface_prop(list, &opened, &enums, &ptype, nullptr, 0,
+                             &required, 0) == 0 &&
+                  trt_GetLastError() == 122 && required == 8 &&
+                  ptype == 0x12,
+              "run416: interface property sizing call reports UTF-16 size");
+        u8 buf[64] = {};
+        check(get_iface_prop(list, &opened, &enums, &ptype, buf, 2,
+                             &required, 0) == 0 &&
+                  trt_GetLastError() == 122,
+              "run416: interface property short buffer -> ERROR_INSUFFICIENT_BUFFER");
+        check(get_iface_prop(list, &opened, &enums, &ptype, buf,
+                             sizeof(buf), &required, 0) == 1 &&
+                  required == 8 && ptype == 0x12 &&
+                  buf[0] == 'H' && buf[2] == 'I' && buf[4] == 'D' &&
+                  buf[6] == 0,
+              "run416: interface property returns DEVPKEY EnumeratorName");
+        propkey_t unknown = enums;
+        unknown.pid = 0xFFFF;
+        check(get_iface_prop(list, &opened, &unknown, &ptype, buf,
+                             sizeof(buf), &required, 0) == 0 &&
+                  trt_GetLastError() == 1168,
+              "run416: unknown interface property key -> ERROR_NOT_FOUND");
+        check(get_iface_prop(list, &opened, nullptr, &ptype, buf,
+                             sizeof(buf), &required, 0) == 0 &&
+                  get_iface_prop(list, nullptr, &enums, &ptype, buf,
+                                 sizeof(buf), &required, 0) == 0,
+              "run416: interface property null data/key fails");
+      }
+      destroy_list(list);
+    }
+  }
+}
+
 static void test_run412_avatar_qwave_mf_icu(void) {
   printf("[test_run412] Avatar Legends qwave/MF-stream/icu + ios_base dtor\n");
   trt_bridge_register_sys_extras();
@@ -16890,6 +17074,7 @@ int main(int argc, char** argv) {
   test_run409_webfishing_and_worms_surface();
   test_run412_avatar_qwave_mf_icu();
   test_run413_stickfight_megabonk_ilomilo();
+  test_run416_spiderman_console_setupapi();
   test_wine_crt_posix_msix_lane3();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
