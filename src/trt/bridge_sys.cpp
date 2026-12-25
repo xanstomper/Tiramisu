@@ -560,6 +560,7 @@ int trt_bridge_register_system(void) {
       {"GetTempPath2W", (void*)&trt_GetTempPathW},
       {"GetTempFileNameW", (void*)&trt_GetTempFileNameW},
       {"GetWindowsDirectoryW", (void*)&trt_GetWindowsDirectoryW},
+      {"GetSystemWindowsDirectoryW", (void*)&trt_GetWindowsDirectoryW},
       {"GetWindowsDirectoryA", (void*)&trt_GetWindowsDirectoryA},
       {"GetFileAttributesW", (void*)&trt_GetFileAttributesW},
       {"SetFileAttributesW", (void*)&trt_SetFileAttributesW},

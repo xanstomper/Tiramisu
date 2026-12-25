@@ -14048,6 +14048,99 @@ static void test_sweep3_patterns(void) {
   }
 
 
+  // Run 417: msvcp60.dll (VC6) - Syberia basic_string surface + small APIs.
+  {
+    trt_bridge_register_msvcp60();
+    const char* names[] = {
+      "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBDABV?$allocator@D@2@@Z",
+      "?_Xran@std@@YAXXZ",
+      "?_Freeze@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXXZ",
+      "?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@II@Z",
+      "?npos@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@2IB",
+      "?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z",
+      "?_Eos@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXI@Z",
+      "?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBDI@Z",
+      "?_Copy@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXI@Z",
+      "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ID@Z",
+      "?_Refcnt@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEAAEPBD@Z",
+      "?_Grow@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAE_NI_N@Z",
+      "?max_size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ",
+      "?_Xlen@std@@YAXXZ",
+      "?_Tidy@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEX_N@Z",
+      "??8std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@0@PBD@Z",
+    };
+    bool all = true;
+    for (const char* n : names)
+      all = all && trt_resolve_export("msvcp60.dll", n, 0) != nullptr;
+    check(all, "run417 msvcp60 Syberia imports resolve");
+    const u32* npos = (const u32*)trt_resolve_export("msvcp60.dll",
+        "?npos@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@2IB", 0);
+    check(npos && *npos == 0xFFFFFFFFu, "run417 msvcp60 npos data export");
+    using ctor_t = void* (TRT_GUEST_ABI*)(void*, const char*, const void*);
+    using append_t = void* (TRT_GUEST_ABI*)(void*, u32, int);
+    using assign_t = void* (TRT_GUEST_ABI*)(void*, const char*, u32);
+    using erase_t = void* (TRT_GUEST_ABI*)(void*, u32, u32);
+    using cstr_t = const char* (TRT_GUEST_ABI*)(const void*);
+    using eq_t = int (TRT_GUEST_ABI*)(const void*, const char*);
+    using dtor_t = void (TRT_GUEST_ABI*)(void*);
+    auto p_ctor = (ctor_t)trt_resolve_export("msvcp60.dll",
+        "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBDABV?$allocator@D@2@@Z", 0);
+    auto p_append = (append_t)trt_resolve_export("msvcp60.dll",
+        "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ID@Z", 0);
+    auto p_assign = (assign_t)trt_resolve_export("msvcp60.dll",
+        "?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBDI@Z", 0);
+    auto p_erase = (erase_t)trt_resolve_export("msvcp60.dll",
+        "?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z", 0);
+    auto p_cstr = (cstr_t)trt_resolve_export("msvcp60.dll",
+        "?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEPBDXZ", 0);
+    auto p_eq = (eq_t)trt_resolve_export("msvcp60.dll",
+        "??8std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@0@PBD@Z", 0);
+    auto p_dtor = (dtor_t)trt_resolve_export("msvcp60.dll",
+        "??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", 0);
+    if (p_ctor && p_append && p_assign && p_erase && p_cstr && p_eq && p_dtor) {
+      alignas(8) u8 obj[64] = {};
+      p_ctor(obj, "syberia", nullptr);
+      check(p_eq(obj, "syberia") == 1 && p_eq(obj, "syberib") == 0,
+            "run417 msvcp60 ctor + operator== round-trip");
+      p_append(obj, 3, '!');
+      check(strcmp(p_cstr(obj), "syberia!!!") == 0,
+            "run417 msvcp60 append(count,char)");
+      p_erase(obj, 7, 3);
+      check(strcmp(p_cstr(obj), "syberia") == 0, "run417 msvcp60 erase");
+      p_assign(obj, "valadilene", 4);
+      check(strcmp(p_cstr(obj), "vala") == 0, "run417 msvcp60 assign(ptr,count)");
+      p_dtor(obj);
+      check(strcmp(p_cstr(obj), "") == 0, "run417 msvcp60 dtor resets to nullstr");
+    }
+    check(trt_resolve_export("user32.dll", "SetDialogDpiChangeBehavior", 0) != nullptr &&
+          trt_resolve_export("user32.dll", "GetDialogDpiChangeBehavior", 0) != nullptr,
+          "run417 dialog DPI behavior resolves");
+    using set_dpi_t = int (TRT_STDCALL*)(void*, u32, u32);
+    auto p_set_dpi = (set_dpi_t)trt_resolve_export("user32.dll",
+        "SetDialogDpiChangeBehavior", 0);
+    check(p_set_dpi && p_set_dpi(nullptr, 0xF, 0xF) == 0,
+          "run417 SetDialogDpiChangeBehavior invalid hwnd fails");
+    check(trt_resolve_export("kernel32.dll", "GetSystemWindowsDirectoryW", 0) != nullptr,
+          "run417 GetSystemWindowsDirectoryW resolves");
+    using gswd_t = u32 (TRT_STDCALL*)(u16*, u32);
+    auto p_gswd = (gswd_t)trt_resolve_export("kernel32.dll",
+        "GetSystemWindowsDirectoryW", 0);
+    if (p_gswd) {
+      u16 buf[64] = {};
+      const u32 need = p_gswd(nullptr, 0);
+      const u32 got = p_gswd(buf, 64);
+      check(need == got + 1 && got == 10 && buf[0] == 'C' && buf[2] == '\\',
+            "run417 GetSystemWindowsDirectoryW sizing + path");
+    }
+    check(trt_resolve_export("msvcrt.dll", "_strcmpi", 0) != nullptr &&
+          trt_resolve_export("msvcrt.dll", "raise", 0) != nullptr,
+          "run417 msvcrt _strcmpi/raise resolve");
+    using strcmpi_t = i32 (TRT_GUEST_ABI*)(const char*, const char*);
+    auto p_strcmpi = (strcmpi_t)trt_resolve_export("msvcrt.dll", "_strcmpi", 0);
+    check(p_strcmpi && p_strcmpi("Syberia", "SYBERIA") == 0 &&
+          p_strcmpi("abc", "abd") < 0, "run417 _strcmpi case-insensitive");
+  }
+
   // Run 376: msvcp90.dll (VS2008) - Novetus + Dont Starve Together.
   {
     trt_bridge_register_msvcp90();

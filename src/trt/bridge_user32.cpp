@@ -22,6 +22,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace user32log {
@@ -1420,6 +1421,34 @@ void* TRT_STDCALL trt_GetLastActivePopup(void* hwnd) {
   return hwnd;
 }
 
+// Run 417 (Syberia): SetDialogDpiChangeBehavior/GetDialogDpiChangeBehavior.
+// Per-window DIALOG_DPI_CHANGE_BEHAVIORS mask/values record; the bridge has
+// one fixed DPI, so the stored values round-trip and govern nothing else.
+static std::unordered_map<u64, u32> g_dialog_dpi_behavior;
+int TRT_STDCALL trt_SetDialogDpiChangeBehavior(void* hwnd, u32 mask, u32 values) {
+  extern void TRT_STDCALL trt_SetLastError(u32);
+  const u64 hv = (u64)(uintptr_t)hwnd;
+  std::lock_guard<std::mutex> lk(g_win_mu);
+  if (!hv || !find_win_locked(hv)) {
+    trt_SetLastError(1400);  // ERROR_INVALID_WINDOW_HANDLE
+    return 0;
+  }
+  u32& cur = g_dialog_dpi_behavior[hv];
+  cur = (cur & ~mask) | (values & mask);
+  return 1;
+}
+u32 TRT_STDCALL trt_GetDialogDpiChangeBehavior(void* hwnd) {
+  extern void TRT_STDCALL trt_SetLastError(u32);
+  const u64 hv = (u64)(uintptr_t)hwnd;
+  std::lock_guard<std::mutex> lk(g_win_mu);
+  if (!hv || !find_win_locked(hv)) {
+    trt_SetLastError(1400);  // ERROR_INVALID_WINDOW_HANDLE
+    return 0;
+  }
+  auto it = g_dialog_dpi_behavior.find(hv);
+  return it == g_dialog_dpi_behavior.end() ? 0 : it->second;
+}
+
 // Process default layout (LAYOUT_RTL/BTT/VBH/BITMAPORIENTATIONPRESERVED).
 // Stored process-wide and round-tripped by GetProcessDefaultLayout, which
 // CreateWindowEx consults on real Windows for WS_EX_LAYOUTRTL inheritance.
@@ -2422,6 +2451,8 @@ static const trt_named_fn k_user32_fns[] = {
   {"GetCapture", (void*)&trt_GetCapture},
   {"GetForegroundWindow", (void*)&trt_GetForegroundWindow},
   {"GetLastActivePopup", (void*)&trt_GetLastActivePopup},
+  {"SetDialogDpiChangeBehavior", (void*)&trt_SetDialogDpiChangeBehavior},
+  {"GetDialogDpiChangeBehavior", (void*)&trt_GetDialogDpiChangeBehavior},
   {"SetProcessDefaultLayout", (void*)&trt_SetProcessDefaultLayout},
   {"GetProcessDefaultLayout", (void*)&trt_GetProcessDefaultLayout},
   {"GetKeyboardLayout", (void*)&trt_GetKeyboardLayout},

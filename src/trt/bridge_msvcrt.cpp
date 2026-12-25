@@ -1475,6 +1475,24 @@ void* TRT_GUEST_ABI crt_signal(i32 sig, void* fn) {
   return prev;
 }
 
+// Run 417 (Syberia): raise(). SIG_IGN returns 0; a registered guest handler
+// is invoked with the signal number (PE64 guest fn, guest ABI); the default
+// action for the MSVC signals terminates the process, like abort().
+i32 TRT_GUEST_ABI crt_raise(i32 sig) {
+  if (sig < 0 || sig >= 32) { set_errno_from_host(EINVAL); return -1; }
+  void* h = g_sig_handlers[sig];
+  if (h == (void*)(uintptr_t)1) return 0;  // SIG_IGN
+  if (h) {
+    ((void (TRT_GUEST_ABI*)(i32))h)(sig);
+    return 0;
+  }
+  char line[64];
+  snprintf(line, sizeof(line), "msvcrt: raise(%d) default action -> ExitProcess(3)", sig);
+  trt_core_log(line);
+  crt_exit_via(3, CRT_GUEST_CALLER(), "raise");
+  return 0;
+}
+
 // .235 FIX: long-path fopen retry (vfs.cpp) -- the shader-cache file
 // opens land here (CRT funnel), not in CreateFileW (0 witness hits
 // in .234). Declared here, not in trt.h (breadth-agent-owned).
@@ -4458,6 +4476,7 @@ const trt_named_fn k_msvcrt_fns[] = {
     {"_amsg_exit",         (void*)&crt__amsg_exit},
     {"_assert",            (void*)&crt__assert},
     {"signal",             (void*)&crt_signal},
+    {"raise",              (void*)&crt_raise},
     {"_setjmp",            (void*)&crt__setjmp},
     {"longjmp",            (void*)&crt_longjmp},
     // x87 compiler helpers + operator new/delete (Undertale, GameMaker
@@ -4499,6 +4518,7 @@ const trt_named_fn k_msvcrt_fns[] = {
     {"strcoll",            (void*)&crt_strcoll},
     {"strxfrm",            (void*)&crt_strxfrm},
     {"_stricmp",           (void*)&crt__stricmp},
+    {"_strcmpi",           (void*)&crt__stricmp},
     {"strcpy",             (void*)&crt_strcpy},
     {"strcpy_s",           (void*)&crt_strcpy_s},
     {"strncpy_s",          (void*)&crt_strncpy_s},
@@ -11218,6 +11238,203 @@ extern "C" int trt_bridge_register_msvcp80(void) {
   };
   trt_module_register("msvcp80.dll", TRT_ROUTE_SYSTEM, k_msvcp80_fns,
                       (int)(sizeof(k_msvcp80_fns) / sizeof(k_msvcp80_fns[0])));
+  return 0;
+}
+
+// Run 417: msvcp60.dll (VC6) had NO module at all. Syberia imports 17
+// std::basic_string<char> names. VC6 layout differs from VS2005+: no SSO,
+// heap buffer with a refcount byte at _Ptr[-1] (255 = frozen/owned), empty
+// string points at the static _Nullstr buffer. The x86 guest layout
+// (_Alval pad +0, _Ptr +4, _Len +8, _Res +12; 16 bytes) is implemented in
+// the PE32 trap lane (x86_bridge.cpp); this host table mirrors the same
+// semantics with host pointers for resolve/conformance and tests.
+struct msvcp60_string {
+  void* alval;
+  char* ptr;
+  u32 len;
+  u32 res;
+};
+static char g_msvcp60_nullstr_c[2] = {(char)255, 0};
+static const u32 g_msvcp60_string_npos = 0xFFFFFFFFu;
+static char* msvcp60_nullstr() { return g_msvcp60_nullstr_c + 1; }
+static bool msvcp60_owned(const msvcp60_string* s) {
+  return s->ptr && s->ptr != msvcp60_nullstr() &&
+         (unsigned char)s->ptr[-1] == 255;
+}
+static void msvcp60_set(msvcp60_string* s, const char* src, u32 len) {
+  if (msvcp60_owned(s)) crt_free(s->ptr - 1);
+  s->alval = nullptr;
+  if (!len) {
+    s->ptr = msvcp60_nullstr(); s->len = 0; s->res = 0;
+    return;
+  }
+  char* base = static_cast<char*>(crt_malloc(len + 2u));
+  if (!base) { s->ptr = msvcp60_nullstr(); s->len = 0; s->res = 0; return; }
+  base[0] = (char)255;
+  if (src) memcpy(base + 1, src, len);
+  base[1 + len] = '\0';
+  s->ptr = base + 1; s->len = len; s->res = len;
+}
+static void* TRT_GUEST_ABI msvcp60_str_ctor_default(msvcp60_string* s) {
+  if (!s) return nullptr;
+  s->alval = nullptr; s->ptr = msvcp60_nullstr(); s->len = 0; s->res = 0;
+  return s;
+}
+static void* TRT_GUEST_ABI msvcp60_str_ctor_cstr(msvcp60_string* s,
+    const char* src, const void* alloc) {
+  (void)alloc;
+  if (!s) return nullptr;
+  s->ptr = nullptr;
+  msvcp60_set(s, src, src ? (u32)strlen(src) : 0u);
+  return s;
+}
+static void* TRT_GUEST_ABI msvcp60_str_ctor_copy(msvcp60_string* s,
+    const msvcp60_string* other) {
+  if (!s) return nullptr;
+  s->ptr = nullptr;
+  msvcp60_set(s, other ? other->ptr : nullptr, other ? other->len : 0u);
+  return s;
+}
+static void TRT_GUEST_ABI msvcp60_str_tidy(msvcp60_string* s, int /*trim*/) {
+  if (!s) return;
+  if (msvcp60_owned(s)) crt_free(s->ptr - 1);
+  s->ptr = msvcp60_nullstr(); s->len = 0; s->res = 0;
+}
+static void TRT_GUEST_ABI msvcp60_str_dtor(msvcp60_string* s) {
+  msvcp60_str_tidy(s, 0);
+}
+static void* TRT_GUEST_ABI msvcp60_str_assign_ptr(msvcp60_string* s,
+    const char* src, u32 len) {
+  if (!s) return nullptr;
+  if (src && s->ptr && src >= s->ptr && src < s->ptr + s->len + 1u) {
+    char* tmp = static_cast<char*>(crt_malloc(len + 1u));
+    if (tmp) { memcpy(tmp, src, len); tmp[len] = '\0';
+               msvcp60_set(s, tmp, len); crt_free(tmp); return s; }
+  }
+  msvcp60_set(s, src, len);
+  return s;
+}
+static void* TRT_GUEST_ABI msvcp60_str_assign_str(msvcp60_string* s,
+    const msvcp60_string* other, u32 pos, u32 count) {
+  if (!s) return nullptr;
+  if (!other || pos >= other->len) return msvcp60_str_assign_ptr(s, nullptr, 0);
+  const u32 avail = other->len - pos;
+  return msvcp60_str_assign_ptr(s, other->ptr + pos,
+                                count < avail ? count : avail);
+}
+static void* TRT_GUEST_ABI msvcp60_str_append_count(msvcp60_string* s,
+    u32 count, int ch) {
+  if (!s) return nullptr;
+  const u32 old = s->len;
+  char* tmp = static_cast<char*>(crt_malloc(old + count + 1u));
+  if (!tmp) return s;
+  if (old) memcpy(tmp, s->ptr, old);
+  memset(tmp + old, ch, count);
+  tmp[old + count] = '\0';
+  msvcp60_set(s, tmp, old + count);
+  crt_free(tmp);
+  return s;
+}
+static void* TRT_GUEST_ABI msvcp60_str_erase(msvcp60_string* s, u32 pos, u32 count) {
+  if (!s) return nullptr;
+  if (pos < s->len) {
+    const u32 avail = s->len - pos;
+    const u32 n = count < avail ? count : avail;
+    char* tmp = static_cast<char*>(crt_malloc(s->len - n + 1u));
+    if (tmp) {
+      memcpy(tmp, s->ptr, pos);
+      memcpy(tmp + pos, s->ptr + pos + n, s->len - pos - n);
+      tmp[s->len - n] = '\0';
+      msvcp60_set(s, tmp, s->len - n);
+      crt_free(tmp);
+    }
+  }
+  return s;
+}
+static void TRT_GUEST_ABI msvcp60_str_eos(msvcp60_string* s, u32 len) {
+  if (!s || !s->ptr) return;
+  if (len > s->res) len = s->res;
+  s->len = len;
+  s->ptr[len] = '\0';
+}
+static void TRT_GUEST_ABI msvcp60_str_freeze(msvcp60_string* s) {
+  if (s && s->ptr && s->ptr != msvcp60_nullstr())
+    s->ptr[-1] = (char)255;
+}
+static void TRT_GUEST_ABI msvcp60_str_copy(msvcp60_string* s, u32 /*len*/) {
+  if (!s || !s->ptr || s->ptr == msvcp60_nullstr()) return;
+  if ((unsigned char)s->ptr[-1] != 255) {
+    const u32 len = s->len;
+    char* base = static_cast<char*>(crt_malloc(len + 2u));
+    if (!base) return;
+    base[0] = (char)255;
+    memcpy(base + 1, s->ptr, len + 1u);
+    s->ptr = base + 1;
+  }
+}
+static unsigned char* TRT_GUEST_ABI msvcp60_str_refcnt(msvcp60_string* s,
+    const char* ptr) {
+  (void)s;
+  return ptr ? (unsigned char*)(ptr - 1) : nullptr;
+}
+static int TRT_GUEST_ABI msvcp60_str_grow(msvcp60_string* s, u32 n, int trim) {
+  if (!s) return 0;
+  if (n <= s->res && !trim) return 0;
+  if (n < s->len) n = s->len;
+  if (n == s->res) return 0;
+  char* base = static_cast<char*>(crt_malloc(n + 2u));
+  if (!base) return 0;
+  base[0] = (char)255;
+  if (s->len) memcpy(base + 1, s->ptr, s->len);
+  base[1 + s->len] = '\0';
+  if (msvcp60_owned(s)) crt_free(s->ptr - 1);
+  s->ptr = base + 1; s->res = n;
+  return 1;
+}
+static u32 TRT_GUEST_ABI msvcp60_str_max_size(const msvcp60_string* s) {
+  (void)s;
+  return 0x7FFFFFFFu;
+}
+static const char* TRT_GUEST_ABI msvcp60_str_c_str(const msvcp60_string* s) {
+  return (s && s->ptr) ? s->ptr : "";
+}
+static u32 TRT_GUEST_ABI msvcp60_str_size(const msvcp60_string* s) {
+  return s ? s->len : 0u;
+}
+static int TRT_GUEST_ABI msvcp60_str_eq_cstr(const msvcp60_string* s,
+    const char* cstr) {
+  if (!s || !s->ptr || !cstr) return 0;
+  return s->len == strlen(cstr) && memcmp(s->ptr, cstr, s->len) == 0;
+}
+static void TRT_GUEST_ABI msvcp60_xran() { crt_abort(); }
+static void TRT_GUEST_ABI msvcp60_xlen() { crt_abort(); }
+extern "C" int trt_bridge_register_msvcp60(void) {
+  static const trt_named_fn k_msvcp60_fns[] = {
+      {"??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", (void*)&msvcp60_str_ctor_default},
+      {"??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBDABV?$allocator@D@2@@Z", (void*)&msvcp60_str_ctor_cstr},
+      {"??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@@Z", (void*)&msvcp60_str_ctor_copy},
+      {"??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", (void*)&msvcp60_str_dtor},
+      {"?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@II@Z", (void*)&msvcp60_str_assign_str},
+      {"?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBDI@Z", (void*)&msvcp60_str_assign_ptr},
+      {"?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ID@Z", (void*)&msvcp60_str_append_count},
+      {"?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z", (void*)&msvcp60_str_erase},
+      {"?_Eos@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXI@Z", (void*)&msvcp60_str_eos},
+      {"?_Freeze@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXXZ", (void*)&msvcp60_str_freeze},
+      {"?_Copy@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXI@Z", (void*)&msvcp60_str_copy},
+      {"?_Refcnt@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEAAEPBD@Z", (void*)&msvcp60_str_refcnt},
+      {"?_Grow@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAE_NI_N@Z", (void*)&msvcp60_str_grow},
+      {"?_Tidy@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEX_N@Z", (void*)&msvcp60_str_tidy},
+      {"?max_size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ", (void*)&msvcp60_str_max_size},
+      {"?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEPBDXZ", (void*)&msvcp60_str_c_str},
+      {"?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ", (void*)&msvcp60_str_size},
+      {"??8std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@0@PBD@Z", (void*)&msvcp60_str_eq_cstr},
+      {"?_Xran@std@@YAXXZ", (void*)&msvcp60_xran},
+      {"?_Xlen@std@@YAXXZ", (void*)&msvcp60_xlen},
+      {"?npos@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@2IB", (void*)&g_msvcp60_string_npos},
+      {"?_C@?1??_Nullstr@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@CAPBDXZ@4PADA", (void*)g_msvcp60_nullstr_c},
+  };
+  trt_module_register("msvcp60.dll", TRT_ROUTE_SYSTEM, k_msvcp60_fns,
+                      (int)(sizeof(k_msvcp60_fns) / sizeof(k_msvcp60_fns[0])));
   return 0;
 }
 

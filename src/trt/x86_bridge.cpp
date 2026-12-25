@@ -1660,6 +1660,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
                 sym_eq(symbol, "_strdup") || sym_eq(symbol, "strdup")) return 1;
             if (sym_eq(symbol, "strcpy") || sym_eq(symbol, "strcat") ||
                 sym_eq(symbol, "strcmp") || sym_eq(symbol, "_stricmp") ||
+                sym_eq(symbol, "_strcmpi") ||
                 sym_eq(symbol, "stricmp") || sym_eq(symbol, "strchr") ||
                 sym_eq(symbol, "strrchr") || sym_eq(symbol, "strstr") ||
                 sym_eq(symbol, "strpbrk") || sym_eq(symbol, "wcscpy") ||
@@ -2310,7 +2311,8 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"kernel32","GetUserDefaultLCID",0},{"kernel32","GetUserDefaultLangID",0},
         {"kernel32","GetTempFileNameA",4},{"kernel32","GetTempFileNameW",4},
         {"kernel32","GetTempPath2W",2},{"kernel32","GetThreadId",1},
-        {"kernel32","GetWindowsDirectoryW",2},{"kernel32","PulseEvent",1},
+        {"kernel32","GetWindowsDirectoryW",2},
+        {"kernel32","GetSystemWindowsDirectoryW",2},{"kernel32","PulseEvent",1},
         {"kernel32","QueueUserAPC",3},{"kernel32","QueueUserWorkItem",3},
         {"kernel32","RemoveDirectoryW",1},{"kernel32","SetThreadContext",2},
         {"kernel32","GetThreadContext",2},{"kernel32","CreateFiber",3},
@@ -2967,6 +2969,8 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"ntdll","ApiSetQueryApiSetPresence",2},
         {"ntdll","ApiSetQueryApiSetPresenceEx",3},
         {"user32","GetLastActivePopup",1},
+        {"user32","SetDialogDpiChangeBehavior",3},
+        {"user32","GetDialogDpiChangeBehavior",1},
         {"user32","SetProcessDefaultLayout",1},
         {"user32","GetProcessDefaultLayout",1},
         {"mf","MFInvokeCallback",2},
@@ -7891,6 +7895,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"kernel32","InitAtomTable",1},{"kernel32","LocalSize",1},
         {"msvcrt","_XcptFilter",2},{"msvcrt","_open_osfhandle",2},{"msvcrt","_close",1},
         {"msvcrt","qsort",4},{"msvcrt","bsearch",5},{"msvcrt","signal",2},
+        {"msvcrt","raise",1},{"msvcrt","_strcmpi",2},
         {"vcruntime140","__std_exception_copy",2},{"vcruntime140","__std_exception_destroy",1},
         {"vcruntime140","__std_type_info_compare",2},{"vcruntime140","__std_type_info_hash",1},
         {"vcruntime140","__current_exception",0},{"vcruntime140","__current_exception_context",0},
@@ -11083,7 +11088,7 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         *out = 0;
         return true;
     }
-    if (sym_eq(symbol, "strcmp") || sym_eq(symbol, "_stricmp") || sym_eq(symbol, "stricmp")) {
+    if (sym_eq(symbol, "strcmp") || sym_eq(symbol, "_stricmp") || sym_eq(symbol, "stricmp") || sym_eq(symbol, "_strcmpi")) {
         const bool ci = !sym_eq(symbol, "strcmp");
         u64 e0 = 0, e1 = 0;
         if (!x86_ansi_string_end(ctx, args[0], &e0)) return fail(0, e0);
@@ -11740,6 +11745,14 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
     }
     if (sym_eq(symbol, "_XcptFilter")) { *out = 0; return 1; }
     if (sym_eq(symbol, "signal")) { *out = 0; return 1; }
+    if (sym_eq(symbol, "raise")) {
+        // Run 417: x86 signal() above records no handler, so raise() takes
+        // the default action: terminate, like abort. Never fake-return.
+        if (ctx->log) ctx->log("x86: msvcrt raise() default action");
+        ctx->execution = X86_EXEC_GUEST_ERROR;
+        ctx->running = 0;
+        *out = 0; return 1;
+    }
 
     if (sym_eq(symbol, "qsort") || sym_eq(symbol, "qsort_s") || sym_eq(symbol, "bsearch")) {
         const bool secure = sym_eq(symbol, "qsort_s");
@@ -12169,6 +12182,177 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
     // pointer), _Mysize at +16, _Myres at +20; SSO capacity is 15. The
     // generic catch-all below returns `this` for the ctors without ever
     // initializing the object, so these run first for msvcp80.
+    // Run 417: msvcp60 (VC6) std::basic_string<char> (Syberia). VC6 layout
+    // differs from VS2005+: _Alval pad +0, _Ptr +4, _Len +8, _Res +12
+    // (16 bytes), no SSO; heap buffer carries a refcount byte at _Ptr[-1]
+    // (255 = frozen/owned); empty strings point at a static _Nullstr buffer
+    // allocated once in guest memory ([255,0], _Ptr = base+1).
+    if (mod_eq(module, "msvcp60")) {
+        const uint32_t self = ctx->regs.ecx;
+        static uint32_t nullstr_ptr = 0;
+        auto nullstr = [&]() -> uint32_t {
+            if (!nullstr_ptr) {
+                const uint32_t base = x86_guest_alloc(ctx, 2, 0);
+                if (base) {
+                    ctx->mem.base[base] = (uint8_t)255;
+                    ctx->mem.base[base + 1] = 0;
+                    nullstr_ptr = base + 1;
+                }
+            }
+            return nullstr_ptr;
+        };
+        auto s_ptr = [&](uint32_t s) -> uint32_t {
+            return s ? x86_mem_read32(ctx, s + 4) : 0;
+        };
+        auto s_len = [&](uint32_t s) -> uint32_t {
+            return s ? x86_mem_read32(ctx, s + 8) : 0;
+        };
+        auto s_read = [&](uint32_t s) -> std::string {
+            const uint32_t p = s_ptr(s), n = s_len(s);
+            if (!p || !n || !x86_span_mapped(ctx, p, n)) return std::string();
+            return std::string(reinterpret_cast<const char*>(ctx->mem.base + p), n);
+        };
+        auto cstr_read = [&](uint32_t p, uint32_t n) -> std::string {
+            if (!p) return std::string();
+            if (n == 0xFFFFFFFFu) {
+                n = 0;
+                while (x86_span_mapped(ctx, p + n, 1) && ctx->mem.base[p + n]) ++n;
+            }
+            if (!n || !x86_span_mapped(ctx, p, n)) return std::string();
+            return std::string(reinterpret_cast<const char*>(ctx->mem.base + p), n);
+        };
+        auto s_set = [&](uint32_t s, const std::string& v, bool fresh = false) {
+            if (!s) return;
+            if (!fresh) {
+                const uint32_t p = s_ptr(s);
+                if (p && p != nullstr() && x86_span_mapped(ctx, p - 1, 1) &&
+                    ctx->mem.base[p - 1] == 255)
+                    x86_guest_free(ctx, p - 1);
+            }
+            x86_mem_write32(ctx, s + 0, 0);
+            if (v.empty()) {
+                x86_mem_write32(ctx, s + 4, nullstr());
+                x86_mem_write32(ctx, s + 8, 0);
+                x86_mem_write32(ctx, s + 12, 0);
+                return;
+            }
+            const uint32_t base = x86_guest_alloc(ctx, (uint32_t)v.size() + 2, 0);
+            if (!base) {
+                x86_mem_write32(ctx, s + 4, nullstr());
+                x86_mem_write32(ctx, s + 8, 0);
+                x86_mem_write32(ctx, s + 12, 0);
+                return;
+            }
+            ctx->mem.base[base] = (uint8_t)255;
+            memcpy(ctx->mem.base + base + 1, v.data(), v.size());
+            ctx->mem.base[base + 1 + v.size()] = 0;
+            x86_mem_write32(ctx, s + 4, base + 1);
+            x86_mem_write32(ctx, s + 8, (uint32_t)v.size());
+            x86_mem_write32(ctx, s + 12, (uint32_t)v.size());
+        };
+        const char* sym = symbol;
+        auto pre = [&](const char* p) { return strncmp(sym, p, strlen(p)) == 0; };
+        if (pre("??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ")) {
+            s_set(self, std::string(), true); *out = self; return 1;
+        }
+        if (pre("??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD")) {
+            s_set(self, cstr_read(args[0], 0xFFFFFFFFu), true); *out = self; return 1;
+        }
+        if (pre("??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@@Z")) {
+            s_set(self, s_read(args[0]), true); *out = self; return 1;
+        }
+        if (pre("??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ") ||
+            pre("?_Tidy@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEX")) {
+            s_set(self, std::string()); *out = self; return 1;
+        }
+        if (pre("?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@II@Z")) {
+            const std::string v = s_read(args[0]);
+            const uint32_t pos = args[1];
+            s_set(self, pos < v.size() ? v.substr(pos, args[2]) : std::string());
+            *out = self; return 1;
+        }
+        if (pre("?assign@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBDI@Z")) {
+            s_set(self, cstr_read(args[0], args[1])); *out = self; return 1;
+        }
+        if (pre("?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ID@Z")) {
+            s_set(self, s_read(self) + std::string(args[0], (char)args[1]));
+            *out = self; return 1;
+        }
+        if (pre("?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z")) {
+            std::string v = s_read(self);
+            if (args[0] < v.size()) v.erase(args[0], args[1]);
+            s_set(self, v); *out = self; return 1;
+        }
+        if (pre("?_Eos@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXI@Z")) {
+            const uint32_t res = self ? x86_mem_read32(ctx, self + 12) : 0;
+            const uint32_t n = args[0] > res ? res : args[0];
+            const uint32_t p = s_ptr(self);
+            if (p && x86_span_mapped(ctx, p + n, 1)) ctx->mem.base[p + n] = 0;
+            if (self) x86_mem_write32(ctx, self + 8, n);
+            *out = 0; return 1;
+        }
+        if (pre("?_Freeze@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXXZ")) {
+            const uint32_t p = s_ptr(self);
+            if (p && p != nullstr() && x86_span_mapped(ctx, p - 1, 1))
+                ctx->mem.base[p - 1] = (uint8_t)255;
+            *out = 0; return 1;
+        }
+        if (pre("?_Copy@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEXI@Z")) {
+            const uint32_t p = s_ptr(self);
+            if (p && p != nullstr() && x86_span_mapped(ctx, p - 1, 1) &&
+                ctx->mem.base[p - 1] != 255) {
+                const std::string v = s_read(self);
+                // Detach without freeing the shared buffer.
+                x86_mem_write32(ctx, self + 4, nullstr());
+                x86_mem_write32(ctx, self + 8, 0);
+                x86_mem_write32(ctx, self + 12, 0);
+                s_set(self, v);
+            }
+            *out = 0; return 1;
+        }
+        if (pre("?_Refcnt@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAEAAEPBD@Z")) {
+            *out = args[0] ? args[0] - 1 : 0; return 1;
+        }
+        if (pre("?_Grow@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AAE_NI_N@Z")) {
+            const uint32_t res = self ? x86_mem_read32(ctx, self + 12) : 0;
+            if ((args[0] <= res && !args[1]) || args[0] == res) { *out = 0; return 1; }
+            const std::string v = s_read(self);
+            const uint32_t n = args[0] < v.size() ? (uint32_t)v.size() : args[0];
+            const uint32_t p = s_ptr(self);
+            const uint32_t base = x86_guest_alloc(ctx, n + 2, 0);
+            if (!base) { *out = 0; return 1; }
+            ctx->mem.base[base] = (uint8_t)255;
+            if (!v.empty()) memcpy(ctx->mem.base + base + 1, v.data(), v.size());
+            ctx->mem.base[base + 1 + v.size()] = 0;
+            if (p && p != nullstr() && x86_span_mapped(ctx, p - 1, 1) &&
+                ctx->mem.base[p - 1] == 255)
+                x86_guest_free(ctx, p - 1);
+            x86_mem_write32(ctx, self + 4, base + 1);
+            x86_mem_write32(ctx, self + 12, n);
+            *out = 1; return 1;
+        }
+        if (pre("?max_size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ")) {
+            *out = 0x7FFFFFFFu; return 1;
+        }
+        if (pre("?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEPBDXZ")) {
+            *out = s_ptr(self); return 1;
+        }
+        if (pre("?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ") ||
+            pre("?length@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ")) {
+            *out = s_len(self); return 1;
+        }
+        if (pre("??8std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@0@PBD@Z")) {
+            *out = s_read(args[0]) == cstr_read(args[1], 0xFFFFFFFFu) ? 1u : 0u;
+            return 1;
+        }
+        if (sym_eq(sym, "?_Xran@std@@YAXXZ") || sym_eq(sym, "?_Xlen@std@@YAXXZ")) {
+            if (ctx->log) ctx->log("x86: msvcp60 _Xran/_Xlen (string bounds)");
+            ctx->execution = X86_EXEC_GUEST_ERROR;
+            ctx->running = 0;
+            *out = 0; return 1;
+        }
+    }
+
     if (mod_eq(module, "msvcp80") || mod_eq(module, "msvcp90") ||
         mod_eq(module, "msvcp100")) {
         const uint32_t self = ctx->regs.ecx;
