@@ -777,6 +777,24 @@ void pe32_sb_pbump(x86_context* ctx, uint32_t sb_va, i32 delta) {
 static uint32_t x86_resolve_msvcp_data_export(x86_context* ctx, const char* module,
                                               const char* symbol) {
   if (!ctx || !ctx->mem.base || !module || !symbol) return 0;
+  // Run 422: the VS2005/2008/2010 basic_string npos is a static DATA export
+  // (`...@2IB`). GHWT_Definitive (PE32) imports the wchar_t one; a trap
+  // lane cannot answer a data read, so the IAT gets the address of one guest
+  // cell holding 0xFFFFFFFF. The char and wchar_t npos share that cell (the
+  // value is the same, type precision included: unsigned int).
+  const bool is_80_family = strncasecmp(module, "msvcp80", 7) == 0 ||
+                            strncasecmp(module, "msvcp90", 7) == 0 ||
+                            strncasecmp(module, "msvcp100", 8) == 0;
+  if (is_80_family) {
+    if (strncmp(symbol, "?npos@?$basic_string@", 21) != 0) return 0;
+    x86_crt_state& st = x86_crt_for(ctx);
+    if (!st.msvcp_npos_va) {
+      st.msvcp_npos_va = x86_guest_alloc(ctx, 4u, 1);
+      if (!st.msvcp_npos_va) return 0;
+      x86_mem_write32(ctx, st.msvcp_npos_va, 0xFFFFFFFFu);
+    }
+    return st.msvcp_npos_va;
+  }
   const bool is_120 = strncasecmp(module, "msvcp120", 8) == 0;
   const bool is_140 = strncasecmp(module, "msvcp140", 8) == 0;
   if (!is_120 && !is_140) return 0;
@@ -820,6 +838,17 @@ static int x86_special_msvcp140(x86_context* ctx, const char* module,
   const bool is_msvcp140 = strncasecmp(module, "msvcp140", 8) == 0;
   const bool is_msvcp120 = strncasecmp(module, "msvcp120", 8) == 0;
   if (!is_msvcp140 && !is_msvcp120 && symbol[0] != '?') return 0;
+  // Run 422: msvcp80/90/100 stream state lives in the crt block's side
+  // table, but this handler runs first and its sputc/clear spellings match
+  // those modules too, writing msvcp140 streambuf state the ostringstream
+  // str() there never reads. Fall through for exactly those two names.
+  if (!is_msvcp140 && !is_msvcp120 &&
+      (strncasecmp(module, "msvcp80", 7) == 0 ||
+       strncasecmp(module, "msvcp90", 7) == 0 ||
+       strncasecmp(module, "msvcp100", 8) == 0) &&
+      (sym_eq(symbol, "?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z") ||
+       sym_eq(symbol, "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z")))
+    return 0;
   const int math_args = x86_msvcp_math_arg_count(module, symbol);
   if (math_args == 1) {
     const bool single = sym_eq(symbol, "_FDtest");

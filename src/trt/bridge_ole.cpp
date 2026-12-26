@@ -2783,6 +2783,20 @@ int TRT_GUEST_ABI ole_OleDraw(void* unk, u32 aspect, void* hdc,
   return (i32)0x80004001;            // E_NOTIMPL
 }
 
+// run422 os-fallback (GHWT_Definitive): OleRun puts an OLE object into its
+// running state by calling IRunnableObject::Run on it. Nothing here hosts a
+// real server, so running an object would be a fake success - answer
+// E_NOTIMPL honestly and name the object in the log, like the ole32 OleDraw
+// precedent (run390). A null argument is E_INVALIDARG, as OLE itself.
+int TRT_GUEST_ABI ole_OleRun(void* unk) {
+  if (!unk) return (i32)0x80070057;  // E_INVALIDARG
+  char line[160];
+  snprintf(line, sizeof(line),
+           "ole: OleRun(%p) -> E_NOTIMPL (no running-object support)", unk);
+  log_line(line);
+  return (i32)0x80004001;            // E_NOTIMPL
+}
+
 int TRT_GUEST_ABI ole_RegisterDragDrop(void* hwnd, void* dropTarget) {
   (void)hwnd; (void)dropTarget;
   log_line("ole: RegisterDragDrop -> S_OK (no desktop drag-drop on console)");
@@ -5294,6 +5308,7 @@ static const trt_named_fn k_ole_classic[] = {
       {"CoFreeUnusedLibrariesEx", (void*)&ole_CoFreeUnusedLibrariesEx},
       {"OleInitialize", (void*)&ole_OleInitialize},
       {"OleDraw", (void*)&ole_OleDraw},
+      {"OleRun", (void*)&ole_OleRun},
       {"OleUninitialize", (void*)&ole_OleUninitialize},
       {"CoCreateFreeThreadedMarshaler",
        (void*)&ole_CoCreateFreeThreadedMarshaler},

@@ -34,6 +34,8 @@ int TRT_GUEST_ABI trt_RegOpenKeyExW(u64, const u16*, u32, u32, void**);
 int TRT_GUEST_ABI trt_RegCreateKeyExA(u64, const char*, u32, char*, u32, u32, void*, void**, u32*);
 int TRT_GUEST_ABI trt_RegCreateKeyExW(u64, const u16*, u32, u16*, u32, u32, void*, void**, u32*);
 int TRT_GUEST_ABI trt_RegQueryValueExW(u64, const u16*, u32*, u32*, u8*, u32*);
+int TRT_GUEST_ABI trt_RegEnumKeyExW(u64, u32, u16*, u32*, u32*, u16*, u32*, void*);
+int TRT_GUEST_ABI trt_RegDeleteKeyW(u64, const u16*);
 int TRT_GUEST_ABI trt_RegSetValueExA(u64, const char*, u32, u32, const u8*, u32);
 int TRT_GUEST_ABI trt_RegSetValueExW(u64, const u16*, u32, u32, const u8*, u32);
 int TRT_GUEST_ABI trt_RegDeleteValueA(u64, const char*);
@@ -356,6 +358,26 @@ int TRT_GUEST_ABI shw_SHDeleteKeyW(void* hkey, const u16* subkey) {
            hkey, utf8);
   log_line(line);
   return 1;  // ERROR_SUCCESS: the key is treated as gone
+}
+
+// ---- SHDeleteEmptyKeyW (run422 os-fallback): real delete, not a no-op.
+// Mirrors Wine's SHDeleteEmptyKeyA, which is RegDeleteKey: the key goes only
+// when it has NO subkeys, and a key that still has subkeys answers
+// ERROR_KEY_HAS_CHILDREN (1022). Values do not block the delete - RegDeleteKey
+// removes a key together with its values, so they are not a reason to fail.
+int TRT_GUEST_ABI shw_SHDeleteEmptyKeyW(void* hkey, const u16* subkey) {
+  if (!subkey || !subkey[0]) return 87;  // ERROR_INVALID_PARAMETER
+  void* k = nullptr;
+  const int rc = trt_RegOpenKeyExW((u64)(uintptr_t)hkey, subkey,
+                                   0, 0x20019u /* KEY_READ */, &k);
+  if (rc != 0) return rc;  // ERROR_FILE_NOT_FOUND for a key that is absent
+  u16 child[256] = {};
+  u32 cch = 256u;
+  const int has_subkey = trt_RegEnumKeyExW((u64)(uintptr_t)k, 0, child, &cch,
+                                           nullptr, nullptr, nullptr, nullptr);
+  trt_RegCloseKey((u64)(uintptr_t)k);
+  if (has_subkey == 0) return 1022;  // ERROR_KEY_HAS_CHILDREN
+  return trt_RegDeleteKeyW((u64)(uintptr_t)hkey, subkey);
 }
 
 int TRT_GUEST_ABI shw_QISearch(void* that, const void* pqit, const void* riid,
@@ -2969,6 +2991,7 @@ int trt_bridge_register_shlwapi(void) {
       {"PathIsRelativeW", (void*)&shw_PathIsRelativeW},
       {"PathCanonicalizeW", (void*)&shw_PathCanonicalizeW},
       {"SHDeleteKeyW", (void*)&shw_SHDeleteKeyW},
+      {"SHDeleteEmptyKeyW", (void*)&shw_SHDeleteEmptyKeyW},
       {"QISearch", (void*)&shw_QISearch},
       {"SHLoadIndirectString", (void*)&shw_SHLoadIndirectString},
       {"SHStrDupW", (void*)&shw_SHStrDupW},

@@ -7895,6 +7895,66 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"msvcp100","?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXXZ",0},
         {"msvcp100","?getloc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QBE?AVlocale@2@XZ",1},
         {"msvcp100","?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z",2},
+        // Run 422: msvcp80 (VS2005) - GHWT_Definitive imports 48 names and
+        // the lane had no arity entry for any of them, so every thiscall
+        // fell back to the 4-argument guess and popped the wrong stack.
+        // Words listed are the STACK dwords (thiscall `this` lives in ECX,
+        // a return-by-value hidden pointer is one stack word).
+        {"msvcp80","?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z",1},
+        {"msvcp80","?flags@ios_base@std@@QBEHXZ",0},
+        {"msvcp80","?width@ios_base@std@@QBEHXZ",0},
+        {"msvcp80","?length@?$char_traits@D@std@@SAIPBD@Z",1},
+        {"msvcp80","??_D?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXXZ",0},
+        {"msvcp80","?str@?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBE?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@XZ",1},
+        {"msvcp80","??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@H@Z",1},
+        {"msvcp80","??$?6DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@@Z",2},
+        {"msvcp80","??0?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z",1},
+        {"msvcp80","??_D?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXXZ",0},
+        {"msvcp80","?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z",2},
+        {"msvcp80","??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAH@Z",1},
+        {"msvcp80","??Bios_base@std@@QBEPAXXZ",0},
+        {"msvcp80","??$?5DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YAAAV?$basic_istream@DU?$char_traits@D@std@@@0@AAV10@AAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@@Z",2},
+        {"msvcp80","?str@?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@@Z",1},
+        {"msvcp80","??0?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z",1},
+        {"msvcp80","??$?MDU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z",2},
+        {"msvcp80","??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z",1},
+        {"msvcp80","?swap@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXAAV12@@Z",1},
+        {"msvcp80","?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z",1},
+        {"msvcp80","?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@@Z",1},
+        {"msvcp80","?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ",0},
+        {"msvcp80","?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIABV12@I@Z",2},
+        {"msvcp80","??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@D@Z",1},
+        {"msvcp80","??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z",1},
+        {"msvcp80","??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z",1},
+        {"msvcp80","??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ",0},
+        {"msvcp80","?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z",2},
+        {"msvcp80","??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@ABV01@@Z",1},
+        {"msvcp80","?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z",2},
+        {"msvcp80","?resize@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXI@Z",1},
+        {"msvcp80","??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAADI@Z",1},
+        {"msvcp80","??$?8DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z",2},
+        {"msvcp80","?eof@?$char_traits@D@std@@SAHXZ",0},
+        {"msvcp80","??4?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV01@ABV01@@Z",1},
+        {"msvcp80","?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ",0},
+        {"msvcp80","??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@ABV01@@Z",1},
+        {"msvcp80","?swap@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXAAV12@@Z",1},
+        {"msvcp80","??$?8_WU?$char_traits@_W@std@@V?$allocator@_W@1@@std@@YA_NABV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@1@@0@0@Z",2},
+        {"msvcp80","?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIABV12@I@Z",2},
+        {"msvcp80","?erase@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV12@II@Z",2},
+        {"msvcp80","?substr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBE?AV12@II@Z",3},
+        {"msvcp80","?npos@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@2IB",0},
+        {"msvcp80","?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIPB_WI@Z",2},
+        {"msvcp80","?end@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",1},
+        {"msvcp80","?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",1},
+        {"msvcp80","??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z",1},
+        {"msvcp80","?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEXXZ",0},
+        // Run 422: the same launch's os-fallback names (fopen_s=3 already
+        // answers above). Without these the trap lane guesses 4 words and
+        // pops the wrong stack.
+        {"msvcrt","_aligned_realloc",3},
+        {"msvcrt","_fstati64",2},
+        {"shlwapi","SHDeleteEmptyKeyW",2},
+        {"ole32","OleRun",1},
         // Run 377: Win32 atom table + LocalSize (Portal/Syberia/TLOU).
         {"kernel32","AddAtomA",1},{"kernel32","AddAtomW",1},
         {"kernel32","FindAtomA",1},{"kernel32","FindAtomW",1},
@@ -10298,6 +10358,10 @@ struct x86_crt_state {
     uint32_t msvcp_sb_traps[15] = {0};
     uint32_t msvcp_setprec_trap = 0;
     uint32_t msvcp140_numpunct_char_id_va = 0;
+    // Run 422: msvcp80/90/100 string::npos data import (GHWT_Definitive).
+    // One 4-byte guest cell holding 0xFFFFFFFF serves both element types;
+    // the import patch writes its address into the guest IAT.
+    uint32_t msvcp_npos_va = 0;
     uint32_t msvcp140_ctype_wchar_facet_va = 0;
     uint32_t msvcp140_locimp_va = 0;
 
@@ -12588,6 +12652,12 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
             *out = args[0]; return 1;
         }
         if (pre("??$?8DU?$char_traits@D@std@@")) {  // operator==
+            // Two forms share the prefix: string/string and string/cstr.
+            if (strstr(sym, "@PBD@Z")) {
+                *out = str_read(args[0]) == cstr_read(args[1], 0xFFFFFFFFu)
+                           ? 1u : 0u;
+                return 1;
+            }
             *out = str_read(args[0]) == str_read(args[1]) ? 1u : 0u;
             return 1;
         }
@@ -12870,6 +12940,241 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
             sym_eq(sym, "?_Unlock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEXXZ")) {
             *out = 0; return 1;
         }
+        // ---- Run 422: msvcp80 (VS2005) named import surface ----
+        // GHWT_Definitive (PE32) stopped at x86_execution status=3 with 0
+        // presents: 48 MSVCP80 imports had no handler, and the trap lane
+        // honest-failed on the first one. The string layout is the 24-byte
+        // form this block already uses (buf at +0, _Mysize +16, _Myres +20;
+        // SSO holds 15 chars or 7 wchar_t), and the stream state is the same
+        // side table keyed by the guest `this` as the msvcp90/100
+        // precedents above. Telemetry cut 7 names at 80 chars (* in the
+        // list): the full export form is registered, and the prefix forms
+        // here also answer another instantiation of the same template.
+        auto wstr_ptr = [&](uint32_t s) -> uint32_t {
+            if (!s) return 0;
+            return x86_mem_read32(ctx, s + 20) < 8 ? s
+                                                    : x86_mem_read32(ctx, s);
+        };
+        auto wstr_len = [&](uint32_t s) -> uint32_t {
+            return s ? x86_mem_read32(ctx, s + 16) : 0;
+        };
+        auto wstr_read = [&](uint32_t s) -> std::u16string {
+            if (!s) return std::u16string();
+            const uint32_t n = wstr_len(s), p = wstr_ptr(s);
+            if (!p || !n || !x86_span_mapped(ctx, p, n * 2u))
+                return std::u16string();
+            std::u16string v(n, char16_t(0));
+            memcpy(&v[0], ctx->mem.base + p, (size_t)n * 2u);
+            return v;
+        };
+        auto wcstr_read = [&](uint32_t p) -> std::u16string {
+            std::u16string v;
+            while (p && x86_span_mapped(ctx, p + (uint32_t)v.size() * 2u, 2u)) {
+                uint16_t c = 0;
+                memcpy(&c, ctx->mem.base + p + v.size() * 2u, 2u);
+                if (!c) break;
+                v.push_back((char16_t)c);
+            }
+            return v;
+        };
+        auto wstr_write = [&](uint32_t s, const std::u16string& v,
+                              bool fresh = false) {
+            if (!s) return;
+            if (!fresh && x86_mem_read32(ctx, s + 20) >= 8) {
+                const uint32_t p = x86_mem_read32(ctx, s);
+                if (p) x86_guest_free(ctx, p);
+            }
+            if (v.size() < 8) {
+                if (!v.empty()) memcpy(ctx->mem.base + s, v.data(), v.size() * 2u);
+                ctx->mem.base[s + v.size() * 2u] = 0;
+                ctx->mem.base[s + v.size() * 2u + 1] = 0;
+                x86_mem_write32(ctx, s + 16, (uint32_t)v.size());
+                x86_mem_write32(ctx, s + 20, 7);
+            } else {
+                const uint32_t buf =
+                    x86_guest_alloc(ctx, (uint32_t)v.size() * 2u + 2u, 0);
+                if (buf) {
+                    memcpy(ctx->mem.base + buf, v.data(), v.size() * 2u);
+                    ctx->mem.base[buf + v.size() * 2u] = 0;
+                    ctx->mem.base[buf + v.size() * 2u + 1] = 0;
+                }
+                x86_mem_write32(ctx, s + 0, buf);
+                x86_mem_write32(ctx, s + 16, (uint32_t)v.size());
+                x86_mem_write32(ctx, s + 20, (uint32_t)v.size());
+            }
+        };
+        // Stream input arrives through the same side-table buffer the
+        // insertion operators fill, so `oss << n; str()` then an
+        // istringstream over that text really moves data.
+        auto istream_consume_word = [&](uint32_t stream) -> std::string {
+            auto& io = st90.msvcp90_oss[stream];
+            size_t i = 0;
+            while (i < io.buf.size() && isspace((unsigned char)io.buf[i])) ++i;
+            const size_t start = i;
+            while (i < io.buf.size() && !isspace((unsigned char)io.buf[i])) ++i;
+            const std::string tok = io.buf.substr(start, i - start);
+            io.buf.erase(0, i);
+            if (tok.empty()) io.state |= 2;  // failbit
+            return tok;
+        };
+        // -- basic_string<char> --
+        if (sym_eq(sym, "?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ")) {
+            *out = str_len(); return 1;
+        }
+        if (sym_eq(sym, "??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z") ||
+            sym_eq(sym, "??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAADI@Z")) {
+            const uint32_t p = str_ptr(self);
+            *out = (p && args[0] <= str_len() &&
+                    x86_span_mapped(ctx, p + args[0], 1))
+                       ? p + args[0] : 0;
+            return 1;
+        }
+        if (sym_eq(sym, "??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@D@Z")) {
+            str_write(self, str_read(self) + std::string(1, (char)args[0]));
+            *out = self; return 1;
+        }
+        if (sym_eq(sym, "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIABV12@I@Z")) {
+            const std::string v = str_read(self);
+            const size_t pos = args[1] <= v.size() ? v.find(str_read(args[0]), args[1])
+                                                   : std::string::npos;
+            *out = pos == std::string::npos ? 0xFFFFFFFFu : (uint32_t)pos;
+            return 1;
+        }
+        if (sym_eq(sym, "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z")) {
+            const std::string v = str_read(self);
+            const size_t pos = args[1] <= v.size()
+                ? v.find(cstr_read(args[0], 0xFFFFFFFFu), args[1])
+                : std::string::npos;
+            *out = pos == std::string::npos ? 0xFFFFFFFFu : (uint32_t)pos;
+            return 1;
+        }
+        if (sym_eq(sym, "?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z")) {
+            const std::string v = str_read(self);
+            const size_t pos = v.rfind((char)args[0],
+                args[1] == 0xFFFFFFFFu ? std::string::npos : args[1]);
+            *out = pos == std::string::npos ? 0xFFFFFFFFu : (uint32_t)pos;
+            return 1;
+        }
+        if (sym_eq(sym, "?resize@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXI@Z")) {
+            std::string v = str_read(self);
+            v.resize(args[0], '\0');  // grow fills with value_type()
+            str_write(self, v);
+            *out = 0; return 1;
+        }
+        // -- basic_ios / istream extraction --
+        if (sym_eq(sym, "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z")) {
+            // clear(state): rdstate() == state (0 also clears eofbit).
+            st90.msvcp90_oss[self].state = (int32_t)args[0];
+            *out = 0; return 1;
+        }
+        if (sym_eq(sym, "??Bios_base@std@@QBEPAXXZ")) {
+            // operator void*(): null once failbit or badbit is set.
+            auto it = st90.msvcp90_oss.find(self);
+            *out = (it == st90.msvcp90_oss.end() || (it->second.state & 6) == 0)
+                       ? self : 0;
+            return 1;
+        }
+        if (sym_eq(sym, "??0?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z")) {
+            st90.msvcp90_oss[self] = x86_crt_state::msvcp90_ios{};
+            *out = self; return 1;
+        }
+        if (sym_eq(sym, "??_D?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXXZ")) {
+            st90.msvcp90_oss.erase(self);
+            *out = self; return 1;
+        }
+        if (sym_eq(sym, "?str@?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@@Z")) {
+            auto& io = st90.msvcp90_oss[self];
+            io.buf = str_read(args[0]);
+            io.state = 0;  // str() also clears the stream state
+            io.gfirst = io.gn = io.glast = 0;
+            *out = 0; return 1;
+        }
+        if (sym_eq(sym, "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAH@Z")) {
+            const std::string tok = istream_consume_word(self);
+            int32_t value = 0;
+            bool ok = !tok.empty();
+            size_t i = 0;
+            bool neg = false;
+            if (ok && (tok[0] == '+' || tok[0] == '-')) { neg = tok[0] == '-'; i = 1; }
+            if (ok && i >= tok.size()) ok = false;
+            for (size_t k = i; ok && k < tok.size(); ++k) {
+                if (tok[k] < '0' || tok[k] > '9') { ok = false; break; }
+                value = value * 10 + (tok[k] - '0');
+            }
+            if (!ok) {
+                st90.msvcp90_oss[self].state |= 2;  // failbit: nothing taken
+                *out = self; return 1;
+            }
+            if (args[0]) x86_mem_write32(ctx, args[0], (uint32_t)(neg ? -value : value));
+            *out = self; return 1;
+        }
+        if (pre("??$?5DU?$char_traits@D@std@@")) {  // operator>>(istream,string)
+            const std::string tok = istream_consume_word(args[0]);
+            if (tok.empty()) st90.msvcp90_oss[args[0]].state |= 2;
+            else str_write(args[1], tok);
+            *out = args[0]; return 1;
+        }
+        // -- basic_string<wchar_t> (VS2005 x86 layout: 24 bytes, 7-element SSO) --
+        if (sym_eq(sym, "??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z")) {
+            wstr_write(self, wcstr_read(args[0]), true);
+            *out = self; return 1;
+        }
+        if (sym_eq(sym, "??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@ABV01@@Z") ||
+            sym_eq(sym, "??4?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV01@ABV01@@Z")) {
+            if (args[0] != self) wstr_write(self, wstr_read(args[0]));
+            *out = self; return 1;
+        }
+        if (sym_eq(sym, "?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ")) {
+            *out = wstr_ptr(self); return 1;
+        }
+        if (sym_eq(sym, "?swap@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXAAV12@@Z")) {
+            const std::u16string a = wstr_read(self), b = wstr_read(args[0]);
+            wstr_write(self, b);
+            wstr_write(args[0], a);
+            *out = 0; return 1;
+        }
+        if (sym_eq(sym, "?erase@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV12@II@Z")) {
+            std::u16string v = wstr_read(self);
+            if (args[0] < v.size()) v.erase(args[0], args[1]);
+            wstr_write(self, v);
+            *out = self; return 1;
+        }
+        if (sym_eq(sym, "?substr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBE?AV12@II@Z")) {
+            // thiscall return-by-value: hidden out ptr is args[0].
+            const std::u16string v = wstr_read(self);
+            const uint32_t off = args[1] <= v.size() ? args[1] : (uint32_t)v.size();
+            wstr_write(args[0], v.substr(off, args[2]), true);
+            *out = args[0]; return 1;
+        }
+        if (sym_eq(sym, "?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIABV12@I@Z")) {
+            const std::u16string v = wstr_read(self);
+            const size_t pos = args[1] <= v.size() ? v.find(wstr_read(args[0]), args[1])
+                                                   : std::u16string::npos;
+            *out = pos == std::u16string::npos ? 0xFFFFFFFFu : (uint32_t)pos;
+            return 1;
+        }
+        if (sym_eq(sym, "?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIPB_WI@Z")) {
+            const std::u16string v = wstr_read(self);
+            const size_t pos = args[1] <= v.size()
+                ? v.find(wcstr_read(args[0]), args[1])
+                : std::u16string::npos;
+            *out = pos == std::u16string::npos ? 0xFFFFFFFFu : (uint32_t)pos;
+            return 1;
+        }
+        if (pre("??$?8_WU?$char_traits@_W@std@@")) {  // wchar operator==
+            *out = wstr_read(args[0]) == wstr_read(args[1]) ? 1u : 0u;
+            return 1;
+        }
+        if (sym_eq(sym, "?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ") ||
+            sym_eq(sym, "?end@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ")) {
+            // _String_iterator holds one pointer on x86; begin() is _Myptr(),
+            // end() is _Myptr() + size().
+            const uint32_t p = wstr_ptr(self);
+            const uint32_t it = strstr(sym, "?end@") ? p + wstr_len(self) * 2u : p;
+            if (args[0] && x86_span_mapped(ctx, args[0], 4))
+                x86_mem_write32(ctx, args[0], it);
+            *out = args[0]; return 1;
+        }
     }
 
     if (is_msvcp || is_vcrt || symbol[0] == '?') {
@@ -13123,7 +13428,11 @@ void x86_patch_pe32_data_imports(x86_context* ctx, uint32_t img_guest_va, uint32
             strcasecmp(mod_name, "msvcp120.dll") != 0 &&
             strcasecmp(mod_name, "msvcp120") != 0 &&
             !mod_eq(mod_name, "msvcp140") &&
-            !mod_eq(mod_name, "msvcp140_app")) continue;
+            !mod_eq(mod_name, "msvcp140_app") &&
+            // Run 422: msvcp80/90/100 basic_string::npos is data too.
+            !mod_eq(mod_name, "msvcp80") &&
+            !mod_eq(mod_name, "msvcp90") &&
+            !mod_eq(mod_name, "msvcp100")) continue;
 
         for (uint32_t off = 0;; off += 4u) {
             if (off > img_size) break;

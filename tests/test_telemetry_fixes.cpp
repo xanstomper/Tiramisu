@@ -69,6 +69,7 @@ void trt_sync_reset_launch_stats(void);
 u32 TRT_STDCALL trt_GetLastError(void);
 void TRT_STDCALL trt_SetLastError(u32 error);
 int trt_bridge_register_nvapi(void);
+int trt_bridge_register_msvcp80(void);
 int trt_bridge_register_hid(void);
 int trt_bridge_register_sys_extras(void);
 int trt_bridge_register_winrt(void);
@@ -16882,6 +16883,389 @@ static void test_run412_avatar_qwave_mf_icu(void) {
   }
 }
 
+// Run 422: GHWT_Definitive (game "PC") - PE32 guest, 0.2.71.0, returned
+// x86_execution with 0 presents on 48 missing MSVCP80 imports + 5
+// os-fallback APIs. Checks: the trap lane has an ABI entry for every name,
+// the host table answers the string half, and the lane's string/iostream/
+// wchar/wstring state really moves data (plus the five os-fallback calls).
+static void test_run422_ghwt_msvcp80(void) {
+  const char* all48[] = {
+      "?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z",
+      "?flags@ios_base@std@@QBEHXZ",
+      "?width@ios_base@std@@QBEHXZ",
+      "?length@?$char_traits@D@std@@SAIPBD@Z",
+      "??_D?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXXZ",
+      "?str@?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBE?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@XZ",
+      "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@H@Z",
+      "??$?6DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@@Z",
+      "??0?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z",
+      "??_D?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXXZ",
+      "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z",
+      "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAH@Z",
+      "??Bios_base@std@@QBEPAXXZ",
+      "??$?5DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YAAAV?$basic_istream@DU?$char_traits@D@std@@@0@AAV10@AAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@@Z",
+      "?str@?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@@Z",
+      "??0?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z",
+      "??$?MDU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z",
+      "??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z",
+      "?swap@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXAAV12@@Z",
+      "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z",
+      "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@@Z",
+      "?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ",
+      "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIABV12@I@Z",
+      "??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@D@Z",
+      "??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z",
+      "??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z",
+      "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ",
+      "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z",
+      "??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@ABV01@@Z",
+      "?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z",
+      "?resize@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXI@Z",
+      "??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAADI@Z",
+      "??$?8DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z",
+      "?eof@?$char_traits@D@std@@SAHXZ",
+      "??4?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV01@ABV01@@Z",
+      "?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ",
+      "??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@ABV01@@Z",
+      "?swap@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXAAV12@@Z",
+      "??$?8_WU?$char_traits@_W@std@@V?$allocator@_W@1@@std@@YA_NABV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@1@@0@0@Z",
+      "?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIABV12@I@Z",
+      "?erase@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV12@II@Z",
+      "?substr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBE?AV12@II@Z",
+      "?npos@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@2IB",
+      "?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIPB_WI@Z",
+      "?end@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",
+      "?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",
+      "??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z",
+      "?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEXXZ",
+  };
+  bool abi_ok = true;
+  for (const char* n : all48)
+    abi_ok = abi_ok && trt_abi_arg_count("msvcp80", n) >= 0;
+  check(abi_ok, "run422 msvcp80 trap-lane ABI entry for all 48 imports");
+
+  // Host table: the string/allocator half (streams stay lane-only, msvcp100
+  // precedent). Round-trip through the host structs.
+  trt_bridge_register_msvcp80();
+  const char* host_names[] = {
+      "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ",
+      "??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@ABV01@@Z",
+      "??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z",
+      "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z",
+      "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@@Z",
+      "?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ",
+      "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z",
+      "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIABV12@I@Z",
+      "?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z",
+      "?resize@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXI@Z",
+      "?swap@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXAAV12@@Z",
+      "?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z",
+      "??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z",
+      "??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@D@Z",
+      "??$?8DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z",
+      "??$?MDU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z",
+      "??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z",
+      "??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@ABV01@@Z",
+      "??4?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV01@ABV01@@Z",
+      "?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ",
+      "?swap@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXAAV12@@Z",
+      "?erase@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV12@II@Z",
+      "?substr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBE?AV12@II@Z",
+      "?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIPB_WI@Z",
+      "?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",
+      "?end@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",
+      "?length@?$char_traits@D@std@@SAIPBD@Z",
+      "?eof@?$char_traits@D@std@@SAHXZ",
+  };
+  bool host_ok = true;
+  for (const char* n : host_names)
+    host_ok = host_ok && trt_resolve_export("msvcp80.dll", n, 0) != nullptr;
+  check(host_ok, "run422 msvcp80 host string surface resolves");
+  const u32* wnpos = (const u32*)trt_resolve_export("msvcp80.dll",
+      "?npos@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@2IB", 0);
+  check(wnpos && *wnpos == 0xFFFFFFFFu, "run422 msvcp80 wchar npos data export");
+  {
+    using ctor_t = void* (TRT_GUEST_ABI*)(void*);
+    using app_t = void* (TRT_GUEST_ABI*)(void*, const char*);
+    using find_t = u32 (TRT_GUEST_ABI*)(const void*, const char*, u32);
+    using asg_t = void* (TRT_GUEST_ABI*)(void*, const char*);
+    using sz_t = u32 (TRT_GUEST_ABI*)(const void*);
+    using at_t = char* (TRT_GUEST_ABI*)(void*, u32);
+    using eq_t = int (TRT_GUEST_ABI*)(const void*, const void*);
+    using lt_t = int (TRT_GUEST_ABI*)(const void*, const void*);
+    using swap_t = void (TRT_GUEST_ABI*)(void*, void*);
+    using rfind_t = u32 (TRT_GUEST_ABI*)(const void*, int, u32);
+    using erase_t = void* (TRT_GUEST_ABI*)(void*, u32, u32);
+    using cstr_t = const char* (TRT_GUEST_ABI*)(const void*);
+    using dtor_t = void (TRT_GUEST_ABI*)(void*);
+    auto p_ctor = (ctor_t)trt_resolve_export("msvcp80.dll",
+        "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", 0);
+    auto p_app = (app_t)trt_resolve_export("msvcp80.dll",
+        "?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z", 0);
+    auto p_find = (find_t)trt_resolve_export("msvcp80.dll",
+        "?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z", 0);
+    auto p_assign = (asg_t)trt_resolve_export("msvcp80.dll",
+        "??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z", 0);
+    auto p_size = (sz_t)trt_resolve_export("msvcp80.dll",
+        "?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ", 0);
+    auto p_at = (at_t)trt_resolve_export("msvcp80.dll",
+        "??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z", 0);
+    auto p_eq = (eq_t)trt_resolve_export("msvcp80.dll",
+        "??$?8DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z", 0);
+    auto p_lt = (lt_t)trt_resolve_export("msvcp80.dll",
+        "??$?MDU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z", 0);
+    auto p_swap = (swap_t)trt_resolve_export("msvcp80.dll",
+        "?swap@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXAAV12@@Z", 0);
+    auto p_rfind = (rfind_t)trt_resolve_export("msvcp80.dll",
+        "?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z", 0);
+    auto p_erase = (erase_t)trt_resolve_export("msvcp80.dll",
+        "?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z", 0);
+    auto p_cstr = (cstr_t)trt_resolve_export("msvcp80.dll",
+        "?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEPBDXZ", 0);
+    auto p_dtor = (dtor_t)trt_resolve_export("msvcp80.dll",
+        "??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", 0);
+    if (p_ctor && p_app && p_find && p_assign && p_size && p_at && p_eq &&
+        p_lt && p_swap && p_rfind && p_erase && p_cstr && p_dtor) {
+      alignas(8) u8 a[64] = {}, b[64] = {};
+      p_ctor(a);
+      p_app(a, "guitar_hero_definitive");  // 22 chars: crosses the 15 SSO edge
+      check(p_size(a) == 22 && strcmp(p_cstr(a), "guitar_hero_definitive") == 0,
+            "run422 host string ctor+append crosses SSO");
+      check(p_find(a, "hero", 0) == 7 && p_find(a, "nope", 0) == 0xFFFFFFFFu,
+            "run422 host string find(cstr,pos)");
+      check(p_rfind(a, '_', 0xFFFFFFFFu) == 11, "run422 host string rfind(char,npos)");
+      check(p_at(a, 0) == p_cstr(a) && *p_at(a, 0) == 'g', "run422 host string operator[]");
+      p_assign(b, "x");
+      check(p_size(b) == 1 && strcmp(p_cstr(b), "x") == 0,
+            "run422 host string assign(cstr)");
+      p_swap(a, b);
+      check(p_size(a) == 1 && p_size(b) == 22 &&
+            strcmp(p_cstr(b), "guitar_hero_definitive") == 0,
+            "run422 host string swap exchanges values");
+      p_erase(b, 6, 5);
+      check(strcmp(p_cstr(b), "guitar_definitive") == 0, "run422 host string erase");
+      check(p_eq(b, b) == 1 && p_lt(b, a) == 1 && p_lt(a, b) == 0,
+            "run422 host string operator== / operator<");
+      p_dtor(a);
+      p_dtor(b);
+    }
+  }
+
+  // Trap lane: the real PE32 path (x86_dispatch_import with guest memory).
+  {
+    x86_context ctx{};
+    x86_cpu_init(&ctx);
+    if (x86_mem_commit(&ctx, 0x10000, 0x10000) != 0) {
+      check(false, "run422 lane memory");
+      x86_cpu_reset(&ctx);
+      return;
+    }
+    ctx.regs.esp = 0x1f000;
+    int nargs = -1, caller = -1;
+    auto put_a = [&](u32 va, const char* text) {
+      memcpy(ctx.mem.base + va, text, strlen(text) + 1);
+    };
+    auto put_w = [&](u32 va, const char* text) {
+      for (int i = 0;; ++i) {
+        x86_mem_write16(&ctx, va + 2 * i, (u16)(u8)text[i]);
+        if (!text[i]) break;
+      }
+    };
+    auto lane = [&](const char* symbol, u32 self,
+                    std::initializer_list<u32> words) {
+      ctx.regs.ecx = self;
+      int i = 0;
+      for (u32 w : words) x86_mem_write32(&ctx, ctx.regs.esp + 4 + 4 * i++, w);
+      return x86_dispatch_import(&ctx, -1, "msvcp80", symbol, &nargs,
+                                 &caller);
+    };
+    auto cstr = [&](u32 s) {
+      return std::string((const char*)ctx.mem.base +
+                         lane("?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEPBDXZ", s, {}));
+    };
+    // char basic_string
+    const u32 sA = 0x11000, sB = 0x11100, sC = 0x11200, txt = 0x12000;
+    put_a(txt, "guitar_hero_definitive");
+    put_a(txt + 32, "_ok");
+    lane("??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", sA, {});
+    lane("?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z", sA, {txt});
+    check(lane("?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ", sA, {}) == 22,
+          "run422 lane string append + size");
+    check(lane("?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z", sA, {txt + 7, 0}) == 7,
+          "run422 lane find(cstr,pos)");
+    const u32 ch0 = lane("??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z", sA, {0});
+    check(ch0 != 0 && ctx.mem.base[ch0] == 'g',
+          "run422 lane const operator[]");
+    check(lane("?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z", sA, {(u32)'_', 0xFFFFFFFFu}) == 11,
+          "run422 lane rfind(char,npos)");
+    lane("??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@ABV01@@Z", sB, {sA});
+    lane("?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z", sB, {6, 5});
+    check(cstr(sB) == "guitar_definitive", "run422 lane erase range");
+    check(lane("??$?8DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z", 0, {sA, sB}) == 0,
+          "run422 lane operator== sees differing strings");
+    lane("??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", sC, {});
+    lane("?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z", sC, {txt + 32});
+    check(cstr(sC) == "_ok", "run422 lane second string ctor/append");
+    // ostringstream << int, << string, then str()
+    const u32 oss = 0x11300, strOut = 0x11400;
+    lane("??0?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z", oss, {0});
+    lane("??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@H@Z", oss, {(u32)4242});
+    lane("??$?6DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@@Z", 0, {oss, sC});
+    const u32 got = lane("?str@?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBE?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@XZ", oss, {strOut});
+    check(got == strOut && cstr(strOut) == "4242_ok",
+          "run422 lane ostringstream << int << string then str()");
+    lane("?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z", oss, {(u32)'!'});
+    const u32 got2 = lane("?str@?$basic_ostringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBE?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@XZ", oss, {0x11480});
+    check(got2 == 0x11480 && cstr(0x11480) == "4242_ok!",
+          "run422 lane sputc reaches the same buffer");
+    // istringstream str-set + extract int, failbit past the end, clear()
+    const u32 iss = 0x11600, intCell = 0x11700, sNum = 0x11C00;
+    put_a(txt + 80, "  4242");
+    lane("??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z", sNum, {txt + 80});
+    check(lane("?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ", sNum, {}) == 6u,
+          "run422 lane ctor from cstr keeps the leading spaces");
+    lane("??0?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@H@Z", iss, {0});
+    lane("?str@?$basic_istringstream@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@2@@Z", iss, {sNum});
+    const u32 rc5 = lane("??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAH@Z", iss, {intCell});
+    check(rc5 == iss && x86_mem_read32(&ctx, intCell) == 4242u,
+          "run422 lane istringstream str-set + extract int");
+    check(lane("??Bios_base@std@@QBEPAXXZ", iss, {}) == iss,
+          "run422 lane operator void* good after extract");
+    lane("??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAH@Z", iss, {intCell});
+    check(lane("??Bios_base@std@@QBEPAXXZ", iss, {}) == 0,
+          "run422 lane operator void* null after failbit");
+    lane("?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z", iss, {0, 0});
+    check(lane("??Bios_base@std@@QBEPAXXZ", iss, {}) == iss,
+          "run422 lane clear() restores good state");
+    check(lane("?width@ios_base@std@@QBEHXZ", iss, {}) == 0 &&
+          lane("?flags@ios_base@std@@QBEHXZ", iss, {}) == 0x201u,
+          "run422 lane ios_base width/flags readback");
+    // wchar basic_string
+    const u32 wA = 0x11800, wB = 0x11900, wOut = 0x11A00, itCell = 0x11B00, wtxt = 0x12100;
+    put_w(wtxt, "warped_together");
+    put_w(wtxt + 40, "together");
+    lane("??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z", wA, {wtxt});
+    const u32 wp = lane("?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ", wA, {});
+    check(wp && x86_mem_read16(&ctx, wp) == (u16)'w' &&
+          x86_mem_read32(&ctx, wA + 16) == 15u,
+          "run422 lane wchar ctor + _Myptr + size");
+    check(lane("?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIPB_WI@Z", wA, {wtxt + 40, 0}) == 7u,
+          "run422 lane wchar find(cstr,pos)");
+    lane("??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@ABV01@@Z", wB, {wA});
+    check(lane("??$?8_WU?$char_traits@_W@std@@V?$allocator@_W@1@@std@@YA_NABV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@1@@0@0@Z", 0, {wA, wB}) == 1,
+          "run422 lane wchar operator== on copy");
+    lane("?swap@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXAAV12@@Z", wA, {wB});
+    check(lane("??$?8_WU?$char_traits@_W@std@@V?$allocator@_W@1@@std@@YA_NABV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@1@@0@0@Z", 0, {wA, wB}) == 1 &&
+          x86_mem_read32(&ctx, wB + 16) == 15u,
+          "run422 lane wchar swap keeps both values");
+    const u32 sub = lane("?substr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBE?AV12@II@Z", wB, {wOut, 0, 6});
+    const u32 wop = lane("?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ", wOut, {});
+    check(sub == wOut && wop && x86_mem_read32(&ctx, wOut + 16) == 6u &&
+          x86_mem_read16(&ctx, wop) == (u16)'w',
+          "run422 lane wchar substr returns the prefix");
+    lane("?erase@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV12@II@Z", wB, {6, 9});
+    check(x86_mem_read32(&ctx, wB + 16) == 6u &&
+          x86_mem_read16(&ctx, lane("?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ", wB, {}) + 10) == (u16)'d',
+          "run422 lane wchar erase keeps the prefix");
+    // begin/end iterators point at data and data + size*2
+    const u32 wBp = lane("?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ", wB, {});
+    lane("?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ", wB, {itCell});
+    const u32 it_b = x86_mem_read32(&ctx, itCell);
+    lane("?end@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ", wB, {itCell});
+    const u32 it_e = x86_mem_read32(&ctx, itCell);
+    check(it_b == wBp && it_e == wBp + 6u * 2u,
+          "run422 lane wchar begin/end iterator displacement");
+    x86_cpu_reset(&ctx);
+  }
+
+  // The five os-fallback APIs: resolve + real behavior.
+  check(trt_resolve_export("shlwapi.dll", "SHDeleteEmptyKeyW", 0) != nullptr &&
+        trt_resolve_export("msvcrt.dll", "_aligned_realloc", 0) != nullptr &&
+        trt_resolve_export("msvcrt.dll", "_fstati64", 0) != nullptr &&
+        trt_resolve_export("msvcrt.dll", "fopen_s", 0) != nullptr &&
+        trt_resolve_export("ole32.dll", "OleRun", 0) != nullptr,
+        "run422 os-fallback five resolve");
+  {
+    using am_t = void* (TRT_GUEST_ABI*)(u64, u64);
+    using ar_t = void* (TRT_GUEST_ABI*)(void*, u64, u64);
+    using af_t = void (TRT_GUEST_ABI*)(void*);
+    auto p_am = (am_t)trt_resolve_export("msvcrt.dll", "_aligned_malloc", 0);
+    auto p_ar = (ar_t)trt_resolve_export("msvcrt.dll", "_aligned_realloc", 0);
+    auto p_af = (af_t)trt_resolve_export("msvcrt.dll", "_aligned_free", 0);
+    void* blk = p_am ? p_am(16, 16) : nullptr;
+    if (blk && p_ar && p_af) {
+      memset(blk, 0x5A, 16);
+      void* g = p_ar(blk, 64, 16);
+      check(g && ((uintptr_t)g & 15u) == 0 &&
+            static_cast<unsigned char*>(g)[0] == 0x5A &&
+            static_cast<unsigned char*>(g)[15] == 0x5A,
+            "run422 _aligned_realloc grows, keeps alignment and bytes");
+      if (g) p_af(g);
+    } else {
+      check(false, "run422 _aligned_malloc/realloc resolve");
+      if (blk && p_af) p_af(blk);
+    }
+  }
+  {
+    using fs_t = i32 (TRT_GUEST_ABI*)(i32, void*);
+    auto p_fs = (fs_t)trt_resolve_export("msvcrt.dll", "_fstati64", 0);
+    u8 stbuf[128] = {};
+    check(p_fs && p_fs(9999, stbuf) == -1,
+          "run422 _fstati64 bad fd returns -1");
+    using orun_t = i32 (TRT_GUEST_ABI*)(void*);
+    auto p_orun = (orun_t)trt_resolve_export("ole32.dll", "OleRun", 0);
+    check(p_orun && p_orun(nullptr) == (i32)0x80070057u &&
+          p_orun((void*)(uintptr_t)0x1234) == (i32)0x80004001u,
+          "run422 OleRun is honest E_NOTIMPL (never fake-runs)");
+  }
+  {
+    // SHDeleteEmptyKeyW against an isolated hive: a key with a subkey
+    // refuses (ERROR_KEY_HAS_CHILDREN), an empty one is really deleted.
+    char hivefile[] = ".telemetry-run422-hive-XXXXXX";
+    const int hfd = mkstemp(hivefile);
+    if (hfd >= 0) {
+      close(hfd);
+      u16 hv[64] = {'Z', ':', '\\'};
+      for (size_t i = 0; hivefile[i] && i + 3 < 64; ++i) hv[i + 3] = (u8)hivefile[i];
+      trt_registry_set_hive_path(hv);
+    }
+    using create_t = int (TRT_STDCALL*)(u64, const char*, u32, void*, u32, u32,
+                                        void*, void**, u32*);
+    using close_t = int (TRT_STDCALL*)(u64);
+    using del_t = int (TRT_GUEST_ABI*)(void*, const u16*);
+    auto p_create = resolve_fn<create_t>("advapi32.dll", "RegCreateKeyExA");
+    auto p_close = resolve_fn<close_t>("advapi32.dll", "RegCloseKey");
+    auto p_del = resolve_fn<del_t>("shlwapi.dll", "SHDeleteEmptyKeyW");
+    check(p_create && p_close && p_del, "run422 SHDeleteEmptyKeyW fixture resolves");
+    if (p_create && p_close && p_del) {
+      u16 k_parent[64], k_child[64];
+      const char* ps = "Software\\TiramisuRun422";
+      const char* cs = "Software\\TiramisuRun422\\child";
+      u32 i = 0;
+      for (; ps[i] && i < 63; ++i) k_parent[i] = (u16)(u8)ps[i];
+      k_parent[i] = 0;
+      for (i = 0; cs[i] && i < 63; ++i) k_child[i] = (u16)(u8)cs[i];
+      k_child[i] = 0;
+      void* k = nullptr;
+      u32 disp = 0;
+      const int rc1 = p_create(0x80000001u, ps, 0, nullptr, 0, 0x20006u, nullptr, &k, &disp);
+      check(rc1 == 0 && k != nullptr, "run422 registry fixture parent key");
+      if (k) p_close((u64)(uintptr_t)k);
+      k = nullptr;
+      const int rc2 = p_create(0x80000001u, cs, 0, nullptr, 0, 0x20006u, nullptr, &k, &disp);
+      check(rc2 == 0 && k != nullptr, "run422 registry fixture child key");
+      if (k) p_close((u64)(uintptr_t)k);
+      check(p_del((void*)(uintptr_t)0x80000001u, k_parent) == 1022,
+            "run422 SHDeleteEmptyKeyW refuses a key with subkeys");
+      check(p_del((void*)(uintptr_t)0x80000001u, k_child) == 0,
+            "run422 SHDeleteEmptyKeyW deletes the empty child");
+      check(p_del((void*)(uintptr_t)0x80000001u, k_parent) == 0,
+            "run422 SHDeleteEmptyKeyW deletes the now-empty parent");
+      check(p_del((void*)(uintptr_t)0x80000001u, k_parent) == 2,
+            "run422 SHDeleteEmptyKeyW missing key is ERROR_FILE_NOT_FOUND");
+    }
+  }
+}
 
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
@@ -17225,6 +17609,7 @@ int main(int argc, char** argv) {
   test_run412_avatar_qwave_mf_icu();
   test_run413_stickfight_megabonk_ilomilo();
   test_run416_spiderman_console_setupapi();
+  test_run422_ghwt_msvcp80();
   test_wine_crt_posix_msix_lane3();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);

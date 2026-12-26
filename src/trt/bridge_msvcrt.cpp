@@ -780,6 +780,24 @@ void TRT_GUEST_ABI crt__aligned_free(void* p) {
 #endif
 }
 
+// Run 422: _aligned_realloc had no implementation (os-fallback import).
+// Real CRT semantics: the old block is left untouched when the request
+// fails, contents up to min(old, new) are preserved, and the result is
+// still aligned. The CRT keeps the block's original alignment; a caller
+// that asks for a different alignment here gets the smaller of the two,
+// which is never an over-promise.
+void* TRT_GUEST_ABI crt__aligned_realloc(void* p, u64 sz, u64 align) {
+  if (!p) return crt__aligned_malloc(sz, align);
+  if (!sz) { crt__aligned_free(p); return nullptr; }
+  const size_t old = crt_tracked_size(p);
+  const size_t want = (size_t)sz;
+  void* np = crt__aligned_malloc(sz, align);
+  if (!np) return nullptr;  // original block still owned by the caller
+  memcpy(np, p, old < want ? old : want);
+  crt__aligned_free(p);
+  return np;
+}
+
 // ---------- mem / string / ctype ------------------------------------------
 void* TRT_GUEST_ABI crt_memcpy(void* d, const void* s, u64 n) {
   return (d && s && n) ? memcpy(d, s, (size_t)n) : d;
@@ -4505,6 +4523,12 @@ const trt_named_fn k_msvcrt_fns[] = {
     {"free",               (void*)&crt_free},
     {"_aligned_malloc",    (void*)&crt__aligned_malloc},
     {"_aligned_free",      (void*)&crt__aligned_free},
+    // Run 422: os-fallback imports (GHWT_Definitive). _fstati64 is the
+    // VS2005 name for _fstat32i64 (64-bit size, 32-bit times); fopen_s had
+    // no msvcrt.dll registration (only _wfopen_s did).
+    {"_aligned_realloc",   (void*)&crt__aligned_realloc},
+    {"_fstati64",          (void*)&crt__fstat32i64},
+    {"fopen_s",            (void*)&crt_fopen_s},
     // Mem / String / Ctype
     {"memcpy",             (void*)&crt_memcpy},
     {"memmove",            (void*)&crt_memmove},
@@ -11220,6 +11244,338 @@ static void TRT_GUEST_ABI msvcp80_alloc_deallocate(void* self, void* ptr, u32 co
   (void)self; (void)count;
   crt_free(ptr);
 }
+
+// Run 422: the rest of the GHWT_Definitive MSVCP80 import set (48 names).
+// The host structs above keep the VS2005 layout (pad at +0, _Bx at +4), so
+// these are real copies/searches over that storage, not stubs. Stream and
+// ios objects have no host-side state by precedent (the msvcp100 host table
+// keeps none either): those names live in the PE32 trap lane only.
+static const u32 g_msvcp80_wstring_npos = 0xFFFFFFFFu;
+static char* msvcp80_str_data(msvcp80_string_a* s) {
+  return (s->myres >= 16u && s->bx.ptr) ? s->bx.ptr : s->bx.buf;
+}
+static void msvcp80_str_set(msvcp80_string_a* s, const char* src, u32 len) {
+  if (!s) return;
+  char* old = (s->myres >= 16u) ? s->bx.ptr : nullptr;
+  s->pad = 0;
+  if (len < 16u) {
+    if (len && src) memcpy(s->bx.buf, src, len);
+    s->bx.buf[len] = '\0';
+    s->mysize = len;
+    s->myres = 15u;
+    if (old) crt_free(old);
+    return;
+  }
+  char* p = static_cast<char*>(crt_malloc(len + 1u));
+  if (!p) {
+    s->bx.buf[0] = '\0';
+    s->mysize = 0;
+    s->myres = 15u;
+    return;
+  }
+  if (src) memcpy(p, src, len);
+  p[len] = '\0';
+  s->bx.ptr = p;
+  s->mysize = len;
+  s->myres = len;
+  if (old && old != p) crt_free(old);
+}
+static u16* msvcp80_wstr_data(msvcp80_string_w* s) {
+  return (s->myres >= 8u && s->bx.ptr) ? s->bx.ptr : s->bx.buf;
+}
+static void msvcp80_wstr_set(msvcp80_string_w* s, const u16* src, u32 len) {
+  if (!s) return;
+  u16* old = (s->myres >= 8u) ? s->bx.ptr : nullptr;
+  s->pad = 0;
+  if (len < 8u) {
+    if (len && src) memcpy(s->bx.buf, src, len * sizeof(u16));
+    s->bx.buf[len] = 0;
+    s->mysize = len;
+    s->myres = 7u;
+    if (old) crt_free(old);
+    return;
+  }
+  u16* p = static_cast<u16*>(crt_malloc((static_cast<u64>(len) + 1u) * sizeof(u16)));
+  if (!p) {
+    s->bx.buf[0] = 0;
+    s->mysize = 0;
+    s->myres = 7u;
+    return;
+  }
+  if (src) memcpy(p, src, len * sizeof(u16));
+  p[len] = 0;
+  s->bx.ptr = p;
+  s->mysize = len;
+  s->myres = len;
+  if (old && old != p) crt_free(old);
+}
+static void* TRT_GUEST_ABI msvcp80_str_ctor_default(msvcp80_string_a* self) {
+  if (!self) return nullptr;
+  self->pad = 0;
+  self->bx.buf[0] = '\0';
+  self->mysize = 0;
+  self->myres = 15u;
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_str_assign_str(msvcp80_string_a* self,
+                                                  const msvcp80_string_a* other) {
+  if (!self) return nullptr;
+  if (other && other != self)
+    msvcp80_str_set(self, msvcp80_str_ptr(other), other->mysize);
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_str_assign_cstr(msvcp80_string_a* self,
+                                                   const char* src) {
+  if (!self) return nullptr;
+  msvcp80_str_set(self, src ? src : "", src ? (u32)strlen(src) : 0u);
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_str_append_cstr(msvcp80_string_a* self,
+                                                   const char* src) {
+  if (!self) return nullptr;
+  const u32 a = self->mysize;
+  const u32 b = src ? (u32)strlen(src) : 0u;
+  if (!b) return self;
+  char* tmp = static_cast<char*>(crt_malloc(a + b + 1u));
+  if (!tmp) return self;
+  if (a) memcpy(tmp, msvcp80_str_ptr(self), a);
+  memcpy(tmp + a, src, b);
+  tmp[a + b] = '\0';
+  msvcp80_str_set(self, tmp, a + b);
+  crt_free(tmp);
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_str_append_str(msvcp80_string_a* self,
+                                                  const msvcp80_string_a* other) {
+  return msvcp80_str_append_cstr(self, other ? msvcp80_str_ptr(other) : nullptr);
+}
+static void* TRT_GUEST_ABI msvcp80_str_plus_char(msvcp80_string_a* self, int c) {
+  if (!self) return nullptr;
+  const char ch = static_cast<char>(c);
+  const u32 a = self->mysize;
+  char* tmp = static_cast<char*>(crt_malloc(a + 2u));
+  if (!tmp) return self;
+  if (a) memcpy(tmp, msvcp80_str_ptr(self), a);
+  tmp[a] = ch;
+  tmp[a + 1] = '\0';
+  msvcp80_str_set(self, tmp, a + 1u);
+  crt_free(tmp);
+  return self;
+}
+static char* TRT_GUEST_ABI msvcp80_str_at(msvcp80_string_a* self, u32 index) {
+  if (!self || index > self->mysize) return nullptr;
+  return msvcp80_str_data(self) + index;
+}
+static u32 TRT_GUEST_ABI msvcp80_str_size(const msvcp80_string_a* self) {
+  return self ? self->mysize : 0u;
+}
+// std::string::find returns npos when pos > size(); an empty needle at a
+// valid pos matches at pos.
+static u32 msvcp80_find_impl(const char* hay, u32 hlen, const char* needle,
+                             u32 nlen, u32 pos) {
+  if (pos > hlen) return 0xFFFFFFFFu;
+  if (!nlen) return pos;
+  for (u32 i = pos; i + nlen <= hlen; ++i) {
+    if (memcmp(hay + i, needle, nlen) == 0) return i;
+  }
+  return 0xFFFFFFFFu;
+}
+static u32 TRT_GUEST_ABI msvcp80_str_find_str(const msvcp80_string_a* self,
+                                              const msvcp80_string_a* needle,
+                                              u32 pos) {
+  if (!self) return 0xFFFFFFFFu;
+  return msvcp80_find_impl(msvcp80_str_ptr(self), self->mysize,
+                           needle ? msvcp80_str_ptr(needle) : "",
+                           needle ? needle->mysize : 0u, pos);
+}
+static u32 TRT_GUEST_ABI msvcp80_str_find_cstr(const msvcp80_string_a* self,
+                                               const char* needle, u32 pos) {
+  if (!self) return 0xFFFFFFFFu;
+  return msvcp80_find_impl(msvcp80_str_ptr(self), self->mysize,
+                           needle ? needle : "",
+                           needle ? (u32)strlen(needle) : 0u, pos);
+}
+static u32 TRT_GUEST_ABI msvcp80_str_rfind_char(const msvcp80_string_a* self,
+                                                int c, u32 pos) {
+  if (!self || !self->mysize) return 0xFFFFFFFFu;
+  const char* d = msvcp80_str_ptr(self);
+  u32 i = pos < self->mysize ? pos : self->mysize - 1u;
+  for (;;) {
+    if (d[i] == static_cast<char>(c)) return i;
+    if (i == 0) return 0xFFFFFFFFu;
+    --i;
+  }
+}
+static void TRT_GUEST_ABI msvcp80_str_resize(msvcp80_string_a* self, u32 n) {
+  if (!self) return;
+  const u32 old = self->mysize;
+  if (n <= old) {
+    char* d = msvcp80_str_data(self);
+    d[n] = '\0';
+    self->mysize = n;
+    return;
+  }
+  char* tmp = static_cast<char*>(crt_malloc(n + 1u));
+  if (!tmp) return;
+  if (old) memcpy(tmp, msvcp80_str_ptr(self), old);
+  memset(tmp + old, 0, n - old);
+  tmp[n] = '\0';
+  msvcp80_str_set(self, tmp, n);
+  crt_free(tmp);
+}
+static void TRT_GUEST_ABI msvcp80_str_swap(msvcp80_string_a* self,
+                                          msvcp80_string_a* other) {
+  if (!self || !other || self == other) return;
+  alignas(8) msvcp80_string_a tmp{};
+  memcpy(&tmp, self, sizeof(tmp));
+  memcpy(self, other, sizeof(tmp));
+  memcpy(other, &tmp, sizeof(tmp));
+}
+static void* TRT_GUEST_ABI msvcp80_str_erase(msvcp80_string_a* self, u32 off,
+                                             u32 count) {
+  if (!self) return nullptr;
+  if (off >= self->mysize) return self;
+  const u32 avail = self->mysize - off;
+  const u32 n = count < avail ? count : avail;
+  if (!n) return self;
+  char* tmp = static_cast<char*>(crt_malloc(self->mysize - n + 1u));
+  if (!tmp) return self;
+  const char* d = msvcp80_str_ptr(self);
+  if (off) memcpy(tmp, d, off);
+  memcpy(tmp + off, d + off + n, self->mysize - off - n);
+  tmp[self->mysize - n] = '\0';
+  msvcp80_str_set(self, tmp, self->mysize - n);
+  crt_free(tmp);
+  return self;
+}
+static int TRT_GUEST_ABI msvcp80_str_eq(const msvcp80_string_a* a,
+                                        const msvcp80_string_a* b) {
+  if (!a || !b) return a == b ? 1 : 0;
+  if (a->mysize != b->mysize) return 0;
+  return memcmp(msvcp80_str_ptr(a), msvcp80_str_ptr(b), a->mysize) == 0 ? 1 : 0;
+}
+static int TRT_GUEST_ABI msvcp80_str_lt(const msvcp80_string_a* a,
+                                        const msvcp80_string_a* b) {
+  if (!a || !b) return 0;
+  const u32 n = a->mysize < b->mysize ? a->mysize : b->mysize;
+  const int c = n ? memcmp(msvcp80_str_ptr(a), msvcp80_str_ptr(b), n) : 0;
+  if (c != 0) return c < 0 ? 1 : 0;
+  return a->mysize < b->mysize ? 1 : 0;
+}
+static u32 TRT_GUEST_ABI msvcp80_char_traits_length(const char* s) {
+  return s ? (u32)strlen(s) : 0u;
+}
+static int TRT_GUEST_ABI msvcp80_char_traits_eof(void) {
+  return -1;  // char_traits<char>::eof() == EOF
+}
+
+// basic_string<wchar_t> (same layout, 2-byte elements, 7-element SSO)
+static void* TRT_GUEST_ABI msvcp80_wstr_ctor_cstr(msvcp80_string_w* self,
+                                                  const u16* src) {
+  if (!self) return nullptr;
+  u32 len = 0;
+  if (src) while (src[len]) ++len;
+  msvcp80_wstr_set(self, src, len);
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_wstr_ctor_copy(msvcp80_string_w* self,
+                                                  const msvcp80_string_w* other) {
+  if (!self) return nullptr;
+  if (!other) return msvcp80_wstr_ctor_cstr(self, nullptr);
+  const u16* d = (other->myres >= 8u && other->bx.ptr) ? other->bx.ptr
+                                                      : other->bx.buf;
+  msvcp80_wstr_set(self, d, other->mysize);
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_wstr_assign_str(msvcp80_string_w* self,
+                                                  const msvcp80_string_w* other) {
+  if (!self) return nullptr;
+  if (other && other != self) {
+    const u16* d = (other->myres >= 8u && other->bx.ptr) ? other->bx.ptr
+                                                        : other->bx.buf;
+    msvcp80_wstr_set(self, d, other->mysize);
+  }
+  return self;
+}
+static u16* TRT_GUEST_ABI msvcp80_wstr_myptr(msvcp80_string_w* self) {
+  return self ? msvcp80_wstr_data(self) : nullptr;
+}
+static void TRT_GUEST_ABI msvcp80_wstr_swap(msvcp80_string_w* self,
+                                           msvcp80_string_w* other) {
+  if (!self || !other || self == other) return;
+  alignas(8) msvcp80_string_w tmp{};
+  memcpy(&tmp, self, sizeof(tmp));
+  memcpy(self, other, sizeof(tmp));
+  memcpy(other, &tmp, sizeof(tmp));
+}
+static int TRT_GUEST_ABI msvcp80_wstr_eq(const msvcp80_string_w* a,
+                                         const msvcp80_string_w* b) {
+  if (!a || !b) return a == b ? 1 : 0;
+  if (a->mysize != b->mysize) return 0;
+  const u16* da = (a->myres >= 8u && a->bx.ptr) ? a->bx.ptr : a->bx.buf;
+  const u16* db = (b->myres >= 8u && b->bx.ptr) ? b->bx.ptr : b->bx.buf;
+  return memcmp(da, db, a->mysize * sizeof(u16)) == 0 ? 1 : 0;
+}
+static u32 msvcp80_wfind_impl(const u16* hay, u32 hlen, const u16* needle,
+                              u32 nlen, u32 pos) {
+  if (pos > hlen) return 0xFFFFFFFFu;
+  if (!nlen) return pos;
+  for (u32 i = pos; i + nlen <= hlen; ++i) {
+    if (memcmp(hay + i, needle, nlen * sizeof(u16)) == 0) return i;
+  }
+  return 0xFFFFFFFFu;
+}
+static u32 TRT_GUEST_ABI msvcp80_wstr_find_str(const msvcp80_string_w* self,
+                                               const msvcp80_string_w* needle,
+                                               u32 pos) {
+  if (!self) return 0xFFFFFFFFu;
+  const u16* d = (self->myres >= 8u && self->bx.ptr) ? self->bx.ptr
+                                                     : self->bx.buf;
+  const u16* n = needle ? ((needle->myres >= 8u && needle->bx.ptr)
+                               ? needle->bx.ptr : needle->bx.buf) : nullptr;
+  return msvcp80_wfind_impl(d, self->mysize, n, needle ? needle->mysize : 0u,
+                            pos);
+}
+static u32 TRT_GUEST_ABI msvcp80_wstr_find_cstr(const msvcp80_string_w* self,
+                                                const u16* needle, u32 pos) {
+  if (!self) return 0xFFFFFFFFu;
+  u32 nlen = 0;
+  if (needle) while (needle[nlen]) ++nlen;
+  const u16* d = (self->myres >= 8u && self->bx.ptr) ? self->bx.ptr
+                                                     : self->bx.buf;
+  return msvcp80_wfind_impl(d, self->mysize, needle, nlen, pos);
+}
+static void* TRT_GUEST_ABI msvcp80_wstr_erase(msvcp80_string_w* self, u32 off,
+                                              u32 count) {
+  if (!self || off >= self->mysize) return self;
+  const u32 avail = self->mysize - off;
+  const u32 n = count < avail ? count : avail;
+  if (!n) return self;
+  u16* d = msvcp80_wstr_data(self);
+  memmove(d + off, d + off + n, (self->mysize - off - n) * sizeof(u16));
+  self->mysize -= n;
+  d[self->mysize] = 0;
+  return self;
+}
+static void* TRT_GUEST_ABI msvcp80_wstr_substr(const msvcp80_string_w* self,
+                                               msvcp80_string_w* out, u32 off,
+                                               u32 count) {
+  if (!out) return nullptr;
+  const u32 sz = self ? self->mysize : 0u;
+  if (!self || off >= sz) return msvcp80_wstr_ctor_cstr(out, nullptr);
+  const u32 avail = sz - off;
+  const u32 n = count < avail ? count : avail;
+  const u16* d = (self->myres >= 8u && self->bx.ptr) ? self->bx.ptr
+                                                     : self->bx.buf;
+  msvcp80_wstr_set(out, d + off, n);
+  return out;
+}
+static u16* TRT_GUEST_ABI msvcp80_wstr_begin(msvcp80_string_w* self) {
+  return self ? msvcp80_wstr_data(self) : nullptr;
+}
+static u16* TRT_GUEST_ABI msvcp80_wstr_end(msvcp80_string_w* self) {
+  return self ? msvcp80_wstr_data(self) + self->mysize : nullptr;
+}
 extern "C" int trt_bridge_register_msvcp80(void) {
   static const trt_named_fn k_msvcp80_fns[] = {
       {"??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z", (void*)&msvcp80_str_ctor_cstr},
@@ -11235,6 +11591,43 @@ extern "C" int trt_bridge_register_msvcp80(void) {
       {"?max_size@?$allocator@D@std@@QBEIXZ", (void*)&msvcp80_alloc_max_size},
       {"?allocate@?$allocator@D@std@@QAEPADI@Z", (void*)&msvcp80_alloc_allocate},
       {"?deallocate@?$allocator@D@std@@QAEXPADI@Z", (void*)&msvcp80_alloc_deallocate},
+      // Run 422: GHWT_Definitive basic_string<char/wchar_t> surface. Only
+      // the string/allocator half has a host-side implementation; the
+      // stream, ios_base and istream/ostream names stay in the x86 lane
+      // (no host-side stream state exists by msvcp100 precedent).
+      {"??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ", (void*)&msvcp80_str_ctor_default},
+      {"??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@ABV01@@Z", (void*)&msvcp80_str_assign_str},
+      {"??4?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z", (void*)&msvcp80_str_assign_cstr},
+      {"?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@PBD@Z", (void*)&msvcp80_str_append_cstr},
+      {"?append@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@ABV12@@Z", (void*)&msvcp80_str_append_str},
+      {"??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@D@Z", (void*)&msvcp80_str_plus_char},
+      {"??Y?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV01@PBD@Z", (void*)&msvcp80_str_append_cstr},
+      {"??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEABDI@Z", (void*)&msvcp80_str_at},
+      {"??A?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAADI@Z", (void*)&msvcp80_str_at},
+      {"?size@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIXZ", (void*)&msvcp80_str_size},
+      {"?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIABV12@I@Z", (void*)&msvcp80_str_find_str},
+      {"?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z", (void*)&msvcp80_str_find_cstr},
+      {"?rfind@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIDI@Z", (void*)&msvcp80_str_rfind_char},
+      {"?resize@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXI@Z", (void*)&msvcp80_str_resize},
+      {"?swap@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEXAAV12@@Z", (void*)&msvcp80_str_swap},
+      {"?erase@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAEAAV12@II@Z", (void*)&msvcp80_str_erase},
+      {"??$?8DU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z", (void*)&msvcp80_str_eq},
+      {"??$?MDU?$char_traits@D@std@@V?$allocator@D@1@@std@@YA_NABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@1@@0@0@Z", (void*)&msvcp80_str_lt},
+      {"?length@?$char_traits@D@std@@SAIPBD@Z", (void*)&msvcp80_char_traits_length},
+      {"?eof@?$char_traits@D@std@@SAHXZ", (void*)&msvcp80_char_traits_eof},
+      {"??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z", (void*)&msvcp80_wstr_ctor_cstr},
+      {"??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@ABV01@@Z", (void*)&msvcp80_wstr_ctor_copy},
+      {"??4?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV01@ABV01@@Z", (void*)&msvcp80_wstr_assign_str},
+      {"?_Myptr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@IAEPA_WXZ", (void*)&msvcp80_wstr_myptr},
+      {"?swap@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEXAAV12@@Z", (void*)&msvcp80_wstr_swap},
+      {"??$?8_WU?$char_traits@_W@std@@V?$allocator@_W@1@@std@@YA_NABV?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@1@@0@0@Z", (void*)&msvcp80_wstr_eq},
+      {"?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIABV12@I@Z", (void*)&msvcp80_wstr_find_str},
+      {"?find@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBEIPB_WI@Z", (void*)&msvcp80_wstr_find_cstr},
+      {"?erase@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAEAAV12@II@Z", (void*)&msvcp80_wstr_erase},
+      {"?substr@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QBE?AV12@II@Z", (void*)&msvcp80_wstr_substr},
+      {"?npos@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@2IB", (void*)&g_msvcp80_wstring_npos},
+      {"?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ", (void*)&msvcp80_wstr_begin},
+      {"?end@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ", (void*)&msvcp80_wstr_end},
   };
   trt_module_register("msvcp80.dll", TRT_ROUTE_SYSTEM, k_msvcp80_fns,
                       (int)(sizeof(k_msvcp80_fns) / sizeof(k_msvcp80_fns[0])));
