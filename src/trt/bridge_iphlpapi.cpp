@@ -461,6 +461,40 @@ u32 TRT_GUEST_ABI dns_DnsQuery_W(const u16* name, u16 type, u32 opts,
   return dns_query_impl(name8, type, results, 1);
 }
 
+// Run 418 (rpcs3): DnsQueryEx(request, result, cancel) -- complete
+// synchronously over the same resolver as DnsQuery_W and invoke the
+// completion callback before returning ERROR_SUCCESS, which is a legal
+// DnsQueryEx completion mode. DNS_QUERY_REQUEST/RESULT are the x64 layouts
+// (rpcs3 is PE64): request Version@0 QueryName@8 QueryType@16
+// QueryOptions@20 callback@40 context@48; result Version@0 QueryStatus@4
+// QueryOptions@8 pQueryRecords@16.
+u32 TRT_GUEST_ABI dns_DnsQueryEx(const u8* request, u8* result,
+                                 void* /*cancel*/) {
+  if (!request || !result) return 87u;  // ERROR_INVALID_PARAMETER
+  const u32 version = *(const u32*)(request + 0);
+  const u16* qname = *(const u16* const*)(request + 8);
+  const u16 qtype = *(const u16*)(request + 16);
+  const u64 qopts = *(const u64*)(request + 20);
+  void* callback = *(void* const*)(request + 40);
+  void* context = *(void* const*)(request + 48);
+  if (version < 1 || !qname) return 87u;
+  char name8[256];
+  size_t o = 0;
+  for (; qname[o] && o + 1 < sizeof(name8); ++o) name8[o] = (char)qname[o];
+  name8[o] = 0;
+  void* records = nullptr;
+  const u32 status = dns_query_impl(name8, qtype, &records, 1);
+  *(u32*)(result + 0) = 1;               // Version
+  *(u32*)(result + 4) = status;          // QueryStatus
+  *(u64*)(result + 8) = qopts;           // QueryOptions
+  *(void**)(result + 16) = records;      // pQueryRecords
+  if (callback) {
+    typedef void (TRT_GUEST_ABI *dns_cb)(void*, void*);
+    ((dns_cb)callback)(context, result);
+  }
+  return 0u;  // ERROR_SUCCESS: completed synchronously
+}
+
 u32 TRT_GUEST_ABI dns_DnsQuery_UTF8(const char* name, u16 type, u32 opts,
                                     void* extra, void** results,
                                     void* reserved) {
@@ -1337,6 +1371,7 @@ int trt_bridge_register_iphlpapi(void) {
       {"DnsQuery_A", (void*)&dns_DnsQuery_A},
       {"DnsQuery_W", (void*)&dns_DnsQuery_W},
       {"DnsQuery_UTF8", (void*)&dns_DnsQuery_UTF8},
+      {"DnsQueryEx", (void*)&dns_DnsQueryEx},
       {"DnsValidateName_A", (void*)&dns_DnsValidateName_A},
       {"DnsValidateName_UTF8", (void*)&dns_DnsValidateName_UTF8},
       {"DnsValidateName_W", (void*)&dns_DnsValidateName_W},

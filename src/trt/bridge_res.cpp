@@ -513,6 +513,58 @@ int TRT_STDCALL trt_EnumResourceNamesA(void* hmod, const char* type_a,
   return trt_EnumResourceNamesW(hmod, (const u16*)type_a, callback, param);
 }
 
+// Run 418 (BatteryInfoView): EnumResourceTypesW/A(HMODULE, callback, param)
+// -- walk the real .rsrc root directory and call the guest callback once per
+// resource type (id types as MAKEINTRESOURCE, named types as a string
+// pointer). FALSE from the callback stops the walk and still returns TRUE,
+// matching EnumResourceNamesW above. No image / no .rsrc / no callback
+// returns FALSE.
+static int enum_resource_types_impl(void* hmod, void* callback, i64 param,
+                                    int wide) {
+  trt_image* img = hmod ? trt_images_by_handle(hmod) : trt_images_first();
+  if (!img || !callback) return 0;
+  const u64 rsrc = rsrc_rva_of(img);
+  if (!rsrc) return 0;
+  const u8* dir = img->base + rsrc;
+  const u16 named = rd16r(dir + 12);
+  const u16 ided = rd16r(dir + 14);
+  const u32 count = (u32)(named + ided);
+  typedef int (TRT_STDCALL *enum_fn)(void*, const void*, i64);
+  const enum_fn cb = (enum_fn)(void*)callback;
+  const u8* entry = dir + 16;
+  for (u32 i = 0; i < count; ++i, entry += k_res_dir_entry_size) {
+    const u32 name_or_id = rd32r(entry);
+    const void* type_arg = nullptr;
+    char narrow[128];
+    if ((name_or_id & 0x80000000u) == 0) {
+      type_arg = (const void*)(uintptr_t)(name_or_id & 0xFFFFu);
+    } else {
+      const u64 str_abs = rsrc + (u64)(name_or_id & 0x7FFFFFFFu);
+      const u16 len = rd16r(img->base + str_abs);
+      const u16* wstr = (const u16*)(img->base + str_abs + 2);
+      if (wide) {
+        type_arg = wstr;
+      } else {
+        const u32 n = len < 127u ? len : 127u;
+        for (u32 k = 0; k < n; ++k)
+          narrow[k] = wstr[k] < 0x80 ? (char)wstr[k] : '?';
+        narrow[n] = 0;
+        type_arg = narrow;
+      }
+    }
+    if (!cb(hmod, type_arg, param)) return 1;  // stopped by callback
+  }
+  return 1;  // enumerated all
+}
+int TRT_STDCALL trt_EnumResourceTypesW(void* hmod, void* callback,
+                                       i64 param) {
+  return enum_resource_types_impl(hmod, callback, param, 1);
+}
+int TRT_STDCALL trt_EnumResourceTypesA(void* hmod, void* callback,
+                                       i64 param) {
+  return enum_resource_types_impl(hmod, callback, param, 0);
+}
+
 // EnumResourceLanguagesA(HMODULE, type, name, callback, param): walk the
 // real .rsrc tree type -> name -> lang and call the guest callback for each
 // language entry. A null callback is ERROR_INVALID_PARAMETER; a module with
@@ -644,6 +696,8 @@ static const trt_named_fn k_res_fns[] = {
     {"FreeResource", (void*)&trt_FreeResource},
     {"EnumResourceNamesW", (void*)&trt_EnumResourceNamesW},
     {"EnumResourceNamesA", (void*)&trt_EnumResourceNamesA},
+    {"EnumResourceTypesW", (void*)&trt_EnumResourceTypesW},
+    {"EnumResourceTypesA", (void*)&trt_EnumResourceTypesA},
     {"EnumResourceLanguagesA", (void*)&trt_EnumResourceLanguagesA},
     {"LoadStringW", (void*)&trt_LoadStringW},
     {"LoadStringA", (void*)&trt_LoadStringA},

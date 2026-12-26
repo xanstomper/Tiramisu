@@ -14141,6 +14141,63 @@ static void test_sweep3_patterns(void) {
           p_strcmpi("abc", "abd") < 0, "run417 _strcmpi case-insensitive");
   }
 
+  // Run 418: honest gap batch (rpcs3 / Door Kickers 2 / Hotline Miami /
+  // BatteryInfoView named surfaces). ilomilo vccorlib110 remains queued.
+  {
+    struct named { const char* mod; const char* fn; };
+    const named names[] = {
+        {"winmm.dll", "midiInPrepareHeader"},
+        {"winmm.dll", "midiInUnprepareHeader"},
+        {"winmm.dll", "midiInAddBuffer"},
+        {"kernel32.dll", "EnumResourceTypesW"},
+        {"kernel32.dll", "EnumResourceTypesA"},
+        {"comctl32.dll", "ImageList_Read"},
+        {"comctl32.dll", "ImageList_Write"},
+        {"cfgmgr32.dll", "CM_Open_DevNode_Key"},
+        {"setupapi.dll", "CM_Open_DevNode_Key"},
+        {"dnsapi.dll", "DnsQueryEx"},
+        {"pdh.dll", "PdhGetFormattedCounterArrayW"},
+        {"pdh.dll", "PdhGetFormattedCounterArrayA"},
+    };
+    bool all = true;
+    for (const named& n : names)
+      all = all && trt_resolve_export(n.mod, n.fn, 0) != nullptr;
+    check(all, "run418 gap batch imports resolve");
+    using midi_t = u32 (TRT_GUEST_ABI*)(void*, void*, u32);
+    auto p_midi = (midi_t)trt_resolve_export("winmm.dll",
+                                             "midiInAddBuffer", 0);
+    check(p_midi && p_midi(nullptr, nullptr, 0) == 5,
+          "run418 midiInAddBuffer no-device INVALHANDLE");
+    using cm_t = i32 (TRT_GUEST_ABI*)(u32, u32, u32, u32, void**, u32);
+    auto p_cm = (cm_t)trt_resolve_export("cfgmgr32.dll",
+                                         "CM_Open_DevNode_Key", 0);
+    void* hk = (void*)(uintptr_t)0x1234;
+    check(p_cm && p_cm(0, 0, 0, 0, &hk, 0) == 0x1B && hk == nullptr &&
+              p_cm(0, 0, 0, 0, nullptr, 0) == 0x03,
+          "run418 CM_Open_DevNode_Key CR_NO_REGISTRY_HANDLE");
+    using dns_t = u32 (TRT_GUEST_ABI*)(const u8*, u8*, void*);
+    auto p_dns = (dns_t)trt_resolve_export("dnsapi.dll", "DnsQueryEx", 0);
+    check(p_dns && p_dns(nullptr, nullptr, nullptr) == 87,
+          "run418 DnsQueryEx null request ERROR_INVALID_PARAMETER");
+    using ilw_t = int (TRT_GUEST_ABI*)(void*, void*);
+    auto p_ilw = (ilw_t)trt_resolve_export("comctl32.dll",
+                                           "ImageList_Write", 0);
+    check(p_ilw && p_ilw(nullptr, nullptr) == 0,
+          "run418 ImageList_Write invalid list FALSE");
+    using ert_t = int (TRT_STDCALL*)(void*, void*, i64);
+    auto p_ert = (ert_t)trt_resolve_export("kernel32.dll",
+                                           "EnumResourceTypesW", 0);
+    check(p_ert && p_ert(nullptr, nullptr, 0) == 0,
+          "run418 EnumResourceTypesW null callback FALSE");
+    using pdh_t = i32 (TRT_GUEST_ABI*)(void*, u32, u32*, u32*, void*);
+    auto p_pdh = (pdh_t)trt_resolve_export(
+        "pdh.dll", "PdhGetFormattedCounterArrayW", 0);
+    u32 bs = 0, ic = 0;
+    check(p_pdh && p_pdh(nullptr, 0x200, &bs, &ic, nullptr) ==
+                       (i32)0xC0000BBDu,
+          "run418 PdhGetFormattedCounterArrayW bad counter invalid");
+  }
+
   // Run 376: msvcp90.dll (VS2008) - Novetus + Dont Starve Together.
   {
     trt_bridge_register_msvcp90();

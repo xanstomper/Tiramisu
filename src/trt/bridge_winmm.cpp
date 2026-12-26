@@ -1637,6 +1637,18 @@ u32 TRT_GUEST_ABI trt_midiInGetID(void*, u32*) {
   // No MIDI input device is advertised and midiInOpen cannot create a handle.
   return 5;  // MMSYSERR_INVALHANDLE
 }
+// Run 418 (rpcs3): midiIn buffer trio. Same no-device truth as midiInGetID:
+// no handle can exist, so prepare/unprepare/add-buffer fail INVALHANDLE
+// instead of faking a queued input buffer.
+u32 TRT_GUEST_ABI trt_midiInPrepareHeader(void*, void*, u32) {
+  return 5;  // MMSYSERR_INVALHANDLE
+}
+u32 TRT_GUEST_ABI trt_midiInUnprepareHeader(void*, void*, u32) {
+  return 5;  // MMSYSERR_INVALHANDLE
+}
+u32 TRT_GUEST_ABI trt_midiInAddBuffer(void*, void*, u32) {
+  return 5;  // MMSYSERR_INVALHANDLE
+}
 
 
 // ---- Real MMIO RIFF/file/memory I/O (Call of Juarez Gunslinger) ----
@@ -2320,6 +2332,9 @@ int trt_bridge_register_winmm(void) {
       {"timeKillEvent", (void*)&trt_timeKillEvent},
       {"midiInGetNumDevs", (void*)&trt_midiInGetNumDevs},
       {"midiInGetID", (void*)&trt_midiInGetID},
+      {"midiInPrepareHeader", (void*)&trt_midiInPrepareHeader},
+      {"midiInUnprepareHeader", (void*)&trt_midiInUnprepareHeader},
+      {"midiInAddBuffer", (void*)&trt_midiInAddBuffer},
       {"mmioStringToFOURCCA", (void*)&trt_mmioStringToFOURCCA},
       {"mmioStringToFOURCCW", (void*)&trt_mmioStringToFOURCCW},
       {"mmioOpenA", (void*)&trt_mmioOpenA},

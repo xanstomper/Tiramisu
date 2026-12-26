@@ -344,6 +344,74 @@ i32 TRT_GUEST_ABI pdh_GetFormattedCounterValue(void* c, u32 format, u32* type,
   return 0;
 }
 
+// Run 418 (rpcs3): PdhGetFormattedCounterArrayW/A -- one item (this
+// bridge's counters are single-instance), PDH_MORE_DATA sizing when the
+// buffer is short, value semantics identical to
+// PdhGetFormattedCounterValue above.
+static i32 pdh_formatted_counter_array(void* c, u32 format, u32* buf_size,
+                                       u32* item_count, u8* items,
+                                       int wide) {
+  const uintptr_t v = (uintptr_t)c;
+  if (!buf_size || !item_count || v < 0x50450001ULL || v >= 0x50450101ULL)
+    return (i32)0xC0000BBDu;  // PDH_INVALID_ARGUMENT
+  std::string path;
+  {
+    std::lock_guard<std::mutex> lk(g_pdh_mu);
+    const int idx = (int)(v - 0x50450001ULL);
+    if (!g_pdh_counters[idx].used) return (i32)0xC0000BBCu;
+    path = g_pdh_counters[idx].path;
+  }
+  const u32 need = 32u;  // one PDH_FMT_COUNTERVALUE_ITEM on x64
+  if (!items || *buf_size < need) {
+    *buf_size = need;
+    *item_count = 1;
+    return (i32)0x800007D2u;  // PDH_MORE_DATA
+  }
+  static thread_local u16 name_w[256];
+  static thread_local char name_a[256];
+  size_t n = path.size() < 255 ? path.size() : 255;
+  for (size_t i = 0; i < n; ++i) {
+    name_a[i] = path[i];
+    name_w[i] = (u16)(u8)path[i];
+  }
+  name_a[n] = 0;
+  name_w[n] = 0;
+  memset(items, 0, need);
+  *(void**)(items + 0) = wide ? (void*)name_w : (void*)name_a;
+  // FmtValue at +16: CStatus@0, union@8 (same layout as the single API).
+  double val = 10.0;
+  if (ascii_contains_ci(path.c_str(), "available mbytes")) val = 4096.0;
+  else if (ascii_contains_ci(path.c_str(), "available bytes"))
+    val = 4096.0 * 1024.0 * 1024.0;
+  else if (ascii_contains_ci(path.c_str(), "processor time")) val = 12.5;
+  else if (ascii_contains_ci(path.c_str(), "committed bytes"))
+    val = 512.0 * 1024.0 * 1024.0;
+  if (format & 0x200u) {
+    memcpy(items + 24, &val, sizeof(double));
+  } else if (format & 0x400u) {
+    const i64 iv = (i64)val;
+    memcpy(items + 24, &iv, sizeof(i64));
+  } else {
+    const i32 iv = (i32)val;
+    memcpy(items + 24, &iv, sizeof(i32));
+  }
+  *buf_size = need;
+  *item_count = 1;
+  return 0;
+}
+i32 TRT_GUEST_ABI pdh_GetFormattedCounterArrayW(void* c, u32 format,
+                                                u32* buf_size,
+                                                u32* item_count, void* items) {
+  return pdh_formatted_counter_array(c, format, buf_size, item_count,
+                                     (u8*)items, 1);
+}
+i32 TRT_GUEST_ABI pdh_GetFormattedCounterArrayA(void* c, u32 format,
+                                                u32* buf_size,
+                                                u32* item_count, void* items) {
+  return pdh_formatted_counter_array(c, format, buf_size, item_count,
+                                     (u8*)items, 0);
+}
+
 i32 TRT_GUEST_ABI pdh_ValidatePathW(const u16* path) {
   return (path && path[0]) ? 0 : (i32)0xC0000BBDu;
 }
@@ -7795,6 +7863,10 @@ int trt_bridge_register_sys_extras(void) {
       {"PdhRemoveCounter", (void*)&pdh_RemoveCounter},
       {"PdhCollectQueryData", (void*)&pdh_CollectQueryData},
       {"PdhGetFormattedCounterValue", (void*)&pdh_GetFormattedCounterValue},
+      {"PdhGetFormattedCounterArrayW",
+       (void*)&pdh_GetFormattedCounterArrayW},
+      {"PdhGetFormattedCounterArrayA",
+       (void*)&pdh_GetFormattedCounterArrayA},
       {"PdhValidatePathW", (void*)&pdh_ValidatePathW},
       {"PdhValidatePathA", (void*)&pdh_ValidatePathA},
   };

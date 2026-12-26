@@ -1872,6 +1872,18 @@ i32 TRT_GUEST_ABI hid_CM_Locate_DevNodeW(u32* devinst, const u16* device_id, u32
   ascii[i] = 0;
   return hid_cm_locate_ascii(devinst, ascii);
 }
+// Run 418 (Door Kickers 2): CM_Open_DevNode_Key -- this bridge has no
+// per-devnode registry key to hand out, so answer CR_NO_REGISTRY_HANDLE
+// with the out handle nulled instead of inventing a key.
+i32 TRT_GUEST_ABI hid_CM_Open_DevNode_Key(u32 /*devinst*/, u32 /*sam*/,
+                                          u32 /*profile*/,
+                                          u32 /*disposition*/, void** phk,
+                                          u32 flags) {
+  if (!phk) return 0x03;  // CR_INVALID_POINTER
+  *phk = nullptr;
+  if (flags & ~0x301u) return 0x04;  // CR_INVALID_FLAG
+  return 0x1B;  // CR_NO_REGISTRY_HANDLE
+}
 i32 TRT_GUEST_ABI hid_CM_Get_Device_IDA(u32 devinst, char* buf, u32 buf_len, u32 flags);
 i32 TRT_GUEST_ABI hid_CM_Get_Device_IDW(u32 devinst, u16* buf, u32 buf_len, u32 flags) {
   if (!buf || buf_len == 0) return 0x03;  // CR_INVALID_POINTER
@@ -3119,6 +3131,7 @@ int trt_bridge_register_hid(void) {
        (void*)&trt_SetupGetInfDriverStoreLocationA},
       {"CM_Locate_DevNodeA", (void*)&hid_CM_Locate_DevNodeA},
       {"CM_Locate_DevNodeW", (void*)&hid_CM_Locate_DevNodeW},
+      {"CM_Open_DevNode_Key", (void*)&hid_CM_Open_DevNode_Key},
       {"CM_Get_Parent", (void*)&hid_CM_Get_Parent},
       {"CM_Get_Device_IDA", (void*)&hid_CM_Get_Device_IDA},
       {"CM_Get_Device_IDW", (void*)&hid_CM_Get_Device_IDW},
@@ -3143,6 +3156,7 @@ int trt_bridge_register_hid(void) {
   static const trt_named_fn k_cfgmgr32_fns[] = {
       {"CM_Locate_DevNodeA", (void*)&hid_CM_Locate_DevNodeA},
       {"CM_Locate_DevNodeW", (void*)&hid_CM_Locate_DevNodeW},
+      {"CM_Open_DevNode_Key", (void*)&hid_CM_Open_DevNode_Key},
       {"CM_Get_Parent", (void*)&hid_CM_Get_Parent},
       {"CM_Get_Device_IDA", (void*)&hid_CM_Get_Device_IDA},
       {"CM_Get_Device_IDW", (void*)&hid_CM_Get_Device_IDW},

@@ -321,6 +321,22 @@ int TRT_GUEST_ABI trt_ImageList_Destroy(void* himl) {
   return 1;
 }
 
+// Run 418 (Hotline Miami): ImageList_Read/Write serialize an imagelist to an
+// IStream in the comctl32 on-disk format, which this bridge does not
+// implement. Fail honestly (NULL / FALSE) rather than inventing a stream
+// format the guest would then trust.
+void* TRT_GUEST_ABI trt_ImageList_Read(void* stream) {
+  (void)stream;
+  log_line("comctl32: ImageList_Read -> NULL (stream format unsupported)");
+  return nullptr;
+}
+int TRT_GUEST_ABI trt_ImageList_Write(void* himl, void* stream) {
+  (void)stream;
+  if (!il_valid((trt_imagelist*)himl)) return 0;
+  log_line("comctl32: ImageList_Write -> FALSE (stream format unsupported)");
+  return 0;
+}
+
 int TRT_GUEST_ABI trt_ImageList_Add(void* himl, void* hbm_image, void* hbm_mask) {
   auto* l = (trt_imagelist*)himl;
   if (!il_valid(l)) return -1;
@@ -5214,6 +5230,8 @@ int trt_bridge_register_comctl(void) {
   static const trt_named_fn k_comctl32_fns[] = {
       {"ImageList_GetIconSize", (void*)&trt_ImageList_GetIconSize},
       {"ImageList_Create", (void*)&trt_ImageList_Create},
+      {"ImageList_Read", (void*)&trt_ImageList_Read},
+      {"ImageList_Write", (void*)&trt_ImageList_Write},
       {"ImageList_Destroy", (void*)&trt_ImageList_Destroy},
       {"ImageList_Add", (void*)&trt_ImageList_Add},
       {"ImageList_AddMasked", (void*)&trt_ImageList_AddMasked},
