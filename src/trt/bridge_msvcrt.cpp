@@ -11831,6 +11831,322 @@ extern "C" int trt_bridge_register_msvcp60(void) {
   return 0;
 }
 
+// Run 423: vccorlib110.dll (the WinRT C++/CX runtime) had NO module at all.
+// ilomilo-plus imports 48 of its names, launched three times, returned code19
+// (x86_execution) with 0 presents, so nothing the game builds from C++/CX ever
+// started. The honesty rules this table follows:
+//   - Heap::Allocate/Free and AllocateException/FreeException really allocate
+//     and free on the guest CRT heap (crt_malloc/crt_free).
+//   - __abi_FailFast and every __abi_WinRTraise*Exception never return on
+//     Windows: they log the exception kind (and the HRESULT for the COM form)
+//     and terminate, like msvcp60 _Xran/_Xlen and msvcrt raise/_invoke_watson.
+//   - The C++/CX ref-class layout is NOT established in this codebase, so the
+//     ref-class ctors never write guest fields: they record the instance in a
+//     side table keyed by the guest `this` and hand `this` back (the same
+//     honest-fail shape wmvcore/mantle use).
+//   - Anything with no model behind it (Platform::String, Platform::Type,
+//     boxing) returns null AND logs, so the next telemetry run names the real
+//     blocker instead of a silent zero.
+// The PE32 trap lane (x86_bridge.cpp) implements the same semantics with
+// guest memory and guest-width values.
+namespace {
+
+struct vccorlib_event_source {
+  std::vector<void*> targets;
+  std::vector<i64> tokens;
+};
+
+std::mutex g_vccorlib_mu;
+std::unordered_map<void*, vccorlib_event_source> g_vccorlib_events;
+// Guest ref-class instances, keyed by the guest `this`.
+std::unordered_map<void*, u32> g_vccorlib_instances;
+// Exception records created by CreateException/ReCreateException, keyed by the
+// guest-heap token handed back.
+std::unordered_map<void*, i32> g_vccorlib_exceptions;
+i64 g_vccorlib_next_token = 0;
+
+// A documented-null must name itself in the log the first few times instead of
+// returning 0 in silence.
+void vccorlib_note(const char* line) {
+  static std::mutex mu;
+  static std::unordered_map<std::string, unsigned> seen;
+  std::lock_guard<std::mutex> lk(mu);
+  if (seen[line]++ < 3) trt_core_log(line);
+}
+
+}  // namespace
+
+// Terminate the guest with the exception named. Never returns.
+static void vccorlib_terminate(u64 caller, const char* kind, i32 hr, bool has_hr) {
+  char line[192];
+  if (has_hr)
+    snprintf(line, sizeof(line), "vccorlib110: %s(hr=0x%08x) -> ExitProcess(3)",
+             kind, (u32)hr);
+  else
+    snprintf(line, sizeof(line), "vccorlib110: %s -> ExitProcess(3)", kind);
+  trt_core_log(line);
+  crt_exit_via(3, caller, kind);
+}
+
+// One stub per raise name (the mangled ABI differs only in the HRESULT arg).
+#define VCCORLIB_RAISE0(fname, kind)                                  \
+  static void TRT_GUEST_ABI fname(void) {                             \
+    vccorlib_terminate(CRT_GUEST_CALLER(), kind, 0, false);            \
+  }
+VCCORLIB_RAISE0(vccorlib_raise_access_denied, "__abi_WinRTraiseAccessDeniedException")
+VCCORLIB_RAISE0(vccorlib_raise_out_of_memory, "__abi_WinRTraiseOutOfMemoryException")
+VCCORLIB_RAISE0(vccorlib_raise_null_reference, "__abi_WinRTraiseNullReferenceException")
+VCCORLIB_RAISE0(vccorlib_raise_wrong_thread, "__abi_WinRTraiseWrongThreadException")
+VCCORLIB_RAISE0(vccorlib_raise_out_of_bounds, "__abi_WinRTraiseOutOfBoundsException")
+VCCORLIB_RAISE0(vccorlib_raise_disconnected, "__abi_WinRTraiseDisconnectedException")
+VCCORLIB_RAISE0(vccorlib_raise_not_implemented, "__abi_WinRTraiseNotImplementedException")
+VCCORLIB_RAISE0(vccorlib_raise_class_not_registered, "__abi_WinRTraiseClassNotRegisteredException")
+VCCORLIB_RAISE0(vccorlib_raise_invalid_cast, "__abi_WinRTraiseInvalidCastException")
+VCCORLIB_RAISE0(vccorlib_raise_operation_canceled, "__abi_WinRTraiseOperationCanceledException")
+VCCORLIB_RAISE0(vccorlib_raise_changed_state, "__abi_WinRTraiseChangedStateException")
+VCCORLIB_RAISE0(vccorlib_raise_failure, "__abi_WinRTraiseFailureException")
+VCCORLIB_RAISE0(vccorlib_raise_invalid_argument, "__abi_WinRTraiseInvalidArgumentException")
+VCCORLIB_RAISE0(vccorlib_raise_object_disposed, "__abi_WinRTraiseObjectDisposedException")
+#undef VCCORLIB_RAISE0
+
+static void TRT_GUEST_ABI vccorlib_raise_com(i32 hr) {
+  vccorlib_terminate(CRT_GUEST_CALLER(), "__abi_WinRTraiseCOMException", hr, true);
+}
+
+// __abi_FailFast is a non-continuable abort: same honest stop, no unwinding.
+static void TRT_GUEST_ABI vccorlib_fail_fast(void) {
+  vccorlib_terminate(CRT_GUEST_CALLER(), "__abi_FailFast", 0, false);
+}
+
+// ---- guest heap ----------------------------------------------------------
+static void* TRT_GUEST_ABI vccorlib_heap_allocate(u32 size) {
+  return crt_malloc(size);
+}
+static void TRT_GUEST_ABI vccorlib_heap_free(void* p) {
+  crt_free(p);
+}
+
+// ---- EventSource target tables -------------------------------------------
+// Keyed by the source slot pointer the guest passes. The EventLock argument is
+// IGNORED: this bridge has no guest lock primitive, and a single-threaded raise
+// is the common case, so the host mutex serialises the table instead.
+static void TRT_GUEST_ABI vccorlib_eventsource_initialize(void* source) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  g_vccorlib_events[source] = vccorlib_event_source();
+}
+static void TRT_GUEST_ABI vccorlib_eventsource_uninitialize(void* source) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  g_vccorlib_events.erase(source);
+}
+static i64 TRT_GUEST_ABI vccorlib_eventsource_add(void* source, void* target,
+                                                  void* /*lock*/) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  vccorlib_event_source& src = g_vccorlib_events[source];
+  const i64 token = ++g_vccorlib_next_token;  // unique and nonzero
+  src.targets.push_back(target);
+  src.tokens.push_back(token);
+  return token;
+}
+static void TRT_GUEST_ABI vccorlib_eventsource_remove(void* source,
+                                                      void* /*lock*/, i64 token) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  auto it = g_vccorlib_events.find(source);
+  if (it == g_vccorlib_events.end()) return;
+  for (size_t i = 0; i < it->second.tokens.size(); ++i) {
+    if (it->second.tokens[i] != token) continue;
+    it->second.tokens.erase(it->second.tokens.begin() + (long)i);
+    it->second.targets.erase(it->second.targets.begin() + (long)i);
+    return;
+  }
+}
+static void** TRT_GUEST_ABI vccorlib_eventsource_get_target_array(
+    void* source, void* /*lock*/) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  auto it = g_vccorlib_events.find(source);
+  if (it == g_vccorlib_events.end() || it->second.targets.empty()) return nullptr;
+  return it->second.targets.data();
+}
+static u32 TRT_GUEST_ABI vccorlib_eventsource_get_target_array_size(void* source) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  auto it = g_vccorlib_events.find(source);
+  return it == g_vccorlib_events.end() ? 0u : (u32)it->second.targets.size();
+}
+static void* TRT_GUEST_ABI vccorlib_eventsource_get_target_array_event(
+    void* source, u32 index) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  auto it = g_vccorlib_events.find(source);
+  if (it == g_vccorlib_events.end() || index >= it->second.targets.size())
+    return nullptr;
+  return it->second.targets[index];
+}
+
+// ---- ref-class ctors ------------------------------------------------------
+// No guest field is written: the instance is recorded and `this` returned.
+#define VCCORLIB_CTOR(fname, kind)                                   \
+  static void* TRT_GUEST_ABI fname(void* self) {                     \
+    if (self) {                                                      \
+      std::lock_guard<std::mutex> lk(g_vccorlib_mu);                  \
+      g_vccorlib_instances[self] = kind;                              \
+    }                                                                \
+    return self;                                                     \
+  }
+VCCORLIB_CTOR(vccorlib_object_ctor, 1)
+VCCORLIB_CTOR(vccorlib_delegate_ctor, 2)
+VCCORLIB_CTOR(vccorlib_failure_exception_ctor, 3)
+VCCORLIB_CTOR(vccorlib_out_of_memory_exception_ctor, 4)
+VCCORLIB_CTOR(vccorlib_disconnected_exception_ctor, 5)
+VCCORLIB_CTOR(vccorlib_changed_state_exception_ctor, 6)
+VCCORLIB_CTOR(vccorlib_null_reference_exception_ctor, 7)
+VCCORLIB_CTOR(vccorlib_out_of_bounds_exception_ctor, 8)
+#undef VCCORLIB_CTOR
+
+// ---- casts and exception records -----------------------------------------
+// Platform::String is a ref-counted Platform::Object subclass; with no String
+// model here the cast is identity on the token.
+static void* TRT_GUEST_ABI vccorlib_cast_string_to_object(void* str) {
+  return str;
+}
+static void* TRT_GUEST_ABI vccorlib_cast_object_to_string(int throw_if_not_string,
+                                                          void* obj) {
+  if (!obj && throw_if_not_string) {
+    // E_NOINTERFACE surfaced as InvalidCastException, exactly as C++/CX does.
+    vccorlib_terminate(CRT_GUEST_CALLER(),
+                       "__abi_cast_Object_to_String(null, throw)", (i32)0x80004002u,
+                       true);
+    return nullptr;
+  }
+  return obj;
+}
+
+// CreateException/ReCreateException hand back a side-table record in guest-heap
+// memory carrying the HRESULT; no Platform::Exception field layout is assumed.
+static void* TRT_GUEST_ABI vccorlib_create_exception(i32 hr) {
+  void* rec = crt_calloc(1, 16);
+  if (!rec) return nullptr;
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  g_vccorlib_exceptions[rec] = hr;
+  return rec;
+}
+static i32 TRT_GUEST_ABI vccorlib_recreate_from_exception(void* e) {
+  std::lock_guard<std::mutex> lk(g_vccorlib_mu);
+  auto it = g_vccorlib_exceptions.find(e);
+  if (it == g_vccorlib_exceptions.end()) {
+    vccorlib_note("vccorlib110: ReCreateFromException on an unknown record -> E_FAIL");
+    return (i32)0x80004005u;
+  }
+  return it->second;
+}
+
+// ---- documented nulls ----------------------------------------------------
+static void* TRT_GUEST_ABI vccorlib_exception_message(void* /*self*/) {
+  vccorlib_note("vccorlib110: Exception::Message::get -> null "
+                "(no Platform::String model)");
+  return nullptr;
+}
+static void* TRT_GUEST_ABI vccorlib_int32_to_string(void* /*self*/) {
+  vccorlib_note("vccorlib110: int32::ToString -> null "
+                "(no Platform::String model)");
+  return nullptr;
+}
+static void* TRT_GUEST_ABI vccorlib_object_to_string(void* /*obj*/,
+                                                     int /*throw_if_null*/) {
+  vccorlib_note("vccorlib110: __abi_ObjectToString -> null "
+                "(no Platform::String model)");
+  return nullptr;
+}
+static void* TRT_GUEST_ABI vccorlib_make_type_id(const void* /*desc*/) {
+  vccorlib_note("vccorlib110: __abi_make_type_id -> null "
+                "(no C++/CX type model)");
+  return nullptr;
+}
+static void* TRT_GUEST_ABI vccorlib_create_value(void* /*type*/,
+                                                 const void* /*value*/) {
+  vccorlib_note("vccorlib110: CreateValue -> null Object (boxing unsupported)");
+  return nullptr;
+}
+static void* TRT_GUEST_ABI vccorlib_get_ibox_vtable(void* /*box*/) {
+  vccorlib_note("vccorlib110: GetIBoxVtable -> null (boxing unsupported)");
+  return nullptr;
+}
+static void* TRT_GUEST_ABI vccorlib_get_ibox_array_vtable(void* /*box*/) {
+  vccorlib_note("vccorlib110: GetIBoxArrayVtable -> null (boxing unsupported)");
+  return nullptr;
+}
+
+// GetCmdArguments(int* argc) -> wchar_t**: the host CRT table tracks exactly
+// one wide argv (g_wargv_arr, the same array __wgetmainargs hands out); there
+// is no wide command-line string here to split, so argc is that argv's count.
+// The PE32 lane splits the wider argv it already builds (x86_crt_ensure_argv).
+static u16** TRT_GUEST_ABI vccorlib_get_cmd_arguments(i32* argc) {
+  if (argc) *argc = 1;
+  return g_wargv_arr;
+}
+
+extern "C" int trt_bridge_register_vccorlib110(void) {
+  static const trt_named_fn k_vccorlib110_fns[] = {
+      // raise family: never returns
+      {"?__abi_WinRTraiseAccessDeniedException@@YGXXZ", (void*)&vccorlib_raise_access_denied},
+      {"?__abi_WinRTraiseOutOfMemoryException@@YGXXZ", (void*)&vccorlib_raise_out_of_memory},
+      {"?__abi_WinRTraiseCOMException@@YGXJ@Z", (void*)&vccorlib_raise_com},
+      {"?__abi_WinRTraiseNullReferenceException@@YGXXZ", (void*)&vccorlib_raise_null_reference},
+      {"?__abi_WinRTraiseWrongThreadException@@YGXXZ", (void*)&vccorlib_raise_wrong_thread},
+      {"?__abi_WinRTraiseOutOfBoundsException@@YGXXZ", (void*)&vccorlib_raise_out_of_bounds},
+      {"?__abi_WinRTraiseDisconnectedException@@YGXXZ", (void*)&vccorlib_raise_disconnected},
+      {"?__abi_WinRTraiseNotImplementedException@@YGXXZ", (void*)&vccorlib_raise_not_implemented},
+      {"?__abi_FailFast@@YGXXZ", (void*)&vccorlib_fail_fast},
+      {"?__abi_WinRTraiseClassNotRegisteredException@@YGXXZ", (void*)&vccorlib_raise_class_not_registered},
+      {"?__abi_WinRTraiseInvalidCastException@@YGXXZ", (void*)&vccorlib_raise_invalid_cast},
+      {"?__abi_WinRTraiseOperationCanceledException@@YGXXZ", (void*)&vccorlib_raise_operation_canceled},
+      {"?__abi_WinRTraiseChangedStateException@@YGXXZ", (void*)&vccorlib_raise_changed_state},
+      {"?__abi_WinRTraiseFailureException@@YGXXZ", (void*)&vccorlib_raise_failure},
+      {"?__abi_WinRTraiseInvalidArgumentException@@YGXXZ", (void*)&vccorlib_raise_invalid_argument},
+      {"?__abi_WinRTraiseObjectDisposedException@@YGXXZ", (void*)&vccorlib_raise_object_disposed},
+      // ref-class ctors: side-table record only, `this` returned
+      {"??0Object@Platform@@Q$AAA@XZ", (void*)&vccorlib_object_ctor},
+      {"??0Delegate@Platform@@Q$AAA@XZ", (void*)&vccorlib_delegate_ctor},
+      {"??0FailureException@Platform@@Q$AAA@XZ", (void*)&vccorlib_failure_exception_ctor},
+      {"??0OutOfMemoryException@Platform@@Q$AAA@XZ", (void*)&vccorlib_out_of_memory_exception_ctor},
+      {"??0DisconnectedException@Platform@@Q$AAA@XZ", (void*)&vccorlib_disconnected_exception_ctor},
+      {"??0ChangedStateException@Platform@@Q$AAA@XZ", (void*)&vccorlib_changed_state_exception_ctor},
+      {"??0NullReferenceException@Platform@@Q$AAA@XZ", (void*)&vccorlib_null_reference_exception_ctor},
+      {"??0OutOfBoundsException@Platform@@Q$AAA@XZ", (void*)&vccorlib_out_of_bounds_exception_ctor},
+      // guest heap
+      {"?Allocate@Heap@Details@Platform@@SAPAXI@Z", (void*)&vccorlib_heap_allocate},
+      {"?Free@Heap@Details@Platform@@SAXPAX@Z", (void*)&vccorlib_heap_free},
+      {"?AllocateException@Heap@Details@Platform@@SAPAXI@Z", (void*)&vccorlib_heap_allocate},
+      {"?FreeException@Heap@Details@Platform@@SAXPAX@Z", (void*)&vccorlib_heap_free},
+      // EventSource target tables (the truncated telemetry names are registered
+      // in their full standard form; the PE32 lane prefix-matches variants)
+      {"?EventSourceInitialize@Details@Platform@@YGXPAPAX@Z", (void*)&vccorlib_eventsource_initialize},
+      {"?EventSourceUninitialize@Details@Platform@@YGXPAPAX@Z", (void*)&vccorlib_eventsource_uninitialize},
+      {"?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z", (void*)&vccorlib_eventsource_get_target_array_event},
+      {"?EventSourceGetTargetArray@Details@Platform@@YGPAXPAXPAUEventLock@12@@Z", (void*)&vccorlib_eventsource_get_target_array},
+      {"?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z", (void*)&vccorlib_eventsource_get_target_array_size},
+      {"?EventSourceAdd@Details@Platform@@YG?AVEventRegistrationToken@Foundation@Windows@@PAPAXPAXPAUEventLock@12@@Z", (void*)&vccorlib_eventsource_add},
+      {"?EventSourceRemove@Details@Platform@@YGXPAPAXPAUEventLock@12@VEventRegistrationToken@Foundation@Windows@@@Z", (void*)&vccorlib_eventsource_remove},
+      // exceptions
+      {"?CreateException@Exception@Platform@@SAP$AAV12@H@Z", (void*)&vccorlib_create_exception},
+      {"?ReCreateException@Exception@Platform@@SAP$AAV12@H@Z", (void*)&vccorlib_create_exception},
+      {"?ReCreateFromException@Details@Platform@@YGJP$AAVException@2@@Z", (void*)&vccorlib_recreate_from_exception},
+      {"?get@Message@Exception@Platform@@Q$AAAP$AAVString@3@XZ", (void*)&vccorlib_exception_message},
+      // casts (identity: String is an Object subclass)
+      {"?__abi_cast_String_to_Object@__abi_details@@YGP$AAVObject@Platform@@P$AAVString@2@@Z", (void*)&vccorlib_cast_string_to_object},
+      {"?__abi_cast_Object_to_String@__abi_details@@YGP$AAVString@Platform@@_NP$AAVObject@2@@Z", (void*)&vccorlib_cast_object_to_string},
+      // documented nulls
+      {"?ToString@int32@default@@QAAP$AAVString@Platform@@XZ", (void*)&vccorlib_int32_to_string},
+      {"?__abi_ObjectToString@__abi_details@@YGP$AAVString@Platform@@P$AAVObject@3@_N@Z", (void*)&vccorlib_object_to_string},
+      {"?__abi_make_type_id@@YGP$AAVType@Platform@@ABU__abi_type_descriptor@@@Z", (void*)&vccorlib_make_type_id},
+      {"?CreateValue@Details@Platform@@YGP$AAVObject@2@P$AAVType@2@PBX@Z", (void*)&vccorlib_create_value},
+      {"?GetIBoxVtable@Details@Platform@@YGPAXPAX@Z", (void*)&vccorlib_get_ibox_vtable},
+      {"?GetIBoxArrayVtable@Details@Platform@@YGPAXPAX@Z", (void*)&vccorlib_get_ibox_array_vtable},
+      // startup
+      {"?GetCmdArguments@Details@Platform@@YAPAPA_WPAH@Z", (void*)&vccorlib_get_cmd_arguments},
+  };
+  trt_module_register("vccorlib110.dll", TRT_ROUTE_SYSTEM, k_vccorlib110_fns,
+                      (int)(sizeof(k_vccorlib110_fns) / sizeof(k_vccorlib110_fns[0])));
+  return 0;
+}
+
 // Run 376: msvcp90.dll (VS2008 C++ runtime) had NO module at all. Telemetry:
 // novetus-windows-beta returned code11 (native_mapping) and Dont Starve
 // Together returned code19 on released 0.2.71.0, both naming ~50 missing

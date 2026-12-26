@@ -13146,6 +13146,8 @@ int trt_bridge_register_kernel32(void) {
     trt_bridge_register_msvcp90();
     extern int trt_bridge_register_msvcp60(void);
     trt_bridge_register_msvcp60();
+    extern int trt_bridge_register_vccorlib110(void);
+    trt_bridge_register_vccorlib110();
   }
   // kernel32 .rsrc resource lookup & enumeration (EnumResourceNamesW / FindResource*)
   {

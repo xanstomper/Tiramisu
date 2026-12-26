@@ -3364,6 +3364,23 @@ int TRT_GUEST_ABI wt_CryptCATClose(void*) {
   return 0;
 }
 
+// run429: CARL (Unity, 0.2.71.0, 8 launches) enumerates catalogs by hash
+// before exiting 127; CryptCATAdminAcquireContext already fails here, so no
+// admin/catalog context ever exists. Enumeration returns no catalog (NULL)
+// and info-from-context fails: honest no-catalog answers, never a fake
+// CATALOG_INFO. (The CryptMsgClose/GetParam siblings CARL named already
+// resolve from run385/390, batched in master.)
+void* TRT_GUEST_ABI wt_CryptCATAdminEnumCatalogFromHash(void* admin,
+    const u8* /*hash*/, u32 /*hash_len*/, u32 /*flags*/, void** /*prev*/) {
+  trt_SetLastError(admin ? 1168 : 6);  // ERROR_NOT_FOUND / ERROR_INVALID_HANDLE
+  return nullptr;
+}
+int TRT_GUEST_ABI wt_CryptCATCatalogInfoFromContext(void* /*cat*/,
+    void* /*info*/, u32 /*flags*/) {
+  trt_SetLastError(6);  // ERROR_INVALID_HANDLE (no catalog was issued)
+  return 0;
+}
+
 void* TRT_GUEST_ABI wt_HelperNull(void*) { return nullptr; }
 
 // WinVerifyTrust never produces provider state here (TRUST_E_NOSIGNATURE),
@@ -8149,6 +8166,10 @@ int trt_bridge_register_sys_extras(void) {
       {"CryptCATOpen", (void*)&wt_CryptCATOpen},
       {"CryptCATEnumerateMember", (void*)&wt_CryptCATEnumerateMember},
       {"CryptCATClose", (void*)&wt_CryptCATClose},
+      {"CryptCATAdminEnumCatalogFromHash",
+       (void*)&wt_CryptCATAdminEnumCatalogFromHash},
+      {"CryptCATCatalogInfoFromContext",
+       (void*)&wt_CryptCATCatalogInfoFromContext},
       {"WTHelperGetProvSignerFromChain", (void*)&wt_HelperNull},
       {"WTHelperProvDataFromStateData", (void*)&wt_HelperNull},
       {"WTHelperGetProvCertFromChain", (void*)&wt_GetProvCertFromChain},

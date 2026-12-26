@@ -14,6 +14,7 @@ int trt_bridge_register_vcruntime_fallback(void);
 int trt_bridge_register_msvcp120(void);
 int trt_bridge_register_msvcp90(void);
 int trt_bridge_register_msvcp60(void);
+int trt_bridge_register_vccorlib110(void);
 i64 TRT_GUEST_ABI trt_msvcp_query_perf_counter(void);
 i64 TRT_GUEST_ABI trt_msvcp_query_perf_frequency(void);
 u32 trt_crt_type_hash32(const char* name);

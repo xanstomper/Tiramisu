@@ -7948,6 +7948,67 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"msvcp80","?begin@?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE?AV?$_String_iterator@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@2@XZ",1},
         {"msvcp80","??0?$basic_string@_WU?$char_traits@_W@std@@V?$allocator@_W@2@@std@@QAE@PB_W@Z",1},
         {"msvcp80","?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEXXZ",0},
+        // Run 423: vccorlib110 (WinRT C++/CX) - ilomilo-plus imports 48 names
+        // and the lane had no arity entry for any of them, so each call fell
+        // back to the 4-argument guess and popped the wrong stack. Words are
+        // the STACK dwords (thiscall `this` lives in ECX; an 8-byte struct is
+        // two stack words; a return-by-value struct fits EDX:EAX and adds no
+        // word). The three telemetry-truncated names use their full standard
+        // forms.
+        {"vccorlib110","?__abi_WinRTraiseAccessDeniedException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseOutOfMemoryException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseCOMException@@YGXJ@Z",1},
+        {"vccorlib110","?__abi_WinRTraiseNullReferenceException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseWrongThreadException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseOutOfBoundsException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseDisconnectedException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseNotImplementedException@@YGXXZ",0},
+        {"vccorlib110","?__abi_FailFast@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseClassNotRegisteredException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseInvalidCastException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseOperationCanceledException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseChangedStateException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseFailureException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseInvalidArgumentException@@YGXXZ",0},
+        {"vccorlib110","?__abi_WinRTraiseObjectDisposedException@@YGXXZ",0},
+        {"vccorlib110","??0Object@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0Delegate@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0FailureException@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0OutOfMemoryException@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0DisconnectedException@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0ChangedStateException@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0NullReferenceException@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","??0OutOfBoundsException@Platform@@Q$AAA@XZ",0},
+        {"vccorlib110","?Allocate@Heap@Details@Platform@@SAPAXI@Z",1},
+        {"vccorlib110","?AllocateException@Heap@Details@Platform@@SAPAXI@Z",1},
+        {"vccorlib110","?Free@Heap@Details@Platform@@SAXPAX@Z",1},
+        {"vccorlib110","?FreeException@Heap@Details@Platform@@SAXPAX@Z",1},
+        {"vccorlib110","?EventSourceInitialize@Details@Platform@@YGXPAPAX@Z",1},
+        {"vccorlib110","?EventSourceUninitialize@Details@Platform@@YGXPAPAX@Z",1},
+        {"vccorlib110","?EventSourceGetTargetArray@Details@Platform@@YGPAXPAXPAUEventLock@12@@Z",2},
+        {"vccorlib110","?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z",1},
+        {"vccorlib110","?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z",2},
+        // source slot, target, EventLock -- token returns in EDX:EAX
+        {"vccorlib110","?EventSourceAdd@Details@Platform@@YG?AVEventRegistrationToken@Foundation@Windows@@PAPAXPAXPAUEventLock@12@@Z",3},
+        // source slot, EventLock, EventRegistrationToken (8 bytes / 2 words)
+        {"vccorlib110","?EventSourceRemove@Details@Platform@@YGXPAPAXPAUEventLock@12@VEventRegistrationToken@Foundation@Windows@@@Z",4},
+        {"vccorlib110","?CreateException@Exception@Platform@@SAP$AAV12@H@Z",1},
+        {"vccorlib110","?ReCreateException@Exception@Platform@@SAP$AAV12@H@Z",1},
+        {"vccorlib110","?ReCreateFromException@Details@Platform@@YGJP$AAVException@2@@Z",1},
+        {"vccorlib110","?get@Message@Exception@Platform@@Q$AAAP$AAVString@3@XZ",0},
+        {"vccorlib110","?__abi_cast_String_to_Object@__abi_details@@YGP$AAVObject@Platform@@P$AAVString@2@@Z",1},
+        // bool throw-if-not-string, Object^
+        {"vccorlib110","?__abi_cast_Object_to_String@__abi_details@@YGP$AAVString@Platform@@_NP$AAVObject@2@@Z",2},
+        {"vccorlib110","?ToString@int32@default@@QAAP$AAVString@Platform@@XZ",0},
+        {"vccorlib110","?__abi_ObjectToString@__abi_details@@YGP$AAVString@Platform@@P$AAVObject@3@_N@Z",2},
+        {"vccorlib110","?__abi_make_type_id@@YGP$AAVType@Platform@@ABU__abi_type_descriptor@@@Z",1},
+        {"vccorlib110","?CreateValue@Details@Platform@@YGP$AAVObject@2@P$AAVType@2@PBX@Z",2},
+        {"vccorlib110","?GetIBoxVtable@Details@Platform@@YGPAXPAX@Z",1},
+        {"vccorlib110","?GetIBoxArrayVtable@Details@Platform@@YGPAXPAX@Z",1},
+        {"vccorlib110","?GetCmdArguments@Details@Platform@@YAPAPA_WPAH@Z",1},
+        // Run 429: CARL catalog enumeration (wintrust), absent from gen table.
+        {"wintrust","CryptCATAdminEnumCatalogFromHash",5},
+        {"wintrust","CryptCATCatalogInfoFromContext",3},
         // Run 422: the same launch's os-fallback names (fopen_s=3 already
         // answers above). Without these the trap lane guesses 4 words and
         // pops the wrong stack.
@@ -8772,6 +8833,8 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
         if (sym_eq(symbol, "CryptCATOpen")) P(0x1);
         if (sym_eq(symbol, "CryptCATEnumerateMember")) P(0x0);
         if (sym_eq(symbol, "CryptCATClose")) P(0x0);
+        if (sym_eq(symbol, "CryptCATAdminEnumCatalogFromHash")) P(0x12);
+        if (sym_eq(symbol, "CryptCATCatalogInfoFromContext")) P(0x2);
     }
     if (mod_eq(module, "userenv")) {
         if (sym_eq(symbol, "DeriveAppContainerSidFromAppContainerName"))
@@ -10329,6 +10392,19 @@ struct x86_crt_state {
     std::unordered_map<uint32_t, std::shared_ptr<concrt_cs>> guest_cs;
     std::unordered_map<uint32_t, std::shared_ptr<std::condition_variable_any>>
         guest_cnd;
+    // Run 423: vccorlib110 (WinRT C++/CX) side tables. Guest pointers and
+    // guest-width values only -- the ref-class field layout is not modelled.
+    std::mutex vccorlib_guard;
+    struct vccorlib_source {
+        std::vector<uint32_t> targets;
+        std::vector<uint64_t> tokens;
+    };
+    std::unordered_map<uint32_t, vccorlib_source> vccorlib_events;
+    std::unordered_map<uint32_t, uint32_t> vccorlib_instances;   // guest this -> ctor kind
+    std::unordered_map<uint32_t, uint32_t> vccorlib_exceptions;  // guest record -> HRESULT
+    uint32_t vccorlib_target_array_va = 0;  // guest copy of a target list
+    uint32_t vccorlib_target_array_cap = 0;
+    uint64_t vccorlib_next_token = 0;
     uint32_t se_translator = 0;
     // Wine-port (msvcr80/100/120 file IO): per-context fd table + guest cells.
     // Small int fd -> host fd (from _open) / host FILE* (from _fdopen).
@@ -12426,6 +12502,274 @@ static int x86_special_crt_cpp_and_seh(x86_context* ctx, const char* module,
             ctx->execution = X86_EXEC_GUEST_ERROR;
             ctx->running = 0;
             *out = 0; return 1;
+        }
+    }
+
+    // Run 423: vccorlib110.dll (WinRT C++/CX runtime) -- ilomilo-plus imports
+    // all 48 of these and returned code19 (x86_execution) with 0 presents.
+    // Real semantics where the contract is known: the Heap pair allocates in
+    // GUEST memory, the raise family never returns (the guest stops, like
+    // msvcp60 _Xran), EventSource keeps a target list per source slot with
+    // guest-memory arrays and guest-width tokens, and GetCmdArguments hands
+    // back the wide argv the bridge already builds. The C++/CX ref-class field
+    // layout is NOT modelled: the ctors record the instance in a side table
+    // and return `this` without writing a guest field. Names telemetry cut at
+    // 80 chars are prefix-matched so a variant tail still resolves.
+    if (mod_eq(module, "vccorlib110")) {
+        x86_crt_state& st = x86_crt_for(ctx);
+        const uint32_t self = ctx->regs.ecx;
+        const char* sym = symbol;
+        auto pref = [&](const char* p) { return strncmp(sym, p, strlen(p)) == 0; };
+        // The raise family never returns on Windows: log the kind (and HRESULT
+        // for the COM form) and stop the guest honestly.
+        auto raise_stop = [&](const char* kind, uint32_t hr, bool has_hr) {
+            char line[160];
+            if (has_hr)
+                snprintf(line, sizeof(line), "x86: vccorlib110 %s(hr=0x%08x)", kind, hr);
+            else
+                snprintf(line, sizeof(line), "x86: vccorlib110 %s", kind);
+            if (ctx->log) ctx->log(line);
+            ctx->execution = X86_EXEC_GUEST_ERROR;
+            ctx->running = 0;
+            *out = 0;
+        };
+        static const struct { const char* sym; const char* kind; } k_raises[] = {
+            {"?__abi_WinRTraiseAccessDeniedException@@YGXXZ", "__abi_WinRTraiseAccessDeniedException"},
+            {"?__abi_WinRTraiseOutOfMemoryException@@YGXXZ", "__abi_WinRTraiseOutOfMemoryException"},
+            {"?__abi_WinRTraiseNullReferenceException@@YGXXZ", "__abi_WinRTraiseNullReferenceException"},
+            {"?__abi_WinRTraiseWrongThreadException@@YGXXZ", "__abi_WinRTraiseWrongThreadException"},
+            {"?__abi_WinRTraiseOutOfBoundsException@@YGXXZ", "__abi_WinRTraiseOutOfBoundsException"},
+            {"?__abi_WinRTraiseDisconnectedException@@YGXXZ", "__abi_WinRTraiseDisconnectedException"},
+            {"?__abi_WinRTraiseNotImplementedException@@YGXXZ", "__abi_WinRTraiseNotImplementedException"},
+            {"?__abi_WinRTraiseClassNotRegisteredException@@YGXXZ", "__abi_WinRTraiseClassNotRegisteredException"},
+            {"?__abi_WinRTraiseInvalidCastException@@YGXXZ", "__abi_WinRTraiseInvalidCastException"},
+            {"?__abi_WinRTraiseOperationCanceledException@@YGXXZ", "__abi_WinRTraiseOperationCanceledException"},
+            {"?__abi_WinRTraiseChangedStateException@@YGXXZ", "__abi_WinRTraiseChangedStateException"},
+            {"?__abi_WinRTraiseFailureException@@YGXXZ", "__abi_WinRTraiseFailureException"},
+            {"?__abi_WinRTraiseInvalidArgumentException@@YGXXZ", "__abi_WinRTraiseInvalidArgumentException"},
+            {"?__abi_WinRTraiseObjectDisposedException@@YGXXZ", "__abi_WinRTraiseObjectDisposedException"},
+            {"?__abi_FailFast@@YGXXZ", "__abi_FailFast"},
+        };
+        for (const auto& r : k_raises) {
+            if (!sym_eq(sym, r.sym)) continue;
+            raise_stop(r.kind, 0, false);
+            return 1;
+        }
+        if (sym_eq(sym, "?__abi_WinRTraiseCOMException@@YGXJ@Z")) {
+            raise_stop("__abi_WinRTraiseCOMException", args[0], true);
+            return 1;
+        }
+
+        // ---- guest heap ----------------------------------------------------
+        if (sym_eq(sym, "?Allocate@Heap@Details@Platform@@SAPAXI@Z") ||
+            sym_eq(sym, "?AllocateException@Heap@Details@Platform@@SAPAXI@Z")) {
+            *out = x86_guest_alloc(ctx, args[0], 0);
+            return 1;
+        }
+        if (sym_eq(sym, "?Free@Heap@Details@Platform@@SAXPAX@Z") ||
+            sym_eq(sym, "?FreeException@Heap@Details@Platform@@SAXPAX@Z")) {
+            if (args[0]) x86_guest_free(ctx, args[0]);
+            *out = 0;
+            return 1;
+        }
+
+        // ---- EventSource target lists --------------------------------------
+        // Keyed by the source slot pointer the guest passes. The EventLock
+        // argument is IGNORED: this bridge has no guest lock primitive, and a
+        // single-threaded raise is the common case, so the guest mutex below
+        // serialises the table instead.
+        if (sym_eq(sym, "?EventSourceInitialize@Details@Platform@@YGXPAPAX@Z")) {
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            st.vccorlib_events[args[0]] = x86_crt_state::vccorlib_source();
+            *out = 0;
+            return 1;
+        }
+        if (sym_eq(sym, "?EventSourceUninitialize@Details@Platform@@YGXPAPAX@Z")) {
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            st.vccorlib_events.erase(args[0]);
+            *out = 0;
+            return 1;
+        }
+        if (pref("?EventSourceAdd@Details@Platform@@YG")) {
+            // EventRegistrationToken is an 8-byte struct, so MSVC x86 returns
+            // it in EDX:EAX and no hidden out pointer takes args[0].
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            x86_crt_state::vccorlib_source& src = st.vccorlib_events[args[0]];
+            const uint64_t token = ++st.vccorlib_next_token;  // unique, nonzero
+            src.targets.push_back(args[1]);
+            src.tokens.push_back(token);
+            ctx->regs.edx = (uint32_t)(token >> 32);
+            *out = (uint32_t)(token & 0xFFFFFFFFu);
+            return 1;
+        }
+        if (pref("?EventSourceRemove@Details@Platform@@YG")) {
+            const uint64_t token = ((uint64_t)args[3] << 32) | (uint64_t)args[2];
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            auto it = st.vccorlib_events.find(args[0]);
+            if (it != st.vccorlib_events.end()) {
+                for (size_t i = 0; i < it->second.tokens.size(); ++i) {
+                    if (it->second.tokens[i] != token) continue;
+                    it->second.tokens.erase(it->second.tokens.begin() + (long)i);
+                    it->second.targets.erase(it->second.targets.begin() + (long)i);
+                    break;
+                }
+            }
+            *out = 0;
+            return 1;
+        }
+        if (sym_eq(sym, "?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z")) {
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            auto it = st.vccorlib_events.find(args[0]);
+            *out = it == st.vccorlib_events.end()
+                       ? 0u : (uint32_t)it->second.targets.size();
+            return 1;
+        }
+        if (sym_eq(sym, "?EventSourceGetTargetArray@Details@Platform@@YGPAXPAXPAUEventLock@12@@Z")) {
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            auto it = st.vccorlib_events.find(args[0]);
+            const uint32_t n = it == st.vccorlib_events.end()
+                                   ? 0u : (uint32_t)it->second.targets.size();
+            if (!n) {
+                *out = 0;
+                return 1;
+            }
+            // The guest reads targets through GUEST addresses, so the list is
+            // copied into guest memory and kept until the next refresh.
+            if (st.vccorlib_target_array_cap < n) {
+                if (st.vccorlib_target_array_va)
+                    x86_guest_free(ctx, st.vccorlib_target_array_va);
+                st.vccorlib_target_array_va = x86_guest_alloc(ctx, n * 4u, 0);
+                st.vccorlib_target_array_cap = st.vccorlib_target_array_va ? n : 0;
+            }
+            if (!st.vccorlib_target_array_va) {
+                *out = 0;
+                return 1;
+            }
+            for (uint32_t i = 0; i < n; ++i)
+                x86_mem_write32(ctx, st.vccorlib_target_array_va + i * 4u,
+                                it->second.targets[i]);
+            *out = st.vccorlib_target_array_va;
+            return 1;
+        }
+        if (sym_eq(sym, "?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z")) {
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            auto it = st.vccorlib_events.find(args[0]);
+            *out = (it == st.vccorlib_events.end() ||
+                    (size_t)args[1] >= it->second.targets.size())
+                       ? 0u : it->second.targets[args[1]];
+            return 1;
+        }
+
+        // ---- ref-class ctors --------------------------------------------
+        // No guest field is written: the instance is recorded and `this`
+        // returned (C++/CX ref-class layout is not established here).
+        static const struct { const char* sym; uint32_t kind; } k_ctors[] = {
+            {"??0Object@Platform@@Q$AAA@XZ", 1},
+            {"??0Delegate@Platform@@Q$AAA@XZ", 2},
+            {"??0FailureException@Platform@@Q$AAA@XZ", 3},
+            {"??0OutOfMemoryException@Platform@@Q$AAA@XZ", 4},
+            {"??0DisconnectedException@Platform@@Q$AAA@XZ", 5},
+            {"??0ChangedStateException@Platform@@Q$AAA@XZ", 6},
+            {"??0NullReferenceException@Platform@@Q$AAA@XZ", 7},
+            {"??0OutOfBoundsException@Platform@@Q$AAA@XZ", 8},
+        };
+        for (const auto& c : k_ctors) {
+            if (!sym_eq(sym, c.sym)) continue;
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            if (self) st.vccorlib_instances[self] = c.kind;
+            *out = self;
+            return 1;
+        }
+
+        // ---- exception records ------------------------------------------
+        if (sym_eq(sym, "?CreateException@Exception@Platform@@SAP$AAV12@H@Z") ||
+            sym_eq(sym, "?ReCreateException@Exception@Platform@@SAP$AAV12@H@Z")) {
+            // Side-table record in guest memory: an opaque token carrying the
+            // HRESULT. No Platform::Exception field layout is assumed.
+            const uint32_t rec = x86_guest_alloc(ctx, 8u, 1);
+            if (rec) {
+                x86_mem_write32(ctx, rec, args[0]);
+                std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+                st.vccorlib_exceptions[rec] = args[0];
+            }
+            *out = rec;
+            return 1;
+        }
+        if (sym_eq(sym, "?ReCreateFromException@Details@Platform@@YGJP$AAVException@2@@Z")) {
+            std::lock_guard<std::mutex> lk(st.vccorlib_guard);
+            auto it = st.vccorlib_exceptions.find(args[0]);
+            if (it == st.vccorlib_exceptions.end()) {
+                if (ctx->log)
+                    ctx->log("x86: vccorlib110 ReCreateFromException on an "
+                             "unknown record -> E_FAIL");
+                *out = 0x80004005u;
+                return 1;
+            }
+            *out = it->second;
+            return 1;
+        }
+
+        // ---- casts -------------------------------------------------------
+        // Platform::String is a ref-counted Platform::Object subclass; with no
+        // String model here the cast is identity on the token.
+        if (pref("?__abi_cast_String_to_Object@__abi_details@@YG")) {
+            *out = args[0];
+            return 1;
+        }
+        if (pref("?__abi_cast_Object_to_String@__abi_details@@YG")) {
+            // (bool throw-if-not-string, Object^)
+            if (!args[1] && args[0]) {
+                raise_stop("__abi_cast_Object_to_String(null, throw)",
+                           0x80004002u, true);
+                return 1;
+            }
+            *out = args[1];
+            return 1;
+        }
+
+        // ---- documented nulls --------------------------------------------
+        if (sym_eq(sym, "?get@Message@Exception@Platform@@Q$AAAP$AAVString@3@XZ") ||
+            sym_eq(sym, "?ToString@int32@default@@QAAP$AAVString@Platform@@XZ") ||
+            sym_eq(sym, "?__abi_ObjectToString@__abi_details@@YGP$AAVString@Platform@@P$AAVObject@3@_N@Z")) {
+            if (ctx->log)
+                ctx->log("x86: vccorlib110 -> null Platform::String "
+                         "(no String model in this bridge)");
+            *out = 0;
+            return 1;
+        }
+        if (sym_eq(sym, "?__abi_make_type_id@@YGP$AAVType@Platform@@ABU__abi_type_descriptor@@@Z")) {
+            if (ctx->log)
+                ctx->log("x86: vccorlib110 __abi_make_type_id -> null Type "
+                         "(no C++/CX type model)");
+            *out = 0;
+            return 1;
+        }
+        if (sym_eq(sym, "?CreateValue@Details@Platform@@YGP$AAVObject@2@P$AAVType@2@PBX@Z")) {
+            if (ctx->log)
+                ctx->log("x86: vccorlib110 CreateValue -> null Object "
+                         "(boxing unsupported)");
+            *out = 0;
+            return 1;
+        }
+        if (sym_eq(sym, "?GetIBoxVtable@Details@Platform@@YGPAXPAX@Z") ||
+            sym_eq(sym, "?GetIBoxArrayVtable@Details@Platform@@YGPAXPAX@Z")) {
+            if (ctx->log)
+                ctx->log("x86: vccorlib110 IBox vtable -> null "
+                         "(boxing unsupported)");
+            *out = 0;
+            return 1;
+        }
+
+        // ---- startup -----------------------------------------------------
+        if (sym_eq(sym, "?GetCmdArguments@Details@Platform@@YAPAPA_WPAH@Z")) {
+            // The lane already builds a wide argv for __wgetmainargs; hand the
+            // guest that same list instead of inventing one.
+            x86_crt_ensure_argv(ctx, st);
+            if (args[0] && x86_span_mapped(ctx, args[0], 4))
+                x86_mem_write32(ctx, args[0],
+                                st.argc_va ? x86_mem_read32(ctx, st.argc_va) : 0u);
+            *out = st.wargv_va;
+            return 1;
         }
     }
 

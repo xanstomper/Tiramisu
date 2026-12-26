@@ -17267,6 +17267,318 @@ static void test_run422_ghwt_msvcp80(void) {
   }
 }
 
+// Run 423: vccorlib110.dll (WinRT C++/CX runtime) - ilomilo-plus imports all
+// 48 of these and returned code19 (x86_execution) with 0 presents. The raise
+// paths never return on Windows, so they are NOT exercised here (a call would
+// end the test process); every other surface is.
+static void test_run423_ilomilo_vccorlib(void) {
+  printf("[test_run423] vccorlib110 WinRT C++/CX surface\n");
+  trt_bridge_register_vccorlib110();
+  const char* names[] = {
+      "?__abi_WinRTraiseAccessDeniedException@@YGXXZ",
+      "?__abi_WinRTraiseOutOfMemoryException@@YGXXZ",
+      "?__abi_WinRTraiseCOMException@@YGXJ@Z",
+      "?__abi_WinRTraiseNullReferenceException@@YGXXZ",
+      "?__abi_WinRTraiseWrongThreadException@@YGXXZ",
+      "?__abi_WinRTraiseOutOfBoundsException@@YGXXZ",
+      "?__abi_WinRTraiseDisconnectedException@@YGXXZ",
+      "?__abi_WinRTraiseNotImplementedException@@YGXXZ",
+      "?__abi_FailFast@@YGXXZ",
+      "?__abi_WinRTraiseClassNotRegisteredException@@YGXXZ",
+      "??0Object@Platform@@Q$AAA@XZ",
+      "??0FailureException@Platform@@Q$AAA@XZ",
+      "?AllocateException@Heap@Details@Platform@@SAPAXI@Z",
+      "?ReCreateException@Exception@Platform@@SAP$AAV12@H@Z",
+      "?CreateException@Exception@Platform@@SAP$AAV12@H@Z",
+      "??0Delegate@Platform@@Q$AAA@XZ",
+      "?__abi_make_type_id@@YGP$AAVType@Platform@@ABU__abi_type_descriptor@@@Z",
+      "??0OutOfMemoryException@Platform@@Q$AAA@XZ",
+      "?EventSourceInitialize@Details@Platform@@YGXPAPAX@Z",
+      "?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z",
+      "?CreateValue@Details@Platform@@YGP$AAVObject@2@P$AAVType@2@PBX@Z",
+      "?EventSourceUninitialize@Details@Platform@@YGXPAPAX@Z",
+      "?GetIBoxVtable@Details@Platform@@YGPAXPAX@Z",
+      "?EventSourceGetTargetArray@Details@Platform@@YGPAXPAXPAUEventLock@12@@Z",
+      "?EventSourceAdd@Details@Platform@@YG?AVEventRegistrationToken@Foundation@Windows@@PAPAXPAXPAUEventLock@12@@Z",
+      "?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z",
+      "?EventSourceRemove@Details@Platform@@YGXPAPAXPAUEventLock@12@VEventRegistrationToken@Foundation@Windows@@@Z",
+      "?get@Message@Exception@Platform@@Q$AAAP$AAVString@3@XZ",
+      "??0DisconnectedException@Platform@@Q$AAA@XZ",
+      "??0ChangedStateException@Platform@@Q$AAA@XZ",
+      "??0NullReferenceException@Platform@@Q$AAA@XZ",
+      "??0OutOfBoundsException@Platform@@Q$AAA@XZ",
+      "?ToString@int32@default@@QAAP$AAVString@Platform@@XZ",
+      "?ReCreateFromException@Details@Platform@@YGJP$AAVException@2@@Z",
+      "?GetIBoxArrayVtable@Details@Platform@@YGPAXPAX@Z",
+      "?Allocate@Heap@Details@Platform@@SAPAXI@Z",
+      "?Free@Heap@Details@Platform@@SAXPAX@Z",
+      "?FreeException@Heap@Details@Platform@@SAXPAX@Z",
+      "?__abi_WinRTraiseInvalidCastException@@YGXXZ",
+      "?__abi_WinRTraiseOperationCanceledException@@YGXXZ",
+      "?GetCmdArguments@Details@Platform@@YAPAPA_WPAH@Z",
+      "?__abi_WinRTraiseChangedStateException@@YGXXZ",
+      "?__abi_WinRTraiseFailureException@@YGXXZ",
+      "?__abi_ObjectToString@__abi_details@@YGP$AAVString@Platform@@P$AAVObject@3@_N@Z",
+      "?__abi_cast_String_to_Object@__abi_details@@YGP$AAVObject@Platform@@P$AAVString@2@@Z",
+      "?__abi_cast_Object_to_String@__abi_details@@YGP$AAVString@Platform@@_NP$AAVObject@2@@Z",
+      "?__abi_WinRTraiseInvalidArgumentException@@YGXXZ",
+      "?__abi_WinRTraiseObjectDisposedException@@YGXXZ",
+  };
+  bool resolved = true, abi = true;
+  for (const char* n : names) {
+    resolved = resolved && trt_resolve_export("vccorlib110.dll", n, 0) != nullptr;
+    abi = abi && trt_abi_arg_count("vccorlib110", n) >= 0;
+  }
+  check(resolved, "run423 all 48 vccorlib110 imports resolve");
+  check(abi, "run423 vccorlib110 trap-lane ABI entry for all 48 imports");
+
+  // Guest heap: real allocation, distinct blocks, free of a live block and of
+  // null must not fault.
+  using alloc_t = void* (TRT_GUEST_ABI*)(u32);
+  using free_t = void (TRT_GUEST_ABI*)(void*);
+  auto p_alloc = (alloc_t)trt_resolve_export("vccorlib110.dll",
+      "?Allocate@Heap@Details@Platform@@SAPAXI@Z", 0);
+  auto p_free = (free_t)trt_resolve_export("vccorlib110.dll",
+      "?Free@Heap@Details@Platform@@SAXPAX@Z", 0);
+  auto p_alloc_ex = (alloc_t)trt_resolve_export("vccorlib110.dll",
+      "?AllocateException@Heap@Details@Platform@@SAPAXI@Z", 0);
+  auto p_free_ex = (free_t)trt_resolve_export("vccorlib110.dll",
+      "?FreeException@Heap@Details@Platform@@SAXPAX@Z", 0);
+  check(p_alloc && p_free && p_alloc_ex && p_free_ex,
+        "run423 vccorlib110 Heap pair resolves");
+  if (p_alloc && p_free && p_alloc_ex && p_free_ex) {
+    void* a = p_alloc(64);
+    void* b = p_alloc_ex(16);
+    check(a && b && a != b,
+          "run423 vccorlib110 Heap::Allocate returns distinct blocks");
+    if (a) memset(a, 0x5a, 64);
+    p_free(a);
+    p_free_ex(b);
+    p_free(nullptr);
+    p_free_ex(nullptr);
+    check(true, "run423 vccorlib110 Heap free round-trip (no fault)");
+  }
+
+  // EventSource: initialize/add/size/get/remove/uninitialize.
+  using es_init_t = void (TRT_GUEST_ABI*)(void*);
+  using es_add_t = i64 (TRT_GUEST_ABI*)(void*, void*, void*);
+  using es_rm_t = void (TRT_GUEST_ABI*)(void*, void*, i64);
+  using es_size_t = u32 (TRT_GUEST_ABI*)(void*);
+  using es_arr_t = void** (TRT_GUEST_ABI*)(void*, void*);
+  using es_ev_t = void* (TRT_GUEST_ABI*)(void*, u32);
+  auto p_init = (es_init_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceInitialize@Details@Platform@@YGXPAPAX@Z", 0);
+  auto p_uninit = (es_init_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceUninitialize@Details@Platform@@YGXPAPAX@Z", 0);
+  auto p_add = (es_add_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceAdd@Details@Platform@@YG?AVEventRegistrationToken@Foundation@Windows@@PAPAXPAXPAUEventLock@12@@Z", 0);
+  auto p_rm = (es_rm_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceRemove@Details@Platform@@YGXPAPAXPAUEventLock@12@VEventRegistrationToken@Foundation@Windows@@@Z", 0);
+  auto p_size = (es_size_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z", 0);
+  auto p_arr = (es_arr_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceGetTargetArray@Details@Platform@@YGPAXPAXPAUEventLock@12@@Z", 0);
+  auto p_ev = (es_ev_t)trt_resolve_export("vccorlib110.dll",
+      "?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z", 0);
+  if (p_init && p_uninit && p_add && p_rm && p_size && p_arr && p_ev) {
+    void* t1 = (void*)(uintptr_t)0x1000;
+    void* t2 = (void*)(uintptr_t)0x2000;
+    void* slot = nullptr;
+    p_init(&slot);
+    const i64 tok1 = p_add(&slot, t1, nullptr);
+    const i64 tok2 = p_add(&slot, t2, nullptr);
+    check(tok1 != 0 && tok2 != 0 && tok1 != tok2,
+          "run423 EventSource add hands out unique nonzero tokens");
+    check(p_size(&slot) == 2 && p_ev(&slot, 0) == t1 && p_ev(&slot, 1) == t2,
+          "run423 EventSource size + target(index)");
+    check(p_ev(&slot, 7) == nullptr,
+          "run423 EventSource out-of-range index is null");
+    void** arr = p_arr(&slot, nullptr);
+    check(arr && arr[0] == t1 && arr[1] == t2,
+          "run423 EventSource target array lists both targets");
+    p_rm(&slot, nullptr, tok1);
+    check(p_size(&slot) == 1 && p_ev(&slot, 0) == t2,
+          "run423 EventSource remove by token keeps the other target");
+    p_uninit(&slot);
+    check(p_size(&slot) == 0 && p_arr(&slot, nullptr) == nullptr,
+          "run423 EventSource uninitialize clears the table");
+  } else {
+    check(false, "run423 EventSource surface resolves");
+  }
+
+  // Casts: identity for a non-null token; null without throw stays null.
+  using s2o_t = void* (TRT_GUEST_ABI*)(void*);
+  using o2s_t = void* (TRT_GUEST_ABI*)(int, void*);
+  auto p_s2o = (s2o_t)trt_resolve_export("vccorlib110.dll",
+      "?__abi_cast_String_to_Object@__abi_details@@YGP$AAVObject@Platform@@P$AAVString@2@@Z", 0);
+  auto p_o2s = (o2s_t)trt_resolve_export("vccorlib110.dll",
+      "?__abi_cast_Object_to_String@__abi_details@@YGP$AAVString@Platform@@_NP$AAVObject@2@@Z", 0);
+  check(p_s2o && p_s2o((void*)(uintptr_t)0x1234) == (void*)(uintptr_t)0x1234,
+        "run423 cast_String_to_Object is identity");
+  check(p_o2s && p_o2s(0, (void*)(uintptr_t)0x5678) == (void*)(uintptr_t)0x5678 &&
+        p_o2s(0, nullptr) == nullptr,
+        "run423 cast_Object_to_String identity + null without throw");
+
+  // Exception records carry the HRESULT.
+  using ce_t = void* (TRT_GUEST_ABI*)(i32);
+  using rf_t = i32 (TRT_GUEST_ABI*)(void*);
+  auto p_ce = (ce_t)trt_resolve_export("vccorlib110.dll",
+      "?CreateException@Exception@Platform@@SAP$AAV12@H@Z", 0);
+  auto p_rf = (rf_t)trt_resolve_export("vccorlib110.dll",
+      "?ReCreateFromException@Details@Platform@@YGJP$AAVException@2@@Z", 0);
+  if (p_ce && p_rf) {
+    void* rec = p_ce((i32)0x80070005u);
+    check(rec && p_rf(rec) == (i32)0x80070005u,
+          "run423 CreateException + ReCreateFromException HRESULT round-trip");
+  }
+
+  // Documented nulls: no Platform::String / Type / boxing model yet.
+  using null1_t = void* (TRT_GUEST_ABI*)(void*);
+  using null2_t = void* (TRT_GUEST_ABI*)(void*, void*);
+  using null3_t = void* (TRT_GUEST_ABI*)(void*, int);
+  auto p_msg = (null1_t)trt_resolve_export("vccorlib110.dll",
+      "?get@Message@Exception@Platform@@Q$AAAP$AAVString@3@XZ", 0);
+  auto p_tostr = (null1_t)trt_resolve_export("vccorlib110.dll",
+      "?ToString@int32@default@@QAAP$AAVString@Platform@@XZ", 0);
+  auto p_otype = (null3_t)trt_resolve_export("vccorlib110.dll",
+      "?__abi_ObjectToString@__abi_details@@YGP$AAVString@Platform@@P$AAVObject@3@_N@Z", 0);
+  auto p_typeid = (null1_t)trt_resolve_export("vccorlib110.dll",
+      "?__abi_make_type_id@@YGP$AAVType@Platform@@ABU__abi_type_descriptor@@@Z", 0);
+  auto p_create_value = (null2_t)trt_resolve_export("vccorlib110.dll",
+      "?CreateValue@Details@Platform@@YGP$AAVObject@2@P$AAVType@2@PBX@Z", 0);
+  auto p_ibox = (null1_t)trt_resolve_export("vccorlib110.dll",
+      "?GetIBoxVtable@Details@Platform@@YGPAXPAX@Z", 0);
+  auto p_ibox_arr = (null1_t)trt_resolve_export("vccorlib110.dll",
+      "?GetIBoxArrayVtable@Details@Platform@@YGPAXPAX@Z", 0);
+  check(p_msg && p_msg(nullptr) == nullptr && p_tostr && p_tostr(nullptr) == nullptr &&
+        p_otype && p_otype(nullptr, 0) == nullptr && p_typeid && p_typeid(nullptr) == nullptr &&
+        p_create_value && p_create_value(nullptr, nullptr) == nullptr &&
+        p_ibox && p_ibox(nullptr) == nullptr && p_ibox_arr && p_ibox_arr(nullptr) == nullptr,
+        "run423 documented nulls (String/Type/boxing) return null");
+
+  // Ref-class ctors: side-table record only, `this` back, no field written.
+  using ctor_t = void* (TRT_GUEST_ABI*)(void*);
+  auto p_obj_ctor = (ctor_t)trt_resolve_export("vccorlib110.dll",
+      "??0Object@Platform@@Q$AAA@XZ", 0);
+  auto p_exc_ctor = (ctor_t)trt_resolve_export("vccorlib110.dll",
+      "??0FailureException@Platform@@Q$AAA@XZ", 0);
+  if (p_obj_ctor && p_exc_ctor) {
+    alignas(8) u8 obj[32] = {};
+    u8 before[32] = {};
+    memcpy(before, obj, sizeof(obj));
+    const void* self_obj = p_obj_ctor(obj);
+    const void* self_exc = p_exc_ctor(obj);
+    check(self_obj == obj && self_exc == obj && memcmp(before, obj, sizeof(obj)) == 0,
+          "run423 ref-class ctors return this and write no guest fields");
+  }
+
+  // Startup: GetCmdArguments must report a real argc>=1.
+  using cmd_t = u16** (TRT_GUEST_ABI*)(i32*);
+  auto p_cmd = (cmd_t)trt_resolve_export("vccorlib110.dll",
+      "?GetCmdArguments@Details@Platform@@YAPAPA_WPAH@Z", 0);
+  i32 argc = 0;
+  u16** argv = p_cmd ? p_cmd(&argc) : nullptr;
+  check(argv && argc >= 1 && argv[0] && argv[0][0] != 0,
+        "run423 GetCmdArguments argc>=1 with a wide argv[0]");
+
+  // Trap lane: the real PE32 path (x86_dispatch_import with guest memory).
+  {
+    x86_context ctx{};
+    x86_cpu_init(&ctx);
+    if (x86_mem_commit(&ctx, 0x10000, 0x10000) != 0) {
+      check(false, "run423 lane memory");
+      x86_cpu_reset(&ctx);
+      return;
+    }
+    ctx.regs.esp = 0x1f000;
+    int nargs = -1, caller = -1;
+    auto lane = [&](const char* symbol, u32 self,
+                    std::initializer_list<u32> words) {
+      ctx.regs.ecx = self;
+      int i = 0;
+      for (u32 w : words) x86_mem_write32(&ctx, ctx.regs.esp + 4 + 4 * i++, w);
+      return x86_dispatch_import(&ctx, -1, "vccorlib110", symbol, &nargs,
+                                 &caller);
+    };
+    const u32 block = lane("?Allocate@Heap@Details@Platform@@SAPAXI@Z", 0, {32});
+    check(block != 0, "run423 lane Heap::Allocate returns guest memory");
+    if (block) {
+      memcpy(ctx.mem.base + block, "ilomilo", 8);
+      lane("?Free@Heap@Details@Platform@@SAXPAX@Z", 0, {block});
+      check(lane("?Allocate@Heap@Details@Platform@@SAPAXI@Z", 0, {8}) != 0,
+            "run423 lane Heap::Free accepts an Allocate block");
+    }
+    const u32 src = 0x13000, tgt1 = 0x1A000, tgt2 = 0x1A100;
+    const u32 argc_cell = 0x13100;
+    lane("?EventSourceInitialize@Details@Platform@@YGXPAPAX@Z", 0, {src});
+    const u32 tok_lo = lane("?EventSourceAdd@Details@Platform@@YG?AVEventRegistrationToken@Foundation@Windows@@PAPAXPAXPAUEventLock@12@@Z",
+                            0, {src, tgt1, 0});
+    const u32 tok_hi = ctx.regs.edx;
+    lane("?EventSourceAdd@Details@Platform@@YG?AVEventRegistrationToken@Foundation@Windows@@PAPAXPAXPAUEventLock@12@@Z",
+         0, {src, tgt2, 0});
+    check(lane("?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z", 0, {src}) == 2,
+          "run423 lane EventSource initialize + add + size");
+    const u32 arr = lane("?EventSourceGetTargetArray@Details@Platform@@YGPAXPAXPAUEventLock@12@@Z",
+                         0, {src, 0});
+    check(arr != 0 && x86_mem_read32(&ctx, arr) == tgt1 &&
+          x86_mem_read32(&ctx, arr + 4) == tgt2,
+          "run423 lane GetTargetArray points at guest-readable targets");
+    check(lane("?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z", 0, {src, 1}) == tgt2 &&
+          lane("?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z", 0, {src, 7}) == 0,
+          "run423 lane GetTargetArrayEvent index + out-of-range null");
+    lane("?EventSourceRemove@Details@Platform@@YGXPAPAXPAUEventLock@12@VEventRegistrationToken@Foundation@Windows@@@Z",
+         0, {src, 0, tok_lo, tok_hi});
+    check(lane("?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z", 0, {src}) == 1 &&
+          lane("?EventSourceGetTargetArrayEvent@Details@Platform@@YGPAXPAXI@Z", 0, {src, 0}) == tgt2,
+          "run423 lane EventSource remove by token");
+    lane("?EventSourceUninitialize@Details@Platform@@YGXPAPAX@Z", 0, {src});
+    check(lane("?EventSourceGetTargetArraySize@Details@Platform@@YGIPAX@Z", 0, {src}) == 0,
+          "run423 lane EventSource uninitialize clears the list");
+    check(lane("?__abi_cast_String_to_Object@__abi_details@@YGP$AAVObject@Platform@@P$AAVString@2@@Z",
+               0, {tgt1}) == tgt1,
+          "run423 lane cast_String_to_Object is identity");
+    const u32 argv_va = lane("?GetCmdArguments@Details@Platform@@YAPAPA_WPAH@Z",
+                             0, {argc_cell});
+    check(argv_va != 0 && x86_mem_read32(&ctx, argc_cell) >= 1 &&
+          x86_mem_read32(&ctx, argv_va) != 0,
+          "run423 lane GetCmdArguments argc>=1 with a guest wide argv[0]");
+    x86_cpu_reset(&ctx);
+  }
+}
+
+// Run 429: CARL (Unity) named WINTRUST catalog enumeration os-fallback on
+// 0.2.71.0 (8 launches, exit 127, 0 presents). No catalog admin/context is
+// ever issued here, so enumeration must return no catalog and
+// info-from-context must fail -- never a fake CATALOG_INFO.
+static void test_run429_carl_wintrust(void) {
+  printf("[test_run429] CARL wintrust catalog enumeration\n");
+  using EnumFn = void*(TRT_GUEST_ABI*)(void*, const u8*, u32, u32, void**);
+  using InfoFn = int(TRT_GUEST_ABI*)(void*, void*, u32);
+  auto enum_fn = resolve_fn<EnumFn>("wintrust.dll",
+                                    "CryptCATAdminEnumCatalogFromHash");
+  auto info_fn = resolve_fn<InfoFn>("wintrust.dll",
+                                    "CryptCATCatalogInfoFromContext");
+  u8 hash[20] = {};
+  void* prev = nullptr;
+  check(enum_fn && enum_fn(nullptr, hash, 20, 0, &prev) == nullptr,
+        "run429 CryptCATAdminEnumCatalogFromHash no catalog (null admin)");
+  check(enum_fn &&
+            enum_fn((void*)(uintptr_t)0x1234, hash, 20, 0, &prev) == nullptr,
+        "run429 CryptCATAdminEnumCatalogFromHash no catalog registered");
+  u8 info[64] = {};
+  check(info_fn && info_fn(nullptr, info, 0) == 0,
+        "run429 CryptCATCatalogInfoFromContext fails, no fake catalog info");
+  check(trt_abi_arg_count("wintrust", "CryptCATAdminEnumCatalogFromHash") ==
+                5 &&
+            trt_abi_arg_count("wintrust", "CryptCATCatalogInfoFromContext") ==
+                3,
+        "run429 wintrust catalog trap-lane ABI entries");
+  check(trt_resolve_export("crypt32.dll", "CryptMsgClose", 0) != nullptr &&
+            trt_resolve_export("crypt32.dll", "CryptMsgGetParam", 0) !=
+                nullptr,
+        "run429 CARL CryptMsgClose/GetParam resolve");
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -17610,6 +17922,8 @@ int main(int argc, char** argv) {
   test_run413_stickfight_megabonk_ilomilo();
   test_run416_spiderman_console_setupapi();
   test_run422_ghwt_msvcp80();
+  test_run423_ilomilo_vccorlib();
+  test_run429_carl_wintrust();
   test_wine_crt_posix_msix_lane3();
 
   printf("RESULT: %zu passed, %zu failed\n", g_pass, g_fail);
