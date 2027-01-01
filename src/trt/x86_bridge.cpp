@@ -3596,6 +3596,8 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"kernel32","K32EmptyWorkingSet",1},{"kernel32","WriteProcessMemory",5},
         {"kernel32","GetNamedPipeClientProcessId",2},{"kernel32","GetNamedPipeServerProcessId",2},
         {"kernel32","WaitNamedPipeA",2},{"kernel32","CreateNamedPipeA",8},
+        {"kernel32","CreateMailslotW",5},{"kernel32","CreateMailslotA",5},
+        {"kernel32","GetMailslotInfo",5},
         {"kernel32","FindFirstChangeNotificationW",3},{"kernel32","FindFirstChangeNotificationA",3},
         {"kernel32","FindNextChangeNotification",1},{"kernel32","FindCloseChangeNotification",1},
         {"kernel32","GetFileBandwidthReservation",6},{"kernel32","SetFileBandwidthReservation",6},

@@ -28,6 +28,7 @@
 #include "bridge_hid.h"
 #include "bridge_mem.h"
 #include "bridge_thread.h"
+#include "bridge_pipes.h"
 #include "bridge_sys.h"
 // Guest object width (24-byte PE32 vs 40-byte Win64 CRITICAL_SECTION); defined
 // in bridge_thread.cpp.
@@ -2578,6 +2579,14 @@ void* TRT_STDCALL trt_CreateFileW(const u16* name, u32 access, u32 share,
                                   void* tmpl) {
   (void)share; (void)sa; (void)tmpl;
   if (!name) return (void*)(uintptr_t)-1;
+  // Named-pipe / mailslot client opens (\\.\pipe\..., \\.\mailslot\...)
+  // claim an in-process server instance; no server = named honest failure
+  // (cross-process pipes parked), never a VFS file.
+  {
+    void* pipe_handle = nullptr;
+    if (trt_pipe_try_open_client(name, access, flags, &pipe_handle))
+      return pipe_handle;
+  }
   // HID device paths (\\?\HID#VID_... / \\.\HID#...) open the
   // synthesized HID devices in bridge_hid.cpp, not a VFS file.
   {
@@ -2924,6 +2933,21 @@ static void signal_file_completion(void* overlapped, const file_completion& comp
 
 int TRT_STDCALL trt_ReadFile(void* h, void* buf, u32 bytes, u32* read,
                              void* overlapped) {
+  {
+    int pipe_result = 0;
+    u32 pipe_n = 0;
+    if (buf && trt_va_prepare_data_range(buf, bytes) &&
+        trt_pipe_xfer(h, buf, bytes, 0, overlapped, nullptr, &pipe_result,
+                      &pipe_n)) {
+      if (read) *read = pipe_n;
+      return pipe_result;
+    }
+    if (trt_pipe_is_handle(h)) {
+      if (read) *read = 0;
+      err_ref_for_current_thread() = 87;  // bad buffer on a pipe handle
+      return 0;
+    }
+  }
   size_t n = 0;
   file_completion completion;
   if (!buf || !trt_va_prepare_data_range(buf, bytes) ||
@@ -2954,6 +2978,21 @@ int TRT_STDCALL trt_WriteFile(void* h, const void* buf, u32 bytes, u32* written,
     if (written) *written = bytes;
     return 1;
   }
+  {
+    int pipe_result = 0;
+    u32 pipe_n = 0;
+    if (buf && trt_va_prepare_data_range(buf, bytes) &&
+        trt_pipe_xfer(h, (void*)buf, bytes, 1, overlapped, nullptr,
+                      &pipe_result, &pipe_n)) {
+      if (written) *written = pipe_n;
+      return pipe_result;
+    }
+    if (trt_pipe_is_handle(h)) {
+      if (written) *written = 0;
+      err_ref_for_current_thread() = 87;
+      return 0;
+    }
+  }
   size_t n = 0;
   file_completion completion;
   if (!buf || !trt_va_prepare_data_range(buf, bytes) ||
@@ -2983,6 +3022,13 @@ static bool prepare_file_ex(const void* buf, u32 bytes, void* overlapped,
 int TRT_STDCALL trt_ReadFileEx(void* h, void* buf, u32 bytes, void* overlapped,
                                void* completion_routine) {
   if (!prepare_file_ex(buf, bytes, overlapped, completion_routine)) return 0;
+  {
+    int pipe_result = 0;
+    u32 pipe_n = 0;
+    if (trt_pipe_xfer(h, buf, bytes, 0, overlapped, completion_routine,
+                      &pipe_result, &pipe_n))
+      return pipe_result;
+  }
   size_t n = 0;
   u32 io_err = 0;
   if (!file_xfer_impl(h, buf, bytes, 0, overlapped, &n, &io_err)) return 0;
@@ -2995,6 +3041,13 @@ int TRT_STDCALL trt_ReadFileEx(void* h, void* buf, u32 bytes, void* overlapped,
 int TRT_STDCALL trt_WriteFileEx(void* h, const void* buf, u32 bytes,
                                 void* overlapped, void* completion_routine) {
   if (!prepare_file_ex(buf, bytes, overlapped, completion_routine)) return 0;
+  {
+    int pipe_result = 0;
+    u32 pipe_n = 0;
+    if (trt_pipe_xfer(h, (void*)buf, bytes, 1, overlapped, completion_routine,
+                      &pipe_result, &pipe_n))
+      return pipe_result;
+  }
   size_t n = 0;
   if (!file_xfer_impl(h, (void*)buf, bytes, 1, overlapped, &n, nullptr)) return 0;
   trt_publish_overlapped_result(overlapped, 0, n);
@@ -3183,8 +3236,9 @@ void* trt_file_bytes(void* handle, size_t* size) {
 int TRT_STDCALL trt_sync_close(u64 handle);
 
 int TRT_STDCALL trt_CloseHandle(void* h) {
-  // Dispatch order: sync objects -> memory mappings -> gap registries
-  // (toolhelp snapshots + job records, tag-checked) -> open files.
+  // Dispatch order: pipes/mailslots -> sync objects -> memory mappings ->
+  // gap registries (toolhelp snapshots + job records, tag-checked) -> files.
+  if (trt_pipe_close(h)) return 1;
   if (trt_sync_close((u64)(uintptr_t)h)) return 1;
   if (trt_mem_close_handle(h)) return 1;
   {
@@ -10814,6 +10868,10 @@ int TRT_STDCALL trt_SetFilePointerEx(void* h, i64 dist, i64* new_pos, u32 method
 }
 
 int TRT_STDCALL trt_FlushFileBuffers(void* h) {
+  {
+    int pipe_result = 0;
+    if (trt_pipe_flush(h, &pipe_result)) return pipe_result;
+  }
   FILE* os = file_os(h);
   if (!os) return 0;
   return fflush(os) == 0 ? 1 : 0;
@@ -10828,6 +10886,10 @@ u32 TRT_STDCALL trt_GetFileType(void* h) {
   if (hv == -10 || hv == -11 || hv == -12) {
     err_ref_for_current_thread() = 0;  // valid std pseudo-handle, unknown type
     return 0u;
+  }
+  if (trt_pipe_is_handle(h)) {
+    err_ref_for_current_thread() = 0;
+    return 3u;  // FILE_TYPE_PIPE (named/anon pipe and mailslot ends)
   }
   std::lock_guard<std::mutex> lk(g_files_mu);
   if (file_at_locked(h)) {
@@ -11084,6 +11146,13 @@ int TRT_STDCALL trt_DuplicateHandle(void* src_proc, void* src_h,
     return 0;
   }
   const uintptr_t hv = (uintptr_t)src_h;
+  if (trt_pipe_is_handle(src_h)) {
+    void* dup = trt_pipe_dup(src_h, inherit);
+    if (!dup) return 0;  // last error set by the pipe layer
+    if (options & 1u) trt_CloseHandle(src_h);
+    *out_h = dup;
+    return 1;
+  }
   if ((hv >> 20) == 0x777) {
     if (!trt_file_retain(src_h)) {
       err_ref_for_current_thread() = 6;
@@ -11752,40 +11821,16 @@ int TRT_STDCALL trt_EnumSystemLocalesEx(void* cb, u32 flags, i64 lparam,
   return 1;
 }
 
-int TRT_STDCALL trt_CreatePipe(void** read_pipe, void** write_pipe,
-                               void* sec_attrs, u32 size) {
-  (void)sec_attrs; (void)size;
-  if (read_pipe) *read_pipe = nullptr;
-  if (write_pipe) *write_pipe = nullptr;
-  trt_core_log("kernel32: CreatePipe -> FALSE (anonymous pipes absent in offline VFS)");
-  err_ref_for_current_thread() = 120;  // CALL_NOT_IMPLEMENTED
-  return 0;
-}
+// CreatePipe / CreateNamedPipeW / ConnectNamedPipe live in
+// bridge_pipes.cpp (in-process pipes; cross-process parked).
 
-void* TRT_STDCALL trt_CreateNamedPipeW(const u16* name, u32 open_mode,
-                                       u32 pipe_mode, u32 max_inst, u32 out_sz,
-                                       u32 in_sz, u32 timeout, void* sec) {
-  (void)open_mode; (void)pipe_mode; (void)max_inst; (void)out_sz;
-  (void)in_sz; (void)timeout; (void)sec;
-  char utf8[160] = {};
-  if (name) trt_utf16_to_utf8(name, utf8, sizeof(utf8));
-  char line[256];
-  snprintf(line, sizeof(line),
-           "kernel32: CreateNamedPipeW(%s) -> INVALID_HANDLE_VALUE (no IPC pipes)",
-           utf8[0] ? utf8 : "(null)");
-  trt_core_log(line);
-  err_ref_for_current_thread() = 120;
-  return (void*)(uintptr_t)-1;
-}
 
-int TRT_STDCALL trt_ConnectNamedPipe(void* pipe, void* overlapped) {
-  (void)pipe; (void)overlapped;
-  trt_core_log("kernel32: ConnectNamedPipe -> FALSE (no IPC pipes)");
-  err_ref_for_current_thread() = 6;  // INVALID_HANDLE
-  return 0;
-}
 
 int TRT_STDCALL trt_CancelIo(void* h) {
+  {
+    int pipe_result = 0;
+    if (trt_pipe_cancel_io(h, nullptr, 1, &pipe_result)) return pipe_result;
+  }
   if (!file_os(h)) {
     err_ref_for_current_thread() = 6;
     return 0;
@@ -11794,7 +11839,11 @@ int TRT_STDCALL trt_CancelIo(void* h) {
 }
 
 int TRT_STDCALL trt_CancelIoEx(void* h, void* overlapped) {
-  (void)overlapped;
+  {
+    int pipe_result = 0;
+    if (trt_pipe_cancel_io(h, overlapped, 0, &pipe_result))
+      return pipe_result;
+  }
   if (!file_os(h)) {
     err_ref_for_current_thread() = 6;
     return 0;
@@ -11892,6 +11941,11 @@ int TRT_STDCALL trt_SetFileCompletionNotificationModes(void* file_handle, u8 fla
              "invalid combination (ERROR_INVALID_PARAMETER)", flags);
     trt_core_log(line);
     return 0;
+  }
+  {
+    int pipe_result = 0;
+    if (trt_pipe_set_completion_modes(file_handle, flags, &pipe_result))
+      return pipe_result;
   }
   {
     std::lock_guard<std::mutex> lk(g_files_mu);
@@ -12187,6 +12241,9 @@ static const trt_named_fn k_kernel32_fns[] = {
   {"CreatePipe", (void*)&trt_CreatePipe},
   {"CreateNamedPipeW", (void*)&trt_CreateNamedPipeW},
   {"ConnectNamedPipe", (void*)&trt_ConnectNamedPipe},
+  {"CreateMailslotW", (void*)&trt_CreateMailslotW},
+  {"CreateMailslotA", (void*)&trt_CreateMailslotA},
+  {"GetMailslotInfo", (void*)&trt_GetMailslotInfo},
   {"CancelIo", (void*)&trt_CancelIo},
   {"CancelIoEx", (void*)&trt_CancelIoEx},
   {"DeviceIoControl", (void*)&trt_DeviceIoControl},

@@ -159,6 +159,10 @@ u32 trt_ntstatus_to_dos_error(u32 status) {
     case 0xC0000138u:
     case 0xC0000139u: return 127;   // ERROR_PROC_NOT_FOUND
     case 0x80000005u: return 234;   // ERROR_MORE_DATA
+    case 0xC000014Bu: return 109;   // STATUS_PIPE_BROKEN -> ERROR_BROKEN_PIPE
+    case 0xC00000B0u: return 233;   // STATUS_PIPE_DISCONNECTED
+    case 0xC00000D9u: return 232;   // STATUS_PIPE_EMPTY -> ERROR_NO_DATA
+    case 0xC00000ACu: return 231;   // STATUS_PIPE_NOT_AVAILABLE -> ERROR_PIPE_BUSY
     case 0x80000006u: return 18;    // ERROR_NO_MORE_FILES
     case 0x8000001Au: return 259;   // ERROR_NO_MORE_ITEMS
     default:

@@ -6,6 +6,7 @@
 
 #include "trt.h"
 #include "bridge_thread.h"
+#include "bridge_pipes.h"
 #include "bridge_ntdll.h"
 #include "thunk.h"
 #include "images.h"
@@ -5175,7 +5176,9 @@ u64 TRT_STDCALL trt_CreateIoCompletionPort(void* file_handle,
     return 0;
   }
   if (!standalone) {
-    const u32 error = trt_file_bind_iocp(file_handle, make_handle(idx, po->generation), completion_key);
+    u32 error = trt_file_bind_iocp(file_handle, make_handle(idx, po->generation), completion_key);
+    if (error == 6)  // not a VFS file: try a pipe/mailslot end
+      error = trt_pipe_bind_iocp(file_handle, make_handle(idx, po->generation), completion_key);
     if (error) {
       if (!existing_port) {
         po->handle_refs = 0;
@@ -5356,7 +5359,7 @@ static u32 wait_overlapped_status(const u64* ov, u32 ms, int alertable) {
 int TRT_STDCALL trt_GetOverlappedResultEx(void* h, void* ovl, u32* bytes,
                                           u32 ms, int alertable) {
   extern int trt_file_is_regular_open(void* h);
-  if (!trt_file_is_regular_open(h)) {
+  if (!trt_file_is_regular_open(h) && !trt_pipe_is_handle(h)) {
     trt_SetLastError(6);
     return 0;
   }

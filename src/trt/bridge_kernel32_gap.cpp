@@ -18,13 +18,14 @@
 //   GetTimeZoneInformation               — UTC (bias 0), honest + named
 //   SetEndOfFile                         — truncate through the FILE*
 //   GetFileInformationByHandle           — size/times/attributes from the FILE*
-//   PeekNamedPipe                        — named failure: no pipe handles exist
+//   PeekNamedPipe                        — real, in bridge_pipes.cpp
 //   SystemTimeToTzSpecificLocalTime / FileTimeToSystemTime — real conversions
 //   GetFullPathNameW                     — cwd-relative path resolution (VFS-honest)
 //   GetFileSizeEx                        — 64-bit size through the FILE*
 #include "thunk.h"
 #include "trt.h"
 #include "images.h"
+#include "bridge_pipes.h"
 #include "pe.h"  // TRT_STDCALL (ms_abi on Linux test hosts — guest-call rule)
 
 #include <errno.h>
@@ -755,19 +756,7 @@ i64 TRT_STDCALL trt_GetFileSizeEx(void* h, i64* size) {
   return 1;
 }
 
-int TRT_STDCALL trt_PeekNamedPipe(void* h, void* buf, u32 bytes, u32* read,
-                                  u32* avail, u32* left) {
-  // every handle in the VFS is a disk file; no pipe handles exist. Named
-  // failure is the fail-visible rule.
-  char line[160];
-  snprintf(line, sizeof(line),
-           "kernel32: PeekNamedPipe -> FALSE (no pipe handles in the VFS; "
-           "h=%p)", h);
-  LOG(line);
-  (void)buf; (void)bytes; (void)read; (void)avail; (void)left;
-  trt_SetLastError(87);
-  return 0;
-}
+// (named-pipe entry points live in bridge_pipes.cpp)
 
 // ---- forward declarations of sibling bridge_kernel32/thread functions ------
 void* TRT_STDCALL trt_LoadLibraryW(const u16* path);
@@ -2242,12 +2231,14 @@ int TRT_STDCALL trt_SetFileInformationByHandle(void* h, int cls, const void* inf
 
 int TRT_STDCALL trt_GetHandleInformation(void* h, u32* flags) {
   if (!h || h == (void*)(uintptr_t)-1) { trt_SetLastError(6); return 0; }
+  if (trt_pipe_get_handle_info(h, flags)) return 1;
   if (flags) *flags = 0;
   return 1;
 }
 int TRT_STDCALL trt_SetHandleInformation(void* h, u32 mask, u32 flags) {
-  (void)mask; (void)flags;
   if (!h || h == (void*)(uintptr_t)-1) { trt_SetLastError(6); return 0; }
+  if (trt_pipe_set_handle_info(h, mask, flags)) return 1;
+  (void)mask; (void)flags;
   return 1;
 }
 
@@ -4276,27 +4267,8 @@ int TRT_STDCALL trt_GetNumaNodeProcessorMaskEx(u16 node, void* mask) {
   return 1;
 }
 
-int TRT_STDCALL trt_SetNamedPipeHandleState(void* h, const u32* mode,
-                                            const u32* max_cnt, const u32* timeout) {
-  (void)h; (void)mode; (void)max_cnt; (void)timeout;
-  trt_SetLastError(6);
-  return 0;
-}
 
-int TRT_STDCALL trt_WaitNamedPipeW(const u16* name, u32 timeout) {
-  (void)name; (void)timeout;
-  trt_SetLastError(2);  // ERROR_FILE_NOT_FOUND
-  return 0;
-}
 
-int TRT_STDCALL trt_GetNamedPipeHandleStateW(void* h, u32* state, u32* inst,
-                                            u32* max_cnt, u32* timeout,
-                                            u16* user, u32 user_len) {
-  (void)h; (void)state; (void)inst; (void)max_cnt; (void)timeout;
-  (void)user; (void)user_len;
-  trt_SetLastError(6);
-  return 0;
-}
 
 static bool gap_is_std_handle(void* h) {
   return h == trt_GetStdHandle(0xFFFFFFF6u) ||
@@ -5021,15 +4993,6 @@ int TRT_STDCALL trt_SetConsoleOutputCP(u32 cp) {
   return 1;
 }
 
-int TRT_STDCALL trt_TransactNamedPipe(void* pipe, void* in_buf, u32 in_sz,
-                                      void* out_buf, u32 out_sz, u32* read,
-                                      void* overlapped) {
-  (void)pipe; (void)in_buf; (void)in_sz; (void)out_buf; (void)out_sz;
-  (void)overlapped;
-  if (read) *read = 0;
-  trt_SetLastError(6);  // ERROR_INVALID_HANDLE
-  return 0;
-}
 
 int TRT_STDCALL trt_QueryFullProcessImageNameW(void* proc, u32 flags,
                                                u16* exe_name, u32* size) {
@@ -5636,34 +5599,6 @@ u32 TRT_STDCALL trt_GetDllDirectoryA(u32 buf_len, char* buf) {
 }
 
 // ---- 3. Named Pipes & StdHandleEx -----------------------------------------
-int TRT_STDCALL trt_CallNamedPipeW(const u16* pipe_name, void* in_buf, u32 in_size,
-                                   void* out_buf, u32 out_size, u32* bytes_read,
-                                   u32 timeout) {
-  (void)in_buf; (void)in_size; (void)out_buf; (void)out_size; (void)timeout;
-  if (bytes_read) *bytes_read = 0;
-  if (!pipe_name || !pipe_name[0]) { trt_SetLastError(87u); return 0; }
-  trt_SetLastError(2u);  // ERROR_FILE_NOT_FOUND
-  return 0;
-}
-int TRT_STDCALL trt_CallNamedPipeA(const char* pipe_name, void* in_buf, u32 in_size,
-                                   void* out_buf, u32 out_size, u32* bytes_read,
-                                   u32 timeout) {
-  if (!pipe_name) { trt_SetLastError(87u); return 0; }
-  auto wp = wine_a2w(pipe_name);
-  return trt_CallNamedPipeW(wp.data(), in_buf, in_size, out_buf, out_size, bytes_read, timeout);
-}
-int TRT_STDCALL trt_GetNamedPipeClientSessionId(void* pipe, u32* session_id) {
-  if (!session_id) { trt_SetLastError(87u); return 0; }
-  if (!pipe || pipe == (void*)(uintptr_t)-1) { trt_SetLastError(6u); return 0; }
-  *session_id = 1u;
-  return 1;
-}
-int TRT_STDCALL trt_GetNamedPipeServerSessionId(void* pipe, u32* session_id) {
-  if (!session_id) { trt_SetLastError(87u); return 0; }
-  if (!pipe || pipe == (void*)(uintptr_t)-1) { trt_SetLastError(6u); return 0; }
-  *session_id = 1u;
-  return 1;
-}
 int TRT_STDCALL trt_SetStdHandleEx(u32 std_handle, void* new_handle, void** prev_handle) {
   if (prev_handle) *prev_handle = trt_GetStdHandle(std_handle);
   return trt_SetStdHandle(std_handle, new_handle);

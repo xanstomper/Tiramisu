@@ -18,6 +18,7 @@
 #include "thunk.h"
 #include "trt.h"
 #include "apiset.h"
+#include "bridge_pipes.h"
 
 #include <atomic>
 #include <chrono>
@@ -601,39 +602,11 @@ u32 TRT_STDCALL k_GetFinalPathNameByHandleA(void* file, char* buf, u32 len,
   return wn;
 }
 
-int TRT_STDCALL k_GetNamedPipeInfo(void* pipe, u32* flags, u32* out_size,
-                                   u32* in_size, u32* max_inst) {
-  (void)flags; (void)out_size; (void)in_size; (void)max_inst; (void)pipe;
-  trt_SetLastError(k_err_invalid_handle);
-  return 0;
-}
+// (named-pipe entry points live in bridge_pipes.cpp)
 
-int TRT_STDCALL k_GetNamedPipeClientProcessId(void* pipe, u32* pid) {
-  (void)pipe; (void)pid;
-  trt_SetLastError(k_err_invalid_handle);
-  return 0;
-}
 
-int TRT_STDCALL k_GetNamedPipeServerProcessId(void* pipe, u32* pid) {
-  (void)pipe; (void)pid;
-  trt_SetLastError(k_err_invalid_handle);
-  return 0;
-}
 
-int TRT_STDCALL k_WaitNamedPipeA(const char* name, u32 timeout) {
-  (void)name; (void)timeout;
-  trt_SetLastError(k_err_file_not_found);
-  return 0;
-}
 
-void* TRT_STDCALL k_CreateNamedPipeA(const char* name, u32 open_mode,
-                                     u32 pipe_mode, u32 max_inst, u32 out_sz,
-                                     u32 in_sz, u32 timeout, void* sec) {
-  (void)name; (void)open_mode; (void)pipe_mode; (void)max_inst; (void)out_sz;
-  (void)in_sz; (void)timeout; (void)sec;
-  trt_SetLastError(k_err_not_supported);
-  return (void*)(uintptr_t)-1;
-}
 
 int TRT_STDCALL k_SetFileValidData(void* file, i64 valid_len) {
   (void)file; (void)valid_len;
@@ -750,21 +723,7 @@ int TRT_STDCALL k_HeapUnlock(void* heap) {
   return handle_ok(heap) ? 1 : 0;
 }
 
-int TRT_STDCALL k_DisconnectNamedPipe(void* pipe) {
-  (void)pipe;
-  trt_SetLastError(k_err_invalid_handle);
-  return 0;
-}
 
-int TRT_STDCALL k_GetNamedPipeHandleStateA(void* pipe, u32* state,
-                                           u32* cur_inst, u32* max_coll,
-                                           u32* collect_to, char* user,
-                                           u32 max_user) {
-  (void)pipe; (void)state; (void)cur_inst; (void)max_coll; (void)collect_to;
-  (void)user; (void)max_user;
-  trt_SetLastError(k_err_invalid_handle);
-  return 0;
-}
 
 // Console handle guards: no AppContainer console; return FALSE +
 // ERROR_INVALID_HANDLE instead of forwarding stdio pseudo-handles (-10/-11/-12)
@@ -1055,13 +1014,13 @@ const trt_named_fn k_fns[] = {
     {"OpenWaitableTimerA", (void*)&k_OpenWaitableTimerA},
     {"GetVolumeInformationByHandleW", (void*)&k_GetVolumeInformationByHandleW},
     {"GetFinalPathNameByHandleA", (void*)&k_GetFinalPathNameByHandleA},
-    {"GetNamedPipeInfo", (void*)&k_GetNamedPipeInfo, TRT_IMPL_NAMED_SILENT},
+    {"GetNamedPipeInfo", (void*)&trt_GetNamedPipeInfo},
     {"GetNamedPipeClientProcessId",
-     (void*)&k_GetNamedPipeClientProcessId, TRT_IMPL_NAMED_SILENT},
+     (void*)&trt_GetNamedPipeClientProcessId},
     {"GetNamedPipeServerProcessId",
-     (void*)&k_GetNamedPipeServerProcessId, TRT_IMPL_NAMED_SILENT},
-    {"WaitNamedPipeA", (void*)&k_WaitNamedPipeA, TRT_IMPL_NAMED_SILENT},
-    {"CreateNamedPipeA", (void*)&k_CreateNamedPipeA, TRT_IMPL_NAMED_SILENT},
+     (void*)&trt_GetNamedPipeServerProcessId},
+    {"WaitNamedPipeA", (void*)&trt_WaitNamedPipeA},
+    {"CreateNamedPipeA", (void*)&trt_CreateNamedPipeA},
     {"SetFileValidData", (void*)&k_SetFileValidData, TRT_IMPL_NAMED_SILENT},
     {"FindFirstChangeNotificationW",
      (void*)&k_FindFirstChangeNotificationW, TRT_IMPL_NAMED_SILENT},
@@ -1099,8 +1058,8 @@ const trt_named_fn k_fns[] = {
     {"GetGuiResources", (void*)&k_GetGuiResources},
     {"HeapLock", (void*)&k_HeapLock},
     {"HeapUnlock", (void*)&k_HeapUnlock},
-    {"DisconnectNamedPipe", (void*)&k_DisconnectNamedPipe, TRT_IMPL_NAMED_SILENT},
-    {"GetNamedPipeHandleStateA", (void*)&k_GetNamedPipeHandleStateA, TRT_IMPL_NAMED_SILENT},
+    {"DisconnectNamedPipe", (void*)&trt_DisconnectNamedPipe},
+    {"GetNamedPipeHandleStateA", (void*)&trt_GetNamedPipeHandleStateA},
     {"GetConsoleScreenBufferInfoEx", (void*)&k_Console2ArgsFail, TRT_IMPL_NAMED_SILENT},
     {"SetConsoleScreenBufferInfoEx", (void*)&k_Console2ArgsFail, TRT_IMPL_NAMED_SILENT},
     {"GetConsoleCursorInfo", (void*)&k_Console2ArgsFail, TRT_IMPL_NAMED_SILENT},
