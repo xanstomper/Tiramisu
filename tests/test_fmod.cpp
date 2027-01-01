@@ -20,7 +20,9 @@ int TRT_STDCALL trt_CloseHandle(void* h);
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 static int failures = 0;
@@ -117,6 +119,19 @@ int main(void) {
   trt_bridge_boot(&be);
   trt_bridge_register_kernel32();
   trt_bridge_register_fmod();
+  // PE32 routing: the C export must resolve on the FMOD module names and the
+  // PE32 stdcall dispatcher must know it takes 3 arguments (a guessed 4-arg
+  // pop corrupts the caller's stack on a 32-bit title).
+  CHECK(trt_resolve_export("fmod.dll", "FMOD_Channel_GetPosition", 0) !=
+            nullptr,
+        "FMOD_Channel_GetPosition resolves on fmod.dll (C table)");
+  CHECK(trt_resolve_export("fmodex.dll", "FMOD_Channel_GetPosition", 0) !=
+            nullptr,
+        "FMOD_Channel_GetPosition resolves on fmodex.dll (C table)");
+  CHECK(trt_abi_arg_count("fmodex.dll", "FMOD_Channel_GetPosition") == 3,
+        "PE32 arity for FMOD_Channel_GetPosition is 3");
+  CHECK(trt_abi_arg_count("fmod.dll", "FMOD_Channel_GetPosition") == 3,
+        "PE32 arity for FMOD_Channel_GetPosition (fmod.dll) is 3");
   trt_audio_set_voice_hook(&cap_submit, nullptr);
   // mount a scratch c: like the corpus runner does (the VFS needs the drive)
   char tmpl[] = "/tmp/tfm-XXXXXX";
@@ -160,6 +175,129 @@ int main(void) {
   CHECK(fmod_Channel_Stop(ch) == 0, "Channel_Stop");
   CHECK(fmod_Channel_IsPlaying(ch, &playing) == 0 && playing == 0,
         "channel stopped");
+
+  // --- streaming playhead clock: GetLength/HasPosition in MS and PCM, seek,
+  //     pause/resume (the Rhythm-sync contract Geometry Dash depends on) ---
+  {
+    void* strm = nullptr;
+    CHECK(fmod_System_CreateStream(sys, "c:\\fmod_test\\tone.wav", 0, nullptr,
+                                   &strm) == 0 &&
+              strm != nullptr,
+          "CreateStream(wav via VFS) -> handle");
+    u32 slen_ms = 0, slen_pcm = 0;
+    CHECK(fmod_Sound_GetLength(strm, &slen_ms, 1) == 0 &&
+              slen_ms >= 480 && slen_ms <= 560,
+          "CreateStream GetLength(ms) ~500ms");
+    CHECK(fmod_Sound_GetLength(strm, &slen_pcm, 2) == 0 &&
+              slen_pcm == 22050u,
+          "CreateStream GetLength(pcm) == 22050 frames");
+    CHECK(slen_ms == (u32)((u64)slen_pcm * 1000ull / 44100ull),
+          "GetLength ms and pcm agree at the sound rate");
+
+    void* sch = nullptr;
+    CHECK(fmod_System_PlaySound(sys, strm, nullptr, 0, &sch) == 0 && sch,
+          "stream plays a real channel");
+    int p0_ms = -1, p0_pcm = -1;
+    CHECK(fmod_Channel_GetPosition(sch, &p0_ms, 1) == 0 &&
+              fmod_Channel_GetPosition(sch, &p0_pcm, 2) == 0,
+          "GetPosition(ms/pcm) succeed");
+    CHECK(p0_ms >= 0 && p0_ms < 100 && p0_pcm >= 0 && p0_pcm < 4410,
+          "playhead starts near 0");
+    {
+      const int conv = (int)((u64)p0_pcm * 1000ull / 44100ull);
+      CHECK(p0_ms >= conv - 2 && p0_ms <= conv + 2,
+            "GetPosition ms and pcm describe the same frame");
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    int p1_ms = -1, p1_pcm = -1;
+    CHECK(fmod_Channel_GetPosition(sch, &p1_ms, 1) == 0 &&
+              fmod_Channel_GetPosition(sch, &p1_pcm, 2) == 0,
+          "GetPosition(ms/pcm) after playback");
+    CHECK(p1_ms >= p0_ms + 60, "GetPosition(ms) advances with real time");
+    CHECK(p1_pcm > p0_pcm, "GetPosition(pcm) advances with real time");
+    {
+      const int conv = (int)((u64)p1_pcm * 1000ull / 44100ull);
+      CHECK(p1_ms >= conv - 2 && p1_ms <= conv + 2,
+            "ms and pcm stay in sync after advancing");
+    }
+
+    // seek backwards in MS, then in PCM; both move the reported playhead
+    CHECK(fmod_Channel_SetPosition(sch, 40, 1) == 0, "SetPosition(40 ms)");
+    int sm = -1, sp = -1;
+    CHECK(fmod_Channel_GetPosition(sch, &sm, 1) == 0 &&
+              fmod_Channel_GetPosition(sch, &sp, 2) == 0,
+          "GetPosition after ms seek");
+    CHECK(sm >= 40 && sm <= 130, "seek back to 40ms reports ~40ms");
+    CHECK(sp >= 1764 && sp <= 5733, "seek back to 40ms reports the frame");
+
+    CHECK(fmod_Channel_SetPosition(sch, 4410, 2) == 0,
+          "SetPosition(4410 pcm)");
+    CHECK(fmod_Channel_GetPosition(sch, &sp, 2) == 0, "GetPosition after pcm seek");
+    CHECK(sp >= 4410 && sp <= 11025, "pcm seek lands at the requested frame");
+
+    // pause freezes the clock, resume advances it again
+    CHECK(fmod_Channel_SetPaused(sch, 1) == 0, "SetPaused(true)");
+    int frozen0 = -1;
+    fmod_Channel_GetPosition(sch, &frozen0, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    int frozen1 = -1;
+    CHECK(fmod_Channel_GetPosition(sch, &frozen1, 1) == 0 &&
+              frozen1 == frozen0,
+          "paused playhead is frozen");
+    CHECK(fmod_Channel_SetPaused(sch, 0) == 0, "SetPaused(false)");
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    int resumed = -1;
+    CHECK(fmod_Channel_GetPosition(sch, &resumed, 1) == 0 &&
+              resumed >= frozen1 + 50,
+          "resume advances the playhead again");
+    int bad_unit = 0;
+    CHECK(fmod_Channel_GetPosition(sch, &bad_unit, 0x40) == 28,
+          "GetPosition rejects an unknown time unit");
+    fmod_Channel_Stop(sch);
+    fmod_Sound_Release(strm);
+  }
+
+  // --- streaming MP3: length in both units + a live playhead ---
+  {
+    const char* paths[] = {"tests/fixtures/audio/sine22050.mp3",
+                           "../tests/fixtures/audio/sine22050.mp3"};
+    FILE* mf = nullptr;
+    for (int i = 0; i < 2 && !mf; ++i) mf = fopen(paths[i], "rb");
+    if (!mf) {
+      printf("  FAIL mp3 fixture missing (tests/fixtures/audio/sine22050.mp3)\n");
+      ++failures;
+    } else {
+      static u8 mp3buf[64 * 1024];
+      const size_t got = fread(mp3buf, 1, sizeof(mp3buf), mf);
+      fclose(mf);
+      void* msnd = nullptr;
+      u32 mex[2] = {64, (u32)got};
+      CHECK(got > 0 &&
+                fmod_System_CreateStream(sys, mp3buf,
+                                         0x800u /*OPENMEMORY*/, mex,
+                                         &msnd) == 0 &&
+                msnd != nullptr,
+            "CreateStream(mp3 memory) -> handle");
+      u32 lms = 0, lpcm = 0;
+      CHECK(fmod_Sound_GetLength(msnd, &lms, 1) == 0 && lms > 0,
+            "mp3 stream GetLength(ms) > 0");
+      CHECK(fmod_Sound_GetLength(msnd, &lpcm, 2) == 0 && lpcm > 0,
+            "mp3 stream GetLength(pcm) > 0");
+      CHECK(lpcm == 0 ||
+                lms == (u32)((u64)lpcm * 1000ull / 22050ull),
+            "mp3 stream ms/pcm lengths agree");
+      void* mch = nullptr;
+      CHECK(fmod_System_PlaySound(sys, msnd, nullptr, 0, &mch) == 0 && mch,
+            "mp3 stream plays a real channel");
+      std::this_thread::sleep_for(std::chrono::milliseconds(60));
+      int mp = -1;
+      CHECK(fmod_Channel_GetPosition(mch, &mp, 1) == 0 && mp > 0,
+            "mp3 stream playhead advances");
+      fmod_Channel_Stop(mch);
+      fmod_Sound_Release(msnd);
+    }
+  }
 
   // --- looping sound: play -> feeder re-pushes ---
   u32 loop_mode = 0x00000002u;  // FMOD_LOOP_NORMAL

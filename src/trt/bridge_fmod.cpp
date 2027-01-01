@@ -89,6 +89,14 @@ constexpr u32 FMOD_OPENMEMORY_ = 0x00000800u;
 [[maybe_unused]] constexpr u32 FMOD_OPENRAW_ = 0x00001000u;
 constexpr u32 FMOD_CREATESTREAM_ = 0x00000080u;
 
+// ---- FMOD_TIMEUNIT values (public constants from fmod.h) ----
+// getLength/getPosition/setPosition use these; FMOD_TIMEUNIT_MS and
+// FMOD_TIMEUNIT_PCM are the two games sync music to.
+constexpr u32 FMOD_TIMEUNIT_MS_ = 0x00000001u;
+constexpr u32 FMOD_TIMEUNIT_PCM_ = 0x00000002u;
+constexpr u32 FMOD_TIMEUNIT_PCMBYTES_ = 0x00000004u;
+constexpr u32 FMOD_TIMEUNIT_RAWBYTES_ = 0x00000008u;
+
 // ---- object model ----
 enum fmod_type : u32 {
   FM_T_SYSTEM = 1,
@@ -166,6 +174,13 @@ struct fmod_channel {
   void* callback_user;
   fmod_obj* dsp_head;
   fmod_sound* current;
+  // Playhead clock. anchor_frames is the PCM frame at start_ns; while paused
+  // the frozen position is anchor_frames + (pause_ns - start_ns). seek_frames
+  // is the pending feeder start offset so SetPosition also moves the audio.
+  u64 anchor_frames;
+  u64 seek_frames;
+  u64 start_ns;
+  u64 pause_ns;
 };
 
 struct fmod_channelgroup {
@@ -316,13 +331,55 @@ static volatile int g_feeder_run = 0;
 void feeder_push_once(fmod_channel* fc) {
   fmod_sound* s = fc->snd;
   if (!s || !s->pcm) return;
-  trt_audio_submit_voice(fc->voice_id, s->pcm, s->pcm_bytes, s->rate,
-                         s->channels, s->bps, s->is_float, fc->volume);
+  const u32 frame_bytes = s->channels * s->bps;
+  u32 bytes = s->pcm_bytes;
+  const u8* pcm = s->pcm;
+  // A SetPosition() seek is honored on the next submit: start the mixer at
+  // the requested frame. After this push the offset is consumed (a looping
+  // sound then re-pushes from its beginning, as FMOD streams do).
+  if (frame_bytes && fc->seek_frames) {
+    const u64 frames = s->pcm_bytes / frame_bytes;
+    u64 off = fc->seek_frames;
+    if (off > frames) off = frames;
+    pcm += off * frame_bytes;
+    bytes -= (u32)(off * frame_bytes);
+  }
+  fc->seek_frames = 0;
+  trt_audio_submit_voice(fc->voice_id, pcm, bytes, s->rate, s->channels,
+                         s->bps, s->is_float, fc->volume);
 }
 
 // channel state (playing/paused/volume) is touched by the guest thread AND
 // the feeder thread — measured data race (TSan gate) without this lock.
 static std::mutex g_ch_mu;
+
+inline u64 steady_ns() {
+  return (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// PCM frame playhead, derived from the steady clock so it tracks real
+// playback time (FMOD's position is an output clock, not the decoder cursor).
+// Caller holds g_ch_mu. Loop wraps at the sound length; one-shot clamps.
+u64 channel_frames_locked(const fmod_channel* fc) {
+  if (!fc->playing) return 0;
+  const fmod_sound* s = fc->snd;
+  if (!s || !s->rate) return 0;
+  const u64 end_ns = fc->paused ? fc->pause_ns : steady_ns();
+  u64 frames = fc->anchor_frames;
+  if (end_ns > fc->start_ns) {
+    const double sec = (double)(end_ns - fc->start_ns) / 1e9;
+    frames += (u64)(sec * (double)s->rate * (double)fc->frequency);
+  }
+  const u32 frame_bytes = s->channels * s->bps;
+  const u64 len = frame_bytes ? s->pcm_bytes / frame_bytes : 0;
+  if (len) {
+    if (s->loop) frames %= len;
+    else if (frames > len) frames = len;
+  }
+  return frames;
+}
 
 void feeder_fn(void) {
   while (g_feeder_run) {
@@ -840,8 +897,25 @@ int TRT_GUEST_ABI fmod_Sound_GetLength(void* snd, u32* len, u32 unit) {
   fmod_obj* o = obj_check(snd, FM_T_SOUND);
   if (!o) return FMOD_ERR_INVALID_HANDLE_;
   if (!len) return FMOD_ERR_INVALID_PARAM_;
-  // unit 1 = milliseconds
-  *len = (unit == 1) ? o->snd.length_ms : 0;
+  fmod_sound* s = &o->snd;
+  const u32 frame_bytes = s->channels * s->bps;
+  const u64 frames = frame_bytes ? s->pcm_bytes / frame_bytes : 0;
+  switch (unit) {
+    case FMOD_TIMEUNIT_MS_:
+      // Milliseconds derive from the actual frame count (not the stored ms
+      // field) so PCM and MS always agree at the same rate.
+      *len = s->rate ? (u32)((frames * 1000ull) / s->rate) : s->length_ms;
+      break;
+    case FMOD_TIMEUNIT_PCM_:
+      *len = (u32)frames;
+      break;
+    case FMOD_TIMEUNIT_PCMBYTES_:
+    case FMOD_TIMEUNIT_RAWBYTES_:
+      *len = s->pcm_bytes;
+      break;
+    default:
+      return FMOD_ERR_INVALID_PARAM_;
+  }
   return FMOD_OK_;
 }
 
@@ -866,9 +940,14 @@ int TRT_GUEST_ABI fmod_System_PlaySound(void* sys, void* sound,
     std::lock_guard<std::mutex> lk(g_ch_mu);
     fc->snd = &so->snd;
     fc->volume = 1.0f;
+    fc->frequency = 1.0f;
     fc->paused = paused ? 1 : 0;
     fc->playing = 1;
     fc->voice_id = (u64)(uintptr_t)o * 2654435761ull + 1ull;
+    fc->anchor_frames = 0;
+    fc->seek_frames = 0;
+    fc->start_ns = fc->paused ? 0 : steady_ns();
+    fc->pause_ns = fc->start_ns;
     if (!fc->paused && so->snd.pcm) feeder_push_once(fc);
   }
   if (!paused && so->snd.pcm && so->snd.loop) {
@@ -916,7 +995,20 @@ int TRT_GUEST_ABI fmod_Channel_GetVolume(void* ch, float* vol) {
 int TRT_GUEST_ABI fmod_Channel_SetPaused(void* ch, int paused) {
   fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
   if (!o) return FMOD_ERR_INVALID_HANDLE_;
-  { std::lock_guard<std::mutex> lk(g_ch_mu); o->ch.paused = paused ? 1 : 0; }
+  {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    const int want = paused ? 1 : 0;
+    if (want && !o->ch.paused) {
+      // Freeze at the current frame, then stop the clock.
+      o->ch.anchor_frames = channel_frames_locked(&o->ch);
+      o->ch.pause_ns = steady_ns();
+    } else if (!want && o->ch.paused) {
+      // Resume from the frozen frame: rebase the anchor to "now".
+      o->ch.start_ns = steady_ns();
+      o->ch.pause_ns = o->ch.start_ns;
+    }
+    o->ch.paused = want;
+  }
   return FMOD_OK_;
 }
 
@@ -935,16 +1027,47 @@ int TRT_GUEST_ABI fmod_Channel_IsPlaying(void* ch, int* playing) {
 }
 
 int TRT_GUEST_ABI fmod_Channel_SetFrequency(void* ch, float freq) {
-  (void)ch;
-  (void)freq;  // the mixer resamples; per-channel rate override is a no-op
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    // Re-anchor so changing the rate does not make the playhead jump.
+    o->ch.anchor_frames = channel_frames_locked(&o->ch);
+    o->ch.frequency = freq > 0.f ? freq : 1.f;
+    o->ch.start_ns = steady_ns();
+    o->ch.pause_ns = o->ch.start_ns;
+  }
   return FMOD_OK_;
 }
 
 int TRT_GUEST_ABI fmod_Channel_SetPosition(void* ch, u32 pos, u32 unit) {
-  (void)ch;
-  (void)pos;
-  (void)unit;
-  return FMOD_OK_;  // seek within the FIFO is v2 work
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  fmod_channel* fc = &o->ch;
+  fmod_sound* s = fc->snd;
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  const u32 frame_bytes = s->channels * s->bps;
+  u64 frames = 0;
+  switch (unit) {
+    case FMOD_TIMEUNIT_MS_:
+      frames = s->rate ? (u64)pos * s->rate / 1000ull : 0;
+      break;
+    case FMOD_TIMEUNIT_PCM_:
+      frames = pos;
+      break;
+    case FMOD_TIMEUNIT_PCMBYTES_:
+    case FMOD_TIMEUNIT_RAWBYTES_:
+      frames = frame_bytes ? (u64)pos / frame_bytes : 0;
+      break;
+    default:
+      return FMOD_ERR_INVALID_PARAM_;
+  }
+  std::lock_guard<std::mutex> lk(g_ch_mu);
+  fc->anchor_frames = frames;
+  fc->seek_frames = frames;
+  fc->start_ns = steady_ns();
+  fc->pause_ns = fc->start_ns;
+  return FMOD_OK_;
 }
 
 // ---- channel groups ----
@@ -2094,12 +2217,30 @@ int TRT_GUEST_ABI fmod_Channel_GetPosition(void* channel, int* position, FMOD_TI
   fmod_channel* c = ch_of(channel);
   if (!c) return FMOD_ERR_INVALID_HANDLE_;
   if (!position) return FMOD_ERR_INVALID_PARAM_;
-  // The bridge decodes to PCM but does not run a sample clock per channel, so
-  // the playhead is reported as 0 rather than faked (named).
-  log_line("fmod: Channel_GetPosition accepted (no per-channel sample clock; "
-           "named)");
-  *position = 0;
-  (void)unit;
+  fmod_sound* s = c->snd;
+  if (!s) {
+    *position = 0;
+    return FMOD_OK_;
+  }
+  u64 frames;
+  {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    frames = channel_frames_locked(c);
+  }
+  switch (unit) {
+    case FMOD_TIMEUNIT_MS_:
+      *position = s->rate ? (int)((frames * 1000ull) / s->rate) : 0;
+      break;
+    case FMOD_TIMEUNIT_PCM_:
+      *position = (int)frames;
+      break;
+    case FMOD_TIMEUNIT_PCMBYTES_:
+    case FMOD_TIMEUNIT_RAWBYTES_:
+      *position = (int)(frames * s->channels * s->bps);
+      break;
+    default:
+      return FMOD_ERR_INVALID_PARAM_;
+  }
   return FMOD_OK_;
 }
 
@@ -2948,6 +3089,7 @@ int trt_bridge_register_fmod(void) {
       {"FMOD_Channel_IsPlaying", (void*)&fmod_Channel_IsPlaying},
       {"FMOD_Channel_SetFrequency", (void*)&fmod_Channel_SetFrequency},
       {"FMOD_Channel_SetPosition", (void*)&fmod_Channel_SetPosition},
+      {"FMOD_Channel_GetPosition", (void*)&fmod_Channel_GetPosition},
       {"FMOD_ChannelGroup_AddChannelGroup",
        (void*)&fmod_ChannelGroup_AddChannelGroup},
       {"FMOD_ChannelGroup_SetVolume", (void*)&fmod_ChannelGroup_SetVolume},

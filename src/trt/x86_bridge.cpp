@@ -3527,6 +3527,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"fmod","FMOD_Channel_GetPaused",2},{"fmod","FMOD_Channel_GetVolume",2},
         {"fmod","FMOD_Channel_IsPlaying",2},{"fmod","FMOD_Channel_SetFrequency",2},
         {"fmod","FMOD_Channel_SetPaused",2},{"fmod","FMOD_Channel_SetPosition",3},
+        {"fmod","FMOD_Channel_GetPosition",3},
         {"fmod","FMOD_Channel_SetVolume",2},{"fmod","FMOD_Channel_Stop",1},
         {"fmod","FMOD_Debug_Initialize",3},{"fmod","FMOD_Debug_SetLevel",1},
         {"fmod_event64","FMOD_EventSystem_Create",1},{"fmod","FMOD_Memory_Initialize",4},

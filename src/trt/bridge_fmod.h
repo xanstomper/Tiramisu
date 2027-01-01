@@ -43,6 +43,7 @@ int TRT_GUEST_ABI fmod_Channel_GetPaused(void* ch, int* paused);
 int TRT_GUEST_ABI fmod_Channel_IsPlaying(void* ch, int* playing);
 int TRT_GUEST_ABI fmod_Channel_SetFrequency(void* ch, float freq);
 int TRT_GUEST_ABI fmod_Channel_SetPosition(void* ch, u32 pos, u32 unit);
+int TRT_GUEST_ABI fmod_Channel_GetPosition(void* ch, int* pos, int unit);
 int TRT_GUEST_ABI fmod_System_GetMasterChannelGroup(void* sys, void** out);
 int TRT_GUEST_ABI fmod_ChannelGroup_AddChannelGroup(void* grp, void* other);
 int TRT_GUEST_ABI fmod_ChannelGroup_SetVolume(void* grp, float vol);
