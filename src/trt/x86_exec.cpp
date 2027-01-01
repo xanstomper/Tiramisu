@@ -151,6 +151,59 @@ void x86_update_flags_logic(x86_context* ctx, uint32_t result) {
     if (bits % 2 == 0) ctx->regs.eflags |= X86_PF;
 }
 
+// Word-width twin of x86_update_flags_logic: SF/ZF/PF read the 16-bit result,
+// not the 32-bit register that may still hold stale upper bits.
+static void x86_update_flags_logic16(x86_context* ctx, uint32_t result) {
+    result &= 0xFFFFu;
+    ctx->regs.eflags &= ~(X86_CF | X86_ZF | X86_SF | X86_OF | X86_PF);
+    if (result == 0) ctx->regs.eflags |= X86_ZF;
+    if (result & 0x8000u) ctx->regs.eflags |= X86_SF;
+    if ((__builtin_popcount(result & 0xFF) & 1) == 0) ctx->regs.eflags |= X86_PF;
+}
+
+// Immediate ALU (0x81 / 0x83, and the EAX accumulator forms) in 16-bit
+// operand mode. regop is the ModRM /r extension: 0 ADD 1 OR 2 ADC 3 SBB
+// 4 AND 5 SUB 6 XOR 7 CMP. Returns the 16-bit result; CMP (7) leaves the
+// destination alone but still sets the flags.
+static uint32_t alu_imm16(x86_context* ctx, int regop, uint32_t dst,
+                          uint32_t src) {
+    dst &= 0xFFFFu;
+    src &= 0xFFFFu;
+    switch (regop) {
+        case 0:
+            ctx->regs.eflags &= ~X86_CF;
+            return alu_with_carry(ctx, dst, src, 16, false);
+        case 2:  // ADC keeps the incoming carry
+            return alu_with_carry(ctx, dst, src, 16, false);
+        case 3:  // SBB keeps the incoming borrow
+            return alu_with_carry(ctx, dst, src, 16, true);
+        case 5:
+            ctx->regs.eflags &= ~X86_CF;
+            return alu_with_carry(ctx, dst, src, 16, true);
+        case 7:
+            ctx->regs.eflags &= ~X86_CF;
+            alu_with_carry(ctx, dst, src, 16, true);
+            return dst;
+        case 1: {
+            const uint32_t r = dst | src;
+            x86_update_flags_logic16(ctx, r);
+            return r;
+        }
+        case 4: {
+            const uint32_t r = dst & src;
+            x86_update_flags_logic16(ctx, r);
+            return r;
+        }
+        case 6: {
+            const uint32_t r = dst ^ src;
+            x86_update_flags_logic16(ctx, r);
+            return r;
+        }
+        default:
+            return dst;
+    }
+}
+
 // ---- FPU helpers ----
 static double fpu_st(x86_context* ctx, int i) {
     int idx = (ctx->regs.fpu_top + i) & 7;
@@ -2651,6 +2704,22 @@ int x86_step(x86_context* ctx) {
         int8_t imm = (int8_t)read_imm8(ctx);
         uint32_t src = (uint32_t)imm;
         int regop = modrm_reg(modrm);
+        if (operand_size == 16) {
+            src &= 0xFFFFu;
+            const uint32_t dst = is_reg
+                                     ? (*x86_reg_ptr(ctx, modrm_rm(modrm)) & 0xFFFFu)
+                                     : x86_mem_read16(ctx, addr);
+            const uint32_t result = alu_imm16(ctx, regop, dst, src);
+            if (regop != 7) {
+                if (is_reg) {
+                    uint32_t* p = x86_reg_ptr(ctx, modrm_rm(modrm));
+                    *p = (*p & 0xFFFF0000u) | result;
+                } else {
+                    x86_mem_write16(ctx, addr, (uint16_t)result);
+                }
+            }
+            return 0;
+        }
         if (is_reg) {
             uint32_t* dst = x86_reg_ptr(ctx, modrm_rm(modrm));
             switch (regop) {
@@ -2725,8 +2794,24 @@ int x86_step(x86_context* ctx) {
             addr = calc_ea(ctx, modrm, &consumed);
             ctx->regs.eip += consumed - 1;
         }
-        uint32_t imm = read_imm32(ctx);
+        const bool word = operand_size == 16;
+        uint32_t imm = word ? read_imm16(ctx) : read_imm32(ctx);
         int regop = modrm_reg(modrm);
+        if (word) {
+            const uint32_t dst = is_reg
+                                     ? (*x86_reg_ptr(ctx, modrm_rm(modrm)) & 0xFFFFu)
+                                     : x86_mem_read16(ctx, addr);
+            const uint32_t result = alu_imm16(ctx, regop, dst, imm);
+            if (regop != 7) {
+                if (is_reg) {
+                    uint32_t* p = x86_reg_ptr(ctx, modrm_rm(modrm));
+                    *p = (*p & 0xFFFF0000u) | result;
+                } else {
+                    x86_mem_write16(ctx, addr, (uint16_t)result);
+                }
+            }
+            return 0;
+        }
         if (is_reg) {
             uint32_t* dst = x86_reg_ptr(ctx, modrm_rm(modrm));
             switch (regop) {
@@ -2759,8 +2844,17 @@ int x86_step(x86_context* ctx) {
     // ModRM. OpenTTD's CRT hits 0x35 (`xor eax, imm32`) checking the CPU id.
     if (((op & 7) == 5 || (op & 7) == 4) && op <= 0x3D) {
         const int regop = op >> 3;      // 0 ADD 1 OR 2 ADC 3 SBB 4 AND 5 SUB 6 XOR 7 CMP
-        const int bits = (op & 7) == 5 ? 32 : 8;
-        const uint32_t imm = (op & 7) == 5 ? read_imm32(ctx) : (uint32_t)read_imm8(ctx);
+        const bool word = (op & 7) == 5 && operand_size == 16;
+        const int bits = (op & 7) == 5 ? (word ? 16 : 32) : 8;
+        const uint32_t imm = bits == 32 ? read_imm32(ctx)
+                          : bits == 16 ? read_imm16(ctx)
+                                       : (uint32_t)read_imm8(ctx);
+        if (bits == 16) {
+            const uint32_t result = alu_imm16(ctx, regop, ctx->regs.eax & 0xFFFFu, imm);
+            if (regop != 7)
+                ctx->regs.eax = (ctx->regs.eax & 0xFFFF0000u) | (result & 0xFFFFu);
+            return 0;
+        }
         const uint32_t dst = bits == 32 ? ctx->regs.eax : (ctx->regs.eax & 0xFF);
         uint32_t result = dst;
         const uint32_t cf = (ctx->regs.eflags & X86_CF) ? 1u : 0u;

@@ -1276,6 +1276,32 @@ int main() {
         x86_mem_free(&c);
     }
 
+    printf("== x86: word immediate ALU (66 81/83, 66 3D) stays 16-bit ==\n");
+    {
+        const uint8_t bytes[] = {
+            0xBB, 0x00, 0x10, 0x01, 0x00,     // mov ebx,0x11000
+            0x66, 0xC7, 0x03, 0x02, 0x00,     // mov word [ebx],2
+            0x66, 0x83, 0x3B, 0x02,           // cmp word [ebx],2
+            0x0F, 0x94, 0xC0,                 // setz al
+            0x66, 0xC7, 0x03, 0x00, 0x80,     // mov word [ebx],0x8000
+            0x66, 0x83, 0x03, 0x01,           // add word [ebx],1
+            0x66, 0x81, 0x3B, 0x01, 0x80,     // cmp word [ebx],0x8001
+            0x0F, 0x94, 0xC1,                 // setz cl
+            0x66, 0xB8, 0x01, 0x80,           // mov ax,0x8001
+            0x66, 0x3D, 0x01, 0x80,           // cmp ax,0x8001
+            0x0F, 0x94, 0xC2,                 // setz dl
+            0xF4
+        };
+        auto c_up = std::make_unique<x86_context>();
+        x86_context& c = *c_up;
+        run_prog(&c, bytes, sizeof(bytes), 0, 64);
+        CHECK(c.execution == X86_EXEC_OK && c.regs.eax == 0x8001 &&
+                  c.regs.ecx == 1 && c.regs.edx == 1 &&
+                  (x86_mem_read32(&c, 0x11000) & 0xFFFF) == 0x8001,
+              "16-bit immediate compare/add do not read or write 32 bits");
+        x86_mem_free(&c);
+    }
+
     printf("== x86: PE32 static TLS and process-attach callbacks ==\n");
     {
         uint8_t bytes[64]{};
