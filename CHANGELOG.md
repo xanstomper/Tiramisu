@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **UE4 `-dx11` RHI startup (offline):** added `tests/test_ue4_rhi_startup.cpp`
+  covering the CPU-topology and DXGI/D3D11 queries Unreal Engine 4 makes before
+  its first frame. It pins `GetLogicalProcessorInformationEx` exact two-call
+  sizing for `RelationProcessorCore`/`NumaNode`/`Cache`/`ProcessorPackage`/
+  `Group`/`RelationAll` plus non-zero core masks (a zero mask divides the task
+  graph worker count by zero), `GetLogicalProcessorInformation` legacy sizing,
+  `Set/GetThreadGroupAffinity` group-0 validation, `IDXGIAdapter3::QueryVideoMemoryInfo`
+  staying inside the Dev Mode package cap with reservation clamping, and
+  `ID3D11Device1::CheckFeatureSupport`/`CreateDeferredContext` forwarding. The
+  audit found the existing bridge already satisfies these paths; the test is
+  the regression guard. Host-only, no guest PE and no hardware proof.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

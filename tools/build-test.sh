@@ -1088,6 +1088,16 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_wave2"
 "$out/test_wave2"
 
+# --- 30b. UE4 -dx11 RHI startup surface: CPU topology
+#          (GetLogicalProcessorInformation/Ex exact sizing + non-zero masks),
+#          Set/GetThreadGroupAffinity, IDXGIAdapter3::QueryVideoMemoryInfo
+#          within the 5 GB package cap, and ID3D11Device1 CheckFeatureSupport
+#          / CreateDeferredContext forwarding. Host-only, no guest PE. ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_ue4_rhi_startup.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_ue4_rhi_startup"
+"$out/test_ue4_rhi_startup"
+
 # --- 31. OpenGL 1.x-4.3 + WGL + GLSL->HLSL translation suite ---
 rm -f "$out/opengl32.lib" "$out/gdi32.lib"
 "$LLD_LINK" /lib /def:src/guest/opengl32.def /out:"$out/opengl32.lib" /machine:x64 /noentry
