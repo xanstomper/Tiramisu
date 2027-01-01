@@ -19,7 +19,7 @@ Tiramisu is the operating system around them.
 
 [Install](#-install-xbox-dev-mode) · [What's new in v0.2.71.0](#-whats-new-in-v02710) · [Console proof](#-console-proof) · [What boots](#-what-boots-today) · [Controllers](#-controllers) · [Limitations](#-honest-limitations) · [Build](#-build-from-source-linux)
 
-**[⬇ Download v0.2.71.0](https://github.com/xanstomper/Tiramisu/releases/tag/v0.2.71.0)** · **[🎮 Compatibility Matrix](docs/title-matrix.md)** · **[📋 Supported Games](docs/SUPPORTED_GAMES.md)** · **[🛠 Setup Guide](docs/BEGINNER-INSTALL.md)**
+**[⬇ Download v0.2.71.0](https://github.com/xanstomper/Tiramisu/releases/tag/v0.2.71.0)** · **[🎮 Compatibility Matrix](docs/title-matrix.md)** · **[📋 Supported Games](docs/SUPPORTED_GAMES.md)** · **[🔮 Predicted Compatibility (unverified)](docs/compat-predicted.md)** · **[🛠 Setup Guide](docs/BEGINNER-INSTALL.md)**
 
 </div>
 

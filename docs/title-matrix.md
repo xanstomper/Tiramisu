@@ -9,6 +9,9 @@ someone else can check. Competing projects publish screenshots and frame
 timings; this is Tiramisu's equivalent, generated from the same tooling that
 launches the games.
 
+> Looking for **predicted** (offline static-analysis) compatibility across unverified PC titles?
+> See [docs/compat-predicted.md](compat-predicted.md) — **predicted ratings are NOT console-verified proof**; only the table below counts as proven on hardware.
+
 ## Measured
 
 This table is generated — do not hand-edit it. Facts live in
