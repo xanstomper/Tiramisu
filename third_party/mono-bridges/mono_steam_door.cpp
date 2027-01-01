@@ -696,6 +696,29 @@ const char* ISteamUtils_GetSteamUILanguage(void) {
   return st_utils_GetSteamUILanguage(steam_utils());
 }
 
+// Newer Steamworks.NET ISteamUtils (Terraria PlatformSocialModule):
+// Xbox is not a Steam Deck / no overlay text filter; honest answers.
+int ISteamUtils_IsSteamRunningOnSteamDeck(void) { trt_core_log("steam-door: IsSteamRunningOnSteamDeck -> 0"); return 0; }
+int ISteamUtils_InitFilterText(unsigned int) { return 1; }
+int ISteamUtils_FilterText(int, unsigned long long, const char* in, char* out, unsigned int out_len) {
+  if (!in || !out || !out_len) return 0;
+  unsigned int i = 0; while (in[i] && i + 1 < out_len) { out[i] = in[i]; ++i; } out[i] = 0;
+  return (int)i;
+}
+int ISteamUtils_GetIPv6ConnectivityState(int) { return 0; }
+int ISteamUtils_SetGameLauncherMode(int) { return 0; }
+int ISteamUtils_DismissGamepadTextInput(void) { return 0; }
+int ISteamUtils_ShowFloatingGamepadTextInput(int, int, int, int, int) { return 0; }
+int ISteamGameServerUtils_IsSteamRunningOnSteamDeck(void) { return 0; }
+int ISteamGameServerUtils_InitFilterText(unsigned int) { return 1; }
+int ISteamGameServerUtils_FilterText(int, unsigned long long, const char* in, char* out, unsigned int out_len) {
+  return ISteamUtils_FilterText(0, 0, in, out, out_len);
+}
+int ISteamGameServerUtils_GetIPv6ConnectivityState(int) { return 0; }
+int ISteamGameServerUtils_SetGameLauncherMode(int) { return 0; }
+int ISteamGameServerUtils_DismissGamepadTextInput(void) { return 0; }
+int ISteamGameServerUtils_ShowFloatingGamepadTextInput(int, int, int, int, int) { return 0; }
+
 // Interface getters the generated fail-visible file would return NULL
 // for; CSteamAPIContext.Init treats a NULL getter as init failure
 // (Terraria: Error.LaunchFromSteam), so route them to the bridge.
@@ -1565,6 +1588,20 @@ uintptr_t SteamAPI_ISteamUtils_IsAPICallCompleted(void* self, uintptr_t a, uintp
 uintptr_t SteamAPI_ISteamUtils_IsOverlayEnabled(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_IsOverlayEnabled)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamUtils_IsSteamInBigPictureMode(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_IsSteamInBigPictureMode)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamUtils_IsSteamRunningInVR(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_IsSteamRunningInVR)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_IsSteamRunningOnSteamDeck)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_InitFilterText(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_InitFilterText)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_FilterText(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_FilterText)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_GetIPv6ConnectivityState(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_GetIPv6ConnectivityState)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_SetGameLauncherMode(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_SetGameLauncherMode)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_DismissGamepadTextInput(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_DismissGamepadTextInput)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_ShowFloatingGamepadTextInput)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_IsSteamRunningOnSteamDeck(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_IsSteamRunningOnSteamDeck)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_InitFilterText(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_InitFilterText)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_FilterText(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_FilterText)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_GetIPv6ConnectivityState(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_GetIPv6ConnectivityState)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_SetGameLauncherMode(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_SetGameLauncherMode)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_DismissGamepadTextInput(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_DismissGamepadTextInput)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamGameServerUtils_ShowFloatingGamepadTextInput(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamGameServerUtils_ShowFloatingGamepadTextInput)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamUtils_IsVRHeadsetStreamingEnabled(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_IsVRHeadsetStreamingEnabled)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamUtils_SetOverlayNotificationInset(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_SetOverlayNotificationInset)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamUtils_SetOverlayNotificationPosition(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamUtils_SetOverlayNotificationPosition)(a, b, c, d, e, f); }
