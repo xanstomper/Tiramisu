@@ -1339,7 +1339,7 @@ u64 trt_call_guest_img(void* fn, trt_image* img, u64 a, u64 b, u64 c, u64 d) {
   bool swapped = false;
   if (guest_tls) {
     void** const current = trt_guest_tls_activate_slot(
-        const_cast<void**>(teb_tls_slot));
+        reinterpret_cast<void**>(const_cast<void***>(teb_tls_slot)));
     if (current) guest_tls = current;
     activated = true;
     if (saved != guest_tls) {

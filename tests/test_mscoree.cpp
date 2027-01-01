@@ -35,6 +35,14 @@ int trt_vfs_mod_overlay_count(void) { return 0; }
 void* trt_dynamic_synthesize_api(const char*, const char*, u16) {
   return nullptr;
 }
+// Mesa backend hooks referenced by module_table.cpp's export resolution;
+// unreachable here (this gate only resolves mscoree symbols).
+int trt_mesa_gl_active(void) { return 0; }
+int trt_mesa_vk_active(void) { return 0; }
+int trt_mesa_is_wgl_wrapper_symbol(const char*) { return 0; }
+int trt_mesa_is_vk_loader_symbol(const char*) { return 0; }
+void* trt_mesa_gl_resolve_export(const char*) { return nullptr; }
+void* trt_mesa_vk_resolve_export(const char*) { return nullptr; }
 }
 
 static int fails = 0;

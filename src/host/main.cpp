@@ -2234,7 +2234,7 @@ void run_guest_trapped(trt_image* img, char* detail, size_t cap) {
         trt_telemetry_last_guest_dbg(), trt_telemetry_last_api());
     snprintf(detail, cap, "%s", enriched.c_str());
     if (g_exit_code == 127) {
-      longan::log_line("exit-127: " + enriched);
+      longan::log_line(("exit-127: " + enriched).c_str());
     }
   } else {
     checkpoint_outcome(longan::launch_outcome::guest_fault, g_raise_code);
@@ -4991,7 +4991,7 @@ struct tiramisu_host
       // The host died with the game: decide the support status now, from
       // the same evidence remember_launch_failure would have used.
       const longan::launch_support_evidence ev =
-          support_evidence_for(failure.game, failure.code);
+          support_evidence_for(failure.game, failure.code, failure.detail);
       failure.support = longan::launch_support_decide(ev);
       failure.support_why = longan::launch_support_line(failure.support, ev);
       if (longan::trt_settings_crash_report())
@@ -5011,7 +5011,7 @@ struct tiramisu_host
         // A record written before the support status landed: re-derive
         // it from the evidence we can still gather.
         const longan::launch_support_evidence ev =
-            support_evidence_for(failure.game, failure.code);
+            support_evidence_for(failure.game, failure.code, failure.detail);
         const longan::launch_support_status status =
             longan::launch_support_decide(ev);
         support_why = longan::launch_support_line(status, ev);
