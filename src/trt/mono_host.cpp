@@ -530,6 +530,7 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   // guest-loader entry points (see mono_kernel32_exports below).
   mono_dllmap_insert(nullptr, "kernel32", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "kernel32.dll", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(nullptr, "gdiplus", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "fmod", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "fmodstudio", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "CSteamworks", nullptr, "__Internal", nullptr);
@@ -537,6 +538,7 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   mono_dllmap_insert(image, "System.Native", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "kernel32", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "kernel32.dll", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(image, "gdiplus", nullptr, "__Internal", nullptr);
 #endif
   if (!g_hook_dllmaps_uwp || g_hook_dllmap_count_uwp <= 0) return;
   for (int i = 0; i < g_hook_dllmap_count_uwp; ++i) {
