@@ -1150,6 +1150,14 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_settings_linkage"
 "$out/test_settings_linkage"
 
+# --- 34e. GameMaker 1.4/2 runner startup sequence: display/monitor
+#          enumeration, %LOCALAPPDATA% save path, DwmEnableMMCSS,
+#          timeBeginPeriod and the PE32 MONITORENUMPROC callback ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_gamemaker_startup.cpp "$out/libtrt.a" \
+  -lpthread -o "$out/test_gamemaker_startup"
+"$out/test_gamemaker_startup"
+
 # --- 34c. In-game overlay state machine (header-only): open gating, nav,
 #          page flow, actions, guest-exit auto-close ---
 clang++ -std=c++20 -O2 -Wall -no-pie \

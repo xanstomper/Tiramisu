@@ -11,6 +11,7 @@
 #include "bridge_ntdll.h"
 #include "bridge_ws2.h"
 #include "trt.h"
+#include "input.h"
 #include "bridge_msvcrt.h"
 #include "bridge_opengl32.h"
 #include "images.h"
@@ -13854,6 +13855,46 @@ static int special_import(x86_context* ctx, const char* module, const char* symb
     if (x86_legacy_extra(ctx, module, symbol, args, out)) return 1;
     if (x86_special_crt_fileio(ctx, module, symbol, args, out)) return 1;
     if (x86_special_shlwapi_and_cef(ctx, module, symbol, args, out)) return 1;
+    // user32!EnumDisplayMonitors: MONITORENUMPROC is guest x86 code. The
+    // generic path would hand the raw guest VA to the Win64 bridge, which
+    // calls it as a host function and dies on the first monitor (the
+    // GameMaker 1.4/2 runner enumerates monitors at boot). Marshal the
+    // RECT into guest memory and enter the callback through the x86
+    // interpreter so the guest's own calling convention runs.
+    if (mod_eq(module, "user32") && sym_eq(symbol, "EnumDisplayMonitors")) {
+        const u32 proc = args[2];
+        if (!proc || !ctx->mem.base || !x86_span_mapped(ctx, proc, 1)) {
+            ctx->last_error = 87;  // ERROR_INVALID_PARAMETER
+            *out = 0;
+            return 1;
+        }
+        int w = 1920, h = 1080;
+        trt_display_size(&w, &h);
+        i32 left = 0, top = 0;
+        i32 right = w > 0 ? w : 1920;
+        i32 bottom = h > 0 ? h : 1080;
+        const u32 clip = args[1];
+        if (clip && x86_span_mapped(ctx, clip, 16)) {
+            const i32 cl = (i32)x86_mem_read32(ctx, clip + 0);
+            const i32 ct = (i32)x86_mem_read32(ctx, clip + 4);
+            const i32 cr = (i32)x86_mem_read32(ctx, clip + 8);
+            const i32 cb = (i32)x86_mem_read32(ctx, clip + 12);
+            if (cl > left) left = cl;
+            if (ct > top) top = ct;
+            if (cr < right) right = cr;
+            if (cb < bottom) bottom = cb;
+        }
+        const u32 rect = x86_guest_alloc(ctx, 16, 0);
+        if (!rect) { *out = 0; return 1; }
+        x86_mem_write32(ctx, rect + 0, (u32)left);
+        x86_mem_write32(ctx, rect + 4, (u32)top);
+        x86_mem_write32(ctx, rect + 8, (u32)right);
+        x86_mem_write32(ctx, rect + 12, (u32)bottom);
+        const u32 cargs[4] = {0x00050001u, args[0], rect, args[3]};
+        (void)x86_call_guest(ctx, proc, cargs, 4);
+        *out = 1;
+        return 1;
+    }
     if ((sym_eq(symbol, "GetLastError") || sym_eq(symbol, "SetLastError")) &&
         (x86_kernel_module(module) || mod_eq(module, "msvcrt"))) {
         if (sym_eq(symbol, "GetLastError")) *out = (u32)ctx->last_error;

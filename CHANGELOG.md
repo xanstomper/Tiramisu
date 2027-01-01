@@ -10,6 +10,17 @@
   so parallel Source/Steam threads cannot collide on a handle slot. Adds
   regression coverage in `tests/test_reg.cpp` for every predefined HKEY in both
   forms, HKCC subkeys, and concurrent open/close.
+- **GameMaker 1.4/2 startup path:** hardened display/monitor enumeration and
+  shell save-path lookups used by the GameMaker Windows runner. `GetMonitorInfo`
+  now rejects a zero/undersized `cbSize` with `ERROR_INVALID_PARAMETER` instead
+  of writing through the struct, `EnumDisplayMonitors` honours the optional clip
+  rectangle and rejects a null callback, `EnumDisplaySettingsA/W` populate
+  `dmDeviceName`, and `EnumDisplayDevicesA/W` never clear past the fixed
+  structure even when the guest passes an inflated `cbSize`. PE32
+  `EnumDisplayMonitors` now invokes the guest `MONITORENUMPROC` through the x86
+  interpreter instead of passing a guest VA to the host bridge. Added built-in
+  presets for Undertale, Deltarune, Pizza Tower, Katana ZERO and UFO 50, plus an
+  offline GameMaker startup sequence regression test.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

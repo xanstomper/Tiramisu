@@ -643,7 +643,11 @@ int TRT_STDCALL trt_GetMonitorInfoW(void* hmon, void* lpmi) {
   (void)hmon;
   if (!lpmi) return 0;
   u32 cb = *(u32*)lpmi;
-  if (cb < 40) return 0;
+  // MONITORINFO is 40 bytes; MONITORINFOEXW is 104. A cbSize below the base
+  // means the guest did not pass a MONITORINFO at all: fail visibly instead
+  // of writing a rectangle through a buffer it never sized (GameMaker 1.4
+  // startup passes a zero-initialised struct).
+  if (cb < 40) { trt_SetLastError(87); return 0; }
   int w = 1920, h = 1080;
   trt_display_size(&w, &h);
   if (w <= 0) w = 1920;
@@ -671,7 +675,7 @@ int TRT_STDCALL trt_GetMonitorInfoA(void* hmon, void* lpmi) {
   (void)hmon;
   if (!lpmi) return 0;
   u32 cb = *(u32*)lpmi;
-  if (cb < 40) return 0;
+  if (cb < 40) { trt_SetLastError(87); return 0; }
   int w = 1920, h = 1080;
   trt_display_size(&w, &h);
   if (w <= 0) w = 1920;
@@ -697,11 +701,23 @@ int TRT_STDCALL trt_GetMonitorInfoA(void* hmon, void* lpmi) {
 using mon_enum_proc_t = int(TRT_GUEST_ABI*)(void* hmon, void* hdc, void* lprc, i64 data);
 int TRT_STDCALL trt_EnumDisplayMonitors(void* hdc, const void* lprcClip,
                                         void* lpfnEnum, i64 dwData) {
-  (void)lprcClip;
-  if (!lpfnEnum) return 0;
+  // A null callback is ERROR_INVALID_PARAMETER on Windows; an empty monitor
+  // list is not a guest fault and must still return success.
+  if (!lpfnEnum) { trt_SetLastError(87); return 0; }
   int w = 1920, h = 1080;
   trt_display_size(&w, &h);
-  rect_i32 r = {0, 0, w > 0 ? w : 1920, h > 0 ? h : 1080};
+  if (w <= 0) w = 1920;
+  if (h <= 0) h = 1080;
+  rect_i32 r = {0, 0, w, h};
+  // Honour the optional clip rectangle the same way the desktop API does:
+  // the callback receives the intersection with the monitor rect.
+  if (lprcClip) {
+    const rect_i32* clip = (const rect_i32*)lprcClip;
+    if (clip->l > r.l) r.l = clip->l;
+    if (clip->t > r.t) r.t = clip->t;
+    if (clip->r < r.r) r.r = clip->r;
+    if (clip->b < r.b) r.b = clip->b;
+  }
   ((mon_enum_proc_t)lpfnEnum)((void*)(uintptr_t)k_primary_hmonitor, hdc, &r, dwData);
   return 1;
 }
@@ -720,6 +736,8 @@ int TRT_STDCALL trt_EnumDisplaySettingsW(const u16* devName, u32 modeNum,
   trt_display_size(&w, &h);
   u8* dm = (u8*)devMode;
   memset(dm, 0, 220);
+  static const char k_dev[] = "\\\\.\\DISPLAY1";
+  for (int i = 0; k_dev[i]; ++i) *(u16*)(dm + 2 * i) = (u16)k_dev[i];
   *(u16*)(dm + 68) = 220;  // dmSize
   *(u32*)(dm + 72) = 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u;
   *(u32*)(dm + 168) = 32;  // dmBitsPerPel
@@ -744,6 +762,7 @@ int TRT_STDCALL trt_EnumDisplaySettingsA(const char* devName, u32 modeNum,
   trt_display_size(&w, &h);
   u8* dm = (u8*)devMode;
   memset(dm, 0, 156);
+  snprintf((char*)dm, 32, "\\\\.\\DISPLAY1");
   *(u16*)(dm + 36) = 156;  // dmSize
   *(u32*)(dm + 40) = 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u;
   *(u32*)(dm + 104) = 32;
@@ -766,7 +785,9 @@ int TRT_STDCALL trt_EnumDisplayDevicesW(const u16* lpDevice, u32 iDevNum,
   u8* dd = (u8*)lpDisplayDevice;
   u32 cb = *(u32*)dd;
   if (cb < 840) return 0;
-  memset(dd + 4, 0, cb - 4);
+  // Never zero beyond the fixed DISPLAY_DEVICEW size even if a guest passes
+  // an inflated cbSize; the real API fills exactly one structure.
+  memset(dd + 4, 0, 840 - 4);
   u16* name = (u16*)(dd + 4);
   static const char k_dev[] = "\\\\.\\DISPLAY1";
   for (int i = 0; k_dev[i]; ++i) name[i] = (u16)k_dev[i];
@@ -784,7 +805,7 @@ int TRT_STDCALL trt_EnumDisplayDevicesA(const char* lpDevice, u32 iDevNum,
   u8* dd = (u8*)lpDisplayDevice;
   u32 cb = *(u32*)dd;
   if (cb < 424) return 0;
-  memset(dd + 4, 0, cb - 4);
+  memset(dd + 4, 0, 424 - 4);
   snprintf((char*)(dd + 4), 32, "\\\\.\\DISPLAY1");
   snprintf((char*)(dd + 36), 128, "Xbox Series X|S Display");
   *(u32*)(dd + 164) = 0x00000005u;

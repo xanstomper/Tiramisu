@@ -417,6 +417,21 @@ int main() {
     std::string sfpa_ini = longan::settings_title_preset_ini(668210, "Super Fancy Pants Adventure");
     CHECK(sfpa_ini.find("default_input=controller") != std::string::npos, "SFPA preset sets controller");
 
+    // GameMaker 1.4/2 runner family: shared boot-safe defaults.
+    for (const auto& gm : {std::pair<uint32_t, const char*>{391540, "Undertale"},
+                           {1671210, "Deltarune"},
+                           {2231450, "Pizza Tower"},
+                           {460950, "Katana ZERO"},
+                           {1147860, "UFO 50"}}) {
+      const std::string gm_ini = longan::settings_title_preset_ini(gm.first, gm.second);
+      CHECK(gm_ini.find("default_input=pad2kbm") != std::string::npos &&
+                gm_ini.find("frame_rate_cap=60") != std::string::npos &&
+                gm_ini.find("resolution_scale=100") != std::string::npos,
+            "GameMaker title preset sets pad2kbm, 60 fps and native scale");
+    }
+    CHECK(longan::settings_title_preset_ini(0, "To the Moon").empty(),
+          "an unrelated title keeps no GameMaker preset");
+
     // Test automatic profile layering for a title directory
     std::string title_dir = root + "/FactorioGame";
 #ifdef _WIN32

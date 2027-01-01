@@ -1049,6 +1049,22 @@ std::string settings_title_preset_ini(uint32_t app_id, const std::string& title_
     return lower.find(needle) != std::string::npos;
   };
 
+  // GameMaker 1.4/2 runner family (Undertale, Deltarune, Pizza Tower,
+  // Katana ZERO, UFO 50). The Windows runner boots through the same
+  // display/monitor enumeration and OpenAL/FMOD startup path; a fixed
+  // 60 Hz cap keeps the runner's present loop from spinning at unlimited
+  // rate and pad2kbm gives the gamepad a keyboard/mouse fallback for the
+  // titles that read raw keys for menus and text entry.
+  if (app_id == 391540 || contains("undertale") ||
+      app_id == 1671210 || contains("deltarune") ||
+      app_id == 2231450 || contains("pizza tower") ||
+      app_id == 460950 || contains("katana zero") ||
+      app_id == 1147860 || contains("ufo 50") || contains("ufo50")) {
+    return "default_input=pad2kbm\n"
+           "frame_rate_cap=60\n"
+           "resolution_scale=100\n";
+  }
+
   // 1. Half-Life (AppID 70, GoldSrc)
   if (app_id == 70 || (contains("half-life") && !contains("half-life 2") && !contains("hl2")) || lower == "hl") {
     return "default_input=pad2kbm\n"
