@@ -95,6 +95,14 @@ int RestartAppIfNecessary(unsigned int appid) {
   return trt_SteamAPI_RestartAppIfNecessary(appid);
 }
 void RunCallbacks(void) { trt_SteamAPI_RunCallbacks(); }
+int SteamInternal_SteamAPI_Init(const char* ver, char* out_err) {
+  (void)ver;
+  trt_core_log("steam-door: SteamInternal_SteamAPI_Init called");
+  steam_read_appid_file();
+  const int r = trt_SteamAPI_Init();
+  if (out_err) out_err[0] = 0;
+  return r ? 0 : 1;  // k_ESteamAPIInitResult_OK / FailedGeneric
+}
 int IsSteamRunning(void) {
   trt_core_log("steam-door: IsSteamRunning called");
   return trt_SteamAPI_IsSteamRunning();

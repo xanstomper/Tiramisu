@@ -1460,6 +1460,13 @@ EXPORTS
   SteamAPI_RestartAppIfNecessary=RestartAppIfNecessary
   SteamAPI_RunCallbacks=RunCallbacks
   SteamAPI_IsSteamRunning=IsSteamRunning
+  SteamInternal_SteamAPI_Init
+  SteamAPI_RegisterCallback=RegisterCallback
+  SteamAPI_RegisterCallResult=RegisterCallResult
+  SteamAPI_ReleaseCurrentThreadMemory=ReleaseCurrentThreadMemory
+  SteamAPI_GetHSteamPipe=GetHSteamPipe_
+  SteamAPI_GetHSteamUser=GetHSteamUser_
+  SteamInternal_CreateInterface=SteamInternal_CreateInterface_
   RunCallbacks
   SetBreakpadAppID
   SetMiniDumpComment
