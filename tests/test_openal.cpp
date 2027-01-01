@@ -102,18 +102,28 @@ u64 win64_call(void* fn, u64 a, u64 b, u64 c) {
 }
 
 // ---- host sink observation ----
+struct submit_rec {
+  u32 bytes = 0, rate = 0, channels = 0, bps = 0;
+  i16 samples[4] = {0, 0, 0, 0};
+};
 u32 g_submit_count = 0;
-u32 g_last_bytes = 0, g_last_rate = 0, g_last_channels = 0, g_last_bps = 0;
 u32 g_total_bytes = 0;
+submit_rec g_submits[64];
+u32 g_submit_recs = 0;
 int sink_submit(const void* pcm, u32 bytes, u32 rate, u32 channels,
                 u32 bytes_per_sample, void* user) {
-  (void)pcm; (void)user;
+  (void)user;
   ++g_submit_count;
-  g_last_bytes = bytes;
-  g_last_rate = rate;
-  g_last_channels = channels;
-  g_last_bps = bytes_per_sample;
   g_total_bytes += bytes;
+  if (g_submit_recs < 64) {
+    submit_rec& r = g_submits[g_submit_recs++];
+    r.bytes = bytes;
+    r.rate = rate;
+    r.channels = channels;
+    r.bps = bytes_per_sample;
+    if (bytes_per_sample == 2 && bytes >= sizeof(r.samples))
+      memcpy(r.samples, pcm, sizeof(r.samples));
+  }
   return 0;
 }
 
@@ -174,13 +184,35 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x200u, "alSourceUnqueueBuffers retired 4");
   CHECK(ret & 0x400u, "AL_BUFFERS_QUEUED back to 0");
   CHECK(ret & 0x800u, "alSourceStop + alcCloseDevice OK");
+  CHECK(ret & 0x1000u, "AL_EXTENSIONS advertises FLOAT32 + loop points");
+  CHECK(ret & 0x2000u, "alIsExtensionPresent accepts advertised names");
+  CHECK(ret & 0x4000u, "ALC_EXTENSIONS advertises ALC_EXT_EFX");
+  CHECK(ret & 0x8000u, "al/alcGetProcAddress + GetEnumValue resolve");
+  CHECK(ret & 0x10000u, "AL_EXT_FLOAT32 buffer metadata accepted");
+  CHECK(ret & 0x20000u, "AL_SOFT_loop_points get/set + validation");
+  CHECK(ret & 0x40000u, "attached buffer rejects loop-point edits");
+  CHECK(ret & 0x80000u, "sample/byte/sec offset seek + query");
+  CHECK(ret & 0x100000u, "EFX effect/filter/slot lifecycle + params");
+  CHECK(ret & 0x200000u, "EFX delete clears object handles");
 
   // host-side observation: the sink actually received the PCM
-  CHECK(g_submit_count >= 4, "sink: >= 4 PCM submissions");
-  CHECK(g_last_bytes == 22050 * 2, "sink: last buffer = 44100 bytes");
-  CHECK(g_last_rate == 22050, "sink: rate 22050 preserved");
-  CHECK(g_last_channels == 1, "sink: mono (AL_FORMAT_MONO16)");
-  CHECK(g_last_bps == 2, "sink: 16-bit samples");
+  CHECK(g_submit_count >= 5, "sink: >= 5 PCM submissions");
+  CHECK(g_submit_recs >= 5, "sink: recorded submit history");
+  int mono_ok = g_submit_recs >= 4;
+  for (u32 i = 0; i < 4 && i < g_submit_recs; ++i)
+    if (g_submits[i].bytes != 22050 * 2 || g_submits[i].rate != 22050 ||
+        g_submits[i].channels != 1 || g_submits[i].bps != 2)
+      mono_ok = 0;
+  CHECK(mono_ok, "sink: first 4 submissions are mono16 22050 Hz 44100 bytes");
+  int float_ok = 0;
+  for (u32 i = 0; i < g_submit_recs; ++i) {
+    const submit_rec& r = g_submits[i];
+    if (r.bytes == 400 && r.rate == 44100 && r.channels == 2 &&
+        r.bps == 2 && r.samples[0] == 32767 && r.samples[1] == -32768 &&
+        r.samples[2] == 16384 && r.samples[3] == -16384)
+      float_ok = 1;
+  }
+  CHECK(float_ok, "sink: float32 converted to stereo s16 [-1,1]");
   CHECK(g_total_bytes >= 4 * 22050 * 2, "sink: >= 176400 bytes total");
 
   free(file);

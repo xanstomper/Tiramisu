@@ -6,11 +6,47 @@ EXPORTS
     alGetError
     alGenBuffers
     alBufferData
+    alGetBufferi
     alGenSources
     alSourceQueueBuffers
     alSourcePlay
     alGetSourcei
+    alSourcei
+    alGetSourcef
     alSourceUnqueueBuffers
     alSourceStop
+    alGetString
+    alIsExtensionPresent
+    alGetProcAddress
+    alGetEnumValue
+    alBufferiv
+    alGetBufferiv
+    alSource3i
+    alSourcef
+    alGenEffects
+    alDeleteEffects
+    alIsEffect
+    alEffecti
+    alEffectf
+    alGetEffecti
+    alGetEffectf
+    alGenFilters
+    alDeleteFilters
+    alIsFilter
+    alFilteri
+    alFilterf
+    alGetFilteri
+    alGetFilterf
+    alGenAuxiliaryEffectSlots
+    alDeleteAuxiliaryEffectSlots
+    alIsAuxiliaryEffectSlot
+    alAuxiliaryEffectSloti
+    alAuxiliaryEffectSlotf
+    alGetAuxiliaryEffectSloti
+    alGetAuxiliaryEffectSlotf
+    alcGetString
+    alcIsExtensionPresent
+    alcGetProcAddress
+    alcGetEnumValue
     alcCloseDevice
     trt_openal_pump

@@ -58,6 +58,18 @@
   navigation is broken in ULTRAKILL, so the pad must drive the cursor-locked
   raw-mouse look — and caps the guest at 60 FPS. Also matches the
   `ULTRAKILL Demo` folder name.
+
+- **OpenAL Soft extensions (offline tests):** `bridge_openal.cpp` now handles
+  `AL_EXT_FLOAT32` buffers (mono/stereo float32 converted to the 16-bit sink
+  mix format), `AL_SEC_OFFSET` / `AL_SAMPLE_OFFSET` / `AL_BYTE_OFFSET`
+  source cursor get/set, `AL_SOFT_loop_points` buffer loop points,
+  `alGetProcAddress` / `alcGetProcAddress` / `alGetEnumValue` /
+  `alcGetEnumValue`, and `ALC_EXT_EFX` effect/filter/auxiliary-slot object
+  lifecycle and parameters. `AL_EXTENSIONS` advertises `AL_EXT_FLOAT32
+  AL_SOFT_loop_points`; `ALC_EXTENSIONS` advertises `ALC_EXT_EFX`. The
+  offline `test_openal` guest harness covers float decoding, loop-point
+  validation/attachment rules, offset seeking, proc lookup, and EFX
+  lifecycle. Not yet verified on Xbox hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
