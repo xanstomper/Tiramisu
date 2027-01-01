@@ -549,8 +549,46 @@ const char* ISteamUtils_GetSteamUILanguage(void) {
   return st_utils_GetSteamUILanguage(steam_utils());
 }
 
+// Interface getters the generated fail-visible file would return NULL
+// for; CSteamAPIContext.Init treats a NULL getter as init failure
+// (Terraria: Error.LaunchFromSteam), so route them to the bridge.
+extern "C" {
+void* TRT_GUEST_ABI st_client_GetISteamMusicRemote(void*, int, int, const char*);
+void* TRT_GUEST_ABI st_client_GetISteamHTMLSurface(void*, int, int, const char*);
+void* TRT_GUEST_ABI st_client_GetISteamInventory(void*, int, int, const char*);
+void* TRT_GUEST_ABI st_client_GetISteamVideo(void*, int, int, const char*);
+}
+void* ISteamClient_GetISteamMusicRemote(int user, int pipe, const char* version) {
+  void* r = st_client_GetISteamMusicRemote(steam_client(), pipe, user, version);
+  trt_core_log(r ? "steam-door: GetISteamMusicRemote -> ok" : "steam-door: GetISteamMusicRemote -> NULL");
+  return r;
+}
+void* ISteamClient_GetISteamHTMLSurface(int user, int pipe, const char* version) {
+  void* r = st_client_GetISteamHTMLSurface(steam_client(), pipe, user, version);
+  trt_core_log(r ? "steam-door: GetISteamHTMLSurface -> ok" : "steam-door: GetISteamHTMLSurface -> NULL");
+  return r;
+}
+void* ISteamClient_GetISteamInventory(int user, int pipe, const char* version) {
+  void* r = st_client_GetISteamInventory(steam_client(), pipe, user, version);
+  trt_core_log(r ? "steam-door: GetISteamInventory -> ok" : "steam-door: GetISteamInventory -> NULL");
+  return r;
+}
+void* ISteamClient_GetISteamVideo(int user, int pipe, const char* version) {
+  void* r = st_client_GetISteamVideo(steam_client(), pipe, user, version);
+  trt_core_log(r ? "steam-door: GetISteamVideo -> ok" : "steam-door: GetISteamVideo -> NULL");
+  return r;
+}
+
+#define ISteamClient_GetISteamMusicRemote ISteamClient_GetISteamMusicRemote_failvisible
+#define ISteamClient_GetISteamHTMLSurface ISteamClient_GetISteamHTMLSurface_failvisible
+#define ISteamClient_GetISteamInventory ISteamClient_GetISteamInventory_failvisible
+#define ISteamClient_GetISteamVideo ISteamClient_GetISteamVideo_failvisible
 // ---- fail-visible: everything the bridge does not implement ----
 #include "gen/gen_steam_failvisible.inc"
+#undef ISteamClient_GetISteamMusicRemote
+#undef ISteamClient_GetISteamHTMLSurface
+#undef ISteamClient_GetISteamInventory
+#undef ISteamClient_GetISteamVideo
 // Generated: new Steamworks.NET P/Invokes are SteamAPI_ISteam* with an
 // explicit self pointer first; the door functions above use the old
 // Steamworks.NET convention (no self). These wrappers drop self and
