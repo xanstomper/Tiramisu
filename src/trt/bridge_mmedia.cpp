@@ -16,6 +16,9 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -221,7 +224,12 @@ i32 TRT_GUEST_ABI sdl1_putenv(const char* assignment) {
   const char* eq = strchr(assignment, '=');
   if (!eq || eq == assignment) return -1;
   std::string name(assignment, (size_t)(eq - assignment));
+#ifdef _WIN32
+  // UWP CRT has no setenv; SetEnvironmentVariableA is the APP-partition API.
+  return SetEnvironmentVariableA(name.c_str(), eq + 1) ? 0 : -1;
+#else
   return setenv(name.c_str(), eq + 1, 1) == 0 ? 0 : -1;
+#endif
 }
 size_t TRT_GUEST_ABI sdl1_strlcpy(char* dst, const char* src, size_t size) {
   if (!src) return 0;
