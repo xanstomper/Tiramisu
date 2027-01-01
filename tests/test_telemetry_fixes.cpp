@@ -8699,9 +8699,12 @@ static void test_create_event_guest_name_translation() {
   const u32 h_bogus = call_x86("kernel32.dll", "CreateEventA", {0u, 0u, 0u, 0xdeadbeefu});
   check(h_bogus != 0u && ctx.running == 1,
         "PE32 CreateEventA with bogus in-arena lpName creates an event instead of faulting");
+  // 0x1000 sits in the MAKEINTRESOURCE/ordinal low range, which the bridge
+  // now rejects as a string instead of dereferencing it (the Half-Life
+  // host string-copy fault class). It must fail with ERROR_INVALID_PARAMETER.
   const u32 h_low = call_x86("kernel32.dll", "CreateEventA", {0u, 0u, 0u, 0x00001000u});
-  check(h_low != 0u && ctx.running == 1,
-        "PE32 CreateEventA with low bogus guest lpName creates an event instead of faulting");
+  check(h_low == 0u && ctx.last_error == 87 && ctx.running == 1,
+        "PE32 CreateEventA rejects a low (atom-range) lpName with ERROR_INVALID_PARAMETER");
   const u32 h_bogus_w = call_x86("kernel32.dll", "CreateEventW", {0u, 0u, 0u, 0xdeadbeefu});
   check(h_bogus_w != 0u && ctx.running == 1,
         "PE32 CreateEventW with bogus in-arena lpName creates an event instead of faulting");
@@ -13529,6 +13532,172 @@ static void test_halflife_pe32_guest_string_mem_and_paths() {
   x86_mem_free(&ctx);
 }
 
+// Half-Life/GoldSrc host string-copy fault cluster: PE32 guests pass
+// MAKEINTRESOURCE integer atoms (pointer-shaped values below 0x10000), NULLs,
+// and reservation-boundary strings where a string is expected. Every host
+// string helper must reject the low range without touching it or faulting the
+// host, while valid boundary strings still copy.
+static void test_pe32_string_int_atoms() {
+  x86_context ctx = {};
+  x86_cpu_init(&ctx);
+  const u32 stack_top = 0x00200000u;
+  const u32 buf_a = 0x00300000u;
+  const u32 buf_b = 0x00310000u;
+  const u32 buf_w = 0x00320000u;
+  x86_mem_commit(&ctx, stack_top - 0x1000u, 0x1000u);
+  x86_mem_commit(&ctx, buf_a, 0x1000u);
+  x86_mem_commit(&ctx, buf_b, 0x1000u);
+  x86_mem_commit(&ctx, buf_w, 0x1000u);
+
+  constexpr u32 atom = 101u;  // MAKEINTRESOURCE(101): below the 64 KB floor
+  memcpy(ctx.mem.base + atom, "ATOM", 5);
+  memcpy(ctx.mem.base + atom + 16, "WIDE", 5);
+  const u16 wide_atom[] = {'A', 'T', 'O', 'M', 0};
+  memcpy(ctx.mem.base + atom + 32, wide_atom, sizeof(wide_atom));
+
+  int nargs = 0, is_cdecl = 0;
+  auto call = [&](const char* mod, const char* sym, u32 a0 = 0, u32 a1 = 0, u32 a2 = 0) -> u32 {
+    ctx.running = 1;
+    ctx.execution = X86_EXEC_OK;
+    ctx.last_error = 0;
+    ctx.regs.esp = stack_top - 0x40u;
+    x86_mem_write32(&ctx, ctx.regs.esp, 0x00401000u);
+    x86_mem_write32(&ctx, ctx.regs.esp + 4u, a0);
+    x86_mem_write32(&ctx, ctx.regs.esp + 8u, a1);
+    x86_mem_write32(&ctx, ctx.regs.esp + 12u, a2);
+    nargs = -1;
+    is_cdecl = -1;
+    return x86_dispatch_import(&ctx, -1, mod, sym, &nargs, &is_cdecl);
+  };
+  auto atom_intact = [&]() {
+    return memcmp(ctx.mem.base + atom, "ATOM", 5) == 0 &&
+           memcmp(ctx.mem.base + atom + 16, "WIDE", 5) == 0 &&
+           memcmp(ctx.mem.base + atom + 32, wide_atom, sizeof(wide_atom)) == 0;
+  };
+
+  memcpy(ctx.mem.base + buf_a, "valve", 6);
+  memcpy(ctx.mem.base + buf_b, "Half-Life", 10);
+  const u16 wide_src[] = {'h', 'l', '.', 'e', 'x', 'e', 0};
+  memcpy(ctx.mem.base + buf_w, wide_src, sizeof(wide_src));
+
+  // 1. Win32 kernel32 string helpers reject atoms/NULL without a host fault
+  //    and without writing into the low guest page.
+  check(call("kernel32.dll", "lstrlenA", atom) == 0 && ctx.running,
+        "PE32 lstrlenA(atom) returns 0");
+  check(call("kernel32.dll", "lstrlenW", atom) == 0 && ctx.running,
+        "PE32 lstrlenW(atom) returns 0");
+  check(call("kernel32.dll", "lstrlenA", 0) == 0 && ctx.running,
+        "PE32 lstrlenA(NULL) returns 0");
+  check(call("kernel32.dll", "lstrlenW", 0) == 0 && ctx.running,
+        "PE32 lstrlenW(NULL) returns 0");
+  check(call("kernel32.dll", "lstrcpyA", atom, buf_a) == 0 && ctx.running,
+        "PE32 lstrcpyA rejects an atom destination");
+  check(call("kernel32.dll", "lstrcpyA", buf_b, atom) == 0 && ctx.running,
+        "PE32 lstrcpyA rejects an atom source");
+  check(call("kernel32.dll", "lstrcatA", atom, buf_a) == 0 && ctx.running,
+        "PE32 lstrcatA rejects an atom destination");
+  check(call("kernel32.dll", "lstrcatA", buf_b, atom) == 0 && ctx.running,
+        "PE32 lstrcatA rejects an atom source");
+  check(call("kernel32.dll", "lstrcpynA", atom, buf_a, 4) == 0 && ctx.running,
+        "PE32 lstrcpynA rejects an atom destination");
+  check(call("kernel32.dll", "lstrcpynA", buf_b, atom, 4) == 0 && ctx.running,
+        "PE32 lstrcpynA rejects an atom source");
+  check(call("kernel32.dll", "lstrcpynW", atom, buf_w, 4) == 0 && ctx.running,
+        "PE32 lstrcpynW rejects an atom destination");
+  check(call("kernel32.dll", "lstrcpyW", atom, buf_w) == 0 && ctx.running,
+        "PE32 lstrcpyW rejects an atom destination");
+  check(call("kernel32.dll", "lstrcmpA", atom, buf_a) == 0 && ctx.running,
+        "PE32 lstrcmpA rejects an atom argument safely");
+  check(call("kernel32.dll", "GetLongPathNameA", atom, buf_b, 64) == 0 &&
+            ctx.last_error == 87 && ctx.running,
+        "PE32 GetLongPathNameA rejects an atom source with ERROR_INVALID_PARAMETER");
+  check(call("kernel32.dll", "GetLongPathNameW", atom, buf_b, 64) == 0 &&
+            ctx.last_error == 87 && ctx.running,
+        "PE32 GetLongPathNameW rejects an atom source with ERROR_INVALID_PARAMETER");
+
+  // 2. IsBad*Ptr treats the atom range as unreadable but keeps the Win32
+  //    zero-length / NULL-zero semantics.
+  check(call("kernel32.dll", "IsBadReadPtr", atom, 4) == 1 && ctx.running,
+        "PE32 IsBadReadPtr(atom) -> TRUE");
+  check(call("kernel32.dll", "IsBadWritePtr", atom, 4) == 1 && ctx.running,
+        "PE32 IsBadWritePtr(atom) -> TRUE");
+  check(call("kernel32.dll", "IsBadCodePtr", atom) == 1 && ctx.running,
+        "PE32 IsBadCodePtr(atom) -> TRUE");
+  check(call("kernel32.dll", "IsBadStringPtrA", atom, 32) == 1 && ctx.running,
+        "PE32 IsBadStringPtrA(atom) -> TRUE");
+  check(call("kernel32.dll", "IsBadStringPtrW", atom, 32) == 1 && ctx.running,
+        "PE32 IsBadStringPtrW(atom) -> TRUE");
+  check(call("kernel32.dll", "IsBadReadPtr", 0, 0) == 0 &&
+            call("kernel32.dll", "IsBadReadPtr", 0, 4) == 1 &&
+            call("kernel32.dll", "IsBadStringPtrA", 0, 0) == 0,
+        "PE32 IsBad*Ptr keeps NULL/zero-length semantics");
+
+  // 3. CRT string/mem routines raise a contained guest 0xC0000005 for atoms
+  //    instead of letting a host strlen/memcpy read guest address 0x65.
+  check(call("msvcrt.dll", "strlen", atom) == 0 && !ctx.running &&
+            ctx.execution == X86_EXEC_GUEST_ERROR,
+        "PE32 msvcrt!strlen(atom) raises guest access violation");
+  check(call("ucrtbase.dll", "wcslen", atom) == 0 && !ctx.running &&
+            ctx.execution == X86_EXEC_GUEST_ERROR,
+        "PE32 ucrtbase!wcslen(atom) raises guest access violation");
+  check(call("msvcrt.dll", "strcpy", atom, buf_a) == 0 && !ctx.running &&
+            ctx.execution == X86_EXEC_GUEST_ERROR,
+        "PE32 msvcrt!strcpy rejects an atom destination");
+  check(call("msvcrt.dll", "strcpy", buf_b, atom) == 0 && !ctx.running &&
+            ctx.execution == X86_EXEC_GUEST_ERROR,
+        "PE32 msvcrt!strcpy rejects an atom source");
+  check(call("msvcrt.dll", "strncpy", buf_b, atom, 8) == 0 && !ctx.running,
+        "PE32 msvcrt!strncpy rejects an atom source");
+  check(call("msvcrt.dll", "strncat", buf_b, atom, 8) == 0 && !ctx.running,
+        "PE32 msvcrt!strncat rejects an atom source");
+  check(call("msvcrt.dll", "strncmp", atom, buf_b, 4) == 0 && !ctx.running,
+        "PE32 msvcrt!strncmp rejects an atom argument");
+  check(call("msvcrt.dll", "memcpy", atom, buf_a, 4) == 0 && !ctx.running,
+        "PE32 msvcrt!memcpy rejects an atom destination");
+  check(call("msvcrt.dll", "memcmp", atom, buf_a, 4) == 0 && !ctx.running,
+        "PE32 msvcrt!memcmp rejects an atom argument");
+  check(call("msvcrt.dll", "memset", atom, 0, 4) == 0 && !ctx.running,
+        "PE32 msvcrt!memset rejects an atom destination");
+  check(call("msvcrt.dll", "memchr", atom, 'A', 4) == 0 && !ctx.running,
+        "PE32 msvcrt!memchr rejects an atom argument");
+  check(call("msvcrt.dll", "strchr", atom, 'A') == 0 && !ctx.running,
+        "PE32 msvcrt!strchr rejects an atom argument");
+  check(call("msvcrt.dll", "strstr", atom, buf_a) == 0 && !ctx.running,
+        "PE32 msvcrt!strstr rejects an atom haystack");
+  check(call("msvcrt.dll", "wcsncmp", atom, buf_w, 2) == 0 && !ctx.running,
+        "PE32 msvcrt!wcsncmp rejects an atom argument");
+  check(call("msvcrt.dll", "wcsncpy", buf_b, atom, 2) == 0 && !ctx.running,
+        "PE32 msvcrt!wcsncpy rejects an atom source");
+
+  // 4. NULL strings fail visibly in the same places; the atom page is still
+  //    untouched after every rejected call.
+  check(call("kernel32.dll", "lstrcpyA", 0, buf_a) == 0 && ctx.running,
+        "PE32 lstrcpyA(NULL dest) returns NULL");
+  check(call("kernel32.dll", "lstrcpyA", buf_b, 0) == 0 && ctx.running,
+        "PE32 lstrcpyA(NULL src) returns NULL");
+  check(call("msvcrt.dll", "strlen", 0) == 0 && !ctx.running &&
+            ctx.execution == X86_EXEC_GUEST_ERROR,
+        "PE32 msvcrt!strlen(NULL) raises guest access violation");
+  check(atom_intact(), "PE32 atom page untouched across every rejected call");
+
+  // 5. Boundary: a valid string whose NUL is the last byte of the 4 GB arena
+  //    measures and copies without crossing the reservation.
+  constexpr u32 arena_tail = 0xFFFFFFFCu;
+  memcpy(ctx.mem.base + arena_tail, "xyz", 3);
+  ctx.mem.base[0xFFFFFFFFu] = 0;
+  check(call("kernel32.dll", "lstrlenA", arena_tail) == 3 && ctx.running,
+        "PE32 lstrlenA measures a string ending at the arena boundary");
+  check(call("kernel32.dll", "lstrcpyA", buf_b, arena_tail) == buf_b &&
+            memcmp(ctx.mem.base + buf_b, "xyz", 4) == 0,
+        "PE32 lstrcpyA copies from the arena boundary");
+  check(call("msvcrt.dll", "strlen", arena_tail) == 3,
+        "PE32 msvcrt!strlen measures the arena boundary string");
+  check(call("msvcrt.dll", "strcpy", buf_b, arena_tail) == buf_b,
+        "PE32 msvcrt!strcpy copies the arena boundary string");
+
+  x86_mem_free(&ctx);
+}
+
 static void test_security_base_nullsleep() {
   const char* contract = "api-ms-win-security-base-l1-1-0.dll";
   auto p_open = resolve_fn<int (TRT_GUEST_ABI*)(void*, u32, void**)>(
@@ -17901,6 +18070,7 @@ int main(int argc, char** argv) {
   test_run113_portal_coffin();
   test_security_base_nullsleep();
   test_halflife_pe32_guest_string_mem_and_paths();
+  test_pe32_string_int_atoms();
   test_queued35_patterns();
   test_sweep2_patterns();
   test_sweep3_patterns();

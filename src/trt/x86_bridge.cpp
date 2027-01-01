@@ -9085,8 +9085,15 @@ static uint32_t x86_mod_handle(const char* name) {
     return e.h;
 }
 
+// Win32 MAKEINTRESOURCE integer atoms and ordinals occupy the first 64 KB of
+// the guest address space, below the minimum application address. A PE32 guest
+// that passes one where a string is expected must never be dereferenced: that
+// is the Half-Life/GoldSrc host string-copy fault. Reject the whole low range
+// for string reads, string writes, and generic guest range validation.
+static constexpr u64 kX86GuestStringMinVa = 0x10000ull;
+
 static bool x86_read_cstr(x86_context* ctx, uint32_t va, char* out, size_t cap) {
-    if (!ctx->mem.base || !va || cap == 0) return false;
+    if (!ctx->mem.base || va < kX86GuestStringMinVa || cap == 0) return false;
     for (size_t i = 0; i + 1 < cap; i++) {
         const char c = (char)x86_mem_read8(ctx, va + (uint32_t)i);
         out[i] = c;
@@ -9097,7 +9104,7 @@ static bool x86_read_cstr(x86_context* ctx, uint32_t va, char* out, size_t cap) 
 }
 
 static bool x86_read_wstr(x86_context* ctx, uint32_t va, char* out, size_t cap) {
-    if (!ctx->mem.base || !va || cap == 0) return false;
+    if (!ctx->mem.base || va < kX86GuestStringMinVa || cap == 0) return false;
     for (size_t i = 0; i + 1 < cap; i++) {
         const uint16_t c = x86_mem_read16(ctx, va + (uint32_t)(i * 2));
         out[i] = (c < 0x80) ? (char)c : '?';
@@ -9151,6 +9158,7 @@ static bool x86_nt_span(x86_context* ctx, u32 address, u32 count) {
 // handing off an environment block to the virtual process bridge.
 static bool x86_process_text(x86_context* ctx, u32 va, bool wide, bool environment) {
     if (!va) return true;
+    if (va < kX86GuestStringMinVa) return false;
     const u32 stride = wide ? sizeof(u16) : 1;
     const u64 arena_end = 1ull << 32;
     const u64 end = environment && wide ? arena_end
@@ -10723,7 +10731,7 @@ static void x86_raise_guest_or_halt(x86_context* ctx, uint32_t code, uint32_t fl
 static bool x86_ansi_string_end(x86_context* ctx, u32 start, u64* end) {
     constexpr u64 arena_end = 1ull << 32;
     *end = start;
-    if (!ctx->mem.base || !start) return false;
+    if (!ctx->mem.base || start < kX86GuestStringMinVa) return false;
     for (; *end < arena_end;) {
         const u32 address = (u32)*end;
         if (!x86_page_mapped(ctx, address >> X86_PAGE_SHIFT)) return false;
@@ -10742,7 +10750,7 @@ static bool x86_ansi_string_end(x86_context* ctx, u32 start, u64* end) {
 static bool x86_wide_string_end(x86_context* ctx, u32 start, u64* end) {
     constexpr u64 arena_end = 1ull << 32;
     *end = start;
-    if (!ctx->mem.base || !start) return false;
+    if (!ctx->mem.base || start < kX86GuestStringMinVa) return false;
     for (; *end + 2 <= arena_end; *end += 2) {
         const u32 addr0 = (u32)*end;
         const u32 addr1 = (u32)(*end + 1);
@@ -10759,8 +10767,12 @@ static bool x86_wide_string_end(x86_context* ctx, u32 start, u64* end) {
 static bool x86_range_mapped(x86_context* ctx, u64 start, u64 count, u64* bad_addr = nullptr) {
     if (count == 0) return true;
     constexpr u64 arena_end = 1ull << 32;
-    if (!ctx->mem.base || !start || start + count > arena_end) {
-        if (bad_addr) *bad_addr = start ? arena_end : 0;
+    if (start < kX86GuestStringMinVa) {
+        if (bad_addr) *bad_addr = start;
+        return false;
+    }
+    if (!ctx->mem.base || start + count > arena_end) {
+        if (bad_addr) *bad_addr = arena_end;
         return false;
     }
     for (u64 page = start; page < start + count; page = (page | (X86_PAGE_SIZE - 1)) + 1) {
@@ -10827,7 +10839,9 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         if (sym_eq(symbol, "lstrcpynA")) {
             const u32 dst = args[0], src = args[1];
             const int cch = (int)args[2];
-            if (!dst || !src) { *out = 0; return true; }
+            if (dst < kX86GuestStringMinVa || src < kX86GuestStringMinVa) {
+                *out = 0; return true;
+            }
             if (cch <= 0) { *out = dst; return true; }
             const u64 max_copy = (u64)(cch - 1);
             u64 copy_len = 0;
@@ -10848,7 +10862,9 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         if (sym_eq(symbol, "lstrcpynW")) {
             const u32 dst = args[0], src = args[1];
             const int cch = (int)args[2];
-            if (!dst || !src) { *out = 0; return true; }
+            if (dst < kX86GuestStringMinVa || src < kX86GuestStringMinVa) {
+                *out = 0; return true;
+            }
             if (cch <= 0) { *out = dst; return true; }
             const u64 max_chars = (u64)(cch - 1);
             u64 copy_chars = 0;
@@ -10927,7 +10943,7 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         if (sym_eq(symbol, "IsBadStringPtrA")) {
             const u32 s = args[0], maxc = args[1];
             if (maxc == 0) { *out = 0; return true; }
-            if (!ctx->mem.base || !s) { *out = 1; return true; }
+            if (!ctx->mem.base || s < kX86GuestStringMinVa) { *out = 1; return true; }
             for (u64 i = 0; i < maxc; ++i) {
                 const u64 at = (u64)s + i;
                 if (at >= arena_end || !x86_page_mapped(ctx, (u32)at >> X86_PAGE_SHIFT)) {
@@ -10941,7 +10957,7 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         if (sym_eq(symbol, "IsBadStringPtrW")) {
             const u32 s = args[0], maxc = args[1];
             if (maxc == 0) { *out = 0; return true; }
-            if (!ctx->mem.base || !s) { *out = 1; return true; }
+            if (!ctx->mem.base || s < kX86GuestStringMinVa) { *out = 1; return true; }
             for (u64 i = 0; i < maxc; ++i) {
                 const u64 at = (u64)s + i * 2;
                 if (at + 2 > arena_end ||
@@ -11030,12 +11046,13 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
     if (sym_eq(symbol, "strncpy")) {
         const u32 dst = args[0], src = args[1], n = args[2];
         if (n == 0) { *out = dst; return true; }
+        if (src < kX86GuestStringMinVa) return fail(0, src);
         u64 copy_len = 0;
         for (; copy_len < n; ++copy_len) {
             const u64 at = (u64)src + copy_len;
-            if (!ctx->mem.base || !src || at >= arena_end ||
+            if (!ctx->mem.base || at >= arena_end ||
                 !x86_page_mapped(ctx, (u32)at >> X86_PAGE_SHIFT)) {
-                return fail(0, src ? at : 0);
+                return fail(0, at);
             }
             if (ctx->mem.base[at] == 0) break;
         }
@@ -11051,12 +11068,13 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         const u32 dst = args[0], src = args[1], n = args[2];
         u64 dest_end = 0;
         if (!x86_ansi_string_end(ctx, dst, &dest_end)) return fail(0, dest_end);
+        if (src < kX86GuestStringMinVa) return fail(0, src);
         u64 copy_len = 0;
         for (; copy_len < n; ++copy_len) {
             const u64 at = (u64)src + copy_len;
-            if (!ctx->mem.base || !src || at >= arena_end ||
+            if (!ctx->mem.base || at >= arena_end ||
                 !x86_page_mapped(ctx, (u32)at >> X86_PAGE_SHIFT)) {
-                return fail(0, src ? at : 0);
+                return fail(0, at);
             }
             if (ctx->mem.base[at] == 0) break;
         }
@@ -11140,7 +11158,7 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
     if (sym_eq(symbol, "memchr")) {
         const u32 s = args[0], c = args[1] & 0xFFu, n = args[2];
         if (n == 0) { *out = 0; return true; }
-        if (!ctx->mem.base || !s) return fail(0, 0);
+        if (!ctx->mem.base || s < kX86GuestStringMinVa) return fail(0, s);
         u64 at = s, rem = n;
         while (rem > 0) {
             if (at >= arena_end) return fail(0, arena_end);
@@ -11185,14 +11203,15 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
     if (sym_eq(symbol, "wcsncpy")) {
         const u32 dst = args[0], src = args[1], n = args[2];
         if (n == 0) { *out = dst; return true; }
+        if (src < kX86GuestStringMinVa) return fail(0, src);
         const u64 total_bytes = (u64)n * 2;
         u64 copy_chars = 0;
         for (; copy_chars < n; ++copy_chars) {
             const u64 at = (u64)src + copy_chars * 2;
-            if (!ctx->mem.base || !src || at + 2 > arena_end ||
+            if (!ctx->mem.base || at + 2 > arena_end ||
                 !x86_page_mapped(ctx, (u32)at >> X86_PAGE_SHIFT) ||
                 !x86_page_mapped(ctx, (u32)(at + 1) >> X86_PAGE_SHIFT)) {
-                return fail(0, src ? at : 0);
+                return fail(0, at);
             }
             if (ctx->mem.base[at] == 0 && ctx->mem.base[at + 1] == 0) break;
         }
@@ -11258,13 +11277,15 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         const bool ci = !sym_eq(symbol, "strncmp");
         const u32 s0 = args[0], s1 = args[1], n = args[2];
         if (n == 0) { *out = 0; return true; }
+        if (s0 < kX86GuestStringMinVa) return fail(0, s0);
+        if (s1 < kX86GuestStringMinVa) return fail(0, s1);
         auto fold = [&](u8 c) -> u8 { return (ci && c >= 'A' && c <= 'Z') ? (u8)(c + 32) : c; };
         for (u64 i = 0; i < n; ++i) {
             const u64 a0 = (u64)s0 + i, a1 = (u64)s1 + i;
-            if (!ctx->mem.base || !s0 || a0 >= arena_end || !x86_page_mapped(ctx, (u32)a0 >> X86_PAGE_SHIFT))
-                return fail(0, s0 ? a0 : 0);
-            if (!s1 || a1 >= arena_end || !x86_page_mapped(ctx, (u32)a1 >> X86_PAGE_SHIFT))
-                return fail(0, s1 ? a1 : 0);
+            if (!ctx->mem.base || a0 >= arena_end || !x86_page_mapped(ctx, (u32)a0 >> X86_PAGE_SHIFT))
+                return fail(0, a0);
+            if (a1 >= arena_end || !x86_page_mapped(ctx, (u32)a1 >> X86_PAGE_SHIFT))
+                return fail(0, a1);
             const u8 c0 = fold(ctx->mem.base[a0]), c1 = fold(ctx->mem.base[a1]);
             if (c0 != c1) { *out = (u32)((int)c0 - (int)c1); return true; }
             if (c0 == 0) { *out = 0; return true; }
@@ -11290,17 +11311,19 @@ static bool x86_guest_string_copy(x86_context* ctx, const char* module, const ch
         const bool ci = !sym_eq(symbol, "wcsncmp");
         const u32 s0 = args[0], s1 = args[1], n = args[2];
         if (n == 0) { *out = 0; return true; }
+        if (s0 < kX86GuestStringMinVa) return fail(0, s0);
+        if (s1 < kX86GuestStringMinVa) return fail(0, s1);
         auto fold = [&](u16 c) -> u16 { return (ci && c >= 'A' && c <= 'Z') ? (u16)(c + 32) : c; };
         for (u64 i = 0; i < n; ++i) {
             const u64 a0 = (u64)s0 + i * 2, a1 = (u64)s1 + i * 2;
-            if (!ctx->mem.base || !s0 || a0 + 2 > arena_end ||
+            if (!ctx->mem.base || a0 + 2 > arena_end ||
                 !x86_page_mapped(ctx, (u32)a0 >> X86_PAGE_SHIFT) ||
                 !x86_page_mapped(ctx, (u32)(a0 + 1) >> X86_PAGE_SHIFT))
-                return fail(0, s0 ? a0 : 0);
-            if (!s1 || a1 + 2 > arena_end ||
+                return fail(0, a0);
+            if (a1 + 2 > arena_end ||
                 !x86_page_mapped(ctx, (u32)a1 >> X86_PAGE_SHIFT) ||
                 !x86_page_mapped(ctx, (u32)(a1 + 1) >> X86_PAGE_SHIFT))
-                return fail(0, s1 ? a1 : 0);
+                return fail(0, a1);
             const u16 c0 = fold((u16)ctx->mem.base[a0] | ((u16)ctx->mem.base[a0 + 1] << 8));
             const u16 c1 = fold((u16)ctx->mem.base[a1] | ((u16)ctx->mem.base[a1 + 1] << 8));
             if (c0 != c1) { *out = (u32)((int)c0 - (int)c1); return true; }

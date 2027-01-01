@@ -2,6 +2,19 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **PE32 string-copy hardening (Half-Life/GoldSrc host AV cluster):** the
+  32-bit bridge now treats the first 64 KB of the guest address space (the
+  `MAKEINTRESOURCE` atom / ordinal range, below `lpMinimumApplicationAddress`)
+  as unreadable for string and memory helpers. `x86_read_cstr`/`x86_read_wstr`,
+  the kernel32 `lstr*`/`Get*PathName*`/`IsBad*Ptr` handlers, the CRT
+  `str*`/`wcs*`/`mem*` handlers, and the shared range/string-end validators
+  reject atom-range, NULL, and unmapped VAs instead of passing them to a host
+  `strlen`/`memcpy` (which faulted the host on Half-Life, Hotline Miami 1/2,
+  and other legacy PE32 titles). Named sync-object APIs such as
+  `CreateEventA` now report `ERROR_INVALID_PARAMETER` for a low atom name
+  rather than fabricating an event. `LoadIcon*`/`LoadCursor*`/`LoadImage*`/
+  `FindResource*`/`RegisterClass*`/`CreateWindowEx*`/`GetProcAddress` were
+  audited and already keep their documented integer-atom semantics.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
