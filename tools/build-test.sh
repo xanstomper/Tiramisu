@@ -1296,6 +1296,15 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
   tests/test_fmod_cpp.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_fmod_cpp"
 "$out/test_fmod_cpp"
+
+# --- 43a2. FMOD Core 2.x C++ mangled exports: Core System_Create/playSound/
+#          playDSP, ChannelControl base-class members (incl. 64-bit getDSPClock
+#          and setFadePointRamp), Ex adapters, and MP3/OGG createStream ->
+#          playSound -> Channel::getPosition lifecycle ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_fmod_core2_cpp.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_fmod_core2_cpp"
+"$out/test_fmod_core2_cpp"
 clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
   tests/test_fmod_event.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_fmod_event"

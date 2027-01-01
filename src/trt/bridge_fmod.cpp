@@ -145,8 +145,11 @@ struct fmod_obj;
 struct fmod_channel {
   fmod_sound* snd;
   float volume;
+  float pitch;
+  int muted;
   int paused;
   int playing;
+  int loop_count;
   u64 voice_id;
   int mode;
   float frequency;
@@ -164,16 +167,20 @@ struct fmod_channel {
   void* user;
   void* callback;
   void* callback_user;
+  void* group;
   fmod_obj* dsp_head;
-  fmod_sound* current;
+  void* current;          // current sound handle (opaque guest pointer)
+  u64 pos_base_ns;        // accumulated playhead before the active segment
+  u64 active_start_ns;    // steady-clock start of the active segment (0=paused)
 };
 
 struct fmod_channelgroup {
   float volume;
+  float pitch;
+  u32 mode;
   int mute;
   int paused;
   int playing;
-  int pitch;
   int occlusion;
   void* user;
   char name[128];
@@ -182,6 +189,12 @@ struct fmod_channelgroup {
   void* kids[32];
   int n_kids;
 };
+
+u64 fmod_now_ns() {
+  return (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 
 struct fmod_dsp {
   u32 type;
@@ -862,12 +875,19 @@ int TRT_GUEST_ABI fmod_System_PlaySound(void* sys, void* sound,
   if (!o) return FMOD_ERR_INVALID_PARAM_;
   fmod_channel* fc = &o->ch;
   {
-  (void)channelgroup;
     std::lock_guard<std::mutex> lk(g_ch_mu);
     fc->snd = &so->snd;
     fc->volume = 1.0f;
+    fc->pitch = 1.0f;
+    fc->muted = 0;
     fc->paused = paused ? 1 : 0;
     fc->playing = 1;
+    fc->loop_count = (int)so->snd.loop_count;
+    fc->frequency = so->snd.rate ? (float)so->snd.rate : 44100.0f;
+    fc->group = channelgroup;
+    fc->current = so;
+    fc->pos_base_ns = 0;
+    fc->active_start_ns = fc->paused ? 0 : fmod_now_ns();
     fc->voice_id = (u64)(uintptr_t)o * 2654435761ull + 1ull;
     if (!fc->paused && so->snd.pcm) feeder_push_once(fc);
   }
@@ -894,7 +914,11 @@ int TRT_GUEST_ABI fmod_System_PlaySound(void* sys, void* sound,
 int TRT_GUEST_ABI fmod_Channel_Stop(void* ch) {
   fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
   if (!o) return FMOD_ERR_INVALID_HANDLE_;
-  { std::lock_guard<std::mutex> lk(g_ch_mu); o->ch.playing = 0; }
+  {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    o->ch.playing = 0;
+    o->ch.active_start_ns = 0;
+  }
   feeder_drop(&o->ch);
   return FMOD_OK_;
 }
@@ -916,7 +940,20 @@ int TRT_GUEST_ABI fmod_Channel_GetVolume(void* ch, float* vol) {
 int TRT_GUEST_ABI fmod_Channel_SetPaused(void* ch, int paused) {
   fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
   if (!o) return FMOD_ERR_INVALID_HANDLE_;
-  { std::lock_guard<std::mutex> lk(g_ch_mu); o->ch.paused = paused ? 1 : 0; }
+  std::lock_guard<std::mutex> lk(g_ch_mu);
+  const int np = paused ? 1 : 0;
+  if (np == o->ch.paused) return FMOD_OK_;
+  if (np) {
+    if (o->ch.playing && o->ch.active_start_ns) {
+      const u64 now = fmod_now_ns();
+      if (now > o->ch.active_start_ns)
+        o->ch.pos_base_ns += now - o->ch.active_start_ns;
+    }
+    o->ch.active_start_ns = 0;
+  } else if (o->ch.playing) {
+    o->ch.active_start_ns = fmod_now_ns();
+  }
+  o->ch.paused = np;
   return FMOD_OK_;
 }
 
@@ -935,25 +972,80 @@ int TRT_GUEST_ABI fmod_Channel_IsPlaying(void* ch, int* playing) {
 }
 
 int TRT_GUEST_ABI fmod_Channel_SetFrequency(void* ch, float freq) {
-  (void)ch;
-  (void)freq;  // the mixer resamples; per-channel rate override is a no-op
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  { std::lock_guard<std::mutex> lk(g_ch_mu); o->ch.frequency = freq; }
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetFrequency(void* ch, float* freq) {
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  if (freq) {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    *freq = o->ch.frequency > 0
+                ? o->ch.frequency
+                : (o->ch.snd && o->ch.snd->rate ? (float)o->ch.snd->rate
+                                                 : 44100.0f);
+  }
   return FMOD_OK_;
 }
 
 int TRT_GUEST_ABI fmod_Channel_SetPosition(void* ch, u32 pos, u32 unit) {
-  (void)ch;
-  (void)pos;
-  (void)unit;
-  return FMOD_OK_;  // seek within the FIFO is v2 work
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  fmod_channel* c = &o->ch;
+  u64 ms = 0;
+  const u32 rate = (c->snd && c->snd->rate) ? c->snd->rate : 44100u;
+  switch (unit) {
+    case 1:  // FMOD_TIMEUNIT_MS
+      ms = pos;
+      break;
+    case 2:  // FMOD_TIMEUNIT_PCM
+      ms = ((u64)pos * 1000ull) / rate;
+      break;
+    case 4:  // FMOD_TIMEUNIT_PCMBYTES
+    case 8: {  // FMOD_TIMEUNIT_RAWBYTES
+      const u32 stride = c->snd ? c->snd->channels * c->snd->bps : 0u;
+      const u64 frames = stride ? (u64)pos / stride : 0ull;
+      ms = (frames * 1000ull) / rate;
+      break;
+    }
+    default:
+      return FMOD_ERR_INVALID_PARAM_;
+  }
+  std::lock_guard<std::mutex> lk(g_ch_mu);
+  c->pos_base_ns = ms * 1000000ull;
+  c->active_start_ns = (c->playing && !c->paused) ? fmod_now_ns() : 0;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_SetLoopCount(void* ch, int loopcount) {
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  { std::lock_guard<std::mutex> lk(g_ch_mu); o->ch.loop_count = loopcount; }
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Channel_GetLoopCount(void* ch, int* loopcount) {
+  fmod_obj* o = obj_check(ch, FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  if (!loopcount) return FMOD_ERR_INVALID_PARAM_;
+  { std::lock_guard<std::mutex> lk(g_ch_mu); *loopcount = o->ch.loop_count; }
+  return FMOD_OK_;
 }
 
 // ---- channel groups ----
 int TRT_GUEST_ABI fmod_System_GetMasterChannelGroup(void* sys, void** out) {
   if (!obj_check(sys, FM_T_SYSTEM)) return FMOD_ERR_INVALID_HANDLE_;
   if (!out) return FMOD_ERR_INVALID_PARAM_;
-  // a singleton master group handle
-  *out = obj_make(FM_T_CHANNELGROUP);
-  return *out ? FMOD_OK_ : FMOD_ERR_INVALID_PARAM_;
+  fmod_obj* g = (fmod_obj*)obj_make(FM_T_CHANNELGROUP);
+  if (!g) return FMOD_ERR_INVALID_PARAM_;
+  g->grp.volume = 1.0f;
+  g->grp.pitch = 1.0f;
+  g->grp.is_master = 1;
+  *out = g;
+  return FMOD_OK_;
 }
 
 int TRT_GUEST_ABI fmod_ChannelGroup_AddChannelGroup(void* grp, void* other) {
@@ -963,8 +1055,9 @@ int TRT_GUEST_ABI fmod_ChannelGroup_AddChannelGroup(void* grp, void* other) {
 }
 
 int TRT_GUEST_ABI fmod_ChannelGroup_SetVolume(void* grp, float vol) {
-  (void)grp;
-  (void)vol;
+  fmod_obj* o = obj_check(grp, FM_T_CHANNELGROUP);
+  if (!o) return FMOD_ERR_INVALID_HANDLE_;
+  o->grp.volume = vol;
   return FMOD_OK_;
 }
 
@@ -1392,6 +1485,31 @@ int TRT_GUEST_ABI fmod_System_PlayDSP(void* sys, FMOD_CHANNELINDEX channel, void
   return FMOD_OK_;
 }
 
+int TRT_GUEST_ABI fmod_System_PlayDSPCore(void* sys, void* dsp,
+                                          void* channelgroup, int paused,
+                                          void** out) {
+  if (!obj_check(sys, FM_T_SYSTEM)) return FMOD_ERR_INVALID_HANDLE_;
+  fmod_obj* d = dsp ? obj_check(dsp, FM_T_DSP) : nullptr;
+  if (dsp && !d) return FMOD_ERR_INVALID_HANDLE_;
+  if (!out) return FMOD_ERR_INVALID_PARAM_;
+  fmod_obj* o = (fmod_obj*)obj_make(FM_T_CHANNEL);
+  if (!o) return FMOD_ERR_INVALID_PARAM_;
+  fmod_channel* c = &o->ch;
+  c->volume = 1.0f;
+  c->pitch = 1.0f;
+  c->frequency = 44100.0f;
+  c->paused = paused ? 1 : 0;
+  c->playing = 1;
+  c->group = channelgroup;
+  c->dsp_head = d;
+  c->voice_id = (u64)(uintptr_t)o * 2654435761ull + 1ull;
+  c->pos_base_ns = 0;
+  c->active_start_ns = c->paused ? 0 : fmod_now_ns();
+  *out = o;
+  log_line("fmod: System::playDSP -> channel (DSP graph not wired; named)");
+  return FMOD_OK_;
+}
+
 int TRT_GUEST_ABI fmod_System_SetCallback(void* sys, FMOD_SYSTEM_CALLBACK callback,
                                          FMOD_SYSTEM_CALLBACK_TYPE callback_mask,
                                          void* userdata) {
@@ -1438,7 +1556,7 @@ int TRT_GUEST_ABI fmod_Channel_GetAudibility(void* channel, float* audibility) {
 int TRT_GUEST_ABI fmod_Channel_GetCurrentSound(void* channel, FMOD_SOUND** sound) {
   fmod_channel* c = ch_of(channel);
   if (!c) return FMOD_ERR_INVALID_HANDLE_;
-  if (sound) *(void**)sound = (void*)(c->current ? (void*)c->current : nullptr);
+  if (sound) *sound = (FMOD_SOUND*)c->current;
   return FMOD_OK_;
 }
 
@@ -1624,14 +1742,15 @@ int TRT_GUEST_ABI fmod_Channel_SetCallback(void* channel, FMOD_CHANNEL_CALLBACK 
 int TRT_GUEST_ABI fmod_Channel_SetChannelGroup(void* channel, void* group) {
   fmod_channel* c = ch_of(channel);
   if (!c) return FMOD_ERR_INVALID_HANDLE_;
-  (void)group;
+  if (group && !grp_of(group)) return FMOD_ERR_INVALID_HANDLE_;
+  c->group = group;
   return FMOD_OK_;
 }
 
 int TRT_GUEST_ABI fmod_Channel_GetChannelGroup(void* channel, FMOD_CHANNELGROUP** group) {
   fmod_channel* c = ch_of(channel);
   if (!c) return FMOD_ERR_INVALID_HANDLE_;
-  if (group) *(void**)group = nullptr;
+  if (group) *(void**)group = c->group;
   return FMOD_OK_;
 }
 
@@ -1715,10 +1834,24 @@ int TRT_GUEST_ABI fmod_ChannelGroup_SetPaused(void* group, int paused) {
   return FMOD_OK_;
 }
 
+int TRT_GUEST_ABI fmod_ChannelGroup_GetPaused(void* group, int* paused) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (paused) *paused = g->paused;
+  return FMOD_OK_;
+}
+
 int TRT_GUEST_ABI fmod_ChannelGroup_SetPitch(void* group, float pitch) {
   fmod_channelgroup* g = grp_of(group);
   if (!g) return FMOD_ERR_INVALID_HANDLE_;
-  g->pitch = (int)(pitch * 1000.0f);
+  g->pitch = pitch;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_ChannelGroup_GetPitch(void* group, float* pitch) {
+  fmod_channelgroup* g = grp_of(group);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  if (pitch) *pitch = g->pitch > 0.0f ? g->pitch : 1.0f;
   return FMOD_OK_;
 }
 
@@ -1771,6 +1904,14 @@ int TRT_GUEST_ABI fmod_Sound_SetLoopCount(void* sound, int loopcount) {
   fmod_sound* s = snd_of(sound);
   if (!s) return FMOD_ERR_INVALID_HANDLE_;
   s->loop_count = (u32)loopcount;
+  return FMOD_OK_;
+}
+
+int TRT_GUEST_ABI fmod_Sound_GetLoopCount(void* sound, int* loopcount) {
+  fmod_sound* s = snd_of(sound);
+  if (!s) return FMOD_ERR_INVALID_HANDLE_;
+  if (!loopcount) return FMOD_ERR_INVALID_PARAM_;
+  *loopcount = (int)s->loop_count;
   return FMOD_OK_;
 }
 
@@ -1842,12 +1983,13 @@ int TRT_GUEST_ABI fmod_Sound_GetMemoryInfo(void* sound, int start_type, FMOD_MEM
   return FMOD_OK_;
 }
 
-int TRT_GUEST_ABI fmod_Sound_GetFormat(void* sound, FMOD_SOUND_TYPE* type, FMOD_SOUND_FORMAT* format, int* channels) {
+int TRT_GUEST_ABI fmod_Sound_GetFormat(void* sound, FMOD_SOUND_TYPE* type, FMOD_SOUND_FORMAT* format, int* channels, int* bits) {
   fmod_sound* s = snd_of(sound);
   if (!s) return FMOD_ERR_INVALID_HANDLE_;
   if (type) *type = FMOD_SOUND_TYPE_NORMAL;
   if (format) *format = (FMOD_SOUND_FORMAT)s->is_float ? FMOD_SOUND_FORMAT_32 : FMOD_SOUND_FORMAT_16;
   if (channels) *channels = (int)s->channels;
+  if (bits) *bits = s->bps ? (int)(s->bps * 8u) : 0;
   return FMOD_OK_;
 }
 
@@ -2094,12 +2236,51 @@ int TRT_GUEST_ABI fmod_Channel_GetPosition(void* channel, int* position, FMOD_TI
   fmod_channel* c = ch_of(channel);
   if (!c) return FMOD_ERR_INVALID_HANDLE_;
   if (!position) return FMOD_ERR_INVALID_PARAM_;
-  // The bridge decodes to PCM but does not run a sample clock per channel, so
-  // the playhead is reported as 0 rather than faked (named).
-  log_line("fmod: Channel_GetPosition accepted (no per-channel sample clock; "
-           "named)");
-  *position = 0;
-  (void)unit;
+  u64 pos_ns = 0;
+  u32 rate = 44100, channels = 2, bps = 2;
+  int loop = 0;
+  u32 length_ms = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    pos_ns = c->pos_base_ns;
+    if (c->playing && !c->paused && c->active_start_ns) {
+      const u64 now = fmod_now_ns();
+      if (now > c->active_start_ns) pos_ns += now - c->active_start_ns;
+    }
+    if (c->snd) {
+      if (c->snd->rate) rate = c->snd->rate;
+      if (c->snd->channels) channels = c->snd->channels;
+      if (c->snd->bps) bps = c->snd->bps;
+      loop = c->snd->loop;
+      length_ms = c->snd->length_ms;
+    }
+  }
+  u64 pos_ms = pos_ns / 1000000ull;
+  if (length_ms > 0) {
+    if (loop)
+      pos_ms %= length_ms;
+    else if (pos_ms > length_ms)
+      pos_ms = length_ms;
+  }
+  u32 out = 0;
+  switch (unit) {
+    case 1:  // FMOD_TIMEUNIT_MS
+      out = (u32)pos_ms;
+      break;
+    case 2:  // FMOD_TIMEUNIT_PCM
+      out = (u32)((pos_ns * (u64)rate) / 1000000000ull);
+      break;
+    case 4:  // FMOD_TIMEUNIT_PCMBYTES
+    case 8: {  // FMOD_TIMEUNIT_RAWBYTES
+      const u64 frames = (pos_ns * (u64)rate) / 1000000000ull;
+      out = (u32)(frames * (u64)channels * (u64)bps);
+      break;
+    }
+    default:
+      out = 0;
+      break;
+  }
+  *position = (int)out;
   return FMOD_OK_;
 }
 
@@ -2131,6 +2312,8 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemI_createChannelGroupInternal(
   (void)p0;
   fmod_obj* grp = (fmod_obj*)obj_make(FM_T_CHANNELGROUP);
   if (!grp) return FMOD_ERR_INVALID_PARAM_;
+  grp->grp.volume = 1.0f;
+  grp->grp.pitch = 1.0f;
   grp->grp.is_master = 0;
   *(void**)p1 = grp;
   return FMOD_OK_;
@@ -2138,8 +2321,10 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemI_createChannelGroupInternal(
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_createChannelGroup(void* self, void* p0, void* p1) {
   (void)self;
-fmod_obj* grp = (fmod_obj*)obj_make(FM_T_CHANNELGROUP);
+  fmod_obj* grp = (fmod_obj*)obj_make(FM_T_CHANNELGROUP);
   if (!grp) return FMOD_ERR_INVALID_PARAM_;
+  grp->grp.volume = 1.0f;
+  grp->grp.pitch = 1.0f;
   grp->grp.is_master = 0;
   snprintf(grp->grp.name, sizeof(grp->grp.name), "%s", (const char*)p0);
   *(void**)p1 = grp;
@@ -2223,8 +2408,11 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_get3DSettings(void* self, fl
   return fmod_System_Get3DSettings((void*)self, max_distance, rolloff_factor, rolloff_scale);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_getActive(void* self, int* active) {{
-  return fmod_Reverb_GetActive((void*)self, active);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_getActive(void* self, bool* active) {{
+  int a = 0;
+  const int rc = fmod_Reverb_GetActive((void*)self, &a);
+  if (rc == FMOD_OK_ && active) *active = a != 0;
+  return rc;
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getAdvancedSettings(void* self, FMOD_ADVANCED_SETTINGS* advanced) {{
@@ -2269,8 +2457,12 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getDSPBufferSize(void* self,
   return fmod_System_GetDSPBufferSize((void*)self, len, num);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getDSPClock(void* self, u64* current, u64* ambient) {{
-  return fmod_System_GetDSPClock((void*)self, current, ambient);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getDSPClock(void* self, u32* current, u32* ambient) {{
+  u64 c = 0, a = 0;
+  const int rc = fmod_System_GetDSPClock((void*)self, &c, &a);
+  if (current) *current = (u32)c;
+  if (ambient) *ambient = (u32)a;
+  return rc;
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getDSPHead(void* self, FMOD_DSP** dsp) {{
@@ -2281,8 +2473,8 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelI_getFinalFrequency(void* se
   return fmod_Channel_GetFinalFrequency((void*)self, frequency);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getFormat(void* self, FMOD_SOUND_TYPE* type, FMOD_SOUND_FORMAT* format, int* channels) {{
-  return fmod_Sound_GetFormat((void*)self, type, format, channels);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getFormat(void* self, FMOD_SOUND_TYPE* type, FMOD_SOUND_FORMAT* format, int* channels, int* bits) {{
+  return fmod_Sound_GetFormat((void*)self, type, format, channels, bits);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getGeometryOcclusion(void* self, float* occ, void* obj, void* listener) {{
@@ -2337,8 +2529,11 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getMode(void* self, u32* mode
   return fmod_Sound_GetMode((void*)self, mode);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getMute(void* self, int* mute) {{
-  return fmod_ChannelGroup_GetMute((void*)self, mute);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getMute(void* self, bool* mute) {{
+  int m = 0;
+  const int rc = fmod_ChannelGroup_GetMute((void*)self, &m);
+  if (rc == FMOD_OK_ && mute) *mute = m != 0;
+  return rc;
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_getNumChannels(void* self, int* numchannels) {{
@@ -2387,8 +2582,11 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_getParameterInfo(void* self, in
   return fmod_DSP_GetParameterInfo((void*)self, index, name, namelen, min, max, default_val, type);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getPaused(void* self, int* paused) {{
-  return fmod_Channel_GetPaused((void*)self, paused);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getPaused(void* self, bool* paused) {{
+  int p = 0;
+  const int rc = fmod_Channel_GetPaused((void*)self, &p);
+  if (rc == FMOD_OK_ && paused) *paused = p != 0;
+  return rc;
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_getPluginHandle(void* self, FMOD_PLUGINTYPE type, int index, int* handle) {{
@@ -2459,8 +2657,11 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_init(void* self, u32 maxchan
   return fmod_System_Init((void*)self, maxchannels, flags, extra);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_isPlaying(void* self, int* playing) {{
-  return fmod_Channel_IsPlaying((void*)self, playing);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_isPlaying(void* self, bool* playing) {{
+  int p = 0;
+  const int rc = fmod_Channel_IsPlaying((void*)self, &p);
+  if (rc == FMOD_OK_ && playing) *playing = p != 0;
+  return rc;
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_loadPlugin(void* self, const char* filename, void* userdata, int* pluginhandle) {{
@@ -2475,12 +2676,22 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_overrideSpeakerMix(voi
   return fmod_ChannelGroup_OverrideSpeakerMix((void*)self, index, numspeakers, gain);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_playDSP(void* self, FMOD_CHANNELINDEX channel, void* dsp, void* associated) {{
-  return fmod_System_PlayDSP((void*)self, channel, dsp, associated);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_playDSP(void* self, void* dsp, void* channelgroup, bool paused, void** out) {{
+  return fmod_System_PlayDSPCore((void*)self, dsp, channelgroup, paused ? 1 : 0, out);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_playSound(void* self, void* sound, void* channelgroup, int paused, void** out) {{
-  return fmod_System_PlaySound((void*)self, sound, channelgroup, paused, out);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemEx_playDSP(void* self, FMOD_CHANNELINDEX channelid, void* dsp, bool paused, void** out) {{
+  (void)channelid;
+  return fmod_System_PlayDSPCore((void*)self, dsp, nullptr, paused ? 1 : 0, out);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_playSound(void* self, void* sound, void* channelgroup, bool paused, void** out) {{
+  return fmod_System_PlaySound((void*)self, sound, channelgroup, paused ? 1 : 0, out);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_SystemEx_playSound(void* self, FMOD_CHANNELINDEX channelid, void* sound, bool paused, void** out) {{
+  (void)channelid;
+  return fmod_System_PlaySound((void*)self, sound, nullptr, paused ? 1 : 0, out);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_registerDSP(void* self, const FMOD_DSP_DESCRIPTION* description, int* pluginhandle) {{
@@ -2514,8 +2725,8 @@ log_line("fmod-cpp: AsyncThread::removeCallback -> accepted (none wired)");
   return FMOD_OK_;
 }
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DAttributes(void* self, const void* pos, const void* vel, const void* orient) {{
-  return fmod_Channel_Set3DAttributes((void*)self, pos, vel, orient);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DAttributes(void* self, const void* pos, const void* vel) {{
+  return fmod_Channel_Set3DAttributes((void*)self, pos, vel, nullptr);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_set3DAttributes(void* self, const void* pos, const void* vel, const void* orient) {{
@@ -2566,20 +2777,20 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_set3DSpread(void* self, flo
   return fmod_Channel_Set3DSpread((void*)self, spread);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setActive(void* self, int active) {{
-  return fmod_DSP_SetActive((void*)self, active);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setActive(void* self, bool active) {{
+  return fmod_DSP_SetActive((void*)self, active ? 1 : 0);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_setActive(void* self, int active) {{
-  return fmod_Reverb_SetActive((void*)self, active);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Reverb_setActive(void* self, bool active) {{
+  return fmod_Reverb_SetActive((void*)self, active ? 1 : 0);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setAdvancedSettings(void* self, const FMOD_ADVANCED_SETTINGS* advanced) {{
   return fmod_System_SetAdvancedSettings((void*)self, advanced);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setBypass(void* self, int bypass) {{
-  return fmod_DSP_SetBypass((void*)self, bypass);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setBypass(void* self, bool bypass) {{
+  return fmod_DSP_SetBypass((void*)self, bypass ? 1 : 0);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setCallback(void* self, FMOD_CHANNEL_CALLBACK callback, void* userdata) {{
@@ -2649,8 +2860,8 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_setMode(void* self, u32 mode)
   return fmod_Sound_SetMode((void*)self, mode);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setMute(void* self, int mute) {{
-  return fmod_ChannelGroup_SetMute((void*)self, mute);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setMute(void* self, bool mute) {{
+  return fmod_ChannelGroup_SetMute((void*)self, mute ? 1 : 0);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_setOutput(void* self, u32 output) {{
@@ -2665,12 +2876,12 @@ extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_DSP_setParameter(void* self, int in
   return fmod_DSP_SetParameter((void*)self, index, value);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setPaused(void* self, int paused) {{
-  return fmod_Channel_SetPaused((void*)self, paused);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setPaused(void* self, bool paused) {{
+  return fmod_Channel_SetPaused((void*)self, paused ? 1 : 0);
 }}
 
-extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setPaused(void* self, int paused) {{
-  return fmod_ChannelGroup_SetPaused((void*)self, paused);
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setPaused(void* self, bool paused) {{
+  return fmod_ChannelGroup_SetPaused((void*)self, paused ? 1 : 0);
 }}
 
 extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelGroup_setPitch(void* self, float pitch) {{
@@ -2766,6 +2977,249 @@ log_line("fmod-cpp: AsyncThread::wakeupThread -> accepted (no guest thread parke
   return FMOD_OK_;
 }
 
+// ---- FMOD Core 2.x member functions ----------------------------------------
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_Create(void** out, u32 headerversion) {
+  (void)headerversion;
+  return fmod_System_Create(nullptr, out);
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_System_Create1(void** out) {
+  return fmod_System_Create(nullptr, out);
+}
+
+static int cc_group_is_playing(fmod_channelgroup* g, int depth) {
+  if (!g || depth > 8) return 0;
+  for (int i = 0; i < g->n_kids; ++i) {
+    if (fmod_channel* c = ch_of(g->kids[i])) {
+      std::lock_guard<std::mutex> lk(g_ch_mu);
+      if (c->playing) return 1;
+    } else if (fmod_channelgroup* sg = grp_of(g->kids[i])) {
+      if (cc_group_is_playing(sg, depth + 1)) return 1;
+    }
+  }
+  return 0;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_stop(void* self) {
+  if (obj_check(self, FM_T_CHANNEL)) return fmod_Channel_Stop(self);
+  fmod_channelgroup* g = grp_of(self);
+  if (!g) return FMOD_ERR_INVALID_HANDLE_;
+  for (int i = 0; i < g->n_kids; ++i)
+    if (obj_check(g->kids[i], FM_T_CHANNEL)) fmod_Channel_Stop(g->kids[i]);
+  g->playing = 0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_setPaused(void* self, bool paused) {
+  if (obj_check(self, FM_T_CHANNEL)) return fmod_Channel_SetPaused(self, paused ? 1 : 0);
+  if (grp_of(self)) return fmod_ChannelGroup_SetPaused(self, paused ? 1 : 0);
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getPaused(void* self, bool* paused) {
+  if (!paused) return FMOD_ERR_INVALID_PARAM_;
+  int p = 0;
+  if (obj_check(self, FM_T_CHANNEL)) {
+    const int rc = fmod_Channel_GetPaused(self, &p);
+    if (rc == FMOD_OK_) *paused = p != 0;
+    return rc;
+  }
+  if (fmod_channelgroup* g = grp_of(self)) {
+    *paused = g->paused != 0;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_setVolume(void* self, float volume) {
+  if (obj_check(self, FM_T_CHANNEL)) return fmod_Channel_SetVolume(self, volume);
+  if (grp_of(self)) return fmod_ChannelGroup_SetVolume(self, volume);
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getVolume(void* self, float* volume) {
+  if (obj_check(self, FM_T_CHANNEL)) return fmod_Channel_GetVolume(self, volume);
+  if (grp_of(self)) return fmod_ChannelGroup_GetVolume(self, volume);
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_setPitch(void* self, float pitch) {
+  if (fmod_channel* c = ch_of(self)) {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    c->pitch = pitch;
+    return FMOD_OK_;
+  }
+  if (grp_of(self)) return fmod_ChannelGroup_SetPitch(self, pitch);
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getPitch(void* self, float* pitch) {
+  if (fmod_channel* c = ch_of(self)) {
+    if (pitch) {
+      std::lock_guard<std::mutex> lk(g_ch_mu);
+      *pitch = c->pitch > 0.0f ? c->pitch : 1.0f;
+    }
+    return FMOD_OK_;
+  }
+  if (grp_of(self)) return fmod_ChannelGroup_GetPitch(self, pitch);
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_setMute(void* self, bool mute) {
+  if (fmod_channel* c = ch_of(self)) {
+    std::lock_guard<std::mutex> lk(g_ch_mu);
+    c->muted = mute ? 1 : 0;
+    return FMOD_OK_;
+  }
+  if (grp_of(self)) return fmod_ChannelGroup_SetMute(self, mute ? 1 : 0);
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getMute(void* self, bool* mute) {
+  if (!mute) return FMOD_ERR_INVALID_PARAM_;
+  if (fmod_channel* c = ch_of(self)) {
+    int m = 0;
+    { std::lock_guard<std::mutex> lk(g_ch_mu); m = c->muted; }
+    *mute = m != 0;
+    return FMOD_OK_;
+  }
+  if (grp_of(self)) {
+    int m = 0;
+    const int rc = fmod_ChannelGroup_GetMute(self, &m);
+    if (rc == FMOD_OK_) *mute = m != 0;
+    return rc;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_isPlaying(void* self, bool* isplaying) {
+  if (!isplaying) return FMOD_ERR_INVALID_PARAM_;
+  if (obj_check(self, FM_T_CHANNEL)) {
+    int p = 0;
+    const int rc = fmod_Channel_IsPlaying(self, &p);
+    if (rc == FMOD_OK_) *isplaying = p != 0;
+    return rc;
+  }
+  if (fmod_channelgroup* g = grp_of(self)) {
+    *isplaying = cc_group_is_playing(g, 0) != 0;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_addDSP(void* self, int index, void* dsp) {
+  if (index < 0) return FMOD_ERR_INVALID_PARAM_;
+  fmod_obj* d = dsp ? obj_check(dsp, FM_T_DSP) : nullptr;
+  if (!d) return FMOD_ERR_INVALID_HANDLE_;
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNEL)) {
+    if (index == 0) o->ch.dsp_head = d;
+    return FMOD_OK_;
+  }
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNELGROUP)) {
+    if (index == 0) o->grp.dsp_head = d;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_removeDSP(void* self, void* dsp) {
+  if (dsp && !obj_check(dsp, FM_T_DSP)) return FMOD_ERR_INVALID_HANDLE_;
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNEL)) {
+    if (!dsp || o->ch.dsp_head == (fmod_obj*)dsp) o->ch.dsp_head = nullptr;
+    return FMOD_OK_;
+  }
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNELGROUP)) {
+    if (!dsp || o->grp.dsp_head == dsp) o->grp.dsp_head = nullptr;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getDSP(void* self, int index, void** dsp) {
+  if (index < 0) return FMOD_ERR_INVALID_PARAM_;
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNEL)) {
+    if (dsp) *dsp = (index == 0) ? (void*)o->ch.dsp_head : nullptr;
+    return FMOD_OK_;
+  }
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNELGROUP)) {
+    if (dsp) *dsp = (index == 0) ? o->grp.dsp_head : nullptr;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_setMode(void* self, u32 mode) {
+  if (obj_check(self, FM_T_CHANNEL)) return fmod_Channel_SetMode(self, (FMOD_MODE)mode);
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNELGROUP)) {
+    o->grp.mode = mode;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getMode(void* self, u32* mode) {
+  if (obj_check(self, FM_T_CHANNEL)) {
+    FMOD_MODE m = 0;
+    const int rc = fmod_Channel_GetMode(self, &m);
+    if (rc == FMOD_OK_ && mode) *mode = (u32)m;
+    return rc;
+  }
+  if (fmod_obj* o = obj_check(self, FM_T_CHANNELGROUP)) {
+    if (mode) *mode = o->grp.mode;
+    return FMOD_OK_;
+  }
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_set3DAttributes(void* self, const void* pos, const void* vel) {
+  if (obj_check(self, FM_T_CHANNEL))
+    return fmod_Channel_Set3DAttributes(self, pos, vel, nullptr);
+  if (grp_of(self)) return FMOD_OK_;
+  return FMOD_ERR_INVALID_HANDLE_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_setFadePointRamp(void* self, u64 dspclock, float volume) {
+  if (!obj_check(self, FM_T_CHANNEL) && !obj_check(self, FM_T_CHANNELGROUP))
+    return FMOD_ERR_INVALID_HANDLE_;
+  (void)dspclock;
+  (void)volume;
+  static bool logged = false;
+  if (!logged) {
+    log_line("fmod-cpp: ChannelControl::setFadePointRamp accepted (timed fade "
+             "ramps are not modelled; named)");
+    logged = true;
+  }
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_ChannelControl_getDSPClock(void* self, u64* dspclock, u64* parentclock) {
+  if (!obj_check(self, FM_T_CHANNEL) && !obj_check(self, FM_T_CHANNELGROUP))
+    return FMOD_ERR_INVALID_HANDLE_;
+  if (dspclock) *dspclock = 0;
+  if (parentclock) *parentclock = 0;
+  return FMOD_OK_;
+}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Sound_getLoopCount(void* self, int* loopcount) {{
+  return fmod_Sound_GetLoopCount((void*)self, loopcount);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getFrequency(void* self, float* frequency) {{
+  return fmod_Channel_GetFrequency((void*)self, frequency);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_setLoopCount(void* self, int loopcount) {{
+  return fmod_Channel_SetLoopCount((void*)self, loopcount);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getLoopCount(void* self, int* loopcount) {{
+  return fmod_Channel_GetLoopCount((void*)self, loopcount);
+}}
+
+extern "C" FMOD_RESULT TRT_GUEST_ABI fmodcpp_Channel_getChannelGroup(void* self, FMOD_CHANNELGROUP** group) {{
+  return fmod_Channel_GetChannelGroup((void*)self, group);
+}}
+
 static const trt_named_fn k_fmod_cpp_fns[] = {
        {"?addCallback@AsyncThread@FMOD@@QEAA?AW4FMOD_RESULT@@P6A?AW43@H@Z@Z", (void*)&fmodcpp_AsyncThread_addCallback},
        {"?addDSP@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVDSP@2@PEAPEAVDSPConnection@2@@Z", (void*)&fmodcpp_ChannelGroup_addDSP},
@@ -2850,8 +3304,8 @@ static const trt_named_fn k_fmod_cpp_fns[] = {
        {"?loadPlugin@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEBDPEAII@Z", (void*)&fmodcpp_System_loadPlugin},
        {"?overrideReverbProperties@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_REVERB_CHANNELPROPERTIES@@@Z", (void*)&fmodcpp_ChannelGroup_overrideReverbProperties},
        {"?overrideSpeakerMix@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@MMMMMMMM@Z", (void*)&fmodcpp_ChannelGroup_overrideSpeakerMix},
-       {"?playDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVDSP@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_System_playDSP},
-       {"?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_System_playSound},
+       {"?playDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVDSP@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_SystemEx_playDSP},
+       {"?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@W4FMOD_CHANNELINDEX@@PEAVSound@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_SystemEx_playSound},
        {"?registerDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAUFMOD_DSP_DESCRIPTION@@PEAI@Z", (void*)&fmodcpp_System_registerDSP},
        {"?release@ChannelGroup@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_ChannelGroup_release},
        {"?release@DSP@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_DSP_release},
@@ -2919,6 +3373,35 @@ static const trt_named_fn k_fmod_cpp_fns[] = {
        {"?update@System@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_System_update},
        {"?validate@ChannelI@FMOD@@SA?AW4FMOD_RESULT@@PEAVChannel@2@PEAPEAV12@@Z", (void*)&fmodcpp_ChannelI_validate},
        {"?wakeupThread@AsyncThread@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_AsyncThread_wakeupThread},
+       // FMOD Core 1.x/2.x C++ members (ChannelControl base class, Core System
+       // create/play signatures, and the remaining Sound/Channel getters).
+       {"?addDSP@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAVDSP@2@@Z", (void*)&fmodcpp_ChannelControl_addDSP},
+       {"?getChannelGroup@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAPEAVChannelGroup@2@@Z", (void*)&fmodcpp_Channel_getChannelGroup},
+       {"?getDSP@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@HPEAPEAVDSP@2@@Z", (void*)&fmodcpp_ChannelControl_getDSP},
+       {"?getDSPClock@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_K0@Z", (void*)&fmodcpp_ChannelControl_getDSPClock},
+       {"?getFrequency@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM@Z", (void*)&fmodcpp_Channel_getFrequency},
+       {"?getLoopCount@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_Channel_getLoopCount},
+       {"?getLoopCount@Sound@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH@Z", (void*)&fmodcpp_Sound_getLoopCount},
+       {"?getMode@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEAI@Z", (void*)&fmodcpp_ChannelControl_getMode},
+       {"?getMute@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_ChannelControl_getMute},
+       {"?getPaused@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_ChannelControl_getPaused},
+       {"?getPitch@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM@Z", (void*)&fmodcpp_ChannelControl_getPitch},
+       {"?getVolume@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM@Z", (void*)&fmodcpp_ChannelControl_getVolume},
+       {"?isPlaying@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z", (void*)&fmodcpp_ChannelControl_isPlaying},
+       {"?playDSP@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVDSP@2@PEAVChannelGroup@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_System_playDSP},
+       {"?playSound@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVSound@2@PEAVChannelGroup@2@_NPEAPEAVChannel@2@@Z", (void*)&fmodcpp_System_playSound},
+       {"?removeDSP@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEAVDSP@2@@Z", (void*)&fmodcpp_ChannelControl_removeDSP},
+       {"?set3DAttributes@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEBUFMOD_VECTOR@@0@Z", (void*)&fmodcpp_ChannelControl_set3DAttributes},
+       {"?setFadePointRamp@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@_KM@Z", (void*)&fmodcpp_ChannelControl_setFadePointRamp},
+       {"?setLoopCount@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@H@Z", (void*)&fmodcpp_Channel_setLoopCount},
+       {"?setMode@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@I@Z", (void*)&fmodcpp_ChannelControl_setMode},
+       {"?setMute@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_ChannelControl_setMute},
+       {"?setPaused@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z", (void*)&fmodcpp_ChannelControl_setPaused},
+       {"?setPitch@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_ChannelControl_setPitch},
+       {"?setVolume@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@M@Z", (void*)&fmodcpp_ChannelControl_setVolume},
+       {"?stop@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@XZ", (void*)&fmodcpp_ChannelControl_stop},
+       {"?System_Create@FMOD@@YA?AW4FMOD_RESULT@@PEAPEAVSystem@1@I@Z", (void*)&fmodcpp_System_Create},
+       {"?System_Create@FMOD@@YA?AW4FMOD_RESULT@@PEAPEAVSystem@1@@Z", (void*)&fmodcpp_System_Create1},
 };
 
 int trt_bridge_register_fmod(void) {

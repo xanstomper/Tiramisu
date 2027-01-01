@@ -2,6 +2,19 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **FMOD Core 1.x/2.x C++ exports:** added MSVC x64 mangled exports for
+  `System_Create(System**, headerversion)`, Core `System::playSound` /
+  `playDSP` (ChannelGroup signatures) and the `ChannelControl` base-class
+  members (`stop`, pause/volume/pitch/mute/playing, `addDSP`/`removeDSP`/
+  `getDSP`, mode, 3D attributes, `setFadePointRamp`, 64-bit `getDSPClock`).
+  Fixed the FMOD Ex 4.x `playSound`/`playDSP` entries so they use dedicated
+  channel-index adapters instead of misreading the index as a `Sound*`/`DSP*`,
+  corrected Ex `System::getDSPClock` to 32-bit outputs, extended `Sound::getFormat`
+  with the bits parameter, and added the missing `Sound`/`Channel` loop-count,
+  frequency and channel-group getters. Implemented per-channel playhead tracking
+  so `Channel::getPosition(FMOD_TIMEUNIT_MS)` advances/pauses/seeks in real time.
+  `tests/test_fmod_core2_cpp.cpp` exercises symbol resolution, MP3/OGG
+  `createStream` decode, and the playback/position lifecycle offline.
 - **Registry (fixes #24):** corrected the predefined HKEY table so
   `HKEY_CURRENT_CONFIG` is `0x80000005` and `0x80000004` is the live
   `HKEY_PERFORMANCE_DATA` pseudo-key (plus `HKEY_CURRENT_USER_LOCAL_SETTINGS`),
