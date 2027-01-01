@@ -7,6 +7,8 @@
 #endif
 #if defined(_WIN32)
 #  include <intrin.h>
+// UCRT has no POSIX ssize_t; its _write/read return int.
+using ssize_t = int;
 #else
 #  include <pthread.h>
 #  include <sched.h>
