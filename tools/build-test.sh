@@ -1996,3 +1996,13 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie   tests/test_mesa_backend.c
 #         check_mono_layout.sh, that all 8 facades + mscorlib are required
 #         MZ/PE files, and that build-host.sh/pack.sh invoke the checker. ---
 bash tools/test_mono_facade_gate.sh
+
+# --- 82. LWJGL 3 / Minecraft: Java Edition readiness: every import the real
+#         glfw.dll and lwjgl.dll pull through the runtime's REAL resolver,
+#         plus a synthetic PE64 import table that must audit clean and must
+#         name a deliberately missing symbol. Optional real DLL paths (argv)
+#         are audited read-only when present; the gate uses the manifest. ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_lwjgl_audit.cpp "$out/libtrt.a" \
+  -o "$out/test_lwjgl_audit"
+"$out/test_lwjgl_audit" tests/fixtures/lwjgl3-imports.tsv

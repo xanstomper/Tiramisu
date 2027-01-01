@@ -678,6 +678,39 @@
   "tfx_fg_reason": ""
  },
  {
+  "game": "Minecraft: Java Edition",
+  "aliases": [
+   "minecraft",
+   "minecraftjava"
+  ],
+  "steam_appid": 0,
+  "engine_detail": "LWJGL 3 / Java",
+  "scripting": "",
+  "anticheat": "none",
+  "runtimes": [
+   "openal"
+  ],
+  "shims": [
+   "openal32.dll:bridge_openal"
+  ],
+  "notes": "Runs the user's own Windows Java install unchanged: java.exe/javaw.exe + the game's own LWJGL natives. Needs a 64-bit JDK (Java 21 for 1.20.5-1.21.x, Java 25 for 26.x), GLFW 3 window/input/WGL, OpenGL 3.2 core (1.17-1.21.8) or 3.3 core (1.21.9+), and OpenAL Soft. No game files are bundled by Tiramisu.",
+  "sources": [
+   "https://www.minecraft.net/en-us/download",
+   "https://www.pcgamingwiki.com/wiki/Minecraft:_Java_Edition",
+   "https://www.lwjgl.org/guide",
+   "https://learn.microsoft.com/en-us/windows/win32/opengl/wglcreatecontextattribsarb"
+  ],
+  "dll_overrides": [],
+  "env_flags": [],
+  "tfx_upscale": false,
+  "tfx_mode": "auto",
+  "tfx_internal_width": 0,
+  "tfx_internal_height": 0,
+  "tfx_fg_enabled": false,
+  "tfx_fg_depth": "flow-only",
+  "tfx_fg_reason": "LWJGL/OpenGL 3.3 core title; UI and shader clarity prioritized. Adaptive frame generation stays off until console headroom is measured [CONSOLE-PENDING]"
+ },
+ {
   "game": "Muck",
   "aliases": [],
   "steam_appid": 1625450,

@@ -133,6 +133,28 @@
   checks): valid minimal unwind still restores rbp/rsp correctly, and malformed
   metadata, stale RSP, wild base, truncated header/slot table, unmapped
   SAVE_NONVOL frame and chained self-loop all stop cleanly with no signal.
+- **Minecraft: Java Edition readiness (LWJGL 3):** added an offline import
+  audit (`tests/test_lwjgl_audit.cpp`, fixture
+  `tests/fixtures/lwjgl3-imports.tsv` captured from the real LWJGL 3.3.3 /
+  3.3.6 / 3.4.3 Windows x64 natives; SHA-256 hashes are recorded in the
+  fixture header). Every import of the real `glfw.dll` and `lwjgl.dll`
+  resolves through `trt_resolve_module` to a real bridge entry (187/187 and
+  92/92), and the PE64 walker reports a deliberately missing symbol by name.
+  `wglCreateContextAttribsARB` now honors the requested
+  major/minor/profile/flags: 3.2 and 3.3 core contexts are created,
+  `GL_CONTEXT_PROFILE_MASK` answers CORE, and a request above the GL 4.3
+  ceiling or an invalid profile fails visibly instead of downgrading. Added
+  a `Minecraft: Java Edition` preset (LWJGL 3 / Java, OpenGL 3.3 core,
+  OpenAL) and regenerated the baked table and live feed. No game files are
+  bundled: place the user's JDK and official or third-party instance in a
+  game folder, point `tiramisu_exe.txt` at `bin\javaw.exe` (or `java.exe`)
+  and `tiramisu_args.txt` at the version's classpath and main class taken
+  from its version JSON; the runtime serves the game's own `glfw.dll`,
+  `lwjgl.dll` and OpenAL unchanged. The JDK prerequisites (issue-26
+  TLS/TEB, JVM VEH safepoints, W^X demotion) have landed on master; the
+  remaining GL 3.3 entry points are on the unmerged
+  `pb-opengl33-core-msaa-ubo-tfb` branch and no console run has yet been
+  performed.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and calls the shared `tools/check_mono_layout.sh`, which requires
