@@ -58,6 +58,19 @@
   navigation is broken in ULTRAKILL, so the pad must drive the cursor-locked
   raw-mouse look — and caps the guest at 60 FPS. Also matches the
   `ULTRAKILL Demo` folder name.
+- **Filesystem metadata setters are real, not fake-success stubs.**
+  `SetFileTime`, `SetFileAttributesW/A` and `SetFileInformationByHandle`
+  (`FileBasicInfo`, `FileEndOfFileInfo`, `FileAllocationInfo`,
+  `FileRenameInfo`, `FileDispositionInfo`, `FileValidDataLengthInfo`) now
+  apply real host effects: timestamps via `futimens`, `FILE_ATTRIBUTE_READONLY`
+  through the host write bits (and reported back by `GetFileAttributesW`),
+  truncate/extend, `fallocate` reservations that do not move EOF, rename with
+  the open handle's cached path updated, and delete-on-close. Unsupported
+  classes fail named (`ERROR_NOT_SUPPORTED`) instead of returning TRUE.
+  `ReplaceFileW` now follows the Wine contract: validates the target, honors
+  the backup name, consumes the replacement, and reports
+  `ERROR_UNABLE_TO_MOVE_REPLACEMENT[_2]` on failure. Evidence:
+  `tests/test_fsmeta.cpp` (39 checks over a mounted VFS; no guest PE).
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

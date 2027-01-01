@@ -17,6 +17,7 @@
 
 #if defined(_WIN32)
 #  include <direct.h>
+#  include <io.h>       // _chmod/_access
 #  define mkdir_portable(p) _mkdir(p)
 #  define rmdir_portable(p) _rmdir(p)
 #else
@@ -28,6 +29,7 @@
 
 #include <errno.h>
 #include <atomic>
+#include <vector>
 
 namespace {
 
@@ -376,6 +378,18 @@ u32 TRT_STDCALL trt_GetWindowsDirectoryW(u16* buf, u32 size) {
   return wlen;
 }
 
+// FILE_ATTRIBUTE_READONLY round-trips through the host write bits so a
+// SetFileAttributesW(READONLY) followed by GetFileAttributesW reports it.
+static u32 gap_attrs_from_host(const char* host, int is_dir) {
+  u32 attrs = is_dir ? 0x10u /*FILE_ATTRIBUTE_DIRECTORY*/ : 0x80u /*FILE_ATTRIBUTE_NORMAL*/;
+#ifdef _WIN32
+  if (_access(host, 2) != 0) attrs |= 0x1u;
+#else
+  if (access(host, W_OK) != 0) attrs |= 0x1u;
+#endif
+  return attrs;
+}
+
 u32 TRT_STDCALL trt_GetFileAttributesW(const u16* path) {
   int is_dir = 0;
   char p[1024];
@@ -383,7 +397,7 @@ u32 TRT_STDCALL trt_GetFileAttributesW(const u16* path) {
   // answer its attributes directly.
   if (trt_vfs_resolve_utf16_rw(path, 0, p, sizeof(p)) == 0 &&
       trt_vfs_stat(p, &is_dir, nullptr) == 0) {
-    return is_dir ? 0x10u /*FILE_ATTRIBUTE_DIRECTORY*/ : 0x80u /*FILE_ATTRIBUTE_NORMAL*/;
+    return gap_attrs_from_host(p, is_dir);
   }
   // disc image: answer from the ISO records, never extract
   if (trt_vfs_is_image_utf16(path)) {
@@ -402,17 +416,51 @@ u32 TRT_STDCALL trt_GetFileAttributesW(const u16* path) {
     }
     return 0xFFFFFFFFu;  // INVALID_FILE_ATTRIBUTES
   }
-  return is_dir ? 0x10u /*FILE_ATTRIBUTE_DIRECTORY*/ : 0x80u /*FILE_ATTRIBUTE_NORMAL*/;
+  return gap_attrs_from_host(p, is_dir);
 }
 
+// SetFileAttributesW: FILE_ATTRIBUTE_READONLY is the only attribute a POSIX
+// filesystem represents, so it clears/sets the host write bits. The other
+// attribute bits (ARCHIVE/HIDDEN/SYSTEM/TEMPORARY) have no host equivalent
+// and are not persisted, but the path is validated so a missing file still
+// fails named instead of silently succeeding.
 int TRT_STDCALL trt_SetFileAttributesW(const u16* path, u32 attrs) {
-  (void)path; (void)attrs;
+  if (!path) { trt_SetLastError(87); return 0; }
+  if (trt_vfs_is_image_utf16(path)) {
+    trt_SetLastError(19);  // ERROR_WRITE_PROTECT: a disc is read-only
+    return 0;
+  }
+  char p[1024];
+  if (trt_vfs_resolve_utf16_rw(path, 0, p, sizeof(p)) != 0)
+    utf16_to_utf8(path, p, sizeof(p));
+  int is_dir = 0;
+  if (trt_vfs_stat(p, &is_dir, nullptr) != 0) {
+    trt_SetLastError(2);  // ERROR_FILE_NOT_FOUND
+    return 0;
+  }
+#ifdef _WIN32
+  if (_chmod(p, (attrs & 0x1u) ? 0444 : 0666) != 0) {
+    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    return 0;
+  }
+#else
+  struct stat st;
+  if (stat(p, &st) != 0) { trt_SetLastError(5); return 0; }
+  mode_t m = st.st_mode;
+  if (attrs & 0x1u /*FILE_ATTRIBUTE_READONLY*/) m &= ~(mode_t)0222;
+  else m |= (mode_t)0200;  // owner write
+  if (chmod(p, m) != 0) { trt_SetLastError(5); return 0; }
+#endif
   return 1;
 }
 // run108 (Geometry Dash os-fallback): ANSI twin, same contract as W.
 int TRT_STDCALL trt_SetFileAttributesA(const char* path, u32 attrs) {
-  (void)attrs;
-  return path ? 1 : 0;
+  if (!path) { trt_SetLastError(87); return 0; }
+  std::vector<u16> w;
+  w.reserve(strlen(path) + 1);
+  for (const char* s = path; *s; ++s) w.push_back((u16)(u8)*s);
+  w.push_back(0);
+  return trt_SetFileAttributesW(w.data(), attrs);
 }
 
 extern void TRT_STDCALL trt_SetLastError(u32 err);

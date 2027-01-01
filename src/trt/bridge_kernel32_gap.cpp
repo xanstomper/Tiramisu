@@ -39,6 +39,7 @@
 #  include <io.h>       // _chsize_s, _get_osfhandle
 #  include <windows.h>
 #else
+#  include <fcntl.h>    // fallocate / FALLOC_FL_KEEP_SIZE
 #  include <signal.h>     // kill() for TerminateJobObject child
 #  include <sys/resource.h>  // getrusage for job accounting
 #  include <sys/statvfs.h>
@@ -65,6 +66,7 @@ void line(const char* s) { trt_core_log(s); }
 extern "C" FILE* trt_file_os(void* h);        // handle -> FILE* (or null)
 extern "C" const char* trt_file_vpath(void* h); // handle -> guest path ("C:\...")
 extern "C" int trt_file_copy_vpath(void* handle, char* path, size_t capacity);
+extern "C" int trt_file_update_vpath(void* handle, const u16* new_name);
 extern "C" char* trt_gap_cwd(void);           // the guest cwd (g_cwd)
 extern "C" const char* trt_gap_exepath(void);  // the guest exe path (g_exepath)
 extern "C" void TRT_STDCALL trt_SetLastError(u32 e);
@@ -754,6 +756,7 @@ void* TRT_STDCALL trt_CreateWaitableTimerExW(void* attrs, const u16* name,
 int TRT_STDCALL trt_CopyFileExW(const u16* src, const u16* dst, void* progress,
                                 void* param, int* cancel, u32 flags);
 int TRT_STDCALL trt_DeleteFileW(const u16* path);
+u32 TRT_STDCALL trt_GetFileAttributesW(const u16* path);
 void TRT_STDCALL trt_Sleep(u32 ms);
 u64 TRT_STDCALL trt_CreateThread(void* attrs, void* stack_size, void* routine,
                                  void* param, u32 flags, u32* tid);
@@ -1830,11 +1833,65 @@ int TRT_STDCALL trt_GetFileTime(void* h, u64* created, u64* accessed,
   return 1;
 }
 
+#if !defined(_WIN32)
+// FILETIME (100 ns ticks since 1601) -> timespec for futimens. Returns false
+// for the "leave unchanged" sentinels (0 and -1), so callers can omit a field
+// exactly like the Win32 contract.
+static bool gap_filetime_to_timespec(u64 ft, struct timespec* out) {
+  if (ft == 0 || ft == ~0ull) return false;
+  const u64 k_ticks_per_sec = 10000000ull;
+  const u64 k_epoch_1601 = 11644473600ull;
+  out->tv_sec = (time_t)(ft / k_ticks_per_sec - k_epoch_1601);
+  out->tv_nsec = (long)((ft % k_ticks_per_sec) * 100ull);
+  return true;
+}
+
+// FILE_ATTRIBUTE_READONLY is the only attribute POSIX represents: clear or
+// keep the host write bits. Other bits have no host equivalent.
+static int gap_file_apply_attributes(FILE* os, u32 attrs) {
+  const int fd = fileno(os);
+  if (fd < 0) { trt_SetLastError(6); return 0; }
+  struct stat st;
+  if (fstat(fd, &st) != 0) { trt_SetLastError(5); return 0; }
+  mode_t m = st.st_mode;
+  if (attrs & 0x1u /*FILE_ATTRIBUTE_READONLY*/) m &= ~(mode_t)0222;
+  else m |= (mode_t)0200;  // owner write
+  if (fchmod(fd, m) != 0) { trt_SetLastError(5); return 0; }
+  return 1;
+}
+#endif  // !_WIN32
+
 int TRT_STDCALL trt_SetFileTime(void* h, const u64* c, const u64* a,
                                 const u64* m) {
-  (void)c; (void)a; (void)m;
-  if (!trt_file_os(h)) { trt_SetLastError(6); return 0; }
+  FILE* os = trt_file_os(h);
+  if (!os) { trt_SetLastError(6); return 0; }
+#ifdef _WIN32
+  // Guest FILETIME == host FILETIME (100 ns since 1601): forward straight to
+  // the real API on the underlying handle.
+  const intptr_t wh = _get_osfhandle(_fileno(os));
+  if (wh == -1 ||
+      !::SetFileTime((HANDLE)wh, (const FILETIME*)c, (const FILETIME*)a,
+                     (const FILETIME*)m)) {
+    trt_SetLastError((u32)GetLastError());
+    return 0;
+  }
   return 1;
+#else
+  struct timespec ts[2];
+  ts[0].tv_sec = 0; ts[0].tv_nsec = UTIME_OMIT;
+  ts[1].tv_sec = 0; ts[1].tv_nsec = UTIME_OMIT;
+  const bool set_a = a && gap_filetime_to_timespec(*a, &ts[0]);
+  const bool set_m = m && gap_filetime_to_timespec(*m, &ts[1]);
+  // POSIX cannot set the creation (birth) time. Name the gap; the access and
+  // write times below are still applied for real.
+  if (c && *c != 0 && *c != ~0ull)
+    LOG("kernel32: SetFileTime creation time not representable (POSIX)");
+  if ((set_a || set_m) && futimens(fileno(os), ts) != 0) {
+    trt_SetLastError(5);
+    return 0;
+  }
+  return 1;
+#endif
 }
 
 int TRT_STDCALL trt_MoveFileExW(const u16* src, const u16* dst, u32 flags) {
@@ -1903,11 +1960,33 @@ int TRT_STDCALL trt_MoveFileExA(const char* src, const char* dst, u32 flags) {
   return trt_MoveFileExW(ws, wd, flags);
 }
 
+// ReplaceFileW (Wine kernelbase/file.c semantics): validate the target, move
+// it to the backup name when requested, then move the replacement into place.
+// Failures keep the backup and report the documented 117/118 error codes.
 int TRT_STDCALL trt_ReplaceFileW(const u16* replaced, const u16* replacement,
                                  const u16* backup, u32 flags, void* r1,
                                  void* r2) {
-  (void)backup; (void)flags; (void)r1; (void)r2;
-  return trt_MoveFileExW(replacement, replaced, 0x1u);
+  (void)flags; (void)r1; (void)r2;  // WRITE_THROUGH/IGNORE_* have no VFS effect
+  if (!replaced || !replacement) { trt_SetLastError(87); return 0; }
+  const u32 rattrs = trt_GetFileAttributesW(replaced);
+  if (rattrs == 0xFFFFFFFFu) { trt_SetLastError(2); return 0; }
+  if (rattrs & (0x1u /*READONLY*/ | 0x10u /*DIRECTORY*/)) {
+    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    return 0;
+  }
+  if (trt_GetFileAttributesW(replacement) == 0xFFFFFFFFu) {
+    trt_SetLastError(2);
+    return 0;
+  }
+  const bool have_backup = backup && backup[0];
+  if (have_backup && !trt_MoveFileExW(replaced, backup, 0x1u)) return 0;
+  const u32 move_flags = have_backup ? 0u : 0x1u;
+  if (!trt_MoveFileExW(replacement, replaced, move_flags)) {
+    trt_SetLastError(have_backup ? 118u  // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+                                 : 117u); // ERROR_UNABLE_TO_MOVE_REPLACEMENT
+    return 0;
+  }
+  return 1;
 }
 
 u32 TRT_STDCALL trt_GetLongPathNameW(const u16* src, u16* dst, u32 cch) {
@@ -2317,6 +2396,23 @@ int TRT_STDCALL trt_GetFileInformationByHandleEx(void* h, int cls, void* info,
     for (u32 i = 0; i < n; ++i) w[i] = (u16)(u8)s[i];
     return 1;
   }
+  if (cls == 6 /*FileEndOfFileInfo*/) {
+    if (size < 8) { trt_SetLastError(122); return 0; }
+    i64 sz = 0;
+    trt_GetFileSizeEx(h, &sz);
+    memcpy(info, &sz, 8);
+    return 1;
+  }
+  if (cls == 13 /*FilePositionInfo*/) {
+    if (size < 8) { trt_SetLastError(122); return 0; }
+#ifdef _WIN32
+    const i64 pos = (i64)_ftelli64(os);
+#else
+    const i64 pos = (i64)ftello(os);
+#endif
+    memcpy(info, &pos, 8);
+    return 1;
+  }
   if (cls == 7 /*FileStreamInfo*/) {
     // FILE_STREAM_INFO: NextEntryOffset(4), StreamNameLength(4), StreamSize(8),
     // StreamAllocationSize(8), StreamName[7] ("::$DATA") = 24 + 14 = 38 bytes
@@ -2403,11 +2499,192 @@ int TRT_STDCALL trt_GetFileInformationByHandleEx(void* h, int cls, void* info,
   return 0;
 }
 
+#if !defined(_WIN32)
+// Rename an open file handle to the guest path in new_wide. The handle's
+// cached vpath is updated so GetFileInformationByHandleEx(FileNameInfo)
+// reports the new name. replace selects MOVEFILE_REPLACE_EXISTING.
+static int gap_rename_open_handle(void* h, const u16* new_wide, bool replace) {
+  const char* old_vp = trt_file_vpath(h);
+  if (!old_vp || !old_vp[0]) { trt_SetLastError(6); return 0; }
+  u16 old_w[512];
+  int n = 0;
+  for (; old_vp[n] && n < 511; ++n) old_w[n] = (u16)(u8)old_vp[n];
+  old_w[n] = 0;
+  if (!trt_MoveFileExW(old_w, new_wide, replace ? 1u : 0u)) return 0;
+  trt_file_update_vpath(h, new_wide);
+  return 1;
+}
+#endif  // !_WIN32
+
+// SetFileInformationByHandle: real setters for the classes Win32 callers use.
+// Anything not implemented fails named (ERROR_NOT_SUPPORTED) instead of the
+// old unconditional TRUE.
 int TRT_STDCALL trt_SetFileInformationByHandle(void* h, int cls, const void* info,
                                                u32 size) {
-  (void)cls; (void)info; (void)size;
-  if (!trt_file_os(h)) { trt_SetLastError(6); return 0; }
+  FILE* os = trt_file_os(h);
+  if (!os) { trt_SetLastError(6); return 0; }
+  if (!info) { trt_SetLastError(87); return 0; }
+
+#ifdef _WIN32
+  // Guest FILE_INFO_BY_HANDLE_CLASS layouts match the host Win32 ones, so
+  // forward to the real API on the underlying handle, then keep the cached
+  // guest path in sync after a rename.
+  const intptr_t wh = _get_osfhandle(_fileno(os));
+  if (wh == -1) { trt_SetLastError(6); return 0; }
+  if (!::SetFileInformationByHandle((HANDLE)wh,
+                                    (FILE_INFO_BY_HANDLE_CLASS)cls,
+                                    (void*)info, size)) {
+    trt_SetLastError((u32)GetLastError());
+    return 0;
+  }
+  if ((cls == 3 /*FileRenameInfo*/ || cls == 22 /*FileRenameInfoEx*/) &&
+      size >= 20) {
+    const u8* b = (const u8*)info;
+    const u32 name_len = *(const u32*)(b + 16);
+    if (!(name_len & 1u) && 20u + name_len <= size &&
+        name_len / 2u < 512) {
+      u16 name[512];
+      memcpy(name, b + 20, (size_t)(name_len / 2u) * 2u);
+      name[name_len / 2u] = 0;
+      trt_file_update_vpath(h, name);
+    }
+  }
   return 1;
+#else
+  if (cls == 0 /*FileBasicInfo*/) {
+    if (size < 40) { trt_SetLastError(122); return 0; }
+    const u8* b = (const u8*)info;
+    u64 ct, at, wt;
+    memcpy(&ct, b + 0, 8);
+    memcpy(&at, b + 8, 8);
+    memcpy(&wt, b + 16, 8);
+    u32 attrs;
+    memcpy(&attrs, b + 32, 4);
+    struct timespec ts[2];
+    ts[0].tv_sec = 0; ts[0].tv_nsec = UTIME_OMIT;
+    ts[1].tv_sec = 0; ts[1].tv_nsec = UTIME_OMIT;
+    const bool set_a = gap_filetime_to_timespec(at, &ts[0]);
+    const bool set_m = gap_filetime_to_timespec(wt, &ts[1]);
+    if (ct && ct != ~0ull)
+      LOG("kernel32: SetFileInformationByHandle(FileBasicInfo) creation time "
+          "not representable (POSIX)");
+    if ((set_a || set_m) && futimens(fileno(os), ts) != 0) {
+      trt_SetLastError(5);
+      return 0;
+    }
+    return gap_file_apply_attributes(os, attrs);
+  }
+
+  if (cls == 6 /*FileEndOfFileInfo*/) {
+    if (size < 8) { trt_SetLastError(122); return 0; }
+    i64 eof;
+    memcpy(&eof, info, 8);
+    if (eof < 0) { trt_SetLastError(87); return 0; }
+    fflush(os);
+#ifdef _WIN32
+    if (_chsize_s(_fileno(os), eof) != 0) { trt_SetLastError(87); return 0; }
+#else
+    if (ftruncate(fileno(os), (off_t)eof) != 0) { trt_SetLastError(87); return 0; }
+#endif
+    return 1;
+  }
+
+  if (cls == 5 /*FileAllocationInfo*/) {
+    if (size < 8) { trt_SetLastError(122); return 0; }
+    i64 alloc;
+    memcpy(&alloc, info, 8);
+    if (alloc < 0) { trt_SetLastError(87); return 0; }
+    // Preallocate without moving EOF (FileAllocationInfo does not change the
+    // end-of-file position on Windows).
+#if defined(__linux__)
+    fflush(os);
+    struct stat st;
+    if (fstat(fileno(os), &st) == 0 && (off_t)alloc > st.st_size) {
+      if (fallocate(fileno(os), FALLOC_FL_KEEP_SIZE, 0, (off_t)alloc) != 0) {
+        LOG("kernel32: SetFileInformationByHandle(FileAllocationInfo) -> "
+            "ERROR_NOT_SUPPORTED (fallocate unavailable)");
+        trt_SetLastError(50);
+        return 0;
+      }
+    }
+    return 1;
+#else
+    (void)alloc;
+    LOG("kernel32: SetFileInformationByHandle(FileAllocationInfo) -> "
+        "ERROR_NOT_SUPPORTED (no host fallocate)");
+    trt_SetLastError(50);
+    return 0;
+#endif
+  }
+
+  if (cls == 3 /*FileRenameInfo*/ || cls == 22 /*FileRenameInfoEx*/) {
+    // x64 layout: ReplaceIfExists/Flags@0, RootDirectory@8,
+    // FileNameLength@16, FileName@20.
+    if (size < 20) { trt_SetLastError(122); return 0; }
+    const u8* b = (const u8*)info;
+    const u32 name_len = *(const u32*)(b + 16);
+    const bool replace = (cls == 22) ? ((*(const u32*)b) & 1u) != 0
+                                     : b[0] != 0;
+    if ((name_len & 1u) || 20u + name_len > size) { trt_SetLastError(87); return 0; }
+    const u32 chars = name_len / 2u;
+    if (chars >= 512) { trt_SetLastError(87); return 0; }
+    u16 name[512];
+    memcpy(name, b + 20, (size_t)chars * 2u);
+    name[chars] = 0;
+    return gap_rename_open_handle(h, name, replace);
+  }
+
+  if (cls == 4 /*FileDispositionInfo*/ || cls == 21 /*FileDispositionInfoEx*/) {
+    bool del;
+    if (cls == 4) {
+      if (size < 1) { trt_SetLastError(122); return 0; }
+      del = ((const u8*)info)[0] != 0;
+    } else {
+      if (size < 4) { trt_SetLastError(122); return 0; }
+      del = (*(const u32*)info & 1u) != 0;  // FILE_DISPOSITION_DELETE
+    }
+    if (!del) return 1;  // clear pending delete: nothing to undo
+    const char* vp = trt_file_vpath(h);
+    if (!vp || !vp[0]) { trt_SetLastError(6); return 0; }
+    u16 w[512];
+    int n = 0;
+    for (; vp[n] && n < 511; ++n) w[n] = (u16)(u8)vp[n];
+    w[n] = 0;
+    // POSIX unlink drops the name immediately while the open handle keeps
+    // the inode alive until CloseHandle -- the same observable result as the
+    // Windows last-close deletion for the delete-on-close contract.
+    return trt_DeleteFileW(w);
+  }
+
+  if (cls == 14 /*FileValidDataLengthInfo*/) {
+    if (size < 8) { trt_SetLastError(122); return 0; }
+    i64 vdl;
+    memcpy(&vdl, info, 8);
+    fflush(os);
+    struct stat st;
+    if (fstat(fileno(os), &st) != 0) { trt_SetLastError(5); return 0; }
+    if (vdl <= 0 || (off_t)vdl > st.st_size) { trt_SetLastError(87); return 0; }
+#if defined(__linux__)
+    const int err = posix_fallocate(fileno(os), 0, (off_t)vdl);
+    if (err != 0 && err != EOPNOTSUPP) { trt_SetLastError(5); return 0; }
+    return 1;
+#else
+    (void)vdl;
+    LOG("kernel32: SetFileInformationByHandle(FileValidDataLengthInfo) -> "
+        "ERROR_NOT_SUPPORTED (no host fallocate)");
+    trt_SetLastError(50);
+    return 0;
+#endif
+  }
+
+  { char line[96];
+    snprintf(line, sizeof(line),
+             "kernel32: SetFileInformationByHandle(cls=%d) -> "
+             "ERROR_NOT_SUPPORTED", cls);
+    LOG(line); }
+  trt_SetLastError(50);
+  return 0;
+#endif  // _WIN32
 }
 
 int TRT_STDCALL trt_GetHandleInformation(void* h, u32* flags) {

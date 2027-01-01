@@ -1241,6 +1241,15 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_kernel32b"
 "$out/test_kernel32b" "$out/guest_kernel32b.exe"
 
+# --- 38a. filesystem metadata setters: SetFileTime, SetFileAttributesW,
+#          SetFileInformationByHandle (basic/eof/allocation/rename/
+#          disposition/valid-data-length) and ReplaceFileW; each check
+#          verifies the real on-disk effect ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_fsmeta.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_fsmeta"
+"$out/test_fsmeta"
+
 # --- 39. D3D12 descriptor wave: device slots 17-24 (CBV/SRV/UAV/RTV/DSV/
 #         Sampler/CopyDescriptors/CopyDescriptorsSimple), cmdlist binding
 #         slots 28/31/32/37/38, copy slots 15/17, PSO legacy+stream (item 29),

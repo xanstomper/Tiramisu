@@ -2834,6 +2834,18 @@ void build_guest_vpath(const u16* name, char* out, size_t cap) {
   }
 }
 
+// SetFileInformationByHandle(FileRenameInfo) updates the cached guest path so
+// later FileNameInfo queries report the new name. C linkage for the gap bridge.
+extern "C" int trt_file_update_vpath(void* handle, const u16* new_name) {
+  std::lock_guard<std::mutex> lk(g_files_mu);
+  file_rec* record = file_at_locked(handle);
+  if (!record || !new_name) return 0;
+  char vpath[512];
+  build_guest_vpath(new_name, vpath, sizeof(vpath));
+  snprintf(record->vpath, sizeof(record->vpath), "%s", vpath);
+  return 1;
+}
+
 void* file_alloc(FILE* os, u8 mode, const char* vpath = nullptr) {
   std::lock_guard<std::mutex> lk(g_files_mu);
   for (size_t i = 0; i < g_files.size(); ++i) {
