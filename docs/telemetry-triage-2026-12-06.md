@@ -113,6 +113,31 @@ The UWP host compiled and linked. The isolated signed Series S preview `0.2.32.1
 
 The available Series S Cuphead folder contained `Cuphead.exe`. The four crash pairs used `launcher.exe`. End-to-end game validation requires the affected executables and their launcher or runtime configuration.
 
+## Exit-127 root-cause diagnosis (offline follow-up)
+
+The exit-127 instrumentation exposed two classes of blocker that kept the
+records generic: loader paths that failed before any named miss, and a
+failure card that discarded the captured evidence. First, the system-module
+resolver only accepted `msvcp140*` runtime aliases and did not use the API-set
+target or alias table in `builtin_module_fallback`/`trt_module_catalog_route`,
+so allowlisted runtimes (for example `vcruntime140_1`, `concrt140`,
+`msvcp140_atomic_wait`) could fail a load even when the console provider was
+available. `can_use_system_module_for_path` also left `..` components in
+constructed paths and rejected `C:\Windows\` and `System32\downlevel\`
+locations. `GetModuleHandleExW(FROM_ADDRESS)` could not map a bridge function
+back to its synthetic module, and failed PE32 `LoadLibrary` loads never
+entered the e127log ring. All four paths now record or resolve faithfully.
+
+Second, the host now classifies the e127log ring at exit time: missing DLL
+(with Win32 error), missing export/delay-load/static-import miss, unloaded
+module, unimplemented stub API, or last guest debug message (newest failure
+wins, metadata entries ignored). The enriched detail flows into the failure
+card explanation/advice, the per-game log (`exit-127: ...`), the support
+verdict's missing-dependency evidence, and the on-disk failure record. Empty
+rings remain the honest generic "cannot identify" wording. Offline regression
+coverage is `tests/test_exit_127_rootcause.cpp`; affected titles still need a
+fresh run on a patched console build.
+
 ## Remaining fault groups
 
 | Records | Signature | Evidence still needed |

@@ -2,9 +2,11 @@
 // Failure-card wording and the one-record on-disk history (see the header).
 #include "launch_failure.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace longan {
 namespace {
@@ -60,7 +62,226 @@ std::string one_line(const std::string& in) {
   return out;
 }
 
+std::string sanitize_subject(const std::string& in, size_t max_len = 96) {
+  std::string out;
+  out.reserve(in.size() < max_len ? in.size() : max_len);
+  for (unsigned char c : in) {
+    if (out.size() >= max_len) break;
+    if (c >= 0x20 && c < 0x7f) {
+      out.push_back(static_cast<char>(c));
+    } else if (c == '\n' || c == '\r' || c == '\t') {
+      if (!out.empty() && out.back() != ' ') out.push_back(' ');
+    }
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
+bool starts_with_ci(const std::string& s, const char* prefix) {
+  for (size_t i = 0; prefix[i]; ++i) {
+    if (i >= s.size()) return false;
+    if (std::tolower(static_cast<unsigned char>(s[i])) !=
+        std::tolower(static_cast<unsigned char>(prefix[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool is_vc_runtime_dll(const std::string& dll) {
+  return starts_with_ci(dll, "msvcp140") ||
+         starts_with_ci(dll, "vcruntime140") ||
+         starts_with_ci(dll, "concrt140") ||
+         starts_with_ci(dll, "vcomp140") ||
+         starts_with_ci(dll, "msvcr") ||
+         starts_with_ci(dll, "ucrtbase");
+}
+
+bool parse_enriched_exit_127(const std::string& detail,
+                             exit_127_kind* kind_out,
+                             std::string* subject_out) {
+  if (!kind_out || !subject_out) return false;
+  *kind_out = exit_127_kind::unknown;
+  subject_out->clear();
+  const size_t pos = detail.find(" - ");
+  if (pos == std::string::npos) return false;
+  const std::string rest = detail.substr(pos + 3);
+  if (rest.starts_with("missing DLL: ")) {
+    *kind_out = exit_127_kind::missing_dll;
+    std::string subj = rest.substr(13);
+    const size_t err_pos = subj.find(" (err ");
+    if (err_pos != std::string::npos) subj.resize(err_pos);
+    *subject_out = subj;
+    return !subject_out->empty();
+  }
+  if (rest.starts_with("missing export: ")) {
+    *kind_out = exit_127_kind::missing_export;
+    *subject_out = rest.substr(16);
+    return !subject_out->empty();
+  }
+  if (rest.starts_with("module not loaded: ")) {
+    *kind_out = exit_127_kind::module_not_loaded;
+    *subject_out = rest.substr(19);
+    return !subject_out->empty();
+  }
+  if (rest.starts_with("unimplemented API: ")) {
+    *kind_out = exit_127_kind::unimplemented_api;
+    *subject_out = rest.substr(19);
+    return !subject_out->empty();
+  }
+  if (!rest.empty()) {
+    *kind_out = exit_127_kind::guest_message;
+    *subject_out = rest;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
+
+exit_127_diagnosis launch_failure_classify_exit_127(
+    const char* failed_gpa_tail, const char* last_guest_dbg,
+    const char* last_api) {
+  (void)last_api;
+  exit_127_diagnosis out;
+  std::vector<std::string> entries;
+  if (failed_gpa_tail && failed_gpa_tail[0]) {
+    const char* p = failed_gpa_tail;
+    while (*p) {
+      const char* nl = std::strchr(p, '\n');
+      const size_t len = nl ? static_cast<size_t>(nl - p) : std::strlen(p);
+      if (len > 0) entries.emplace_back(p, len);
+      if (!nl) break;
+      p = nl + 1;
+    }
+  }
+
+  int best_prio = 99;
+  for (size_t idx = entries.size(); idx > 0; --idx) {
+    const std::string& e = entries[idx - 1];
+    if (e.starts_with("exit:") || e.starts_with("synth-load:")) continue;
+
+    if (e.starts_with("load:")) {
+      if (best_prio <= 1) continue;
+      const size_t err_pos = e.rfind(":err=");
+      std::string dll = (err_pos != std::string::npos && err_pos > 5)
+                            ? e.substr(5, err_pos - 5)
+                            : e.substr(5);
+      uint32_t err = 0;
+      if (err_pos != std::string::npos) {
+        err = static_cast<uint32_t>(
+            std::strtoul(e.c_str() + err_pos + 5, nullptr, 10));
+      }
+      dll = sanitize_subject(dll);
+      if (!dll.empty()) {
+        out.kind = exit_127_kind::missing_dll;
+        out.subject = dll;
+        out.raw_entry = e;
+        out.win32_err = err;
+        best_prio = 1;
+      }
+      continue;
+    }
+    if (e.starts_with("import:") || e.starts_with("delay:")) {
+      if (best_prio <= 1) continue;
+      const size_t colon = e.find(':');
+      std::string sym = sanitize_subject(e.substr(colon + 1));
+      if (!sym.empty()) {
+        out.kind = exit_127_kind::missing_export;
+        out.subject = sym;
+        out.raw_entry = e;
+        out.win32_err = 127;
+        best_prio = 1;
+      }
+      continue;
+    }
+    if (e.starts_with("gmh-fail:")) {
+      if (best_prio <= 2) continue;
+      std::string dll = sanitize_subject(e.substr(9));
+      if (!dll.empty()) {
+        out.kind = exit_127_kind::module_not_loaded;
+        out.subject = dll;
+        out.raw_entry = e;
+        out.win32_err = 126;
+        best_prio = 2;
+      }
+      continue;
+    }
+    if (e.starts_with("stub:")) {
+      if (best_prio <= 3) continue;
+      std::string sym = sanitize_subject(e.substr(5));
+      if (!sym.empty()) {
+        out.kind = exit_127_kind::unimplemented_api;
+        out.subject = sym;
+        out.raw_entry = e;
+        out.win32_err = 0;
+        best_prio = 3;
+      }
+      continue;
+    }
+    if (e.find('!') != std::string::npos) {
+      if (best_prio <= 1) continue;
+      std::string sym = sanitize_subject(e);
+      if (!sym.empty()) {
+        out.kind = exit_127_kind::missing_export;
+        out.subject = sym;
+        out.raw_entry = e;
+        out.win32_err = 127;
+        best_prio = 1;
+      }
+    }
+  }
+
+  if (out.kind == exit_127_kind::unknown && last_guest_dbg && last_guest_dbg[0]) {
+    std::string msg = sanitize_subject(last_guest_dbg, 96);
+    if (!msg.empty()) {
+      out.kind = exit_127_kind::guest_message;
+      out.subject = msg;
+      out.raw_entry = msg;
+    }
+  }
+  return out;
+}
+
+std::string launch_failure_enrich_exit_detail(
+    uint32_t exit_code, const char* base_detail, const char* failed_gpa_tail,
+    const char* last_guest_dbg, const char* last_api) {
+  const std::string base = base_detail ? base_detail : "";
+  if (exit_code != 127) return base;
+  const exit_127_diagnosis d =
+      launch_failure_classify_exit_127(failed_gpa_tail, last_guest_dbg, last_api);
+  switch (d.kind) {
+    case exit_127_kind::missing_dll: {
+      std::string s = base + " - missing DLL: " + d.subject;
+      if (d.win32_err != 0) {
+        char ebuf[24];
+        snprintf(ebuf, sizeof(ebuf), " (err %u)", static_cast<unsigned>(d.win32_err));
+        s += ebuf;
+      }
+      return s;
+    }
+    case exit_127_kind::missing_export:
+      return base + " - missing export: " + d.subject;
+    case exit_127_kind::module_not_loaded:
+      return base + " - module not loaded: " + d.subject;
+    case exit_127_kind::unimplemented_api:
+      return base + " - unimplemented API: " + d.subject;
+    case exit_127_kind::guest_message:
+      return base + " - " + d.subject;
+    case exit_127_kind::unknown:
+      break;
+  }
+  return base;
+}
+
+bool launch_failure_is_missing_dependency(const std::string& detail) {
+  exit_127_kind kind = exit_127_kind::unknown;
+  std::string subj;
+  if (!parse_enriched_exit_127(detail, &kind, &subj)) return false;
+  return kind == exit_127_kind::missing_dll ||
+         kind == exit_127_kind::missing_export ||
+         kind == exit_127_kind::unimplemented_api;
+}
 
 std::string launch_failure_explanation(const launch_failure& f) {
   // A host fault outranks the code: from the user's side the app vanished.
@@ -75,8 +296,27 @@ std::string launch_failure_explanation(const launch_failure& f) {
     return "The 32-bit engine stopped while executing game code.";
   if (is_mapping_fault(f.detail))
     return "Tiramisu stopped while loading the executable. The game did not start.";
-  if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
+  if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)")) {
+    exit_127_kind kind = exit_127_kind::unknown;
+    std::string subj;
+    if (parse_enriched_exit_127(f.detail, &kind, &subj)) {
+      switch (kind) {
+        case exit_127_kind::missing_dll:
+          return "The game exited (127) because a required DLL could not be loaded: " + subj + ".";
+        case exit_127_kind::missing_export:
+          return "The game exited (127) because a required function is missing: " + subj + ".";
+        case exit_127_kind::module_not_loaded:
+          return "The game exited (127) because a required module was not loaded: " + subj + ".";
+        case exit_127_kind::unimplemented_api:
+          return "The game exited (127) after calling an unimplemented API: " + subj + ".";
+        case exit_127_kind::guest_message:
+          return "The game exited with code 127: " + subj + ".";
+        case exit_127_kind::unknown:
+          break;
+      }
+    }
     return "The game exited with code 127. The code alone cannot identify a missing file or function.";
+  }
   if (f.code == 0xC0000005u || detail_mentions(f.detail, "0xc0000005"))
     return "The game crashed while accessing memory.";
   if (f.code == 0xC0000094u || detail_mentions(f.detail, "0xc0000094"))
@@ -103,8 +343,29 @@ std::string launch_failure_advice(const launch_failure& f) {
     return "Keep the log with the 32-bit stop details and instruction address.";
   if (is_mapping_fault(f.detail))
     return "Save this attempt’s Tiramisu log before trying again.";
-  if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)"))
+  if (f.code == 127 || detail_mentions(f.detail, "ExitProcess(127)")) {
+    exit_127_kind kind = exit_127_kind::unknown;
+    std::string subj;
+    if (parse_enriched_exit_127(f.detail, &kind, &subj)) {
+      switch (kind) {
+        case exit_127_kind::missing_dll:
+          if (is_vc_runtime_dll(subj))
+            return "Install or verify the Visual C++ runtime depot for " + subj + " and check the per-game log.";
+          return "Verify that " + subj + " is present in the game folder and check the per-game log.";
+        case exit_127_kind::missing_export:
+          return "This game needs an unimplemented Windows export (" + subj + "). Keep the per-game log for a compatibility report.";
+        case exit_127_kind::module_not_loaded:
+          return "Check that all game files and " + subj + " are present, then review the per-game log.";
+        case exit_127_kind::unimplemented_api:
+          return "This game called an unimplemented API (" + subj + "). Keep the per-game log for a compatibility report.";
+        case exit_127_kind::guest_message:
+          return "Read the per-game log for the full message before retrying.";
+        case exit_127_kind::unknown:
+          break;
+      }
+    }
     return "Retry. If it stops again, check that the game is supported and read the log.";
+  }
   if (f.code == 0xC0000005u || f.code == 0xC0000094u ||
       detail_mentions(f.detail, "0xc0000005") ||
       detail_mentions(f.detail, "0xc0000094"))

@@ -2,6 +2,23 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Exit-127 loader gaps & actionable failure diagnosis:** fixed the loader
+  gaps that left the exit-127 cluster nameless or failed to load console
+  runtimes: `trt_has_system_runtime` now accepts every allowlisted runtime
+  alias (vcruntime140*, concrt140*, vcomp140*, xinput*, ucrtbased,
+  mincore/onecore/onecoreuap/windowsapp) instead of only msvcp140*, and
+  `trt_module_catalog_route`/`builtin_module_fallback` now resolve API-set
+  contracts and aliases; `can_use_system_module_for_path` collapses `.`/`..`
+  components and recognizes `C:\Windows\`, `System32\downlevel\`, and
+  `SysWOW64\downlevel\`; `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)`
+  returns synthetic module handles for bridge functions; and failed PE32
+  `LoadLibrary` loads are recorded in the e127log ring. The exit-time detail
+  now classifies the newest missing DLL / missing export / unloaded module /
+  unimplemented API (or last guest debug message) from the e127log ring and
+  surfaces it in the failure card, per-game log, and support verdict.
+  Regression coverage in `tests/test_exit_127_rootcause.cpp` (31/31),
+  `test_launch_failure` (37/37), and the focused telemetry suite (4307/4307).
+  Offline only; console validation still requires a patched Xbox run.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

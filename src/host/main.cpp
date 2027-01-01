@@ -2221,7 +2221,20 @@ void run_guest_trapped(trt_image* img, char* detail, size_t cap) {
     }
   } else if (trapped == 1) {
     checkpoint_outcome(longan::launch_outcome::guest_exit, static_cast<uint32_t>(g_exit_code));
-    snprintf(detail, cap, "guest ExitProcess(%d)", g_exit_code);
+    char base_detail[64];
+    snprintf(base_detail, sizeof(base_detail), "guest ExitProcess(%d)", g_exit_code);
+    char gpa_buf[32 * 128];
+    gpa_buf[0] = '\0';
+    if (g_exit_code == 127) {
+      trt_telemetry_failed_gpa_tail(gpa_buf, static_cast<int>(sizeof(gpa_buf)));
+    }
+    const std::string enriched = longan::launch_failure_enrich_exit_detail(
+        static_cast<uint32_t>(g_exit_code), base_detail, gpa_buf,
+        trt_telemetry_last_guest_dbg(), trt_telemetry_last_api());
+    snprintf(detail, cap, "%s", enriched.c_str());
+    if (g_exit_code == 127) {
+      longan::log_line(("exit-127: " + enriched).c_str());
+    }
   } else {
     checkpoint_outcome(longan::launch_outcome::guest_fault, g_raise_code);
     snprintf(detail, cap, "guest raised exception 0x%08x", g_raise_code);
@@ -4802,7 +4815,8 @@ struct tiramisu_host
   // was on disk when this launch started (g_prev_clean_failure), or
   // from a direct load when the record was never overwritten (below).
   longan::launch_support_evidence support_evidence_for(const std::string& game,
-                                                       uint32_t code) {
+                                                       uint32_t code,
+                                                       const std::string& detail) {
     longan::launch_support_evidence ev;
     for (const auto& gm : g_games) {
       if (_stricmp(gm.name.c_str(), game.c_str()) != 0) continue;
@@ -4815,7 +4829,10 @@ struct tiramisu_host
       }
       break;
     }
-    // Exit codes are application-defined. Only preflight can establish a missing dependency here.
+    // Direct runtime evidence from e127log (missing DLL/export/unimplemented API)
+    // establishes a missing dependency without guessing from exit code 127 alone.
+    if (longan::launch_failure_is_missing_dependency(detail))
+      ev.missing_import = true;
     ev.same_fault_before =
         !g_prev_failure.game.empty() &&
         _stricmp(g_prev_failure.game.c_str(), game.c_str()) == 0 &&
@@ -4842,7 +4859,7 @@ struct tiramisu_host
     g_last_failure.host_fault = host_fault;
     // The support status, decided from real evidence and stored with the
     // record so the card shows it after a reboot too.
-    const longan::launch_support_evidence ev = support_evidence_for(game, code);
+    const longan::launch_support_evidence ev = support_evidence_for(game, code, detail);
     g_last_failure.support = longan::launch_support_decide(ev);
     g_last_failure.support_why = longan::launch_support_line(g_last_failure.support, ev);
     const longan::crash_loop_decision loop = longan::crash_loop_on_failure(
@@ -4958,7 +4975,7 @@ struct tiramisu_host
       // The host died with the game: decide the support status now, from
       // the same evidence remember_launch_failure would have used.
       const longan::launch_support_evidence ev =
-          support_evidence_for(failure.game, failure.code);
+          support_evidence_for(failure.game, failure.code, failure.detail);
       failure.support = longan::launch_support_decide(ev);
       failure.support_why = longan::launch_support_line(failure.support, ev);
       if (longan::trt_settings_crash_report())
@@ -4978,7 +4995,7 @@ struct tiramisu_host
         // A record written before the support status landed: re-derive
         // it from the evidence we can still gather.
         const longan::launch_support_evidence ev =
-            support_evidence_for(failure.game, failure.code);
+            support_evidence_for(failure.game, failure.code, failure.detail);
         const longan::launch_support_status status =
             longan::launch_support_decide(ev);
         support_why = longan::launch_support_line(status, ev);

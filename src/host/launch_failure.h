@@ -66,6 +66,42 @@ struct launch_failure {
   std::string game_log;  // LocalState-relative per-game log, e.g. logs/celeste-1a2b3c.log
 };
 
+// Structured root-cause bucket for ExitProcess(127) failures, derived from
+// the runtime's e127log resolution ring and captured guest debug output.
+enum class exit_127_kind {
+  unknown = 0,
+  missing_dll,
+  missing_export,
+  module_not_loaded,
+  unimplemented_api,
+  guest_message,
+};
+
+struct exit_127_diagnosis {
+  exit_127_kind kind = exit_127_kind::unknown;
+  std::string subject;     // leaf DLL, mod!sym, or sanitized guest message
+  std::string raw_entry;   // raw ring entry (or guest dbg) that matched
+  uint32_t win32_err = 0;  // LoadLibrary error code when kind == missing_dll
+};
+
+// Pure classifier over the e127log ring (newline-separated, oldest-first) and
+// optional guest debug string. Scans newest-first so the failure closest to
+// ExitProcess(127) wins, ignoring metadata entries (exit:via=, synth-load:).
+exit_127_diagnosis launch_failure_classify_exit_127(
+    const char* failed_gpa_tail, const char* last_guest_dbg = nullptr,
+    const char* last_api = nullptr);
+
+// Enrich a raw exit detail string ("guest ExitProcess(127)") with the specific
+// exit-127 root cause when available. Non-127 exits and empty rings return
+// base_detail unchanged.
+std::string launch_failure_enrich_exit_detail(
+    uint32_t exit_code, const char* base_detail, const char* failed_gpa_tail,
+    const char* last_guest_dbg = nullptr, const char* last_api = nullptr);
+
+// True when detail carries a runtime-observed missing DLL, missing export, or
+// unimplemented API cause (direct evidence for launch_support_evidence).
+bool launch_failure_is_missing_dependency(const std::string& detail);
+
 // Plain words: what happened in this session.
 std::string launch_failure_explanation(const launch_failure& f);
 // One line: what to try next.

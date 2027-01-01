@@ -1439,6 +1439,13 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_launch_failure"
 "$out/test_launch_failure"
 
+# --- 49a2b. Exit-127 root-cause loader + UI diagnosis regression ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_exit_127_rootcause.cpp src/host/launch_failure.cpp \
+  "$out/libtrt.a" -lpthread -ldl -lm \
+  -o "$out/test_exit_127_rootcause"
+"$out/test_exit_127_rootcause"
+
 # --- 49a3. Per-game logs + crash-loop safe mode + save-restore guard:
 #          title-scoped log slug/rotation/prune, identical-fault streak
 #          offering safe retry, failure-record round-trip, settings safe
