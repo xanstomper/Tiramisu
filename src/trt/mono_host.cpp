@@ -498,7 +498,13 @@ int jit_init_filter(EXCEPTION_POINTERS* ep) {
 // ReLogic.Native (Terraria IME): no IME on Xbox; honest no-ops so
 // WindowsIme construction succeeds and text input stays keyboard/pad.
 extern "C" {
-int ImeUi_Initialize(void* hwnd, int enabled) { (void)hwnd; (void)enabled; mono_log("relogic: ImeUi_Initialize -> 0 (no IME)"); return 0; }
+void* ImeUi_Initialize(void* hwnd, int enabled) {
+  static unsigned char ime_state[256] = {};
+  char line[128];
+  snprintf(line, sizeof(line), "relogic: ImeUi_Initialize hwnd=%p enabled=%d -> state %p", hwnd, enabled, (void*)ime_state);
+  mono_log(line);
+  return ime_state;
+}
 void ImeUi_Shutdown(void) {}
 void ImeUi_Uninitialize(void) {}
 void ImeUi_Enable(void) {}
