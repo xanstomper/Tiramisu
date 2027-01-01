@@ -124,6 +124,54 @@ class TestCompatScore(unittest.TestCase):
             self.assertIn("ULTRAKILL", txt)
             self.assertIn("Unsupported-DRM", txt)
 
+    def test_catalog_report_scoring_claim_is_accurate(self):
+        """Catalog mode must not claim to measure PE imports / bridge coverage."""
+        with tempfile.TemporaryDirectory() as td:
+            out_md = Path(td) / "pred.md"
+            self.assertEqual(compat_score.main(["--catalog", "--out", str(out_md)]), 0)
+            txt = out_md.read_text(encoding="utf-8")
+            self.assertIn("Catalog mode", txt)
+            self.assertIn("scan PE imports", txt)
+            self.assertIn("engine-family", txt)
+            self.assertIn("open engine/middleware gap", txt)
+            self.assertIn("ProtonDB", txt)
+            self.assertIn("RAM budget", txt)
+            self.assertIn("DRM/anti-cheat", txt)
+            # The stale "produced from src/trt/ bridge coverage" claim is gone.
+            self.assertNotIn("from Tiramisu's", txt)
+            self.assertNotIn("bridge coverage,", txt)
+
+    def test_celeste_prediction_marks_packaging_regression(self):
+        games = compat_score.json.loads(
+            (REPO_ROOT / "data" / "compat-community-cache.json").read_text(encoding="utf-8")
+        )["games"]
+        celeste = next(g for g in games if g["title"] == "Celeste")
+        status = celeste["console_proven_status"]
+        self.assertIn("0.2.71.0", status)
+        self.assertIn("blocked", status.lower())
+        # The old playable result must not be presented as the current status.
+        self.assertFalse(status.startswith("playable"))
+        with tempfile.TemporaryDirectory() as td:
+            out_md = Path(td) / "pred.md"
+            self.assertEqual(compat_score.main(["--catalog", "--out", str(out_md)]), 0)
+            row = next(
+                line for line in out_md.read_text(encoding="utf-8").splitlines()
+                if line.startswith("| Celeste |")
+            )
+            self.assertIn("0.2.71.0", row)
+            self.assertNotIn("| playable (Tier S [XBOX], audio silent", row)
+
+    def test_geometry_dash_lists_pe32_and_x64(self):
+        games = compat_score.json.loads(
+            (REPO_ROOT / "data" / "compat-community-cache.json").read_text(encoding="utf-8")
+        )["games"]
+        gd = next(g for g in games if g["title"] == "Geometry Dash")
+        self.assertIn("PE32", gd["engine"])
+        self.assertIn("x86", gd["bitness"])
+        self.assertIn("x64", gd["bitness"])
+        # Both architectures are tracked as open work, not just the x64 build.
+        self.assertIn("pb-gd-pe32-x86-opcodes", gd["open_gap_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()

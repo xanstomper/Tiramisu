@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""compat_score.py — Offline predicted compatibility scoring pipeline for Tiramisu UWP.
+"""compat_score.py — Offline PREDICTED compatibility scoring for Tiramisu UWP.
 
-Scans a game directory or PE binary (or scores the cached community catalog)
-strictly offline — zero network calls at score time:
-  1. Parses PE32 / PE32+ static and delay-load imports (reusing tools/pe_readiness.py
-     pure-Python PE parser, with optional llvm-objdump fallback) and maps each import
-     to Tiramisu's route/impl status parsed from src/trt/module_table.cpp and src/trt/
-     bridges (REAL / SYSTEM / NAMED_SILENT / STUB / MISSING), weighting critical APIs
-     (graphics, audio init, file/thread/memory basics) higher.
-  2. Detects engine & middleware from directory/file signatures.
-  3. Attaches known crash-signature clusters per engine mined from the repo's real
-     console logs (tests/fixtures/logs/*) and telemetry triages (docs/telemetry-triage-*.md).
-  4. Merges cached community data (data/compat-community-cache.json: ProtonDB tier,
-     PCGamingWiki API/middleware/DRM facts, source links).
-  5. Outputs a per-game PREDICTED confidence rating:
+Two scoring paths, both strictly offline (zero network calls at score time):
+
+* PE mode (--pe / --game-dir) — parse PE32 / PE32+ static and delay-load imports
+  (tools/pe_readiness.py, with an optional llvm-objdump fallback) and map each
+  import to Tiramisu's route/impl status parsed from src/trt/module_table.cpp and
+  the src/trt/ bridge sources (REAL / SYSTEM / NAMED_SILENT / STUB / MISSING),
+  weighting critical APIs (graphics, audio init, file/thread/memory basics)
+  higher. It also detects engine & middleware from directory/file signatures.
+
+* Catalog mode (--catalog) — score the cached community catalog
+  (data/compat-community-cache.json). Catalog mode does NOT scan PE imports or
+  measure src/trt/ bridge coverage; it combines the engine-family baseline
+  readiness, open engine/middleware gap penalties, the cached ProtonDB tier, the
+  RAM budget, and DRM/anti-cheat blockers.
+
+Both paths attach crash-signature clusters mined from the repo's real console
+logs (tests/fixtures/logs/*) and telemetry triages
+(docs/telemetry-triage-*.md), and both output a per-game PREDICTED rating:
         Likely | Possible | Unlikely | Unsupported-DRM
-     strictly separated from console-proven status (docs/title-matrix.md).
+strictly separated from console-proven status (docs/title-matrix.md). A
+prediction is never console proof.
 """
 
 from __future__ import annotations
@@ -422,10 +428,14 @@ def render_markdown_report(results: List[dict], cache_meta: dict) -> str:
         "",
         "> **IMPORTANT CAVEAT — PREDICTED, NOT CONSOLE-VERIFIED:**",
         "> Every rating below is a **static prediction** generated offline by",
-        f"> {bt}tools/compat_score.py{bt} from Tiramisu's {bt}src/trt/{bt} bridge coverage,",
-        "> engine signatures, console crash-log clusters, and cached community",
-        f"> metadata ({bt}data/compat-community-cache.json{bt}). **Only console-proven",
-        "> artifacts in [docs/title-matrix.md](title-matrix.md) count as boots/playable.**",
+        f"> {bt}tools/compat_score.py{bt}. Catalog mode scores the engine-family",
+        "> baseline readiness, open engine/middleware gap penalties, the cached",
+        "> ProtonDB tier, the RAM budget, and DRM/anti-cheat blockers. It does",
+        f"> **not** scan PE imports or measure {bt}src/trt/{bt} bridge coverage",
+        f"> (that import-level scan runs only for {bt}--pe{bt} / {bt}--game-dir{bt}).",
+        f"> Community facts are cached in {bt}data/compat-community-cache.json{bt}.",
+        "> **Only console-proven artifacts in",
+        "> [docs/title-matrix.md](title-matrix.md) count as boots/playable.**",
         "",
         f"Generated from {bt}{cache_meta.get('collected_at', 'offline')}{bt} community cache ({len(results)} titles scored).",
         "",
@@ -438,10 +448,10 @@ def render_markdown_report(results: List[dict], cache_meta: dict) -> str:
     lines.extend([
         "| Predicted Rating | Count | Meaning |",
         "|---|---:|---|",
-        f"| **Likely** | {by_rating['Likely']} | High bridge coverage & proven engine family; realistic for next release once listed gaps land |",
-        f"| **Possible** | {by_rating['Possible']} | Core APIs bridged, but 2-4 engine/middleware gaps remain open |",
-        f"| **Unlikely** | {by_rating['Unlikely']} | Major runtime/JIT/architecture gap (.NET 6 CoreCLR, NW.js/Chromium, JVM) — later release |",
-        f"| **Unsupported-DRM** | {by_rating['Unsupported-DRM']} | Kernel anti-cheat, Denuvo, or SteamStub encrypted EXE — permanently unsupported |",
+        f"| **Likely** | {by_rating['Likely']} | High engine readiness & a proven engine family; realistic for a future release once listed gaps land (PREDICTED) |",
+        f"| **Possible** | {by_rating['Possible']} | Engine path largely ready, but 2-4 engine/middleware gaps remain open (PREDICTED) |",
+        f"| **Unlikely** | {by_rating['Unlikely']} | Major runtime/JIT/architecture gap (.NET 6 CoreCLR, NW.js/Chromium, JVM) — later release (PREDICTED) |",
+        f"| **Unsupported-DRM** | {by_rating['Unsupported-DRM']} | Kernel anti-cheat, Denuvo, or SteamStub encrypted EXE — permanently unsupported (PREDICTED) |",
         "",
         "## Predicted Compatibility Table",
         "",

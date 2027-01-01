@@ -2,10 +2,14 @@
 
 > **IMPORTANT CAVEAT — PREDICTED, NOT CONSOLE-VERIFIED:**
 > Every rating below is a **static prediction** generated offline by
-> `tools/compat_score.py` from Tiramisu's `src/trt/` bridge coverage,
-> engine signatures, console crash-log clusters, and cached community
-> metadata (`data/compat-community-cache.json`). **Only console-proven
-> artifacts in [docs/title-matrix.md](title-matrix.md) count as boots/playable.**
+> `tools/compat_score.py`. Catalog mode scores the engine-family
+> baseline readiness, open engine/middleware gap penalties, the cached
+> ProtonDB tier, the RAM budget, and DRM/anti-cheat blockers. It does
+> **not** scan PE imports or measure `src/trt/` bridge coverage
+> (that import-level scan runs only for `--pe` / `--game-dir`).
+> Community facts are cached in `data/compat-community-cache.json`.
+> **Only console-proven artifacts in
+> [docs/title-matrix.md](title-matrix.md) count as boots/playable.**
 
 Generated from `2026-12-31` community cache (66 titles scored).
 
@@ -13,10 +17,10 @@ Generated from `2026-12-31` community cache (66 titles scored).
 
 | Predicted Rating | Count | Meaning |
 |---|---:|---|
-| **Likely** | 16 | High bridge coverage & proven engine family; realistic for next release once listed gaps land |
-| **Possible** | 31 | Core APIs bridged, but 2-4 engine/middleware gaps remain open |
-| **Unlikely** | 9 | Major runtime/JIT/architecture gap (.NET 6 CoreCLR, NW.js/Chromium, JVM) — later release |
-| **Unsupported-DRM** | 10 | Kernel anti-cheat, Denuvo, or SteamStub encrypted EXE — permanently unsupported |
+| **Likely** | 16 | High engine readiness & a proven engine family; realistic for a future release once listed gaps land (PREDICTED) |
+| **Possible** | 31 | Engine path largely ready, but 2-4 engine/middleware gaps remain open (PREDICTED) |
+| **Unlikely** | 9 | Major runtime/JIT/architecture gap (.NET 6 CoreCLR, NW.js/Chromium, JVM) — later release (PREDICTED) |
+| **Unsupported-DRM** | 10 | Kernel anti-cheat, Denuvo, or SteamStub encrypted EXE — permanently unsupported (PREDICTED) |
 
 ## Predicted Compatibility Table
 
@@ -25,7 +29,7 @@ Generated from `2026-12-31` community cache (66 titles scored).
 | Fez | FNA / MonoGame (.NET 4.x) | x64 | OpenGL 3.0, D3D11 | **Likely** | 90 | untested | `pb-fna-xna-assembly-redirect-audio` |
 | Streets of Rage 4 | FNA / MonoGame (.NET 4.x) | x64 | D3D11, OpenGL 3.0 | **Likely** | 90 | untested | `pb-fna-xna-assembly-redirect-audio` |
 | Axiom Verge | FNA / MonoGame (.NET 4.x) | x64 | D3D11, OpenGL 3.0 | **Likely** | 85 | untested | `pb-fna-xna-assembly-redirect-audio`, `pb-xaudio27-com-clsid` |
-| Celeste | FNA / MonoGame (.NET 4.x) | x64 | D3D11, OpenGL 3.0 | **Likely** | 85 | playable (Tier S [XBOX], audio silent on release pending fsb_decode) | `pb-fna-xna-assembly-redirect-audio`, `verify-mono-facade-packaging` |
+| Celeste | FNA / MonoGame (.NET 4.x) | x64 | D3D11, OpenGL 3.0 | **Likely** | 85 | blocked on 0.2.71.0 (Mono facade packaging regression); historical playable Tier S [XBOX] on 0.2.54.0 (audio silent pending fsb_decode) | `pb-fna-xna-assembly-redirect-audio`, `verify-mono-facade-packaging` |
 | TowerFall Ascension | FNA / MonoGame (.NET 4.x) | x64 | D3D11, OpenGL 3.0 | **Likely** | 85 | untested | `pb-fna-xna-assembly-redirect-audio`, `pb-xaudio27-com-clsid` |
 | RACCOIN | Unity 6 (IL2CPP) | x64 | D3D11 | **Likely** | 82 | playable (Tier S [XBOX]) | `pb-unity-invalid-handle-module-walk` |
 | Among Us | Unity (IL2CPP x64) | x64 | D3D11 | **Likely** | 78 | untested | `pb-unity-rewired-incontrol-hid`, `pb-vcruntime-msvcp140-alias-audit` |
@@ -48,7 +52,6 @@ Generated from `2026-12-31` community cache (66 titles scored).
 | God of War (2018) | Santa Monica Engine (x64) | x64 | D3D11 | **Possible** | 65 | renders (Tier A [XBOX] — opening forest renders across 4 boots) | `pb-wwise-soundengine-streaming`, `pb-bink2-video-frame-buffers-info` |
 | Hades | Supergiant Engine (x64) | x64 | D3D11, Vulkan 1.1 | **Possible** | 65 | untested | `pb-fmod-core2-cpp-exports`, `pb-bink2-video-frame-buffers-info`, `pb-sdl2-gamepad-db-builtin-bridge`, `pb-host-smart-exe-selection` |
 | Dead Cells | Heaps / HashLink (x64) | x64 | D3D11, D3D9, OpenGL 3.2 | **Possible** | 64 | untested | `pb-openal-soft-efx-streaming`, `pb-sdl2-gamepad-db-builtin-bridge`, `pb-opengl33-core-msaa-ubo-tfb` |
-| Geometry Dash | Cocos2d-x (2.206/2.207 x64) | x64 | OpenGL 2.1 | **Possible** | 64 | untested | `pb-fmod-core2-cpp-exports`, `pb-gd-x64-cocos2dx-opengl-fmod`, `pb-steamworks-csteamworks-appid` |
 | Pizza Tower | GameMaker Studio 2 (x64) | x64 | D3D11 | **Possible** | 64 | untested | `pb-gamemaker-runner-av-triage`, `pb-fmod-core2-cpp-exports`, `pb-steamworks-csteamworks-appid` |
 | Dome Keeper | Godot 3/4 (x64) | x64 | OpenGL 3.3, Vulkan 1.1 | **Possible** | 62 | untested | `issue-31-glteximage3d`, `pb-opengl33-core-msaa-ubo-tfb`, `pb-vulkan-image-usage-transfer-input` |
 | Muck | Unity (Mono x64) | x64 | D3D11 | **Possible** | 62 | untested (exit-127 telemetry on v0.2.36.0; preset exists) | `pb-wx-jit-writeback-demote`, `pb-ultrakill-unity-dx11-fps-loop`, `pb-steamworks-csteamworks-appid` |
@@ -65,6 +68,7 @@ Generated from `2026-12-31` community cache (66 titles scored).
 | Left 4 Dead 2 | Source Engine | x86 | D3D9 | **Possible** | 59 | untested | `pb-d3d9-swapchain-stateblock-source`, `pb-pe32-string-copy-halflife-av` |
 | Portal | Source Engine (x64/PE32) | x64 | D3D9 | **Possible** | 59 | untested (built-in preset exists) | `pb-d3d9-swapchain-stateblock-source`, `pb-steamworks-csteamworks-appid` |
 | WEBFISHING | Godot 3 (GLES3 x64) | x64 | OpenGL 3.3 | **Possible** | 57 | untested (telemetry on v0.2.36.0) | `issue-31-glteximage3d`, `pb-opengl33-core-msaa-ubo-tfb`, `pb-glsl-hlsl-godot3-love2d-shaders`, `pb-steamworks-csteamworks-appid` |
+| Geometry Dash | Cocos2d-x (2.206/2.207 x64; PE32 before 2.206) | x86 (<2.206) / x64 (2.206+) | OpenGL 2.1 | **Possible** | 55 | untested | `pb-fmod-core2-cpp-exports`, `pb-gd-x64-cocos2dx-opengl-fmod`, `pb-gd-pe32-x86-opcodes`, `pb-gd-input-steam-pe32`, `pb-gd-fmod-pe32-audio`, `pb-steamworks-csteamworks-appid` |
 | Portal 2 | Source Engine | x86 | D3D9 | **Possible** | 54 | untested | `pb-d3d9-swapchain-stateblock-source`, `pb-pe32-string-copy-halflife-av`, `pb-bink2-video-frame-buffers-info` |
 | Garry's Mod | Source Engine (x64 branch) | x64 | D3D9 | **Possible** | 50 | untested (failed invalid registry handle in issue #24) | `issue-24-gmod-registry`, `pb-d3d9-swapchain-stateblock-source`, `pb-steamworks-csteamworks-appid` |
 | Hotline Miami 2: Wrong Number | GameMaker (PE32) | x86 | D3D9 | **Possible** | 50 | untested (PE32 AV telemetry on v0.2.27.0) | `pb-gamemaker-runner-av-triage`, `pb-pe32-string-copy-halflife-av`, `pb-d3d9-swapchain-stateblock-source` |

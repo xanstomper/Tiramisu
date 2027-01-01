@@ -66,7 +66,7 @@
       "protondb_tier": "Native/Platinum",
       "steam_deck": "Verified",
       "demand_tier": "S",
-      "console_proven_status": "playable (Tier S [XBOX], audio silent on release pending fsb_decode)",
+      "console_proven_status": "blocked on 0.2.71.0 (Mono facade packaging regression); historical playable Tier S [XBOX] on 0.2.54.0 (audio silent pending fsb_decode)",
       "open_gap_ids": [
         "pb-fna-xna-assembly-redirect-audio",
         "verify-mono-facade-packaging"
@@ -114,9 +114,9 @@
     {
       "title": "Geometry Dash",
       "appid": 322170,
-      "engine": "Cocos2d-x (2.206/2.207 x64)",
+      "engine": "Cocos2d-x (2.206/2.207 x64; PE32 before 2.206)",
       "engine_family": "cocos2dx",
-      "bitness": "x64",
+      "bitness": "x86 (<2.206) / x64 (2.206+)",
       "graphics_api": [
         "OpenGL 2.1"
       ],
@@ -141,6 +141,9 @@
       "open_gap_ids": [
         "pb-fmod-core2-cpp-exports",
         "pb-gd-x64-cocos2dx-opengl-fmod",
+        "pb-gd-pe32-x86-opcodes",
+        "pb-gd-input-steam-pe32",
+        "pb-gd-fmod-pe32-audio",
         "pb-steamworks-csteamworks-appid"
       ],
       "skip_reason": null,
