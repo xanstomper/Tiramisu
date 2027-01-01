@@ -498,8 +498,16 @@ int jit_init_filter(EXCEPTION_POINTERS* ep) {
 // ReLogic.Native (Terraria IME): no IME on Xbox; honest no-ops so
 // WindowsIme construction succeeds and text input stays keyboard/pad.
 extern "C" {
-int ImeUi_Initialize(void* hwnd, int enabled) { (void)hwnd; (void)enabled; mono_log("relogic: ImeUi_Initialize -> 1 (no IME)"); return 1; }
+int ImeUi_Initialize(void* hwnd, int enabled) { (void)hwnd; (void)enabled; mono_log("relogic: ImeUi_Initialize -> 0 (no IME)"); return 0; }
 void ImeUi_Shutdown(void) {}
+void ImeUi_Uninitialize(void) {}
+void ImeUi_Enable(void) {}
+void ImeUi_Disable(void) {}
+int ImeUi_IsEnabled(void) { return 0; }
+void ImeUi_SetCompositionString(const char* t) { (void)t; }
+const char* ImeUi_GetCompositionString(void) { return ""; }
+void ImeUi_OnFocus(void) {}
+void ImeUi_OnUnfocus(void) {}
 void ImeUi_SetEnabled(int enabled) { (void)enabled; }
 int ImeUi_GetEnabled(void) { return 0; }
 void ImeUi_SetTextInputRect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }

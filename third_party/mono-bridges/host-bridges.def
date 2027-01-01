@@ -7478,3 +7478,11 @@ EXPORTS
   ImeUi_GetEnabled
   ImeUi_SetTextInputRect
   ImeUi_IsComposing
+  ImeUi_Uninitialize
+  ImeUi_Enable
+  ImeUi_Disable
+  ImeUi_IsEnabled
+  ImeUi_SetCompositionString
+  ImeUi_GetCompositionString
+  ImeUi_OnFocus
+  ImeUi_OnUnfocus
