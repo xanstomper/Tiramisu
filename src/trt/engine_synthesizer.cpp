@@ -1949,14 +1949,12 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
   // TRT_SYNTH_DRY_RUN permits classification without writing a profile.
   const bool dry_run = getenv("TRT_SYNTH_DRY_RUN") != nullptr;
 
-  // 8b. Payload closure: step 4 classified the exe; this proves the engine
-  //     data it loads next is actually here. An exe copied without its engine
-  //     payload still classifies as Unity/UE and then dies in its own loader
-  //     ("Failed to load mono"), so every missing piece is named now.
+  // 8b. Payload closure: verify the actual files required by the engine.
   {
     const size_t parent_end = chosen.full_path.find_last_of("/\\");
     const std::string exe_dir = parent_end == std::string::npos
                                     ? base_dir : chosen.full_path.substr(0, parent_end);
+
     auto find_dir = [](const std::vector<std::string>& children,
                        const std::string& want) {
       for (const auto& k : children) {
@@ -1964,37 +1962,116 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
       }
       return std::string();
     };
+
     auto add_missing = [&](const std::string& what) {
       out_profile->missing_payload.push_back(what);
+    };
+
+    // Check filenames case-insensitively. This matters because the host
+    // filesystem may be case-sensitive even though Windows game paths are not.
+    auto has_named_file = [](const std::string& dir,
+                             const std::vector<std::string>& names) {
+      std::error_code ec;
+      for (std::filesystem::directory_iterator it(dir, ec), end;
+           !ec && it != end; it.increment(ec)) {
+        std::error_code type_ec;
+        if (!it->is_regular_file(type_ec) || type_ec) continue;
+        const std::string filename = lower_str(it->path().filename().string());
+        for (const auto& name : names) {
+          if (filename == lower_str(name)) return true;
+        }
+      }
+      return false;
+    };
+
+    auto has_managed_assembly = [](const std::string& dir) {
+      std::error_code ec;
+      for (std::filesystem::directory_iterator it(dir, ec), end;
+           !ec && it != end; it.increment(ec)) {
+        std::error_code type_ec;
+        if (!it->is_regular_file(type_ec) || type_ec) continue;
+        std::string filename = lower_str(it->path().filename().string());
+        if (filename.size() > 4 &&
+            filename.compare(filename.size() - 4, 4, ".dll") == 0) {
+          return true;
+        }
+      }
+      return false;
     };
 
     if (out_profile->engine_type == TRT_ENGINE_UNITY_IL2CPP ||
         out_profile->engine_type == TRT_ENGINE_UNITY_MONO) {
       const auto exe_children = list_child_dirs(exe_dir);
       const std::string data = find_dir(exe_children, stem + "_Data");
+
       if (data.empty()) {
-        add_missing(stem + "_Data (Unity engine data: scenes, assets, managed code)");
+        add_missing(stem + "_Data (Unity engine data: scenes and assets)");
       } else {
         const std::string data_dir = path_join(exe_dir, data);
-        const std::vector<std::string> data_kids = list_child_dirs(data_dir);
-        auto data_has = [&](const std::string& want) {
-          for (const auto& k : data_kids)
-            if (lower_str(k) == lower_str(want)) return true;
-          return false;
+        const auto data_kids = list_child_dirs(data_dir);
+
+        auto data_dir_named = [&](const std::string& want) {
+          return find_dir(data_kids, want);
         };
-        if (out_profile->is_managed ||
-            out_profile->engine_type == TRT_ENGINE_UNITY_MONO) {
-          const bool managed = data_has("Managed");
-          const bool embedded_mono = data_has("Mono");
-          const bool bleeding =
-              !find_dir(exe_children, "MonoBleedingEdge").empty() || data_has("MonoBleedingEdge");
-          if (!managed && !embedded_mono && !bleeding) {
-            add_missing(data + "/Managed (scripts) or " + data +
-                        "/Mono/EmbedRuntime (runtime)");
+
+        if (out_profile->engine_type == TRT_ENGINE_UNITY_MONO) {
+          const std::string managed_name = data_dir_named("Managed");
+          const bool managed_assemblies =
+              !managed_name.empty() &&
+              has_managed_assembly(path_join(data_dir, managed_name));
+
+          if (!managed_assemblies) {
+            add_missing(data + "/Managed/*.dll (managed assemblies)");
+          }
+
+          // Unity has shipped more than one Mono directory layout.
+          // Accept the common MonoBleedingEdge and legacy Mono EmbedRuntime
+          // arrangements, at either the game root or the *_Data directory.
+          bool mono_runtime = false;
+          const std::vector<std::string> runtime_names = {
+              "mono-2.0-bdwgc.dll",
+              "mono-2.0-sgen.dll",
+              "mono.dll"
+          };
+
+          const std::vector<std::string> runtime_roots = {
+              exe_dir,
+              data_dir
+          };
+
+          for (const auto& runtime_root : runtime_roots) {
+            if (mono_runtime) break;
+
+            const auto root_children = list_child_dirs(runtime_root);
+            for (const char* family : {"MonoBleedingEdge", "Mono"}) {
+              const std::string family_name = find_dir(root_children, family);
+              if (family_name.empty()) continue;
+
+              const std::string family_dir = path_join(runtime_root, family_name);
+              const auto family_children = list_child_dirs(family_dir);
+              const std::string embed_name = find_dir(family_children, "EmbedRuntime");
+              if (embed_name.empty()) continue;
+
+              const std::string embed_dir = path_join(family_dir, embed_name);
+              if (has_named_file(embed_dir, runtime_names)) {
+                mono_runtime = true;
+                break;
+              }
+            }
+          }
+
+          if (!mono_runtime) {
+            add_missing(
+                "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll "
+                "or mono-2.0-sgen.dll or Mono/EmbedRuntime/mono.dll "
+                "(Mono runtime)");
           }
         }
+
+        // Keep the existing IL2CPP payload validation unchanged.
         if (out_profile->engine_type == TRT_ENGINE_UNITY_IL2CPP) {
-          if (!data_has("il2cpp_data") && !file_exists(path_join(exe_dir, "GameAssembly.dll"))) {
+          if (find_dir(data_kids, "il2cpp_data").empty() &&
+              !file_exists(path_join(exe_dir, "GameAssembly.dll"))) {
             add_missing(data + "/il2cpp_data and GameAssembly.dll (IL2CPP code)");
           }
         }
@@ -2018,6 +2095,7 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
       trt_core_log("synthesizer: godot payload assumed embedded in the exe "
                    "(no .pck beside it)");
     }
+
     out_profile->payload_complete = out_profile->missing_payload.empty();
     if (!out_profile->payload_complete) {
       std::string joined;

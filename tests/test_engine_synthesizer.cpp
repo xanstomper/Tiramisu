@@ -735,27 +735,146 @@ int main() {
 
   printf("== 15. Payload Closure & Launch Preflight ==\n");
   {
-    // A Unity Mono game whose engine data sits beside the exe: payload closes.
+    namespace fs = std::filesystem;
+
+    // Valid Unity Mono payload: managed assemblies plus an actual runtime DLL.
     std::string ok_dir = "tests/out/test_synth_payload_ok";
-    mkdir(ok_dir.c_str(), 0755);
-    std::string ok_data = ok_dir + "/Payload_Data";
-    mkdir(ok_data.c_str(), 0755);
-    std::string ok_managed = ok_data + "/Managed";
-    mkdir(ok_managed.c_str(), 0755);
+    fs::create_directories(ok_dir + "/Payload_Data/Managed");
+    fs::create_directories(ok_dir + "/MonoBleedingEdge/EmbedRuntime");
+
     make_pe_with_imports(ok_dir + "/Payload.exe", 0x20b,
                          {"unityplayer.dll", "d3d11.dll"});
-    make_fake_file(ok_managed + "/Assembly-CSharp.dll", "fake managed assembly");
+    make_fake_file(ok_dir + "/Payload_Data/Managed/Assembly-CSharp.dll",
+                   "fake managed assembly");
+    make_fake_file(
+        ok_dir + "/MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll",
+        "fake Mono runtime");
 
     trt_engine_profile ok_prof;
     CHECK(trt_synthesize_engine(ok_dir.c_str(), "Payload.exe", &ok_prof),
           "synthesized payload fixture");
     CHECK(ok_prof.payload_complete && ok_prof.missing_payload.empty(),
-          "engine payload closure: complete when *_Data/Managed is present");
+          "Unity Mono payload requires assemblies and a runtime binary");
 
-    // The same exe with the data folder removed: classified, but refused by
-    // name before the engine's own "Failed to load mono".
+    // Empty Managed directory must not pass as a complete game payload.
+    std::string empty_dir = "tests/out/test_synth_payload_empty_managed";
+    fs::create_directories(empty_dir + "/Empty_Data/Managed");
+    fs::create_directories(empty_dir + "/MonoBleedingEdge/EmbedRuntime");
+    make_pe_with_imports(empty_dir + "/Empty.exe", 0x20b,
+                         {"unityplayer.dll", "d3d11.dll"});
+    make_fake_file(
+        empty_dir + "/MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll",
+        "fake Mono runtime");
+
+    trt_engine_profile empty_prof;
+    CHECK(trt_synthesize_engine(empty_dir.c_str(), "Empty.exe", &empty_prof),
+          "synthesized empty Managed fixture");
+    bool names_assemblies = false;
+    for (const auto& m : empty_prof.missing_payload)
+      if (m.find("Managed/*.dll") != std::string::npos) names_assemblies = true;
+    CHECK(!empty_prof.payload_complete && names_assemblies,
+          "empty Managed directory is missing actual assemblies");
+
+    // Assemblies without a runtime must report the runtime separately.
+    std::string no_runtime_dir = "tests/out/test_synth_payload_no_runtime";
+    fs::create_directories(no_runtime_dir + "/NoRuntime_Data/Managed");
+    make_pe_with_imports(no_runtime_dir + "/NoRuntime.exe", 0x20b,
+                         {"unityplayer.dll", "d3d11.dll"});
+    make_fake_file(no_runtime_dir + "/NoRuntime_Data/Managed/Assembly-CSharp.dll",
+                   "fake managed assembly");
+
+    trt_engine_profile no_runtime_prof;
+    CHECK(trt_synthesize_engine(no_runtime_dir.c_str(), "NoRuntime.exe",
+                               &no_runtime_prof),
+          "synthesized no-runtime fixture");
+    bool names_runtime = false;
+    for (const auto& m : no_runtime_prof.missing_payload)
+      if (m.find("Mono runtime") != std::string::npos) names_runtime = true;
+    CHECK(!no_runtime_prof.payload_complete && names_runtime,
+          "managed assemblies without a Mono runtime are incomplete");
+
+    // Alternative legacy Mono layout, including mixed-case directory names.
+    std::string legacy_dir = "tests/out/test_synth_payload_legacy";
+    fs::create_directories(legacy_dir + "/Legacy_Data/mAnAgEd");
+    fs::create_directories(legacy_dir + "/mOnO/eMbEdRuNtImE");
+    make_pe_with_imports(legacy_dir + "/Legacy.exe", 0x20b,
+                         {"unityplayer.dll", "d3d11.dll"});
+    make_fake_file(legacy_dir + "/Legacy_Data/mAnAgEd/Assembly-CSharp.dll",
+                   "fake managed assembly");
+    make_fake_file(legacy_dir + "/mOnO/eMbEdRuNtImE/mono.dll",
+                   "fake legacy Mono runtime");
+
+    trt_engine_profile legacy_prof;
+    CHECK(trt_synthesize_engine(legacy_dir.c_str(), "Legacy.exe", &legacy_prof),
+          "synthesized alternative Mono layout fixture");
+    CHECK(legacy_prof.payload_complete && legacy_prof.missing_payload.empty(),
+          "legacy Mono EmbedRuntime layout is recognized case-insensitively");
+
+    // Unity Mono alternative: runtime stored inside the game's _Data folder.
+    std::string data_runtime_dir = "tests/out/test_synth_payload_data_runtime";
+    fs::create_directories(
+        data_runtime_dir + "/DataRuntime_Data/Managed");
+    fs::create_directories(
+        data_runtime_dir + "/DataRuntime_Data/MonoBleedingEdge/EmbedRuntime");
+
+    make_pe_with_imports(data_runtime_dir + "/DataRuntime.exe", 0x20b,
+                         {"unityplayer.dll", "d3d11.dll"});
+    make_fake_file(
+        data_runtime_dir + "/DataRuntime_Data/Managed/Assembly-CSharp.dll",
+        "fake managed assembly");
+    make_fake_file(
+        data_runtime_dir +
+            "/DataRuntime_Data/MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll",
+        "fake Mono runtime");
+
+    trt_engine_profile data_runtime_prof;
+    CHECK(trt_synthesize_engine(data_runtime_dir.c_str(), "DataRuntime.exe",
+                                &data_runtime_prof),
+          "synthesized Mono runtime inside Data folder fixture");
+    CHECK(data_runtime_prof.payload_complete &&
+              data_runtime_prof.missing_payload.empty(),
+          "Mono runtime inside *_Data/MonoBleedingEdge/EmbedRuntime is recognized");
+
+    // IL2CPP payload validation regression test.
+    std::string il2cpp_dir = "tests/out/test_synth_payload_il2cpp_data";
+    fs::create_directories(il2cpp_dir + "/Il2CppData_Data/il2cpp_data");
+
+    make_pe_with_imports(il2cpp_dir + "/Il2CppData.exe", 0x20b,
+                         {"GameAssembly.dll", "d3d11.dll"});
+    make_fake_file(il2cpp_dir + "/GameAssembly.dll", "fake IL2CPP marker");
+
+    trt_engine_profile il2cpp_prof;
+    CHECK(trt_synthesize_engine(il2cpp_dir.c_str(), "Il2CppData.exe",
+                                &il2cpp_prof),
+          "synthesized IL2CPP payload fixture");
+    CHECK(il2cpp_prof.engine_type == TRT_ENGINE_UNITY_IL2CPP,
+          "IL2CPP fixture is classified as Unity IL2CPP");
+    CHECK(il2cpp_prof.payload_complete && il2cpp_prof.missing_payload.empty(),
+          "existing IL2CPP payload validation remains accepted");
+
+    // IL2CPP data directory alone satisfies payload closure when the
+    // executable imports GameAssembly.dll, even without a disk copy.
+    std::string il2cpp_data_only_dir =
+        "tests/out/test_synth_payload_il2cpp_data_only";
+    fs::create_directories(
+        il2cpp_data_only_dir + "/DataOnly_Data/il2cpp_data");
+
+    make_pe_with_imports(il2cpp_data_only_dir + "/DataOnly.exe", 0x20b,
+                         {"GameAssembly.dll"});
+
+    trt_engine_profile il2cpp_data_only_prof;
+    CHECK(trt_synthesize_engine(il2cpp_data_only_dir.c_str(), "DataOnly.exe",
+                                &il2cpp_data_only_prof),
+          "synthesized IL2CPP data-only fixture");
+    CHECK(il2cpp_data_only_prof.engine_type == TRT_ENGINE_UNITY_IL2CPP,
+          "GameAssembly import classifies the data-only fixture as IL2CPP");
+    CHECK(il2cpp_data_only_prof.payload_complete &&
+              il2cpp_data_only_prof.missing_payload.empty(),
+          "il2cpp_data directory satisfies payload closure without disk DLL");
+
+    // The same exe with the data folder removed: classified, but incomplete.
     std::string bare_dir = "tests/out/test_synth_payload_bare";
-    mkdir(bare_dir.c_str(), 0755);
+    fs::create_directories(bare_dir);
     make_pe_with_imports(bare_dir + "/Payload.exe", 0x20b,
                          {"unityplayer.dll", "d3d11.dll"});
     trt_engine_profile bare_prof;
@@ -791,6 +910,7 @@ int main() {
     trt_preflight_report rep2;
     CHECK(trt_engine_launch_preflight(&ok_prof, &full, &rep2) == 0 && rep2.runnable,
           "preflight keeps an unimported engine runtime hint advisory");
+
 #ifndef _WIN32
     make_pe_with_imports(ok_dir + "/Payload.exe", 0x20b,
                          {"unityplayer.dll", "d3d11.dll", "msvcp140.dll"});
@@ -800,7 +920,7 @@ int main() {
     trt_preflight_report crt_pre;
     trt_engine_launch_preflight(&crt_prof, &full, &crt_pre);
     // 0.2.42.0: msvcp140.dll is provider-serviced (dll_alias table), so the
-    // launch is not flagged at all — the old assertion recorded the
+    // launch is not flagged at all. The old assertion recorded the
     // false-unmet bug the serviceability fix removes.
     CHECK((crt_pre.blockers & TRT_PRE_UNMET_NEEDS) == 0 &&
               !std::any_of(crt_pre.notes.begin(), crt_pre.notes.end(),
