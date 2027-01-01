@@ -1224,7 +1224,8 @@ int TRT_GUEST_ABI dev8_SetTextureStageState(void*, u32 stage, u32 state,
     return D3D_OK_;
   }
   g_d8_tss[stage][state] = value;
-  if (hooks().set_sampler) hooks().set_sampler(stage, state, value, hooks().user);
+  if (hooks().set_texture_stage_state)
+    hooks().set_texture_stage_state(stage, state, value, hooks().user);
   return D3D_OK_;
 }
 

@@ -20,6 +20,11 @@ u32 trt_d3d9_last_draw(void);
 size_t trt_d3d9_generate_ffp_vs(u32 fvf, char* out, size_t cap);
 size_t trt_d3d9_generate_ffp_ps(u32 tex_stage_mask, char* out, size_t cap);
 size_t trt_d3d9_generate_ffp_vs_lit(u32 fvf, char* out, size_t cap);
+size_t trt_d3d9_generate_ffp_ps_stages(const u32* tss, u32 stage_count,
+                                       char* out, size_t cap);
+int trt_d3d9_convert_shader_hlsl(const u32* bytecode, u32 byte_len,
+                                 int* out_is_ps, char* out, size_t cap);
+int trt_d3d9_dxbc_validate(const void* data, u32 size);
 }
 
 namespace {
@@ -109,6 +114,8 @@ u64 win64_call(void* fn, u64 a, u64 b, u64 c) {
 int g_tex_created = 0, g_buf_created = 0;
 int g_cleared = 0, g_presented = 0, g_released = 0;
 u32 g_rs_count = 0, g_last_rs_state = 0, g_last_rs_value = 0;
+int g_sampler_hook_count = 0, g_tss_hook_count = 0;
+u32 g_last_tss_stage = 0, g_last_tss_state = 0, g_last_tss_value = 0;
 u32 g_last_fvf = 0, g_last_stage = 0, g_last_tex_h = 0;
 u32 g_draw_count = 0, g_last_draw_prim = 0, g_last_draw_count = 0;
 float g_vp_w = 0, g_vp_h = 0;
@@ -156,6 +163,14 @@ void hk_set_rs(u32 state, u32 value, void* user) {
 }
 void hk_set_sampler(u32 stage, u32 state, u32 value, void* user) {
   (void)stage; (void)state; (void)value; (void)user;
+  ++g_sampler_hook_count;
+}
+void hk_set_texture_stage_state(u32 stage, u32 state, u32 value, void* user) {
+  (void)user;
+  ++g_tss_hook_count;
+  g_last_tss_stage = stage;
+  g_last_tss_state = state;
+  g_last_tss_value = value;
 }
 void hk_draw(u32 prim, d3d9_handle vb, d3d9_handle ib, u32 base_index,
              u32 min_index, u32 num_vertices, u32 start_index, u32 prim_count,
@@ -255,6 +270,7 @@ int main(int argc, char** argv) {
   hk.set_fvf = &hk_set_fvf;
   hk.set_rs = &hk_set_rs;
   hk.set_sampler = &hk_set_sampler;
+  hk.set_texture_stage_state = &hk_set_texture_stage_state;
   hk.draw = &hk_draw;
   hk.create_shader = &hk_create_shader;
   hk.set_shader = &hk_set_shader;
@@ -332,6 +348,140 @@ int main(int argc, char** argv) {
   size_t ffplitl = trt_d3d9_generate_ffp_vs_lit(0x42, ffplit, sizeof(ffplit));
   CHECK(ffplitl > 0 && strstr(ffplit, "lightDir") != nullptr,
         "FFP lit VS generated with lighting");
+
+  // Multi-stage fixed-function texture pipeline (D3D9On12-style stage
+  // cascade): multiple enabled stages with MODULATE / ADD / SELECTARG,
+  // stage disable ending the cascade, and visible failure on unsupported ops.
+  {
+    const u32 TSS_COLOROP = 1, TSS_COLORARG1 = 2, TSS_COLORARG2 = 3;
+    const u32 TSS_ALPHAOP = 4, TSS_ALPHAARG1 = 5, TSS_ALPHAARG2 = 6;
+    const u32 TOP_DISABLE = 1, TOP_SELECTARG1 = 2, TOP_SELECTARG2 = 3;
+    const u32 TOP_MODULATE = 4, TOP_ADD = 7;
+    const u32 TA_DIFFUSE = 0, TA_CURRENT = 1, TA_TEXTURE = 2;
+    u32 tss[8][33] = {};
+    auto stage = [&](u32 st, u32 cop, u32 c1, u32 c2,
+                     u32 aop, u32 a1, u32 a2) {
+      tss[st][TSS_COLOROP] = cop;
+      tss[st][TSS_COLORARG1] = c1;
+      tss[st][TSS_COLORARG2] = c2;
+      tss[st][TSS_ALPHAOP] = aop;
+      tss[st][TSS_ALPHAARG1] = a1;
+      tss[st][TSS_ALPHAARG2] = a2;
+    };
+    for (u32 st = 0; st < 8; ++st) {
+      tss[st][TSS_COLOROP] = TOP_DISABLE;
+      tss[st][TSS_ALPHAOP] = TOP_DISABLE;
+    }
+    stage(0, TOP_MODULATE, TA_TEXTURE, TA_CURRENT,
+             TOP_MODULATE, TA_TEXTURE, TA_CURRENT);
+    stage(1, TOP_ADD, TA_TEXTURE, TA_CURRENT,
+             TOP_ADD, TA_TEXTURE, TA_CURRENT);
+    stage(2, TOP_SELECTARG1, TA_TEXTURE, TA_DIFFUSE,
+             TOP_SELECTARG1, TA_TEXTURE, TA_DIFFUSE);
+    char mbuf[8192] = {};
+    size_t mlen = trt_d3d9_generate_ffp_ps_stages(&tss[0][0], 8, mbuf,
+                                                  sizeof(mbuf));
+    CHECK(mlen > 0 &&
+              strstr(mbuf, "tex0 = t0.Sample(s0, uv0)") != nullptr &&
+              strstr(mbuf, "tex1 = t1.Sample(s1, uv1)") != nullptr &&
+              strstr(mbuf, "tex2 = t2.Sample(s2, uv2)") != nullptr,
+          "FFP multi-stage: t0/t1/t2 sampled with distinct uv/sampler regs");
+    CHECK(strstr(mbuf, "(tex0.rgb * cur.rgb)") != nullptr &&
+              strstr(mbuf, "saturate((tex1.rgb + cur.rgb))") != nullptr &&
+              strstr(mbuf, "next2.rgb = (tex2.rgb)") != nullptr,
+          "FFP multi-stage: MODULATE, ADD, SELECTARG1 color cascade");
+
+    // SELECTARG2: stage 1 selects TEXTURE as arg2 (arg1 DIFFUSE ignored).
+    stage(1, TOP_SELECTARG2, TA_DIFFUSE, TA_TEXTURE,
+             TOP_SELECTARG2, TA_DIFFUSE, TA_TEXTURE);
+    stage(2, TOP_DISABLE, TA_DIFFUSE, TA_DIFFUSE,
+             TOP_DISABLE, TA_DIFFUSE, TA_DIFFUSE);
+    memset(mbuf, 0, sizeof(mbuf));
+    mlen = trt_d3d9_generate_ffp_ps_stages(&tss[0][0], 8, mbuf, sizeof(mbuf));
+    CHECK(mlen > 0 && strstr(mbuf, "next1.rgb = (tex1.rgb)") != nullptr &&
+              strstr(mbuf, "t2.Sample") == nullptr,
+          "FFP multi-stage: SELECTARG2 picks arg2 and ends at disabled stage");
+
+    // D3DTOP_DISABLE on stage 1 ends the cascade: stage 2 must not appear.
+    stage(0, TOP_MODULATE, TA_TEXTURE, TA_CURRENT,
+             TOP_MODULATE, TA_TEXTURE, TA_CURRENT);
+    stage(1, TOP_DISABLE, TA_TEXTURE, TA_CURRENT,
+             TOP_DISABLE, TA_TEXTURE, TA_CURRENT);
+    stage(2, TOP_ADD, TA_TEXTURE, TA_CURRENT,
+             TOP_ADD, TA_TEXTURE, TA_CURRENT);
+    char dbuf[8192] = {};
+    size_t dlen = trt_d3d9_generate_ffp_ps_stages(&tss[0][0], 8, dbuf,
+                                                  sizeof(dbuf));
+    CHECK(dlen > 0 && strstr(dbuf, "t0.Sample") != nullptr &&
+              strstr(dbuf, "t1.Sample") == nullptr &&
+              strstr(dbuf, "t2.Sample") == nullptr &&
+              strstr(dbuf, "tex1") == nullptr && strstr(dbuf, "tex2") == nullptr,
+          "FFP multi-stage: disabled stage ends the cascade");
+
+    // Unsupported op (D3DTOP_DOTPRODUCT3) fails visibly, not silently.
+    stage(0, 24u, TA_TEXTURE, TA_CURRENT, TOP_DISABLE, TA_TEXTURE, TA_CURRENT);
+    char ubuf[64] = "dirty";
+    size_t ulen = trt_d3d9_generate_ffp_ps_stages(&tss[0][0], 8, ubuf,
+                                                  sizeof(ubuf));
+    CHECK(ulen == 0 && ubuf[0] == '\0',
+          "FFP multi-stage: unsupported op returns 0 and clears output");
+  }
+
+  // D3D9 shader bytecode conversion for an original vs_2_0/ps_2_0 pair and
+  // DXBC container validation through the vendored Microsoft DxbcParser.
+  {
+    static const u32 k_pair_vs[] = {
+        0xFFFE0200u,                         // vs_2_0
+        0x0200001Fu, 0x80000000u, 0x900F0000u,  // dcl_position v0
+        0x03000002u, 0xC00F0000u, 0x90E40000u, 0xA0E40003u,  // add oPos, v0, c3
+        0x0000FFFFu                          // end
+    };
+    static const u32 k_pair_ps[] = {
+        0xFFFF0200u,                         // ps_2_0
+        0x0200001Fu, 0x90000000u, 0xA00F0800u,  // dcl_2d s0
+        0x0200001Fu, 0x80000000u, 0xB0030000u,  // dcl_texcoord v0
+        0x03000042u, 0x800F0000u, 0xB0E40000u, 0xA0E40800u,  // texld r0, v0, s0
+        0x02000001u, 0x800F0800u, 0x80E40000u,  // mov oC0, r0
+        0x0000FFFFu                          // end
+    };
+    int is_ps = -1;
+    char hlsl[2048] = {};
+    CHECK(trt_d3d9_convert_shader_hlsl(k_pair_vs, sizeof(k_pair_vs), &is_ps,
+                                       hlsl, sizeof(hlsl)) == 1 &&
+              is_ps == 0 && strstr(hlsl, "SV_Position") != nullptr &&
+              strstr(hlsl, "POSITION0") != nullptr &&
+              strstr(hlsl, "oPos = v0 + c3") != nullptr,
+          "D3D9 shader conversion: original vs_2_0 -> HLSL");
+    is_ps = -1;
+    memset(hlsl, 0, sizeof(hlsl));
+    CHECK(trt_d3d9_convert_shader_hlsl(k_pair_ps, sizeof(k_pair_ps), &is_ps,
+                                       hlsl, sizeof(hlsl)) == 1 &&
+              is_ps == 1 && strstr(hlsl, "SV_Target0") != nullptr &&
+              strstr(hlsl, "TEXCOORD0") != nullptr &&
+              strstr(hlsl, ".Sample(") != nullptr,
+          "D3D9 shader conversion: original ps_2_0 -> HLSL");
+    char bad[4] = {'x', 'y', 'z', 0};
+    CHECK(trt_d3d9_convert_shader_hlsl(k_pair_ps, 4, &is_ps, bad, sizeof(bad)) == 0 &&
+              bad[0] == '\0',
+          "D3D9 shader conversion: truncated bytecode fails visibly");
+
+    u32 dxbc[12] = {};
+    dxbc[0] = 0x43425844u;  // 'DXBC'
+    dxbc[5] = 1u;           // version 1.0
+    dxbc[6] = sizeof(dxbc);
+    dxbc[7] = 1u;           // one blob
+    dxbc[8] = 36u;          // blob header offset (after header+index)
+    dxbc[9] = 0x52444853u;  // 'SHDR'
+    dxbc[10] = 4u;          // blob size
+    dxbc[11] = 0xDEADBEEFu;
+    CHECK(trt_d3d9_dxbc_validate(dxbc, sizeof(dxbc)) == 1,
+          "DXBC validator accepts a well-formed container");
+    dxbc[6] = sizeof(dxbc) - 4u;
+    CHECK(trt_d3d9_dxbc_validate(dxbc, sizeof(dxbc)) == 0,
+          "DXBC validator rejects a bad container size");
+    CHECK(trt_d3d9_dxbc_validate(nullptr, 0) == 0,
+          "DXBC validator rejects null input");
+  }
 
   // Wave 2B MojoShader cbuffer reflection & packing check (vs_2_0 using c2)
   {
@@ -470,9 +620,19 @@ int main(int argc, char** argv) {
       typedef int(TRT_GUEST_ABI * set_st_fn)(void*, u32, u32, u32);
       typedef int(TRT_GUEST_ABI * get_st_fn)(void*, u32, u32, u32*);
       u32 val = 0;
+      CHECK(((get_st_fn)dvt[66])(dev, 0, 1, &val) == 0 && val == 4 &&
+                ((get_st_fn)dvt[66])(dev, 1, 1, &val) == 0 && val == 1,
+            "D3D9 texture stage defaults: stage0 MODULATE, stage1 DISABLE");
+      const int tss_before = g_tss_hook_count;
+      const int samp_before = g_sampler_hook_count;
       CHECK(((set_st_fn)dvt[67])(dev, 1, 4, 7) == 0 &&
                 ((get_st_fn)dvt[66])(dev, 1, 4, &val) == 0 && val == 7,
             "D3D9 SetTextureStageState/GetTextureStageState round-trips");
+      CHECK(g_tss_hook_count == tss_before + 1 &&
+                g_last_tss_stage == 1 && g_last_tss_state == 4 &&
+                g_last_tss_value == 7 &&
+                g_sampler_hook_count == samp_before,
+            "hook: TSS routes to set_texture_stage_state, not sampler state");
       CHECK(((set_st_fn)dvt[69])(dev, 2, 5, 2) == 0 &&
                 ((get_st_fn)dvt[68])(dev, 2, 5, &val) == 0 && val == 2,
             "D3D9 SetSamplerState/GetSamplerState round-trips");

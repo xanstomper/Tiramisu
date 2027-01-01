@@ -534,6 +534,7 @@ struct w2b_state {
   uint32_t stencil_en = 0;         // D3DRS_STENCILENABLE (52)
 
   uint32_t samp[16][16] = {};
+  uint32_t tss[8][33] = {};
   float vs_cf[512 * 4] = {};
   int32_t vs_ci[32 * 4] = {};
   int vs_cb[32] = {};
@@ -553,6 +554,14 @@ inline void w2b_init_defaults() {
     g_w2b.samp[s][6] = 2;  // MINFILTER = LINEAR
     g_w2b.samp[s][7] = 2;  // MIPFILTER = LINEAR
     g_w2b.samp[s][10] = 1; // MAXANISOTROPY
+  }
+  for (int s = 0; s < 8; ++s) {
+    g_w2b.tss[s][1] = (s == 0) ? 4u : 1u;  // D3DTSS_COLOROP
+    g_w2b.tss[s][2] = 2u;                  // D3DTSS_COLORARG1 = TEXTURE
+    g_w2b.tss[s][3] = 1u;                  // D3DTSS_COLORARG2 = CURRENT
+    g_w2b.tss[s][4] = (s == 0) ? 4u : 1u;  // D3DTSS_ALPHAOP
+    g_w2b.tss[s][5] = 2u;                  // D3DTSS_ALPHAARG1 = TEXTURE
+    g_w2b.tss[s][6] = 1u;                  // D3DTSS_ALPHAARG2 = CURRENT
   }
   g_w2b.z_func = 4;
   g_w2b.fill_mode = 3;
@@ -1261,6 +1270,11 @@ inline d3d9_handle hk_create_shader(u32 is_ps, u32, u32, const char* hlsl,
     }
   }
   if (err) err->Release();
+  if (!trt_d3d9_dxbc_validate(blob->GetBufferPointer(),
+                              (u32)blob->GetBufferSize())) {
+    blob->Release();
+    return 0;
+  }
 
   w2b_shader sh{};
   sh.alive = true;
@@ -1583,6 +1597,9 @@ inline void hk_set_rs(u32 state, u32 value, void*) {
 }
 inline void hk_set_sampler(u32 stage, u32 state, u32 value, void*) {
   if (stage < 16u && state < 16u) g_w2b.samp[stage][state] = value;
+}
+inline void hk_set_texture_stage_state(u32 stage, u32 state, u32 value, void*) {
+  if (stage < 8u && state < 33u) g_w2b.tss[stage][state] = value;
 }
 inline void hk_set_stream_stride(u32 stream, u32 stride, void*) {
   if (stream < 2) g_rt.stream_stride[stream] = stride;
@@ -1953,6 +1970,7 @@ float4 main(VSOut i) : SV_TARGET {
   hk.set_fvf = &hk_set_fvf;
   hk.set_rs = &hk_set_rs;
   hk.set_sampler = &hk_set_sampler;
+  hk.set_texture_stage_state = &hk_set_texture_stage_state;
   w2b_init_defaults();
   hk.draw = &hk_draw;
   hk.user = &g_rt;

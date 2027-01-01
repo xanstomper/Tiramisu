@@ -10,7 +10,7 @@
 //
 // Semantics reference: Microsoft's D3D9On12 (MIT) maps D3D9 state onto a
 // modern device; we follow the same mapping (FVF -> decl, D3DRS blend/z,
-// texture stage 0 = the only sampler most 2D engines use).
+// texture-stage op/arg state for multi-stage fixed-function blending).
 #ifndef TIRAMISU_BRIDGE_D3D9_H
 #define TIRAMISU_BRIDGE_D3D9_H
 
@@ -93,6 +93,9 @@ typedef struct d3d9_hooks {
   void (*fill_rect)(u32 handle, u32 sub, int x, int y, int w, int h, u32 color,
                     void* user);
   void (*set_index_fmt)(u32 handle, u32 is_index32, void* user);
+  // D3DTSS_* texture stage state (distinct from sampler state: state indices
+  // 0..32 must not alias SetSamplerState's 0..13). Zero in older harnesses.
+  void (*set_texture_stage_state)(u32 stage, u32 state, u32 value, void* user);
 } d3d9_hooks;
 
 typedef struct d3d9_vert_elem {
@@ -121,6 +124,27 @@ u32 trt_d3d9_last_draw(void);
 size_t trt_d3d9_generate_ffp_vs(u32 fvf, char* out, size_t cap);
 size_t trt_d3d9_generate_ffp_ps(u32 tex_stage_mask, char* out, size_t cap);
 size_t trt_d3d9_generate_ffp_vs_lit(u32 fvf, char* out, size_t cap);
+
+// Multi-stage fixed-function pixel shader generator. `tss` is a row-major
+// [stage_count][33] D3DTSS_* table (COLOROP/ARG1/ARG2, ALPHAOP/ARG1/ARG2).
+// Supports SELECTARG1/2, MODULATE(+2X/4X), ADD(+/SIGNED/SMOOTH), SUBTRACT,
+// BLENDDIFFUSEALPHA/BLENDTEXTUREALPHA/BLENDTEXTUREALPHAPM/BLENDCURRENTALPHA
+// and DIFFUSE/CURRENT/TEXTURE args with COMPLEMENT/ALPHAREPLICATE. A stage
+// whose COLOROP is D3DTOP_DISABLE terminates the cascade. Unsupported ops or
+// args (BUMPENVMAP*, DOTPRODUCT3, arg0/triadic ops, TFACTOR/SPECULAR/TEMP/
+// CONSTANT args) return 0 and clear out, never a silent approximation.
+size_t trt_d3d9_generate_ffp_ps_stages(const u32* tss, u32 stage_count,
+                                       char* out, size_t cap);
+
+// Convert D3D9 vertex/pixel shader bytecode (SM1-3) to HLSL via MojoShader.
+// Returns 1 on success, writing the NUL-terminated HLSL into out (truncated
+// to cap) and *out_is_ps; returns 0 on parse failure and clears out.
+int trt_d3d9_convert_shader_hlsl(const u32* bytecode, u32 byte_len,
+                                 int* out_is_ps, char* out, size_t cap);
+
+// Validate a DXBC container with the vendored Microsoft
+// D3D12TranslationLayer DxbcParser (1 = valid, 0 = malformed/null).
+int trt_d3d9_dxbc_validate(const void* data, u32 size);
 
 #ifdef __cplusplus
 }

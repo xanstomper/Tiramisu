@@ -40,7 +40,13 @@
 #include <stdlib.h>
 #include <cstdint>
 #include <string.h>
+#include <string>
 #include <vector>
+
+// Portable subset of Microsoft D3D12TranslationLayer DxbcParser (MIT), used
+// to validate DXBC containers returned by the host D3DCompile path.
+#include "../../third_party/d3d12translationlayer/DxbcParser/include/pch.h"
+#include "../../third_party/d3d12translationlayer/DxbcParser/include/BlobContainer.h"
 
 extern "C" void trt_telemetry_gfx_shader_fail(void) __attribute__((weak));
 extern "C" void trt_telemetry_progress(const char* name) __attribute__((weak));
@@ -345,6 +351,7 @@ i32 g_vs_const_b[32] = {};
 float g_ps_const_f[512 * 4] = {};
 i32 g_ps_const_i[32 * 4] = {};
 i32 g_ps_const_b[32] = {};
+u32 g_d9_tss[8][33] = {};
 bool g_state_inited = false;
 
 void init_default_state() {
@@ -360,6 +367,16 @@ void init_default_state() {
   g_rs[22] = 2;  // CULLMODE = D3DCULL_CCW
   g_rs[23] = 4;  // ZFUNC = D3DCMP_LESSEQUAL
   g_rs[137] = 1; // LIGHTING
+  // D3D9 texture-stage defaults: stage 0 modulates texture by CURRENT
+  // (initialized to diffuse), later stages are disabled and end the cascade.
+  for (u32 st = 0; st < 8u; ++st) {
+    g_d9_tss[st][1] = (st == 0u) ? 4u : 1u;  // D3DTSS_COLOROP
+    g_d9_tss[st][2] = 2u;                    // D3DTSS_COLORARG1 = TEXTURE
+    g_d9_tss[st][3] = 1u;                    // D3DTSS_COLORARG2 = CURRENT
+    g_d9_tss[st][4] = (st == 0u) ? 4u : 1u;  // D3DTSS_ALPHAOP
+    g_d9_tss[st][5] = 2u;                    // D3DTSS_ALPHAARG1 = TEXTURE
+    g_d9_tss[st][6] = 1u;                    // D3DTSS_ALPHAARG2 = CURRENT
+  }
 }
 
 // StateBlock capture storage
@@ -410,7 +427,6 @@ struct d9_state_block {
 };
 d9_state_block* g_recording_sb = nullptr;
 // defined here (before state-block capture) so capture/apply can read them
-u32 g_d9_tss[8][33] = {};
 u32 g_d9_samp[16][14] = {};
 float g_d9_clip_planes[6][4] = {};
 
@@ -1672,7 +1688,8 @@ int TRT_GUEST_ABI dev_SetTextureStageState(void*, u32 stage, u32 state, u32 valu
     return D3D_OK_;
   }
   if (stage < 8u && state < 33u) g_d9_tss[stage][state] = value;
-  if (g_hooks.set_sampler) g_hooks.set_sampler(stage, state, value, g_hooks.user);
+  if (g_hooks.set_texture_stage_state)
+    g_hooks.set_texture_stage_state(stage, state, value, g_hooks.user);
   return D3D_OK_;
 }
 int TRT_GUEST_ABI dev_SetFVF(void*, u32 fvf) {
@@ -3653,44 +3670,95 @@ const d3d9_hooks* trt_d3d9_hooks_get(void) { return &g_hooks; }
 
 }  // extern "C"
 
-size_t trt_d3d9_generate_ffp_vs(u32 fvf, char* out, size_t cap) {
-  // Minimal synthetic HLSL vertex shader for the fixed-function pipeline.
-  // Covers common FVF position/color/texcoord layouts. This is a scaffold
-  // for pre-shader D3D9 titles; full texture-stage emulation is future work.
-  const bool has_color = (fvf & 0x00000040u) != 0u; // D3DFVF_DIFFUSE
-  const bool has_tex = (fvf & 0x00000100u) != 0u;    // D3DFVF_TEX1
-  char buf[1024];
-  int n = snprintf(buf, sizeof(buf),
-    "struct VS_IN { float4 pos : POSITION; %s%s%s };\n"
-    "struct VS_OUT { float4 pos : SV_POSITION; %s%s };\n"
-    "VS_OUT main(VS_IN i) {\n"
-    "  VS_OUT o;\n"
-    "  o.pos = i.pos;\n"
-    "  %s\n"
-    "  %s\n"
-    "  return o;\n"
-    "}\n",
-    has_color ? "float4 color : COLOR0; " : "",
-    has_tex ? "float2 tex : TEXCOORD0; " : "",
-    "",
-    has_color ? "float4 color : COLOR0; " : "",
-    has_tex ? "float2 tex : TEXCOORD0; " : "",
-    has_color ? "o.color = i.color;" : "",
-    has_tex ? "o.tex = i.tex;" : "");
-  if (n < 0) n = 0;
-  if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
-  size_t to_copy = (size_t)n;
+namespace {
+
+size_t d9_copy_hlsl(const std::string& src, char* out, size_t cap) {
+  size_t to_copy = src.size();
   if (to_copy + 1 > cap) to_copy = cap ? cap - 1 : 0;
   if (out && cap) {
-    memcpy(out, buf, to_copy);
+    memcpy(out, src.data(), to_copy);
     out[to_copy] = '\0';
   }
-  return (size_t)n;
+  return src.size();
+}
+
+// D3DTA_* selectors for the fixed-function texture-stage cascade.
+bool d9_ffp_arg_expr(u32 selector, const char* tex_var, bool alpha,
+                     std::string& out) {
+  const u32 sel = selector & 0xFu;
+  const u32 mods = selector & ~0xFu;
+  if (mods & ~(0x10u /*COMPLEMENT*/ | 0x20u /*ALPHAREPLICATE*/)) return false;
+  const char* base = nullptr;
+  switch (sel) {
+    case 0u: base = "color"; break;    // D3DTA_DIFFUSE
+    case 1u: base = "cur"; break;      // D3DTA_CURRENT
+    case 2u: base = tex_var; break;    // D3DTA_TEXTURE
+    default: return false;             // TFACTOR/SPECULAR/TEMP/CONSTANT
+  }
+  std::string v;
+  if (alpha) {
+    v = std::string(base) + ".a";
+    if (mods & 0x10u) v = "(1.0 - " + v + ")";
+  } else {
+    v = std::string(base) + ((mods & 0x20u) ? ".aaa" : ".rgb");
+    if (mods & 0x10u) v = "(1.0 - " + v + ")";
+  }
+  out = v;
+  return true;
+}
+
+bool d9_ffp_op_expr(u32 op, const std::string& a1, const std::string& a2,
+                    const char* tex_var, std::string& out) {
+  switch (op) {
+    case 2u:  out = "(" + a1 + ")"; return true;                       // SELECTARG1
+    case 3u:  out = "(" + a2 + ")"; return true;                       // SELECTARG2
+    case 4u:  out = "(" + a1 + " * " + a2 + ")"; return true;          // MODULATE
+    case 5u:  out = "saturate((" + a1 + " * " + a2 + ") * 2.0)"; return true;
+    case 6u:  out = "saturate((" + a1 + " * " + a2 + ") * 4.0)"; return true;
+    case 7u:  out = "saturate((" + a1 + " + " + a2 + "))"; return true; // ADD
+    case 8u:  out = "saturate((" + a1 + " + " + a2 + ") - 0.5)"; return true;
+    case 9u:  out = "saturate(((" + a1 + " + " + a2 + ") - 0.5) * 2.0)"; return true;
+    case 10u: out = "(" + a1 + " - " + a2 + ")"; return true;          // SUBTRACT
+    case 11u: out = "saturate((" + a1 + " + " + a2 + ") - (" + a1 + " * " + a2 + "))"; return true;
+    case 12u: out = "((" + a1 + " * color.a) + (" + a2 + " * (1.0 - color.a)))"; return true;
+    case 13u: out = "((" + a1 + " * " + tex_var + ".a) + (" + a2 + " * (1.0 - " + tex_var + ".a)))"; return true;
+    case 15u: out = "((" + a1 + ") + (" + a2 + " * (1.0 - " + tex_var + ".a)))"; return true;
+    case 16u: out = "((" + a1 + " * cur.a) + (" + a2 + " * (1.0 - cur.a)))"; return true;
+    default: return false;  // BUMPENVMAP*, DOTPRODUCT3, arg0/triadic ops
+  }
+}
+
+}  // namespace
+
+size_t trt_d3d9_generate_ffp_vs(u32 fvf, char* out, size_t cap) {
+  // Synthetic HLSL vertex shader for the fixed-function pipeline: position,
+  // optional diffuse color, and up to eight texcoord sets selected by the
+  // FVF's D3DFVF_TEXCOUNT bits. Full FFP lighting stays in _vs_lit.
+  const bool has_color = (fvf & 0x00000040u) != 0u;  // D3DFVF_DIFFUSE
+  u32 tex_count = (fvf >> 8) & 0xFu;
+  if (tex_count > 8u) tex_count = 8u;
+  std::string src = "struct VS_IN { float4 pos : POSITION; ";
+  if (has_color) src += "float4 color : COLOR0; ";
+  for (u32 i = 0; i < tex_count; ++i)
+    src += "float2 tex" + std::to_string(i) + " : TEXCOORD" +
+           std::to_string(i) + "; ";
+  src += "};\nstruct VS_OUT { float4 pos : SV_POSITION; ";
+  if (has_color) src += "float4 color : COLOR0; ";
+  for (u32 i = 0; i < tex_count; ++i)
+    src += "float2 tex" + std::to_string(i) + " : TEXCOORD" +
+           std::to_string(i) + "; ";
+  src += "};\nVS_OUT main(VS_IN i) {\n  VS_OUT o;\n  o.pos = i.pos;\n";
+  if (has_color) src += "  o.color = i.color;\n";
+  for (u32 i = 0; i < tex_count; ++i)
+    src += "  o.tex" + std::to_string(i) + " = i.tex" +
+           std::to_string(i) + ";\n";
+  src += "  return o;\n}\n";
+  return d9_copy_hlsl(src, out, cap);
 }
 
 size_t trt_d3d9_generate_ffp_ps(u32 tex_stage_mask, char* out, size_t cap) {
-  // Minimal synthetic HLSL pixel shader for the fixed-function texture pipeline.
-  // Stage 0 modulates diffuse color by texture 0 when present.
+  // Minimal single-stage helper kept for callers of the original scaffold;
+  // stage 0 modulates diffuse color by texture 0 when present.
   char buf[1024];
   int n = 0;
   if (tex_stage_mask & 1u) {
@@ -3715,6 +3783,96 @@ size_t trt_d3d9_generate_ffp_ps(u32 tex_stage_mask, char* out, size_t cap) {
     out[to_copy] = '\0';
   }
   return (size_t)n;
+}
+
+size_t trt_d3d9_generate_ffp_ps_stages(const u32* tss, u32 stage_count,
+                                       char* out, size_t cap) {
+  if (out && cap) out[0] = '\0';
+  if (!tss || stage_count == 0u) return 0;
+  if (stage_count > 8u) stage_count = 8u;
+
+  u32 enabled = 0;
+  for (u32 st = 0; st < stage_count; ++st) {
+    u32 cop = tss[(size_t)st * 33u + 1u];
+    if (cop == 0u) cop = (st == 0u) ? 4u : 1u;  // spec default
+    if (cop == 1u) break;  // D3DTOP_DISABLE ends the cascade
+    ++enabled;
+  }
+
+  std::string src;
+  for (u32 i = 0; i < enabled; ++i) {
+    src += "Texture2D t" + std::to_string(i) + " : register(t" +
+           std::to_string(i) + ");\n";
+    src += "SamplerState s" + std::to_string(i) + " : register(s" +
+           std::to_string(i) + ");\n";
+  }
+  src += "float4 main(float4 color : COLOR0";
+  for (u32 i = 0; i < enabled; ++i)
+    src += ", float2 uv" + std::to_string(i) + " : TEXCOORD" +
+           std::to_string(i);
+  src += ") : SV_TARGET {\n  float4 cur = color;\n";
+  for (u32 i = 0; i < enabled; ++i) {
+    const u32* st = tss + (size_t)i * 33u;
+    u32 cop = st[1];
+    if (cop == 0u) cop = (i == 0u) ? 4u : 1u;
+    u32 aop = st[4];
+    if (aop == 0u) aop = (i == 0u) ? 4u : 1u;
+    const std::string tex_var = "tex" + std::to_string(i);
+    std::string a1, a2, expr;
+    if (!d9_ffp_arg_expr(st[2], tex_var.c_str(), false, a1) ||
+        !d9_ffp_arg_expr(st[3], tex_var.c_str(), false, a2) ||
+        !d9_ffp_op_expr(cop, a1, a2, tex_var.c_str(), expr))
+      return 0;
+    std::string aexpr = "cur.a";
+    if (aop != 1u) {
+      std::string aa1, aa2;
+      if (!d9_ffp_arg_expr(st[5], tex_var.c_str(), true, aa1) ||
+          !d9_ffp_arg_expr(st[6], tex_var.c_str(), true, aa2) ||
+          !d9_ffp_op_expr(aop, aa1, aa2, tex_var.c_str(), aexpr))
+        return 0;
+    }
+    src += "  float4 " + tex_var + " = t" + std::to_string(i) + ".Sample(s" +
+           std::to_string(i) + ", uv" + std::to_string(i) + ");\n";
+    const std::string nxt = "next" + std::to_string(i);
+    src += "  float4 " + nxt + ";\n";
+    src += "  " + nxt + ".rgb = " + expr + ";\n";
+    src += "  " + nxt + ".a = " + aexpr + ";\n";
+    src += "  cur = " + nxt + ";\n";
+  }
+  src += "  return cur;\n}\n";
+  return d9_copy_hlsl(src, out, cap);
+}
+
+int trt_d3d9_convert_shader_hlsl(const u32* bytecode, u32 byte_len,
+                                 int* out_is_ps, char* out, size_t cap) {
+  if (out && cap) out[0] = '\0';
+  if (out_is_ps) *out_is_ps = 0;
+  if (!bytecode) return 0;
+  const u32 bytes = byte_len ? byte_len : scan_dx9_shader_bytes(bytecode);
+  if (bytes < 8u) return 0;
+  const MOJOSHADER_parseData* pd = MOJOSHADER_parse(
+      MOJOSHADER_PROFILE_HLSL, "main", (const unsigned char*)bytecode, bytes,
+      nullptr, 0, nullptr, 0, nullptr, nullptr, nullptr);
+  if (!pd) return 0;
+  const int ok = (pd->error_count == 0 && pd->output && pd->output_len > 0);
+  if (ok) {
+    if (out_is_ps)
+      *out_is_ps = (pd->shader_type == MOJOSHADER_TYPE_PIXEL) ? 1 : 0;
+    if (out && cap) {
+      size_t n = (size_t)pd->output_len;
+      if (n >= cap) n = cap - 1u;
+      memcpy(out, pd->output, n);
+      out[n] = '\0';
+    }
+  }
+  MOJOSHADER_freeParseData(pd);
+  return ok ? 1 : 0;
+}
+
+int trt_d3d9_dxbc_validate(const void* data, u32 size) {
+  if (!data || size < sizeof(DXBCHeader)) return 0;
+  CDXBCParser parser;
+  return parser.ReadDXBC(data, (UINT32)size) == S_OK ? 1 : 0;
 }
 
 size_t trt_d3d9_generate_ffp_vs_lit(u32 fvf, char* out, size_t cap) {

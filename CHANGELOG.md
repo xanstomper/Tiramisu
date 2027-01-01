@@ -2,6 +2,16 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **D3D9 fixed-function multitexture and shader translation:** the bridge now
+  models the D3D9 texture-stage defaults and generates multi-stage fixed-function
+  pixel HLSL (`MODULATE`, `ADD`, `SELECTARG1/2`, alpha ops, `DISABLE` ending the
+  cascade; unsupported ops fail visibly). Texture-stage state is delivered on a
+  separate `d3d9_hooks.set_texture_stage_state` callback so `D3DTSS_*` no longer
+  aliases/overwrites sampler state, and the host stores it. Added an explicit
+  D3D9 bytecode-to-HLSL helper (MojoShader) and DXBC-container validation using
+  the vendored MIT D3D12TranslationLayer `DxbcParser` subset (`637158945a99`) in
+  the host `D3DCompile` shader path. The existing D3D11 backend remains default;
+  no D3D12 backend was added (D3D9On12/ShaderConverter are Windows-only/DDI).
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
