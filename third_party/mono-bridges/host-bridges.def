@@ -1,4 +1,10 @@
 EXPORTS
+  FreeLibrary
+  GetProcAddress
+  LoadLibraryA
+  LoadLibraryW
+  LoadLibraryExA
+  LoadLibraryExW
   FMOD_ChannelGroup_AddDSP
   FMOD_ChannelGroup_AddFadePoint
   FMOD_ChannelGroup_AddGroup

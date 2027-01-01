@@ -524,11 +524,19 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   mono_dllmap_insert(nullptr, "CSteamworks", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "sdkencryptedappticket", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "System.Native", nullptr, "__Internal", nullptr);
+  // Terraria's managed WindowsLaunch P/Invokes kernel32!LoadLibraryEx to
+  // preload its native libraries. The UWP AppContainer cannot LoadLibrary
+  // the desktop kernel32.dll, so map kernel32 to this host's exported
+  // guest-loader entry points (see mono_kernel32_exports below).
+  mono_dllmap_insert(nullptr, "kernel32", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(nullptr, "kernel32.dll", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "fmod", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "fmodstudio", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "CSteamworks", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "sdkencryptedappticket", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "System.Native", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(image, "kernel32", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(image, "kernel32.dll", nullptr, "__Internal", nullptr);
 #endif
   if (!g_hook_dllmaps_uwp || g_hook_dllmap_count_uwp <= 0) return;
   for (int i = 0; i < g_hook_dllmap_count_uwp; ++i) {
@@ -536,6 +544,47 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
                        g_hook_dllmaps_uwp[i].target, nullptr);
   }
 }
+
+#ifdef _WIN32
+// Managed P/Invoke entry points for kernel32 (Terraria's WindowsLaunch
+// Preload calls LoadLibraryEx before the game's managed Main). The UWP
+// AppContainer cannot LoadLibrary the desktop kernel32.dll, so these are
+// exported from tiramisu.exe and reached through Mono's __Internal dllmap;
+// they route into Tiramisu's own guest loader / built-in module table.
+extern "C" {
+void* __stdcall trt_LoadLibraryExW(const u16* path, void* file, u32 flags);
+int __stdcall trt_FreeLibrary(void* handle);
+void* __stdcall trt_GetProcAddress(void* handle, const char* name);
+
+__declspec(dllexport) void* __stdcall LoadLibraryExW(const u16* path,
+                                                     void* file, u32 flags) {
+  return trt_LoadLibraryExW(path, file, flags);
+}
+__declspec(dllexport) void* __stdcall LoadLibraryExA(const char* path,
+                                                     void* file, u32 flags) {
+  if (!path) return trt_LoadLibraryExW(nullptr, file, flags);
+  u16 wide[1024];
+  size_t i = 0;
+  for (; path[i] && i + 1 < sizeof(wide) / sizeof(wide[0]); ++i)
+    wide[i] = (u16)(unsigned char)path[i];
+  wide[i] = 0;
+  return trt_LoadLibraryExW(wide, file, flags);
+}
+__declspec(dllexport) void* __stdcall LoadLibraryW(const u16* path) {
+  return trt_LoadLibraryExW(path, nullptr, 0);
+}
+__declspec(dllexport) void* __stdcall LoadLibraryA(const char* path) {
+  return LoadLibraryExA(path, nullptr, 0);
+}
+__declspec(dllexport) int __stdcall FreeLibrary(void* handle) {
+  return trt_FreeLibrary(handle);
+}
+__declspec(dllexport) void* __stdcall GetProcAddress(void* handle,
+                                                     const char* name) {
+  return trt_GetProcAddress(handle, name);
+}
+}  // extern "C"
+#endif
 
 MonoAssembly* mod_assembly_preload_uwp(MonoAssemblyName* aname,
                                        char** assemblies_path,

@@ -276,7 +276,7 @@ try:
 except FileNotFoundError:
     txt = "<configuration>\n</configuration>\n"
 maps = ["FNA3D", "FAudio", "fmod", "fmodstudio", "CSteamworks",
-        "sdkencryptedappticket", "System.Native"]
+        "sdkencryptedappticket", "System.Native", "kernel32", "kernel32.dll"]
 add = "".join('  <dllmap dll="%s" target="__Internal"/>\n' % m for m in maps)
 if "XanTiramisuInternal" not in txt:
     txt = txt.replace("</configuration>",
