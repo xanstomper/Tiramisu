@@ -1040,6 +1040,19 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     std::snprintf(config_dir, sizeof(config_dir), "%s\\etc", install);
   }
 
+  // Interpreter selection must be visible before Mono's dirs/config
+  // startup phase. The old order parsed --interpreter only after
+  // mono_set_dirs/mono_config_parse and logged interpreter mode while
+  // Terraria still faulted in JIT/trampoline heap code. Put the flag in
+  // MONO_ENV_OPTIONS and parse it before mono_set_dirs so the runtime
+  // snapshots the interpreter request during early startup.
+  SetEnvironmentVariableW(L"MONO_ENV_OPTIONS", L"--interpreter");
+  {
+    char* opt_argv[2] = {(char*)"tiramisu-mono", (char*)"--interpreter"};
+    mono_jit_parse_options(2, opt_argv);
+    mono_log("mode: interpreter requested before mono_set_dirs (MONO_ENV_OPTIONS=--interpreter)");
+  }
+
   // Dirs FIRST, then the machine config: mono_config_parse(nullptr)
   // reads <config_dir>/mono/config, and the compiled-in default config
   // dir is meaningless for a UWP package. (Linux does config first
@@ -1090,9 +1103,7 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   // only execution engine. (cfg->interpreter is ignored here — there is
   // no JIT path on UWP to select.)
   {
-    char* opt_argv[2] = {(char*)"tiramisu-mono", (char*)"--interpreter"};
-    mono_jit_parse_options(2, opt_argv);
-    mono_log("mode: interpreter (forced on UWP; no JIT in AppContainer)");
+    mono_log("mode: interpreter (forced on UWP; requested before mono_set_dirs)");
   // Diagnostic: can Mono's __Internal path see the exported bridge
   // functions in this exe? These are the flat P/Invoke entry points.
   {
