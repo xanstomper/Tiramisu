@@ -30,6 +30,7 @@ printf '%s\n' src/trt/*.cpp | xargs -P"${TRT_JOBS:-$(nproc)}" -I{} env \
 ' _ {} || { echo "TSAN-GATE: runtime compile FAILED" >&2; exit 1; }
 "$CLANG" -O1 -g $SANFLAGS -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$objdir/miniz_tinfl.o" || exit 1
 "$CLANG" -std=gnu11 -O1 -g $SANFLAGS -fno-pie -c src/trt/mojo_hlsl.c -o "$objdir/mojo_hlsl.o" || exit 1
+"$CLANGXX" -std=c++20 $SANFLAGS -fno-pie -Ithird_party/d3d12translationlayer/DxbcParser/include -c third_party/d3d12translationlayer/DxbcParser/src/BlobContainer.cpp -o "$objdir/d3d12tl_blobcontainer.o" || exit 1
 "$CLANG" -O1 -g $SANFLAGS -fno-pie -c src/trt/vendor_stb_vorbis.c -o "$objdir/vendor_stb_vorbis.o" -DSTB_VORBIS_NO_STDIO || exit 1
 "$CLANG" -O1 -g $SANFLAGS -fno-pie -c src/trt/vendor_dr_mp3.c -o "$objdir/vendor_dr_mp3.o" || exit 1
 ar rcs "$out/libtrt_san.a" "$objdir"/*.o

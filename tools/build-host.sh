@@ -79,6 +79,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   -I third_party/mono/usr/include/mono-2.0 \
   -I third_party/faudio-src/include \
   -I third_party/faudio-src/src \
+  -I third_party/d3d12translationlayer/DxbcParser/include \
   src/host/main.cpp src/host/dashboard_shelf.cpp src/host/game_library.cpp src/host/usb_storage.cpp src/host/portal_drop.cpp \
   src/host/host_log.cpp src/host/swapchain.cpp \
   src/host/ui.cpp src/host/webxfer.cpp src/host/audio.cpp src/host/settings.cpp \
@@ -139,6 +140,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/host/vendor/miniz_tinfl.c src/host/vendor/miniz_zip.c \
   src/host/vendor/qrcodegen.c src/trt/mojo_hlsl.c src/trt/vendor_stb_vorbis.c \
   src/trt/vendor_dr_mp3.c third_party/zstddeclib.c \
+  third_party/d3d12translationlayer/DxbcParser/src/BlobContainer.cpp \
   --link-arg d3d11.lib --link-arg d3d12.lib --link-arg dxgi.lib --link-arg xinput.lib \
   --link-arg d3dcompiler.lib --link-arg xaudio2_8.lib --link-arg ws2_32.lib \
   --link-arg mfplat.lib --link-arg mfreadwrite.lib --link-arg mfuuid.lib \

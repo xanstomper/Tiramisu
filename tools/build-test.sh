@@ -48,6 +48,12 @@ if [[ -z "${SKIP_PRECOMPILE:-}" || ! -f "$out/libtrt.a" ]]; then
   ' _ {}
   clang -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$objdir/miniz_tinfl.o"
   clang -std=gnu11 -O2 -fno-pie -c src/trt/mojo_hlsl.c -o "$objdir/mojo_hlsl.o"
+  # Vendored Microsoft D3D12TranslationLayer DxbcParser subset (MIT): compiled
+  # separately without -Werror; Tiramisu sources stay -Werror.
+  clang++ -std=c++20 -O2 -fno-pie \
+    -Ithird_party/d3d12translationlayer/DxbcParser/include \
+    -c third_party/d3d12translationlayer/DxbcParser/src/BlobContainer.cpp \
+    -o "$objdir/d3d12tl_blobcontainer.o"
   clang -O2 -Wall -fno-pie -c src/trt/vendor_stb_vorbis.c -o "$objdir/vendor_stb_vorbis.o" -DSTB_VORBIS_NO_STDIO
   clang -O2 -Wall -fno-pie -c src/trt/vendor_dr_mp3.c -o "$objdir/vendor_dr_mp3.o"
   ar rcs "$out/libtrt.a" "$objdir"/*.o

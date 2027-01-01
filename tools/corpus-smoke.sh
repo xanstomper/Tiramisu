@@ -25,6 +25,7 @@ cobj="$out/smoke_c_objs"
 mkdir -p "$cobj"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$cobj/miniz_tinfl.o" || exit 1
 "$CLANG" -std=gnu11 -O2 -fno-pie -c src/trt/mojo_hlsl.c -o "$cobj/mojo_hlsl.o" || exit 1
+"$CLANG" -x c++ -std=c++20 -O2 -fno-pie -Ithird_party/d3d12translationlayer/DxbcParser/include -c third_party/d3d12translationlayer/DxbcParser/src/BlobContainer.cpp -o "$cobj/d3d12tl_blobcontainer.o" || exit 1
 "$CLANG" -O2 -Wall -fno-pie -c src/trt/vendor_stb_vorbis.c -o "$cobj/vendor_stb_vorbis.o" -DSTB_VORBIS_NO_STDIO || exit 1
 "$CLANG" -O2 -Wall -fno-pie -c src/trt/vendor_dr_mp3.c -o "$cobj/vendor_dr_mp3.o" || exit 1
 
@@ -43,7 +44,7 @@ clang++ -std=c++20 -O2 -Wall -no-pie -Ithird_party/mono/usr/include/mono-2.0 \
   src/trt/bridge_sys_extras.cpp src/trt/bridge_avifil32.cpp src/trt/bridge_mf.cpp src/trt/bridge_directshow.cpp src/trt/bridge_gameinput.cpp \
   src/trt/bridge_gdiplus.cpp src/trt/bridge_nvapi.cpp src/trt/bridge_res.cpp src/trt/bridge_fmod.cpp src/trt/bridge_wldap32.cpp src/trt/bridge_directplay.cpp src/trt/bridge_ktmw32.cpp src/trt/bridge_msxml.cpp src/trt/bridge_dmusic.cpp src/trt/bridge_net_services.cpp src/trt/bridge_httpapi.cpp src/trt/steam_auth.cpp src/trt/steam_library.cpp src/trt/x86_32.cpp src/trt/x86_image.cpp src/trt/bridge_mfc.cpp \
   src/trt/bridge_dstorage.cpp src/trt/bridge_eos.cpp src/trt/bridge_vivox_playfab.cpp src/trt/bridge_bink.cpp src/trt/bridge_oodle.cpp src/trt/bridge_wwise.cpp src/trt/audio_codecs.cpp src/trt/bridge_criware.cpp src/trt/bridge_miles.cpp \
-  "$cobj/miniz_tinfl.o" "$cobj/mojo_hlsl.o" "$cobj/vendor_stb_vorbis.o" "$cobj/vendor_dr_mp3.o" \
+  "$cobj/miniz_tinfl.o" "$cobj/mojo_hlsl.o" "$cobj/vendor_stb_vorbis.o" "$cobj/vendor_dr_mp3.o" "$cobj/d3d12tl_blobcontainer.o" \
   -o "$out/test_corpus" || exit 1
 
 # --- collect every PE under corpus-local/ (whole tree) ---

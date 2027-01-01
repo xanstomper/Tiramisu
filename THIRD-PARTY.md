@@ -8,6 +8,7 @@ Vendored, with licenses preserved in their directories:
 | Zstandard | `third_party/zstd.h`, `third_party/zstddeclib.c` | BSD-3-Clause | Decoder-only Zstd 1.5.6 for Steam `VSZa` depot chunks |
 | stb_image | `src/host/vendor/stb_image.h` | public domain / MIT | image-format fallback loader |
 | mojoshader | `third_party/mojoshader` | zlib | GLSL → HLSL translation |
+| D3D12TranslationLayer (DxbcParser subset) | `third_party/d3d12translationlayer` | MIT | DXBC container validation for host `D3DCompile` shader blobs (`DxbcParser/BlobContainer`; pinned 637158945a99, local portability shim documented in its README) |
 | d3d8to9 | `third_party/d3d8to9` | MIT | D3D8 semantics reference for the d3d8 bridge |
 | gl4es | `third_party/gl4es` | MIT | OpenGL surface semantics reference |
 | FNA | `third_party/fna-src`, built as `Microsoft.Xna.Framework` 4.0.0.0 in `third_party/fna/out` | MS-PL | XNA 4.0 reimplementation; Celeste's XNA stack under Mono (Path B) |

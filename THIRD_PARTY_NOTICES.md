@@ -42,6 +42,46 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## D3D12TranslationLayer (DxbcParser subset)
+
+Source: https://github.com/microsoft/D3D12TranslationLayer (pinned commit `637158945a99`)
+License: MIT — Copyright (c) Microsoft Corporation
+
+Selected portable subset vendored under `third_party/d3d12translationlayer/`:
+`DxbcParser/include/BlobContainer.h`, `DxbcParser/src/BlobContainer.cpp`,
+`DxbcParser/include/pch.h` (local portable replacement for `<d3d11_3.h>` on
+non-Windows builds), and `DxbcParser/include/DXBCPortable.h` (local extraction of
+the single `DXBCGetSizeAssumingValidPointer` helper from `DXBCUtils.cpp`). The
+upstream `LICENSE` file is preserved verbatim; local changes are recorded in
+`third_party/d3d12translationlayer/README.md`.
+
+Tiramisu uses this parser to validate DXBC shader containers produced by
+`D3DCompile` in the D3D9 host backend before creating D3D11 shaders.
+
+```
+Copyright (c) Microsoft Corporation.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## AMD FidelityFX Super Resolution 1 (FSR 1)
 
 Source: https://github.com/GPUOpen-Effects/FidelityFX-FSR (`ffx-fsr/ffx_a.h`, `ffx-fsr/ffx_fsr1.h`)
