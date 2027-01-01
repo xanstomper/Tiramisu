@@ -301,13 +301,13 @@ hid_device g_hid_devices[] = {
     &k_preparsed_keyboard, k_desc_keyboard, sizeof(k_desc_keyboard), -1, 32 },
   { 0x045E, 0x0040, 0x0100, "Microsoft", "Microsoft Mouse", "MS-0001",
     &k_preparsed_mouse, k_desc_mouse, sizeof(k_desc_mouse), -1, 32 },
-  { 0x045E, 0x0B12, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0000",
+  { 0x045E, 0x02EA, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0000",
     &k_preparsed_gamepad, k_desc_gamepad, sizeof(k_desc_gamepad), 0, 32 },
-  { 0x045E, 0x0B12, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0001",
+  { 0x045E, 0x02EA, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0001",
     &k_preparsed_gamepad, k_desc_gamepad, sizeof(k_desc_gamepad), 1, 32 },
-  { 0x045E, 0x0B12, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0002",
+  { 0x045E, 0x02EA, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0002",
     &k_preparsed_gamepad, k_desc_gamepad, sizeof(k_desc_gamepad), 2, 32 },
-  { 0x045E, 0x0B12, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0003",
+  { 0x045E, 0x02EA, 0x0100, "Microsoft", "Xbox Wireless Controller", "XB-0003",
     &k_preparsed_gamepad, k_desc_gamepad, sizeof(k_desc_gamepad), 3, 32 },
 };
 constexpr int kHidDeviceCount = 6;
@@ -329,16 +329,22 @@ bool hid_device_present(int idx) {
   return trt_pad_connected((u32)d.pad_index);
 }
 
-// Stable device path / instance ID per device.
-//   path: \\?\HID#VID_045E&PID_0B12#6&<idx>&0&0000#{4D1E55B2-...}
-//   id:   HID\VID_045E&PID_0B12\6&<idx>&0&0000
+// Stable device path / instance ID per device. Gamepads carry the XInput
+// correlation marker IG_00 (Microsoft XInput/DirectInput spec): SDL2,
+// Rewired and InControl recognize the HID node as an XInput device and
+// correlate it with XInput instead of double-enumerating it.
+//   path: \\?\HID#VID_045E&PID_02EA&IG_00#6&<idx>&0&0000#{4D1E55B2-...}
+//   id:   HID\VID_045E&PID_02EA&IG_00\6&<idx>&0&0000
+const char* hid_device_ig_suffix(const hid_device& d) {
+  return d.pad_index >= 0 ? "&IG_00" : "";
+}
 void hid_device_path(int idx, u16* out, u32 out_chars) {
   const hid_device& d = g_hid_devices[idx];
   char tmp[160];
   snprintf(tmp, sizeof(tmp),
-           "\\\\?\\HID#VID_%04X&PID_%04X#6&%d&0&0000#"
+           "\\\\?\\HID#VID_%04X&PID_%04X%s#6&%d&0&0000#"
            "{4D1E55B2-F16F-11CF-88CB-001111000030}",
-           d.vid, d.pid, idx);
+           d.vid, d.pid, hid_device_ig_suffix(d), idx);
   u32 i = 0;
   for (; tmp[i] && i + 1 < out_chars; ++i) out[i] = (u16)(u8)tmp[i];
   out[i] = 0;
@@ -346,7 +352,8 @@ void hid_device_path(int idx, u16* out, u32 out_chars) {
 void hid_device_id(int idx, u16* out, u32 out_chars) {
   const hid_device& d = g_hid_devices[idx];
   char tmp[96];
-  snprintf(tmp, sizeof(tmp), "HID\\VID_%04X&PID_%04X\\6&%d&0&0000", d.vid, d.pid, idx);
+  snprintf(tmp, sizeof(tmp), "HID\\VID_%04X&PID_%04X%s\\6&%d&0&0000",
+           d.vid, d.pid, hid_device_ig_suffix(d), idx);
   u32 i = 0;
   for (; tmp[i] && i + 1 < out_chars; ++i) out[i] = (u16)(u8)tmp[i];
   out[i] = 0;
@@ -1726,11 +1733,12 @@ int hid_get_reg_property(int idx, u32 prop, u32* reg_type, u8* buf, u32 size, u3
     case 22: set_str("HID"); break;  // SPDRP_ENUMERATOR_NAME
     case kSpdrpHardwareid: {
       type = 7;  // REG_MULTI_SZ: most specific first, as Windows reports
+      const char* ig = hid_device_ig_suffix(d);
       int n = snprintf(tmp, sizeof(tmp),
-                       "HID\\VID_%04X&PID_%04X&REV_%04X", d.vid, d.pid,
-                       d.version);
+                       "HID\\VID_%04X&PID_%04X%s&REV_%04X", d.vid, d.pid,
+                       ig, d.version);
       n += 1 + snprintf(tmp + n + 1, sizeof(tmp) - (size_t)n - 1,
-                        "HID\\VID_%04X&PID_%04X", d.vid, d.pid);
+                        "HID\\VID_%04X&PID_%04X%s", d.vid, d.pid, ig);
       val = tmp;
       val_len = (u32)n + 2;  // last string NUL + list-terminating NUL
       break;
@@ -2924,6 +2932,18 @@ int trt_hid_try_open(const u16* path, void** handle_out) {
   if (idx == -2) { trt_SetLastError(2); *handle_out = (void*)(uintptr_t)-1; return 1; }
   if (!hid_device_present(idx)) { trt_SetLastError(2); *handle_out = (void*)(uintptr_t)-1; return 1; }
   *handle_out = hid_handle_for(idx);
+  return 1;
+}
+
+// RawInput RIDI_PREPARSEDDATA needs the same opaque HIDP_PREPARSED_DATA
+// blob HidD_GetPreparsedData hands out, so HidP_* calls on a RawInput
+// device buffer see identical caps. All synthesized devices share the
+// build-compatible template size; copy only for a present device.
+u32 trt_hid_preparsed_blob_size(void) { return (u32)sizeof(hid_preparsed); }
+int trt_hid_copy_preparsed_blob(u32 device_index, void* out) {
+  if (!out || device_index >= (u32)kHidDeviceCount) return 0;
+  if (!hid_device_present((int)device_index)) return 0;
+  memcpy(out, g_hid_devices[device_index].preparsed, sizeof(hid_preparsed));
   return 1;
 }
 

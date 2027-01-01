@@ -247,13 +247,13 @@ int main() {
     u32 nsz = sizeof(name);
     CHECK(trt_GetRawInputDeviceInfoA((void*)(uintptr_t)0x00060003ULL,
                                      0x20000007u, name, &nsz) > 0 &&
-              strstr(name, "VID_045E&PID_02FF&IG_00") != nullptr,
+              strstr(name, "VID_045E&PID_02EA&IG_00") != nullptr,
           "raw gamepad name is XInput IG_00 path SDL recognises");
     u32 info[8]{};
     u32 isz = sizeof(info);
     CHECK(trt_GetRawInputDeviceInfoA((void*)(uintptr_t)0x00060003ULL,
                                      0x2000000bu, info, &isz) == sizeof(info) &&
-              info[1] == 2 && info[2] == 0x045Eu && info[3] == 0x02FFu &&
+              info[1] == 2 && info[2] == 0x045Eu && info[3] == 0x02EAu &&
               (info[5] & 0xFFFFu) == 1 && (info[5] >> 16) == 5,
           "raw gamepad device info usage page 1 usage 5");
     { trt_msg t{}; while (trt_msg_peek(&t, true)) {} }

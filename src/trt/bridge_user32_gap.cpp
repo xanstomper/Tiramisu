@@ -7,6 +7,7 @@
 // window properties, touch/pointer stubs, menus, paint/rect helpers, DPI
 // awareness, and ANSI/Wide wrappers.
 #include "bridge_gdi.h"
+#include "bridge_hid.h"
 #include "bridge_res.h"
 #include "bridge_msvcrt.h"
 #include "bridge_user32.h"
@@ -928,7 +929,9 @@ u32 trt_raw_device_info(void* device, u32 command, void* data,
   const auto handle = reinterpret_cast<uintptr_t>(device);
   const bool keyboard = handle == 0x00060002u;
   const bool pad = handle >= 0x00060003u && handle <= 0x00060006u;
-  if (!size || (command != 0x20000007u && command != 0x2000000bu)) {
+  if (!size || (command != 0x20000005u /*RIDI_PREPARSEDDATA*/ &&
+                command != 0x20000007u /*RIDI_DEVICENAME*/ &&
+                command != 0x2000000bu /*RIDI_DEVICEINFO*/)) {
     trt_SetLastError(87);
     return (u32)-1;
   }
@@ -941,13 +944,15 @@ u32 trt_raw_device_info(void* device, u32 command, void* data,
     return (u32)-1;
   }
   if (command == 0x20000007u /*RIDI_DEVICENAME*/) {
-    // IG_00 marks an XInput device to SDL2; VID/PID match the XInput
-    // bridge identity (Xbox One pad, mapping in every SDL2 database).
-    char pad_name[128];
+    // IG_00 marks an XInput device to SDL2/Rewired/InControl; VID/PID are
+    // the Xbox One S controller (045E:02EA) present in every SDL2 mapping
+    // database, and the path matches bridge_hid's canonical HID path
+    // (index 2+pad) so CreateFileW/SetupAPI/RawInput all correlate.
+    char pad_name[160];
     snprintf(pad_name, sizeof(pad_name),
-             "\\\\?\\HID#VID_045E&PID_02FF&IG_00#6&%u&0&0000#"
+             "\\\\?\\HID#VID_045E&PID_02EA&IG_00#6&%u&0&0000#"
              "{4D1E55B2-F16F-11CF-88CB-001111000030}",
-             (unsigned)(handle - 0x00060003u));
+             (unsigned)(2u + (handle - 0x00060003u)));
     const char* name = pad ? pad_name
                            : keyboard ? "Tiramisu Keyboard" : "Tiramisu Mouse";
     const u32 chars = static_cast<u32>(strlen(name) + 1);
@@ -966,11 +971,31 @@ u32 trt_raw_device_info(void* device, u32 command, void* data,
     }
     return chars;
   }
+  if (command == 0x20000005u /*RIDI_PREPARSEDDATA*/) {
+    // Windows returns an opaque HIDP_PREPARSED_DATA blob that callers hand
+    // to HidP_*. bridge_hid's synthesized blob is that same format here.
+    const u32 need = trt_hid_preparsed_blob_size();
+    const u32 capacity = data ? *size : 0;
+    *size = need;
+    if (!data) return 0;
+    if (capacity < need) {
+      trt_SetLastError(122);
+      return (u32)-1;
+    }
+    const u32 hid_index = keyboard ? 0u
+                          : pad ? (2u + (u32)(handle - 0x00060003u))
+                                : 1u;
+    if (!trt_hid_copy_preparsed_blob(hid_index, data)) {
+      trt_SetLastError(1167);  // ERROR_DEVICE_NOT_CONNECTED
+      return (u32)-1;
+    }
+    return need;
+  }
   // RID_DEVICE_INFO has a two-DWORD header and a six-DWORD union.
   u32 info[8] = {sizeof(info), pad ? 2u : keyboard ? 1u : 0u};
   if (pad) {
     info[2] = 0x045Eu;  // dwVendorId (Microsoft)
-    info[3] = 0x02FFu;  // dwProductId (Xbox One Controller)
+    info[3] = 0x02EAu;  // dwProductId (Xbox One S Controller)
     info[4] = 0x0100u;  // dwVersionNumber
     info[5] = 0x0001u | (0x0005u << 16);  // usUsagePage=1, usUsage=5 (gamepad)
   } else if (keyboard) {

@@ -125,6 +125,10 @@ const u8 k_guid_rzaxis[16] = {0xE5,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0x
 const u8 k_guid_button[16] = {0xE7,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
 const u8 k_guid_key[16] = {0xE8,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
 const u8 k_guid_pov[16] = {0xE9,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
+// GUID_DEVCLASS_HIDCLASS {4D1E55B2-F16F-11CF-88CB-001111000030} (devguid.h),
+// returned in DIPROPGUIDANDPATH.guidClass for a HID-class device.
+const u8 k_guid_hid_class[16] = {0xB2,0x55,0x1E,0x4D, 0x6F,0xF1, 0xCF,0x11,
+                                 0x88,0xCB,0x00,0x11,0x11,0x00,0x00,0x30};
 
 enum device_kind { DEV_KEYBOARD = 1, DEV_MOUSE = 2, DEV_GAMEPAD = 3 };
 
@@ -255,6 +259,69 @@ void di_init_device(dinput_device* d, u32 kind, u32 pad) {
   }
 }
 
+// DirectInput identity for the virtual devices. VID/PID and path match the
+// HID/RawInput side (Xbox One S pad 045E:02EA plus the IG_00 XInput marker)
+// so SDL2/Rewired/InControl correlate DirectInput with XInput instead of
+// double-enumerating the same physical controller.
+constexpr u16 kPadVid = 0x045Eu;
+constexpr u16 kPadPid = 0x02EAu;
+
+const char* di_pad_name(u32 pad, char* buf, size_t cap) {
+  if (pad == 0) snprintf(buf, cap, "Xbox Controller (Tiramisu)");
+  else snprintf(buf, cap, "Xbox Controller (Tiramisu) #%u", pad + 1);
+  return buf;
+}
+const char* di_device_name(const dinput_device* d, char* buf, size_t cap) {
+  if (d->kind == DEV_GAMEPAD) return di_pad_name(d->pad_index, buf, cap);
+  if (d->kind == DEV_MOUSE) return "Tiramisu Mouse";
+  return "Tiramisu Keyboard";
+}
+const char* di_device_type_name(const dinput_device* d) {
+  if (d->kind == DEV_GAMEPAD) return "Gamepad";
+  if (d->kind == DEV_MOUSE) return "Mouse";
+  return "Keyboard";
+}
+void di_device_vidpid(const dinput_device* d, u16* vid, u16* pid) {
+  if (d->kind == DEV_GAMEPAD) { *vid = kPadVid; *pid = kPadPid; }
+  else if (d->kind == DEV_MOUSE) { *vid = 0x045Eu; *pid = 0x0040u; }
+  else { *vid = 0x045Eu; *pid = 0x0752u; }
+}
+void di_pad_product_guid(u32 pad, u8 out[16]) {
+  (void)pad;
+  memset(out, 0, 16);
+  const u32 vp = ((u32)kPadPid << 16) | kPadVid;
+  memcpy(out, &vp, 4);
+  static const u8 k_tail[8] = {0x00, 0x00, 0x50, 0x49, 0x44, 0x56, 0x49, 0x44};
+  memcpy(out + 8, k_tail, 8);  // "...PIDVID" (Windows joystick product GUID)
+}
+void di_device_path(const dinput_device* d, char* out, size_t cap) {
+  const char* tail = "{4D1E55B2-F16F-11CF-88CB-001111000030}";
+  if (d->kind == DEV_GAMEPAD) {
+    snprintf(out, cap,
+             "\\\\?\\HID#VID_%04X&PID_%04X&IG_00#6&%u&0&0000#%s",
+             kPadVid, kPadPid, 2u + d->pad_index, tail);
+  } else if (d->kind == DEV_MOUSE) {
+    snprintf(out, cap,
+             "\\\\?\\HID#VID_%04X&PID_%04X#6&1&0&0000#%s",
+             0x045Eu, 0x0040u, tail);
+  } else {
+    snprintf(out, cap,
+             "\\\\?\\HID#VID_%04X&PID_%04X#6&0&0&0000#%s",
+             0x045Eu, 0x0752u, tail);
+  }
+}
+bool di_write_wide_string(u32 sz, void* prop, u32 field_offset, const char* s) {
+  const u32 need = field_offset + 260u * 2u;
+  if (sz < need) return false;
+  u8* base = (u8*)prop;
+  memset(base + field_offset, 0, 260u * 2u);
+  u16* dst = (u16*)(base + field_offset);
+  size_t i = 0;
+  for (; s[i] && i < 259; ++i) dst[i] = (u16)(u8)s[i];
+  dst[i] = 0;
+  return true;
+}
+
 // Queue one buffered event (Wine queue_event semantics: drop silently when
 // not buffered or already overflowed; set the overflow flag when full).
 void di_queue_event(dinput_device* d, u32 ofs, u32 data) {
@@ -377,7 +444,8 @@ int TRT_GUEST_ABI di_CreateDevice(void* self, const u8* guid, void** out_device,
   return DI_OK_;
 }
 
-static void fill_di_dev_inst(void* dst_raw, const u8* guid, u32 dev_type,
+static void fill_di_dev_inst(void* dst_raw, const u8* guid,
+                             const u8* product_guid, u32 dev_type,
                              const char* name) {
   // DIDEVICEINSTANCEW (1080 bytes) or DIDEVICEINSTANCEA (580 bytes)
   u8* d = (u8*)dst_raw;
@@ -385,7 +453,7 @@ static void fill_di_dev_inst(void* dst_raw, const u8* guid, u32 dev_type,
   if (sz < 40u) return;
   memset(d + 4, 0, sz - 4);
   memcpy(d + 4, guid, 16);
-  memcpy(d + 20, guid, 16);
+  memcpy(d + 20, product_guid ? product_guid : guid, 16);
   memcpy(d + 36, &dev_type, 4);
   if (sz >= 1080u) {
     u16* inst = (u16*)(d + 40);
@@ -416,30 +484,31 @@ int TRT_GUEST_ABI di_EnumDevices(void* self, u32 type, void* callback,
   if (!callback) return DIERR_INVALIDPARAM_;
   using cb_t = int (TRT_GUEST_ABI*)(const void*, void*);
   u8 buf[1120];
-  auto emit = [&](const u8* guid, u32 dev_type, const char* name) -> int {
+  auto emit = [&](const u8* guid, const u8* product_guid, u32 dev_type,
+                  const char* name) -> int {
     memset(buf, 0, sizeof(buf));
     u32 sz = 1080u;
     memcpy(buf, &sz, 4);
-    fill_di_dev_inst(buf, guid, dev_type, name);
+    fill_di_dev_inst(buf, guid, product_guid, dev_type, name);
     return ((cb_t)callback)(buf, context);
   };
   // DI8DEVCLASS_ALL (0), DI8DEVCLASS_DEVICE (1), DI8DEVCLASS_POINTER (2),
   // DI8DEVCLASS_KEYBOARD (3), DI8DEVCLASS_GAMECTRL (4)
   if (type == 0 || type == 2) {
-    if (emit(k_guid_mouse, 0x00000212u, "Tiramisu Mouse") == 0) return DI_OK_;
+    if (emit(k_guid_mouse, nullptr, 0x00000212u, "Tiramisu Mouse") == 0) return DI_OK_;
   }
   if (type == 0 || type == 3) {
-    if (emit(k_guid_keyboard, 0x00000413u, "Tiramisu Keyboard") == 0) return DI_OK_;
+    if (emit(k_guid_keyboard, nullptr, 0x00000413u, "Tiramisu Keyboard") == 0) return DI_OK_;
   }
   if (type == 0 || type == 4) {
     for (u32 pad = 0; pad < 4; ++pad) {
       if (!trt_pad_connected(pad)) continue;
-      u8 guid[16];
+      u8 guid[16], product_guid[16];
       di_guid_for_pad(pad, guid);
+      di_pad_product_guid(pad, product_guid);
       char name[48];
-      if (pad == 0) snprintf(name, sizeof(name), "Xbox Controller (Tiramisu)");
-      else snprintf(name, sizeof(name), "Xbox Controller (Tiramisu) #%u", pad + 1);
-      if (emit(guid, 0x00010215u, name) == 0) return DI_OK_;
+      di_pad_name(pad, name, sizeof(name));
+      if (emit(guid, product_guid, 0x00010215u, name) == 0) return DI_OK_;
     }
   }
   return DI_OK_;
@@ -497,24 +566,25 @@ int TRT_GUEST_ABI di_EnumDevicesBySemantics(void*, const u16*, void*,
   u8 buf[1120];
   u32 remaining = 2;  // mouse, keyboard, then pads
   for (u32 pad = 0; pad < 4; ++pad) if (trt_pad_connected(pad)) ++remaining;
-  auto emit = [&](const u8* guid, u32 dev_type, const char* name, void* dev) -> int {
+  auto emit = [&](const u8* guid, const u8* product_guid, u32 dev_type,
+                  const char* name, void* dev) -> int {
     memset(buf, 0, sizeof(buf));
     u32 sz = 1080u;
     memcpy(buf, &sz, 4);
-    fill_di_dev_inst(buf, guid, dev_type, name);
+    fill_di_dev_inst(buf, guid, product_guid, dev_type, name);
     --remaining;
     return ((cb_t)callback)(buf, dev, 0, remaining, context);
   };
-  if (emit(k_guid_mouse, 0x00000212u, "Tiramisu Mouse", &g_dev_mouse) == 0) return DI_OK_;
-  if (emit(k_guid_keyboard, 0x00000413u, "Tiramisu Keyboard", &g_dev_keyboard) == 0) return DI_OK_;
+  if (emit(k_guid_mouse, nullptr, 0x00000212u, "Tiramisu Mouse", &g_dev_mouse) == 0) return DI_OK_;
+  if (emit(k_guid_keyboard, nullptr, 0x00000413u, "Tiramisu Keyboard", &g_dev_keyboard) == 0) return DI_OK_;
   for (u32 pad = 0; pad < 4; ++pad) {
     if (!trt_pad_connected(pad)) continue;
-    u8 guid[16];
+    u8 guid[16], product_guid[16];
     di_guid_for_pad(pad, guid);
+    di_pad_product_guid(pad, product_guid);
     char name[48];
-    if (pad == 0) snprintf(name, sizeof(name), "Xbox Controller (Tiramisu)");
-    else snprintf(name, sizeof(name), "Xbox Controller (Tiramisu) #%u", pad + 1);
-    if (emit(guid, 0x00010215u, name, &g_dev_gamepad[pad]) == 0) return DI_OK_;
+    di_pad_name(pad, name, sizeof(name));
+    if (emit(guid, product_guid, 0x00010215u, name, &g_dev_gamepad[pad]) == 0) return DI_OK_;
   }
   return DI_OK_;
 }
@@ -610,7 +680,14 @@ int TRT_GUEST_ABI dd_EnumObjects(void* self, void* cb, void* ctx, u32 flags) {
 struct diprop_header { u32 size, header_size, obj, how; };
 enum : u32 { kDiphDevice = 0, kDiphByoffset = 1, kDiphByid = 2, kDiphByusage = 3 };
 // DIPROP ids are small integers passed as the GUID pointer (MAKEDIPROP).
-enum : uintptr_t { kPropBuffersize = 1, kPropAxismode = 2, kPropRange = 4, kPropDeadzone = 5, kPropSaturation = 6, kPropFfgain = 7 };
+enum : uintptr_t {
+  kPropBuffersize = 1, kPropAxismode = 2, kPropRange = 4,
+  kPropDeadzone = 5, kPropSaturation = 6, kPropFfgain = 7,
+  kPropGuidandpath = 12, kPropInstancename = 13, kPropProductname = 14,
+  kPropJoystickid = 15, kPropVidpid = 24, kPropTypename = 26,
+};
+constexpr u32 kDiPropStringBytes = 16u + 260u * 2u;          // DIPROPSTRING
+constexpr u32 kDiPropGuidPathBytes = 16u + 16u + 260u * 2u;  // DIPROPGUIDANDPATH
 
 // Resolve a DIPROP header to an axis index (0..5 gamepad, 0..2 mouse), or
 // -1 for device-wide / unresolvable. Returns -2 when the header is invalid.
@@ -675,6 +752,41 @@ int TRT_GUEST_ABI dd_GetProperty(void* self, const u8* guid, void* prop) {
     if (axis >= 0) { lo = d->range_min[axis]; hi = d->range_max[axis]; }
     *(i32*)((u8*)prop + 16) = lo;
     *(i32*)((u8*)prop + 20) = hi;
+    return DI_OK_;
+  }
+  if (id == kPropVidpid) {
+    if (sz < 20u) return DIERR_INVALIDPARAM_;
+    u16 vid = 0, pid = 0;
+    di_device_vidpid(d, &vid, &pid);
+    *(u32*)((u8*)prop + 16) = (u32)vid | ((u32)pid << 16);
+    return DI_OK_;
+  }
+  if (id == kPropJoystickid) {
+    if (d->kind != DEV_GAMEPAD) return DIERR_UNSUPPORTED_;
+    if (sz < 20u) return DIERR_INVALIDPARAM_;
+    *(u32*)((u8*)prop + 16) = d->pad_index;
+    return DI_OK_;
+  }
+  if (id == kPropProductname || id == kPropInstancename) {
+    if (sz < kDiPropStringBytes) return DIERR_INVALIDPARAM_;
+    char name[48];
+    di_device_name(d, name, sizeof(name));
+    if (!di_write_wide_string(sz, prop, 16u, name)) return DIERR_INVALIDPARAM_;
+    return DI_OK_;
+  }
+  if (id == kPropTypename) {
+    if (sz < kDiPropStringBytes) return DIERR_INVALIDPARAM_;
+    if (!di_write_wide_string(sz, prop, 16u, di_device_type_name(d)))
+      return DIERR_INVALIDPARAM_;
+    return DI_OK_;
+  }
+  if (id == kPropGuidandpath) {
+    if (sz < kDiPropGuidPathBytes) return DIERR_INVALIDPARAM_;
+    memset((u8*)prop + 16, 0, 16u + 260u * 2u);
+    memcpy((u8*)prop + 16, k_guid_hid_class, 16);
+    char path[256];
+    di_device_path(d, path, sizeof(path));
+    if (!di_write_wide_string(sz, prop, 32u, path)) return DIERR_INVALIDPARAM_;
     return DI_OK_;
   }
   return DIERR_UNSUPPORTED_;
@@ -1134,24 +1246,29 @@ int TRT_GUEST_ABI dd_GetDeviceInfo(void* self, void* info) {
   auto* d = (dinput_device*)self;
   if (!d || !info) return DIERR_INVALIDPARAM_;
   const u8* guid = k_guid_mouse;
+  const u8* product_guid = nullptr;
   u32 dev_type = 0x00000212u;
-  const char* name = "Tiramisu Mouse";
+  char name_buf[48];
+  const char* name = di_device_name(d, name_buf, sizeof(name_buf));
   if (d->kind == DEV_KEYBOARD) {
     guid = k_guid_keyboard;
     dev_type = 0x00000413u;
-    name = "Tiramisu Keyboard";
   } else if (d->kind == DEV_GAMEPAD) {
     static u8 pad_guid[4][16];
+    static u8 pad_product_guid[4][16];
     static bool pad_guid_init = false;
     if (!pad_guid_init) {
-      for (u32 p = 0; p < 4; ++p) di_guid_for_pad(p, pad_guid[p]);
+      for (u32 p = 0; p < 4; ++p) {
+        di_guid_for_pad(p, pad_guid[p]);
+        di_pad_product_guid(p, pad_product_guid[p]);
+      }
       pad_guid_init = true;
     }
     guid = pad_guid[d->pad_index];
+    product_guid = pad_product_guid[d->pad_index];
     dev_type = 0x00010215u;
-    name = "Tiramisu Xbox Gamepad";
   }
-  fill_di_dev_inst(info, guid, dev_type, name);
+  fill_di_dev_inst(info, guid, product_guid, dev_type, name);
   return DI_OK_;
 }
 int TRT_GUEST_ABI dd_RunControlPanel(void*, void*, u32) { return DIERR_UNSUPPORTED_; }

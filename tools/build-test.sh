@@ -1745,6 +1745,10 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_hid"
 "$out/test_hid"
 clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_unity_controller.cpp "$out/libtrt.a" \
+  -o "$out/test_unity_controller"
+"$out/test_unity_controller"
+clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_imm32.cpp "$out/libtrt.a" \
   -o "$out/test_imm32"
 "$out/test_imm32"
