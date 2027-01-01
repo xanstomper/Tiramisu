@@ -3727,40 +3727,71 @@ bool is_bare_module_name(const char* name) {
 bool can_use_system_module_for_path(const char* path) {
   if (!path[0]) return false;
   const char* raw = module_path_without_device_prefix(path);
-  // The Windows loader normalizes redundant separators and "." components
-  // before resolving: "C:\\Windows\\System32\\\\winhttp.dll" and
-  // ".\\winhttp.dll" reach the same module as the clean forms. Engines
-  // that join GetSystemDirectoryW + "\\" + name produce the
-  // double-separator form whenever their helper already appended a
-  // trailing slash (UnityPlayer WINHTTP loadfail, exit 127 telemetry).
+  // The Windows loader normalizes redundant separators and "." / ".."
+  // components before resolving: "C:\\Windows\\System32\\\\winhttp.dll",
+  // "\\.\\winhttp.dll", and System32\\..\\System32\\winhttp.dll reach the
+  // same module as the clean forms. Engines that join GetSystemDirectoryW +
+  // "\\" + name produce the double-separator form whenever their helper
+  // already appended a trailing slash (UnityPlayer WINHTTP loadfail, exit 127
+  // telemetry).
   char norm[1024];
   size_t n = 0;
-  for (size_t i = 0; raw[i] && n + 1 < sizeof(norm); ++i) {
+  size_t i = 0;
+  while (raw[i] && n + 1 < sizeof(norm)) {
     const char c = raw[i] == '/' ? '\\' : raw[i];
     if (c == '\\') {
-      if (n && norm[n - 1] == '\\') continue;
-      if (n >= 2 && norm[n - 1] == '.' && norm[n - 2] == '\\') {
-        n -= 2;  // drop the "." component, keep one separator (appended below)
-      } else if (n == 1 && norm[0] == '.') {
-        n = 0;
-        continue;  // leading ".\\" is the current directory: bare name
+      if (n && norm[n - 1] == '\\') {
+        ++i;
+        continue;
       }
+      // A "." component: drop it and keep the preceding separator.
+      if (n >= 1 && norm[n - 1] == '.' &&
+          (n == 1 || norm[n - 2] == '\\')) {
+        --n;
+        ++i;
+        continue;
+      }
+      // A ".." component: pop the preceding component, never above the
+      // drive root (C:\\.. stays literal and is not treated as System32).
+      if (n >= 2 && norm[n - 1] == '.' && norm[n - 2] == '.' &&
+          (n == 2 || norm[n - 3] == '\\')) {
+        size_t p = n - 2;
+        if (p > 0 && norm[p - 1] == '\\') --p;
+        while (p > 0 && norm[p - 1] != '\\') --p;
+        if (p >= 3 && norm[1] == ':' && norm[2] == '\\') {
+          n = p;
+          ++i;
+          continue;
+        }
+      }
+      norm[n++] = c;
+      ++i;
+      continue;
     }
     norm[n++] = c;
+    ++i;
   }
   norm[n] = 0;
   const char* name = norm;
   const char* base = path_basename(name);
   if (!base[0] || strchr(base, ':')) return false;
   if (base == name) return true;
-  constexpr char system_dir[] = "C:\\Windows\\System32\\";
-  constexpr char syswow_dir[] = "C:\\Windows\\SysWOW64\\";
+  static constexpr const char* k_system_dirs[] = {
+      "C:\\Windows\\",
+      "C:\\Windows\\System32\\",
+      "C:\\Windows\\SysWOW64\\",
+      "C:\\Windows\\System32\\downlevel\\",
+      "C:\\Windows\\SysWOW64\\downlevel\\",
+  };
   const size_t dir_len = (size_t)(base - name);
-  if (dir_len != sizeof(system_dir) - 1 && dir_len != sizeof(syswow_dir) - 1) return false;
-  char directory[sizeof(system_dir)]{};
-  for (size_t i = 0; i < dir_len && i + 1 < sizeof(directory); ++i)
-    directory[i] = name[i] == '/' ? '\\' : name[i];
-  return eq_ci(directory, system_dir) || eq_ci(directory, syswow_dir);
+  if (dir_len >= 64) return false;
+  char directory[64]{};
+  for (size_t d = 0; d < dir_len && d + 1 < sizeof(directory); ++d)
+    directory[d] = name[d] == '/' ? '\\' : name[d];
+  for (const char* sd : k_system_dirs) {
+    if (eq_ci(directory, sd)) return true;
+  }
+  return false;
 }
 
 bool is_explicit_system_dir_path(const char* path) {
@@ -3829,9 +3860,14 @@ static void* builtin_module_fallback(const char* utf8_name) {
     snprintf(with_ext, sizeof(with_ext), "%s.dll", base);
     base = with_ext;
   }
-  const trt_route route = trt_module_route(base);
-  if (route != TRT_ROUTE_BUILTIN && route != TRT_ROUTE_SYSTEM) return nullptr;
-  if (trt_image* loaded = trt_images_find(base)) return trt_images_handle(loaded);
+  const char* target = trt_apiset_target(base);
+  const char* lookup = target ? target : base;
+  const trt_route route = trt_module_route(lookup);
+  if (route != TRT_ROUTE_BUILTIN && route != TRT_ROUTE_SYSTEM &&
+      !trt_has_system_runtime(lookup, true)) {
+    return nullptr;
+  }
+  if (trt_image* loaded = trt_images_find(lookup)) return trt_images_handle(loaded);
   return system_module_handle(utf8_name, false, true);
 }
 
@@ -11462,6 +11498,12 @@ int TRT_STDCALL trt_GetModuleHandleExW(u32 flags, const u16* name, void** out) {
     if (trt_image* img = find_guest_image_for_pc((u64)(uintptr_t)name)) {
       *out = img->base;
       return 1;
+    }
+    if (const char* mod = trt_module_find_by_fn(reinterpret_cast<const void*>(name))) {
+      if (void* syn = trt_images_synthetic_handle(mod)) {
+        *out = syn;
+        return 1;
+      }
     }
 #ifdef _WIN32
     PVOID base = nullptr;
