@@ -1105,8 +1105,17 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
       } else {
         std::snprintf(path, sizeof(path), "%s", nm);
       }
-      std::FILE* f = std::fopen(path, "rb");
-      if (!f) continue;
+      wchar_t wide[1400];
+      std::FILE* f = nullptr;
+      if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1400) > 0)
+        f = _wfopen(wide, L"rb");
+      if (!f) {
+        char ebuf[1400];
+        std::snprintf(ebuf, sizeof(ebuf), "game-diag %s: open failed (%s)",
+                      nm, path);
+        mono_log(ebuf);
+        continue;
+      }
       std::fseek(f, 0, SEEK_END);
       long sz = std::ftell(f);
       long start = sz > 4096 ? sz - 4096 : 0;
