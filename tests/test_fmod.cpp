@@ -197,6 +197,10 @@ int main(void) {
     void* sch = nullptr;
     CHECK(fmod_System_PlaySound(sys, strm, nullptr, 0, &sch) == 0 && sch,
           "stream plays a real channel");
+    float default_hz = -1.f;
+    CHECK(fmod_Channel_GetFinalFrequency(sch, &default_hz) == 0 &&
+              default_hz == 44100.0f,
+          "GetFinalFrequency default after PlaySound is 44100 Hz");
     int p0_ms = -1, p0_pcm = -1;
     CHECK(fmod_Channel_GetPosition(sch, &p0_ms, 1) == 0 &&
               fmod_Channel_GetPosition(sch, &p0_pcm, 2) == 0,
@@ -251,6 +255,50 @@ int main(void) {
     CHECK(fmod_Channel_GetPosition(sch, &resumed, 1) == 0 &&
               resumed >= frozen1 + 50,
           "resume advances the playhead again");
+
+    // SetFrequency takes Hz (not a rate ratio): 22050 Hz on a 44100 Hz sound
+    // must run the playhead at half realtime, 88200 Hz at double.
+    {
+      float hz = 0.f;
+      CHECK(fmod_Channel_SetFrequency(sch, 22050.0f) == 0 &&
+                fmod_Channel_GetFinalFrequency(sch, &hz) == 0 &&
+                hz == 22050.0f,
+            "SetFrequency(22050 Hz) reflected by GetFinalFrequency");
+      CHECK(fmod_Channel_SetPosition(sch, 0, 2) == 0,
+            "seek to 0 before half-rate run");
+      const auto t0 = std::chrono::steady_clock::now();
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      const auto t1 = std::chrono::steady_clock::now();
+      int hpcm = -1;
+      CHECK(fmod_Channel_GetPosition(sch, &hpcm, 2) == 0,
+            "GetPosition at half rate succeeds");
+      const double sec =
+          std::chrono::duration<double>(t1 - t0).count();
+      const double expect = sec * 22050.0;
+      CHECK(hpcm >= (int)(expect * 0.6) &&
+                hpcm <= (int)(expect * 1.4) + 500,
+            "half-rate SetFrequency runs the playhead at ~0.5x");
+
+      CHECK(fmod_Channel_SetFrequency(sch, 88200.0f) == 0 &&
+                fmod_Channel_GetFinalFrequency(sch, &hz) == 0 &&
+                hz == 88200.0f,
+            "SetFrequency(88200 Hz) reflected by GetFinalFrequency");
+      CHECK(fmod_Channel_SetPosition(sch, 0, 2) == 0,
+            "seek to 0 before double-rate run");
+      const auto d0 = std::chrono::steady_clock::now();
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      const auto d1 = std::chrono::steady_clock::now();
+      int dpcm = -1;
+      CHECK(fmod_Channel_GetPosition(sch, &dpcm, 2) == 0,
+            "GetPosition at double rate succeeds");
+      const double dsec =
+          std::chrono::duration<double>(d1 - d0).count();
+      const double dexpect = dsec * 88200.0;
+      CHECK(dpcm >= (int)(dexpect * 0.6) &&
+                dpcm <= (int)(dexpect * 1.4) + 500,
+            "double-rate SetFrequency runs the playhead at ~2x realtime");
+    }
+
     int bad_unit = 0;
     CHECK(fmod_Channel_GetPosition(sch, &bad_unit, 0x40) == 28,
           "GetPosition rejects an unknown time unit");

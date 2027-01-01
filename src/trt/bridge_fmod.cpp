@@ -370,7 +370,13 @@ u64 channel_frames_locked(const fmod_channel* fc) {
   u64 frames = fc->anchor_frames;
   if (end_ns > fc->start_ns) {
     const double sec = (double)(end_ns - fc->start_ns) / 1e9;
-    frames += (u64)(sec * (double)s->rate * (double)fc->frequency);
+    // fc->frequency is the channel output rate in Hz (matching
+    // GetFinalFrequency, which falls back to 44100 when unset), not a
+    // playback-rate ratio.
+    const double channel_hz =
+        fc->frequency > 0.f ? (double)fc->frequency : 44100.0;
+    const double ratio = channel_hz / (double)s->rate;
+    frames += (u64)(sec * (double)s->rate * ratio);
   }
   const u32 frame_bytes = s->channels * s->bps;
   const u64 len = frame_bytes ? s->pcm_bytes / frame_bytes : 0;
@@ -940,7 +946,8 @@ int TRT_GUEST_ABI fmod_System_PlaySound(void* sys, void* sound,
     std::lock_guard<std::mutex> lk(g_ch_mu);
     fc->snd = &so->snd;
     fc->volume = 1.0f;
-    fc->frequency = 1.0f;
+    // Leave frequency at 0: GetFinalFrequency reports 44100 (the default)
+    // until SetFrequency supplies an explicit Hz rate.
     fc->paused = paused ? 1 : 0;
     fc->playing = 1;
     fc->voice_id = (u64)(uintptr_t)o * 2654435761ull + 1ull;
@@ -999,9 +1006,12 @@ int TRT_GUEST_ABI fmod_Channel_SetPaused(void* ch, int paused) {
     std::lock_guard<std::mutex> lk(g_ch_mu);
     const int want = paused ? 1 : 0;
     if (want && !o->ch.paused) {
-      // Freeze at the current frame, then stop the clock.
+      // Freeze at the current frame, then stop the clock (rebase start_ns so
+      // the paused calculation does not add the pre-pause elapsed interval).
+      const u64 now_ns = steady_ns();
       o->ch.anchor_frames = channel_frames_locked(&o->ch);
-      o->ch.pause_ns = steady_ns();
+      o->ch.start_ns = now_ns;
+      o->ch.pause_ns = now_ns;
     } else if (!want && o->ch.paused) {
       // Resume from the frozen frame: rebase the anchor to "now".
       o->ch.start_ns = steady_ns();
@@ -1033,7 +1043,8 @@ int TRT_GUEST_ABI fmod_Channel_SetFrequency(void* ch, float freq) {
     std::lock_guard<std::mutex> lk(g_ch_mu);
     // Re-anchor so changing the rate does not make the playhead jump.
     o->ch.anchor_frames = channel_frames_locked(&o->ch);
-    o->ch.frequency = freq > 0.f ? freq : 1.f;
+    // Store Hz (0 resets GetFinalFrequency to its 44100 default).
+    o->ch.frequency = freq > 0.f ? freq : 0.f;
     o->ch.start_ns = steady_ns();
     o->ch.pause_ns = o->ch.start_ns;
   }

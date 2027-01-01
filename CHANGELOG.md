@@ -103,11 +103,15 @@
   reports a real per-channel playhead (previously hard-coded 0), with
   `FMOD_TIMEUNIT_MS`, `PCM`, `PCMBYTES` and `RAWBYTES` honored symmetrically by
   `FMOD_Sound_GetLength` and `FMOD_Channel_SetPosition`; seeking feeds the next
-  mixer submit from the requested frame, and pause/resume freezes and rebases
-  the clock. The C export is registered in the bridge table (missing before)
-  and mapped in the PE32 stdcall arity table for `fmod.dll`/`fmodex.dll`.
-  `tests/test_fmod.cpp` covers stream length, advancing MS/PCM position, seeks,
-  pause/resume, MP3 memory streams, and PE32 routing; no Xbox hardware proof.
+  mixer submit from the requested frame, and   pause/resume freezes and rebases
+  the clock. Channel frequency stays in Hz (`SetFrequency`/`GetFinalFrequency`
+  keep their existing contract) and scales the playhead as `channel Hz / sound
+  rate`, so `PlaySound` still reports 44100 Hz and `SetFrequency(Hz)` changes
+  playback speed without drifting position arithmetic. The C export is
+  registered in the bridge table (missing before) and mapped in the PE32
+  stdcall arity table for `fmod.dll`/`fmodex.dll`. `tests/test_fmod.cpp` covers
+  stream length, advancing MS/PCM position, seeks, pause/resume, Hz frequency
+  scaling, MP3 memory streams, and PE32 routing; no Xbox hardware proof.
 
 ## [0.2.5.12] — Cuphead rendering and input
 
