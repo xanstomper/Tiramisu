@@ -432,6 +432,13 @@ LONG WINAPI mono_veh(EXCEPTION_POINTERS* ep) {
                     (unsigned long)code, address, repeats);
       mono_log(line);
     }
+    if (code == EXCEPTION_ACCESS_VIOLATION) {
+      static volatile LONG s_av_dump = 0;
+      if (InterlockedCompareExchange(&s_av_dump, 1, 0) == 0) {
+        trt_trace("TRACE VEH: managed AV, requesting Mono thread dump");
+        mono_threads_request_thread_dump();
+      }
+    }
   }
   return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -499,25 +506,27 @@ int jit_init_filter(EXCEPTION_POINTERS* ep) {
 // WindowsIme construction succeeds and text input stays keyboard/pad.
 extern "C" {
 void* ImeUi_Initialize(void* hwnd, int enabled) {
-  static unsigned char ime_state[256] = {};
-  char line[128];
-  snprintf(line, sizeof(line), "relogic: ImeUi_Initialize hwnd=%p enabled=%d -> state %p", hwnd, enabled, (void*)ime_state);
+  char line[160];
+  std::snprintf(line, sizeof(line),
+                "relogic: ImeUi_Initialize hwnd=%p enabled=%d -> 0 (no IME)",
+                hwnd, enabled);
   mono_log(line);
-  return ime_state;
+  trt_trace("TRACE relogic ImeUi_Initialize");
+  return nullptr;
 }
-void ImeUi_Shutdown(void) {}
-void ImeUi_Uninitialize(void) {}
-void ImeUi_Enable(void) {}
-void ImeUi_Disable(void) {}
-int ImeUi_IsEnabled(void) { return 0; }
-void ImeUi_SetCompositionString(const char* t) { (void)t; }
-const char* ImeUi_GetCompositionString(void) { return ""; }
-void ImeUi_OnFocus(void) {}
-void ImeUi_OnUnfocus(void) {}
-void ImeUi_SetEnabled(int enabled) { (void)enabled; }
-int ImeUi_GetEnabled(void) { return 0; }
-void ImeUi_SetTextInputRect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
-int ImeUi_IsComposing(void) { return 0; }
+void ImeUi_Shutdown(void) { mono_log("relogic: ImeUi_Shutdown"); }
+void ImeUi_Uninitialize(void) { mono_log("relogic: ImeUi_Uninitialize"); }
+void ImeUi_Enable(void) { mono_log("relogic: ImeUi_Enable"); }
+void ImeUi_Disable(void) { mono_log("relogic: ImeUi_Disable"); }
+int ImeUi_IsEnabled(void) { mono_log("relogic: ImeUi_IsEnabled -> 0"); return 0; }
+void ImeUi_SetCompositionString(const char* t) { (void)t; mono_log("relogic: ImeUi_SetCompositionString"); }
+const char* ImeUi_GetCompositionString(void) { mono_log("relogic: ImeUi_GetCompositionString -> empty"); return ""; }
+void ImeUi_OnFocus(void) { mono_log("relogic: ImeUi_OnFocus"); }
+void ImeUi_OnUnfocus(void) { mono_log("relogic: ImeUi_OnUnfocus"); }
+void ImeUi_SetEnabled(int enabled) { char line[96]; std::snprintf(line, sizeof(line), "relogic: ImeUi_SetEnabled %d", enabled); mono_log(line); }
+int ImeUi_GetEnabled(void) { mono_log("relogic: ImeUi_GetEnabled -> 0"); return 0; }
+void ImeUi_SetTextInputRect(int x, int y, int w, int h) { char line[128]; std::snprintf(line, sizeof(line), "relogic: ImeUi_SetTextInputRect %d %d %d %d", x, y, w, h); mono_log(line); }
+int ImeUi_IsComposing(void) { mono_log("relogic: ImeUi_IsComposing -> 0"); return 0; }
 }
 void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   (void)user_data;
@@ -550,6 +559,22 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   mono_dllmap_insert(nullptr, "CSteamworks", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "ReLogic.Native", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "ReLogic.Native.dll", nullptr, "__Internal", nullptr);
+  {
+    static volatile LONG s_ime_probe = 0;
+    if (InterlockedCompareExchange(&s_ime_probe, 1, 0) == 0) {
+      HMODULE self = GetModuleHandleW(nullptr);
+      const char* ime[] = {"ImeUi_Initialize", "ImeUi_Uninitialize",
+                           "ImeUi_Enable", "ImeUi_Disable", "ImeUi_IsEnabled",
+                           "ImeUi_GetEnabled", "ImeUi_IsComposing",
+                           "ImeUi_OnFocus", "ImeUi_OnUnfocus"};
+      char line[160];
+      for (const char* sym : ime) {
+        std::snprintf(line, sizeof(line), "relogic export %s: %s", sym,
+                      GetProcAddress(self, sym) ? "FOUND" : "MISSING");
+        mono_log(line);
+      }
+    }
+  }
   mono_dllmap_insert(nullptr, "sdkencryptedappticket", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "System.Native", nullptr, "__Internal", nullptr);
   // Terraria's managed WindowsLaunch P/Invokes kernel32!LoadLibraryEx to
@@ -1344,6 +1369,7 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
                   (unsigned long)g_jit_fault.code, g_jit_fault.address);
     mono_log(ex);
     trt_trace(ex);
+    mono_threads_request_thread_dump();
     exec_rc = -999;
   }
   trt_trace("TRACE mono_jit_exec returned");
