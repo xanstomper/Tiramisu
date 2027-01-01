@@ -202,11 +202,33 @@ without needing it again.
 | Web install fails with a signature error | Use the command-line installer (Step 4). |
 | Error `0x8007000B` | Wrong pair. `Tiramisu.msix` needs `dev.cer`; KBM needs `edge-dev.cer`. |
 | Tiramisu opens then closes instantly | Make sure "Treat UWP apps as games by default" is ON (Step 2). |
-| Install says success but the app shows 0 MB / never launches | Remove Tiramisu completely first (Device Portal → uninstall; back up saves first), then install the `.msix` again. See [troubleshooting.md](troubleshooting.md). |
+| Install says success but the app shows 0 MB / never launches, or launch shows `0x8004090A` | Remove Tiramisu completely first (Device Portal → uninstall; back up saves first), restart the console, then install the `.msix` again. Do not install the same version twice over itself. The installer now verifies the package list and fails with a named error if registration stayed stale. See [troubleshooting.md](troubleshooting.md). |
 | LAN page (`:9127`) does not load | Same Wi-Fi as the Xbox, and use `http://` (not `https://`). |
 | USB drive appears but the game folder is missing | Put a complete game ZIP in `TiramisuGames` on the USB drive and look under **Transfer**. |
 | Device Portal has no `TiramisuGames` folder | Start the updated app once, then open LocalState for the edition you started. |
 | Portal ZIP stays in the drop folder | Verify that the upload finished, the ZIP contains the game executable, the title name is available, and internal storage has room to extract it. |
+
+### If the app shows 0 MB or launch fails with `0x8004090A`
+
+This is a stale console registration, not a download problem. The package
+installed, but the console kept an older broken entry and never unpacked the
+new payload.
+
+1. Back up your saves in the LAN dashboard (Saves & Support → Backup Saves).
+2. In Device Portal, uninstall **Tiramisu** completely. Removing the package
+   wipes LocalState, including games and saves.
+3. Restart the Xbox from Dev Home.
+4. Install the `.msix` again. Do not install the same version over itself —
+   Dev Mode refuses that and can leave the 0 MB shell. Use a newer release or
+   uninstall first.
+5. The command-line installer (`bash tools/deploy.sh install ...`) checks the
+   MSIX identity and confirms the new version appears in the console's package
+   list. If it prints `stale/0 MB registration`, the console still has the old
+   entry; uninstall, restart, and retry.
+
+If the same error appears after a clean install, include the exact error code,
+the Tiramisu version, and whether you installed the normal or KBM edition when
+you file the issue.
 
 More problems: see [troubleshooting.md](troubleshooting.md).
 

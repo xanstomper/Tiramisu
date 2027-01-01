@@ -67,6 +67,11 @@ find "$out/layout/Assets" -type f ! -name 'StoreLogo.png' \
   ! -name 'SplashScreen.png' -delete
 find "$out/layout/Assets" -type d -empty -delete
 
+# Fail here, not on the console: every manifest asset must exist, every
+# referenced path must be a real non-empty file, and no link may be packed.
+bash "$here/tools/check_mono_layout.sh" "$out/layout/mono"
+python3 "$here/tools/check_package_layout.py" "$out/layout" --require-mono
+
 # ---- test cert (never committed; subject == Publisher) ----------------------
 # Compare the cert with the staged manifest Publisher in RFC2253 order.
 # The slash-delimited openssl req argument uses a different order and syntax.
@@ -144,16 +149,10 @@ fi
 # Mono facade check: v0.2.71.0 shipped without mono/4.5/System.dll because the
 # Debian symlink farm was copied as links and makemsix dropped them; Celeste and
 # every FNA title then died with BadImageFormatException. Assert the real bytes.
-for mono_asm in mscorlib System System.Core System.Xml; do
-  m="/tmp/msix-rt.$$/mono/4.5/$mono_asm.dll"
-  if [[ ! -f "$m" ]]; then
-    echo "FATAL: mono/4.5/$mono_asm.dll absent from the packed MSIX (cp -rL in build-host.sh)" >&2
-    exit 4
-  fi
-  msize=$(stat -c %s "$m")
-  [[ "$msize" -gt 65536 ]] \
-    || { echo "FATAL: mono/4.5/$mono_asm.dll is $msize bytes in the packed MSIX" >&2; exit 4; }
-done
+bash "$here/tools/check_mono_layout.sh" "/tmp/msix-rt.$$/mono" \
+  || { echo "FATAL: packed MSIX has no usable Mono framework" >&2; exit 4; }
+python3 "$here/tools/check_package_layout.py" "/tmp/msix-rt.$$" --require-mono \
+  || { echo "FATAL: packed MSIX failed layout checks" >&2; exit 4; }
 echo "Mono framework facades present in the packed MSIX (mscorlib/System/System.Core/System.Xml)"
 rm -rf "/tmp/msix-rt.$$"
 

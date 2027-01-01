@@ -247,14 +247,7 @@ mkdir -p "$out/layout/mono" "$out/layout/etc/mono"
 cp -rL "$MONO_FW/4.5" "$out/layout/mono/"
 [[ -d "$MONO_FW/gac" ]] && cp -rL "$MONO_FW/gac" "$out/layout/mono/"
 # Packaging gate: a linked-away facade must fail here, not on a user's console.
-for mono_asm in mscorlib System System.Core System.Xml; do
-  f="$out/layout/mono/4.5/$mono_asm.dll"
-  [[ -f "$f" && ! -L "$f" ]] \
-    || { echo "ERROR: mono/4.5/$mono_asm.dll missing or still a symlink (make sure cp -rL is in use)" >&2; exit 6; }
-  size=$(stat -c %s "$f")
-  [[ "$size" -gt 65536 ]] \
-    || { echo "ERROR: mono/4.5/$mono_asm.dll is $size bytes - truncated/dereferenced copy" >&2; exit 6; }
-done
+bash "$here/tools/check_mono_layout.sh" "$out/layout/mono"
 [[ -f /etc/mono/config ]] && cp /etc/mono/config "$out/layout/etc/mono/config"
 # FNA substitutes for XNA 4.0 (Celeste and other managed XNA titles). The
 # offline gate sets mono_host.cfg.assemblies_path to third_party/fna/out;
@@ -287,6 +280,12 @@ if "XanTiramisuInternal" not in txt:
 open(p, "w").write(txt)
 PYCFG
 echo "Mono framework packaged: $(du -sh "$out/layout/mono" | cut -f1) assemblies + config"
+
+# --- 2d2. package sanity: real identity/executable, no dropped links or
+#          zero-byte payload. Assets are staged by tools/pack.sh, so the
+#          asset-reference check runs there and on the packed MSIX instead.
+python3 "$here/tools/check_package_layout.py" "$out/layout" \
+  --manifest "$here/package/AppxManifest.xml" --skip-assets
 
 # --- 2e. explicit check: FAudio is in the UWP link (Path B step 6). The
 #         link above already proves the objects exist and resolve

@@ -2,6 +2,28 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Packaging assertions (issue #15):** added `tools/check_package_layout.py`,
+  which fails on a missing/invalid manifest identity, missing or corrupt
+  manifest assets, a non-PE32+ / wrong-architecture / non-GUI application
+  executable, symlinks (makemsix drops them), zero-byte files, and a missing or
+  truncated Mono framework. `tools/build-host.sh` and `tools/pack.sh` run it
+  before signing and again on the packed MSIX round-trip; the offline gate now
+  runs its regression tests plus the Mono facade gate.
+- **Install verification (issue #15):** `tools/deploy.sh` and
+  `tools/console.py` read the uploaded MSIX identity, refuse a same-version
+  reinstall that can leave a stale 0 MB registration, and after the portal says
+  the install finished they require the new package to appear in
+  `/api/app/packagemanager/packages`. A stale state answer now exits non-zero
+  with `stale/0 MB registration` instead of printing `INSTALL OK`.
+  `DP_FORCE_REINSTALL=1` / `--replace` can remove the same version first, which
+  wipes LocalState.
+- **Docs (issue #15):** documented the 0 MB / `0x8004090A` stale-registration
+  path in `docs/BEGINNER-INSTALL.md` and `docs/troubleshooting.md`, including
+  why same-version reinstalls must be avoided and how the installers now verify
+  the result. The packaged 0.2.45.0 MSIX was inspected offline: its signature
+  matches `dev.cer`, and the manifest/assets/Mono payload are present; the
+  remaining failure is the console-side stale registration, not a broken
+  release archive.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

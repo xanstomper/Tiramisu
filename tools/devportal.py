@@ -34,10 +34,34 @@ import ssl
 import time
 import urllib.parse
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 
 
 class DevicePortalError(RuntimeError):
     pass
+
+
+def package_identity(package_path):
+    """Read Name/Version/ProcessorArchitecture from an .msix/.appx manifest."""
+    try:
+        with zipfile.ZipFile(package_path) as archive:
+            manifest = archive.read("AppxManifest.xml")
+        root = ET.fromstring(manifest)
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError) as exc:
+        raise DevicePortalError(
+            f"{package_path}: cannot read AppxManifest.xml: {exc}")
+    identity = root.find("{*}Identity")
+    if identity is None:
+        raise DevicePortalError(
+            f"{package_path}: AppxManifest.xml has no <Identity>")
+    values = [identity.get(key) for key in
+              ("Name", "Version", "ProcessorArchitecture")]
+    if not all(values):
+        raise DevicePortalError(
+            f"{package_path}: manifest Identity is missing "
+            "Name/Version/ProcessorArchitecture")
+    return tuple(values)
 
 
 class DevicePortal:
@@ -129,6 +153,47 @@ class DevicePortal:
                 return pkg
         return None
 
+    def find_package_exact(self, name, version, architecture):
+        """Find the exact Name/Version/Arch package, not merely the family."""
+        prefix = f"{name}_{version}_{architecture}__"
+        for pkg in self.packages():
+            full = pkg.get("PackageFullName", "")
+            if full.startswith(prefix):
+                return pkg
+            if (pkg.get("Name") == name and pkg.get("Version") == version
+                    and f"_{architecture}_" in full):
+                return pkg
+        return None
+
+    def wait_for_installed(self, name, version, architecture,
+                           wait_seconds=60):
+        deadline = time.time() + max(0.0, wait_seconds)
+        while True:
+            package = self.find_package_exact(name, version, architecture)
+            if package:
+                return package
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return None
+            time.sleep(min(2.0, remaining))
+
+    def uninstall(self, package_full, wait_seconds=120):
+        query = urllib.parse.urlencode({"package": package_full})
+        status, data = self.call(
+            "DELETE", "/api/app/packagemanager/package?" + query)
+        if status not in (200, 202, 204):
+            raise DevicePortalError(
+                f"uninstall {package_full}: HTTP {status} {data[:300]!r}")
+        deadline = time.time() + wait_seconds
+        while time.time() < deadline:
+            time.sleep(2)
+            if not any(pkg.get("PackageFullName") == package_full
+                       for pkg in self.packages()):
+                return
+        raise DevicePortalError(
+            f"uninstall {package_full} did not finish in "
+            f"{wait_seconds // 60} minutes")
+
     @staticmethod
     def _multipart(files):
         """files: [(field, filename, bytes)] -> (body, content-type)."""
@@ -146,9 +211,27 @@ class DevicePortal:
         chunks.append(f"--{boundary}--\r\n".encode())
         return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
-    def install(self, package_path, extras=(), wait_seconds=1200):
-        """Upload an .msix with its dependency packages + certificate, then
-        poll /api/app/packagemanager/state until it resolves."""
+    def install(self, package_path, extras=(), wait_seconds=1200,
+                replace=False, verify_seconds=60):
+        """Upload an .msix + certificate, wait for state, then prove the new
+        package is actually in the console's installed-package list.
+
+        A stale same-version registration can make the portal answer success
+        while leaving a 0 MB shell, so success here is never taken from the
+        state endpoint alone.
+        """
+        name, version, architecture = package_identity(package_path)
+        existing = self.find_package_exact(name, version, architecture)
+        if existing:
+            if not replace:
+                raise DevicePortalError(
+                    f"{existing.get('PackageFullName', name)} is already "
+                    "installed at the same version. Xbox Dev Mode refuses a "
+                    "same-version reinstall and can leave a 0 MB shell; "
+                    "uninstall it first (back up saves) or pass --replace to "
+                    "remove it now.")
+            self.uninstall(existing["PackageFullName"])
+
         files = []
         for path in [package_path, *extras]:
             with open(path, "rb") as handle:
@@ -170,6 +253,14 @@ class DevicePortal:
                 continue
             result = json.loads(data) if data else {}
             if status == 200 and result.get("Success", True):
+                package = self.wait_for_installed(
+                    name, version, architecture, verify_seconds)
+                if package is None:
+                    raise DevicePortalError(
+                        f"portal reported success but {name} {version} "
+                        f"{architecture} is not listed as installed. The "
+                        "console kept a stale/0 MB registration; uninstall "
+                        "Tiramisu, restart the console, and install again.")
                 return result
             raise DevicePortalError(
                 f"install failed: HTTP {status} {result or data[:300]!r}")

@@ -88,28 +88,36 @@ class ConsoleState:
         self.files = {}             # (package, "\\path", "name") -> bytes
         self.install_polls = 0      # 204s to answer before success
         self.install_ok = True
+        self.list_after_install = True  # false = stale 0 MB registration
+        self.uninstalled = []       # package full names removed via DELETE
         self.launches = []          # decoded package full names
         self.csrf = "fake-csrf-token"
         self.send_csrf_cookie = True   # a console with auth off may omit it
 
     # ---- helpers ---------------------------------------------------------
 
-    def package_full(self):
-        return f"{self.app}_{APP_VERSION}_x64__8wekyb3d8bbwe"
+    def package_full(self, version=None):
+        return (f"{self.app}_{version or APP_VERSION}_x64__"
+                "8wekyb3d8bbwe")
 
-    def add_package(self):
-        full = self.package_full()
+    def add_package(self, version=None):
+        full = self.package_full(version)
         self.packages = [p for p in self.packages
                          if not p["PackageFullName"].startswith(self.app)]
         self.packages.append({
             "PackageFullName": full,
             "PackageFamilyName": self.app + "_8wekyb3d8bbwe",
             "PackageRelativeId": "App",
-            "Version": APP_VERSION,
+            "Version": version or APP_VERSION,
             "Name": self.app,
         })
         self.folders.add((full, "\\LocalState"))
         return full
+
+    def remove_package(self, package_full):
+        self.uninstalled.append(package_full)
+        self.packages = [p for p in self.packages
+                         if p.get("PackageFullName") != package_full]
 
     @staticmethod
     def norm(path):
@@ -219,12 +227,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"InstalledPackages": state.packages})
 
         if path == "/api/app/packagemanager/package":
+            if method == "DELETE":
+                full = query.get("package", [""])[0]
+                state.remove_package(full)
+                return self._send(204)
             parts = parse_multipart(body, self.headers.get("Content-Type", ""))
             names = sorted(name for _, name, data in parts if name and data)
             if not any(n.endswith(".msix") or n.endswith(".appx")
                        for n in names):
                 return self._send(400, {"Error": "no package in upload"})
-            state.add_package()
+            if state.list_after_install:
+                state.add_package()
             state.install_polls = 2
             state.last_install = names
             return self._send(202, {"Error": "", "Success": True})

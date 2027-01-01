@@ -9,7 +9,8 @@
 Commands
     info      console identity (auth + CSRF sanity check)
     packages  installed packages
-    install   upload out/Tiramisu.msix (+ certificate) and wait for the result
+    install   upload out/Tiramisu.msix (+ certificate), wait for the result,
+              then verify the new package appears in the console list
     upload    push a staged game into the app's LocalState\\games\\<Name>
     launch    start the app (it lists the shelf and launches the game)
     stop      force-stop the app
@@ -62,6 +63,12 @@ def build_parser():
     parser.add_argument("--cert", default=os.path.join(REPO, "out", "dev.cer"))
     parser.add_argument("--extra", action="append", default=[],
                         help="extra .appx/.cer to install alongside (repeatable)")
+    parser.add_argument("--replace", action="store_true",
+                        help="uninstall the exact same version first (wipes "
+                             "its LocalState; back up saves)")
+    parser.add_argument("--verify-seconds", type=float, default=60.0,
+                        help="seconds to wait for the package list to show "
+                             "the new version (default 60)")
     parser.add_argument("--game", default=None,
                         help="staged game folder, e.g. staging/Factorio")
     parser.add_argument("--remote", default=None,
@@ -153,9 +160,10 @@ def cmd_install(wdp, args):
         wdp.stop(existing)
         log(f"stopping {existing.get('PackageFullName')}")
     log(f"installing {os.path.basename(args.msix)} ...")
-    wdp.install(args.msix, extras)
+    wdp.install(args.msix, extras, replace=args.replace,
+                verify_seconds=args.verify_seconds)
     package = wdp.find_package(args.app)
-    log(f"installed: {package['PackageFullName'] if package else '(not listed?)'}")
+    log(f"installed and verified: {package['PackageFullName'] if package else '(not listed?)'}")
 
 
 def cmd_upload(wdp, args):

@@ -15,13 +15,26 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from fake_portal import FakePortal  # noqa: E402
+from fake_portal import APP_VERSION, FakePortal  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 CONSOLE = os.path.join(REPO, "tools", "console.py")
+
+MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+  <Identity Name="Xan.Tiramisu" Publisher="CN=TiramisuDev"
+            Version="{version}" ProcessorArchitecture="x64" />
+</Package>
+"""
+
+
+def write_msix(path, version=APP_VERSION):
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("AppxManifest.xml", MANIFEST.format(version=version))
 
 
 def run(*args, expect=0):
@@ -39,8 +52,7 @@ class ConsolePipelineTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="console-e2e-")
         self.msix = os.path.join(self.tmp, "Tiramisu.msix")
         self.cert = os.path.join(self.tmp, "dev.cer")
-        with open(self.msix, "wb") as handle:
-            handle.write(b"PK\x03\x04 fake msix payload" * 64)
+        write_msix(self.msix)
         with open(self.cert, "wb") as handle:
             handle.write(b"-----BEGIN CERTIFICATE-----\nfake\n")
 
@@ -150,6 +162,45 @@ class ConsolePipelineTest(unittest.TestCase):
                        expect=None)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("install failed", proc.stderr)
+
+    def test_same_version_reinstall_is_refused(self):
+        """A same-version reinstall is what leaves the stale 0 MB shell; the
+        client must name it instead of uploading over the top and reporting
+        success from the old state."""
+        with FakePortal(user="dev", password="dev") as portal:
+            portal.state.add_package()
+            proc = run("install", *self.common(portal), "--msix", self.msix,
+                       expect=None)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("already installed at the same version", proc.stderr)
+            self.assertFalse(hasattr(portal.state, "last_install"))
+
+    def test_stale_success_is_not_reported_as_installed(self):
+        with FakePortal(user="dev", password="dev") as portal:
+            portal.state.list_after_install = False
+            portal.state.install_polls = 0
+            proc = run("install", *self.common(portal), "--msix", self.msix,
+                       "--verify-seconds", "0.2", expect=None)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("stale/0 MB registration", proc.stderr)
+
+    def test_replace_removes_same_version_first(self):
+        with FakePortal(user="dev", password="dev") as portal:
+            old = portal.state.add_package()
+            portal.state.install_polls = 0
+            run("install", *self.common(portal), "--msix", self.msix,
+                "--replace", "--verify-seconds", "1")
+            self.assertIn("Tiramisu.msix", portal.state.last_install)
+            self.assertIn(old, portal.state.uninstalled)
+
+    def test_update_from_older_version_is_allowed(self):
+        with FakePortal(user="dev", password="dev") as portal:
+            portal.state.add_package(version="0.2.45.0")
+            portal.state.install_polls = 0
+            run("install", *self.common(portal), "--msix", self.msix,
+                "--verify-seconds", "1")
+            versions = [p["Version"] for p in portal.state.packages]
+            self.assertEqual(versions, [APP_VERSION])
 
     def test_game_must_exist(self):
         with FakePortal(user="dev", password="dev") as portal:

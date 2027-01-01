@@ -1548,6 +1548,13 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
 python3 tools/wine_coverage_ratchet.py --check
 python3 tests/py_tools/test_wine_coverage_ratchet.py
 
+# --- 50d. Package layout assertions (issue #15): manifest identity/assets,
+#          real PE executable, no symlinks or zero-byte payload, real Mono
+#          facades. The same checker runs from build-host.sh and pack.sh, so
+#          a package cannot reach a console with a dropped payload. ---
+python3 tests/py_tools/test_package_layout.py
+bash tools/test_mono_facade_gate.sh
+
 # --- 51. waveOut is a REAL device: enumerable, readable caps, PCM-only open,
 #         and write/prepare/position honour the WAVEHDR contract ---
 clang++ -std=c++20 -O2 -Wall -no-pie \
