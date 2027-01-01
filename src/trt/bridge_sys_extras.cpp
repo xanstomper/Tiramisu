@@ -854,27 +854,709 @@ int TRT_GUEST_ABI k32_ProcessIdToSessionId(u32 pid, u32* sid) {
 }
 
 // ---- 7. vulkan-1.dll now implemented in bridge_vulkan.cpp ---------------------
-std::atomic<bool> g_comdlg_logged{false};
 std::atomic<bool> g_wintrust_logged{false};
 
-// ---- 8. comdlg32.dll — honest user-cancel / no desktop common dialogs --------
+// ---- 8. comdlg32.dll — honest user-cancel, validated structs, real
+// GetFileTitle, and the IFileOpenDialog/IFileSaveDialog COM cancel object.
+//
+// There is no desktop common-dialog surface on Xbox and no printer, so
+// every dialog here ends the way a user pressing Cancel ends it on
+// Windows: FALSE (or NULL / PD_RESULT_CANCEL / ERROR_CANCELLED) with
+// CommDlgExtendedError()==0. A file is NEVER reported chosen. What this
+// slice adds over the old blanket stub is the documented failure shape
+// around that cancel: lStructSize is validated per struct (both the x86
+// and x64 layouts a guest can pass), a NULL struct is
+// CDERR_INITIALIZATION, a wrong size is CDERR_STRUCTSIZE, PrintDlg with
+// PD_RETURNDEFAULT names PDERR_NODEFAULTPRN (no printer exists), and the
+// extended error is per-thread and cleared on entry like the real DLL.
+// A real picker needs a host UI surface (loader) — parked, named in the
+// log line every cancel emits.
 
-int TRT_GUEST_ABI cdlg_fail_bool(void*) {
-  if (!g_comdlg_logged.exchange(true, std::memory_order_relaxed)) {
-    trt_core_log("[comdlg32] desktop common file/color/font dialog unavailable on Xbox");
+// CommDlgExtendedError codes (commdlg.h).
+constexpr u32 kCDErrStructSize = 0x0001;       // CDERR_STRUCTSIZE
+constexpr u32 kCDErrInitialization = 0x0002;   // CDERR_INITIALIZATION
+constexpr u32 kPDErrNoDefaultPrn = 0x1008;     // PDERR_NODEFAULTPRN
+constexpr u32 kFRErrBufferLengthZero = 0x4001; // FRERR_BUFFERLENGTHZERO
+constexpr i32 kHrCancelled = (i32)0x800704C7u; // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+constexpr i32 kHrFail = (i32)0x80004005u;      // E_FAIL
+constexpr i32 kHrNotImpl = (i32)0x80004001u;   // E_NOTIMPL
+
+thread_local u32 t_cdlg_ext_error = 0;
+
+void cdlg_log_cancel(const char* name, const char* detail) {
+  char line[320];
+  snprintf(line, sizeof(line),
+           "[comdlg32] %s -> user-cancel (no desktop dialog/printer on "
+           "Xbox; nothing chosen)%s%s",
+           name, detail && detail[0] ? " " : "", detail ? detail : "");
+  trt_core_log(line);
+}
+
+// Validate lStructSize against the canonical sizes for this struct.
+// Returns the size on success, 0 after setting the extended error.
+u32 cdlg_validate(const char* name, const void* p, const u32* sizes,
+                  int count) {
+  t_cdlg_ext_error = 0;
+  if (!p) {
+    t_cdlg_ext_error = kCDErrInitialization;
+    char line[192];
+    snprintf(line, sizeof(line),
+             "[comdlg32] %s(NULL) -> FALSE CDERR_INITIALIZATION", name);
+    trt_core_log(line);
+    return 0;
   }
-  trt_SetLastError(0);
+  const u32 size = *(const u32*)p;
+  for (int i = 0; i < count; ++i)
+    if (size == sizes[i]) return size;
+  t_cdlg_ext_error = kCDErrStructSize;
+  char line[224];
+  snprintf(line, sizeof(line),
+           "[comdlg32] %s(lStructSize=%u) -> FALSE CDERR_STRUCTSIZE "
+           "(expected %u%s)",
+           name, size, sizes[count - 1],
+           count > 1 ? " or the other-bitness layout" : "");
+  trt_core_log(line);
   return 0;
 }
 
-void* TRT_GUEST_ABI cdlg_fail_ptr(void*) {
-  if (!g_comdlg_logged.exchange(true, std::memory_order_relaxed)) {
-    trt_core_log("[comdlg32] desktop common find/replace dialog unavailable on Xbox");
+// Bounded, sanitized copy of a guest u16 string for the log line, so
+// telemetry shows what the game tried to open without trusting the
+// pointer beyond a fixed scan.
+void cdlg_log_str16(const u16* s, char* out, int cap) {
+  int o = 0;
+  if (s) {
+    for (int i = 0; i < 64 && s[i] && o + 1 < cap; ++i) {
+      const u16 c = s[i];
+      out[o++] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+    }
   }
-  return nullptr;
+  out[o] = 0;
+}
+void cdlg_log_str8(const char* s, char* out, int cap) {
+  int o = 0;
+  if (s) {
+    for (int i = 0; i < 64 && s[i] && o + 1 < cap; ++i) {
+      const unsigned char c = (unsigned char)s[i];
+      out[o++] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+    }
+  }
+  out[o] = 0;
 }
 
-u32 TRT_GUEST_ABI cdlg_CommDlgExtendedError(void) { return 0; }
+// OPENFILENAME (A and W share the layout): x86 88 (76 = VERSION_400),
+// x64 152 (136 = VERSION_400). Field offsets below are the x64 layout,
+// read only when the guest declared that size.
+int cdlg_open_save(const char* name, void* p, bool wide) {
+  static const u32 kSizes[] = {76, 88, 136, 152};
+  const u32 size = cdlg_validate(name, p, kSizes, 4);
+  if (!size) {
+    trt_SetLastError(0);
+    return 0;
+  }
+  char detail[192] = {};
+  if (size == 152) {
+    const u8* b = (const u8*)p;
+    char filter[72], dir[72], title[72];
+    if (wide) {
+      cdlg_log_str16(*(const u16* const*)(b + 24), filter, sizeof(filter));
+      cdlg_log_str16(*(const u16* const*)(b + 80), dir, sizeof(dir));
+      cdlg_log_str16(*(const u16* const*)(b + 88), title, sizeof(title));
+    } else {
+      cdlg_log_str8(*(const char* const*)(b + 24), filter, sizeof(filter));
+      cdlg_log_str8(*(const char* const*)(b + 80), dir, sizeof(dir));
+      cdlg_log_str8(*(const char* const*)(b + 88), title, sizeof(title));
+    }
+    snprintf(detail, sizeof(detail), "filter='%s' initialDir='%s' title='%s'",
+             filter, dir, title);
+  }
+  cdlg_log_cancel(name, detail);
+  trt_SetLastError(0);
+  return 0;
+}
+int TRT_GUEST_ABI cdlg_GetOpenFileNameW(void* p) {
+  return cdlg_open_save("GetOpenFileNameW", p, true);
+}
+int TRT_GUEST_ABI cdlg_GetOpenFileNameA(void* p) {
+  return cdlg_open_save("GetOpenFileNameA", p, false);
+}
+int TRT_GUEST_ABI cdlg_GetSaveFileNameW(void* p) {
+  return cdlg_open_save("GetSaveFileNameW", p, true);
+}
+int TRT_GUEST_ABI cdlg_GetSaveFileNameA(void* p) {
+  return cdlg_open_save("GetSaveFileNameA", p, false);
+}
+
+// CHOOSECOLOR x86 36 / x64 72; CHOOSEFONT x86 60 / x64 104.
+int cdlg_simple_cancel(const char* name, void* p, const u32* sizes,
+                       int count) {
+  if (!cdlg_validate(name, p, sizes, count)) {
+    trt_SetLastError(0);
+    return 0;
+  }
+  cdlg_log_cancel(name, "");
+  trt_SetLastError(0);
+  return 0;
+}
+int TRT_GUEST_ABI cdlg_ChooseColorW(void* p) {
+  static const u32 k[] = {36, 72};
+  return cdlg_simple_cancel("ChooseColorW", p, k, 2);
+}
+int TRT_GUEST_ABI cdlg_ChooseColorA(void* p) {
+  static const u32 k[] = {36, 72};
+  return cdlg_simple_cancel("ChooseColorA", p, k, 2);
+}
+int TRT_GUEST_ABI cdlg_ChooseFontW(void* p) {
+  static const u32 k[] = {60, 104};
+  return cdlg_simple_cancel("ChooseFontW", p, k, 2);
+}
+int TRT_GUEST_ABI cdlg_ChooseFontA(void* p) {
+  static const u32 k[] = {60, 104};
+  return cdlg_simple_cancel("ChooseFontA", p, k, 2);
+}
+
+// PRINTDLG x86 68 / x64 120, Flags at +20/+40. PAGESETUPDLG x86 84 /
+// x64 128, Flags at +16/+32. PD_RETURNDEFAULT / PSD_RETURNDEFAULT
+// (0x400) asks for the default printer without a dialog: no printer
+// exists on the console, so that is PDERR_NODEFAULTPRN, not a cancel.
+int cdlg_print(const char* name, void* p, const u32* sizes, int count,
+               int flags_off_x86, int flags_off_x64) {
+  const u32 size = cdlg_validate(name, p, sizes, count);
+  if (!size) {
+    trt_SetLastError(0);
+    return 0;
+  }
+  const int off = (size == sizes[count - 1]) ? flags_off_x64 : flags_off_x86;
+  const u32 flags = *(const u32*)((const u8*)p + off);
+  if (flags & 0x400u) {
+    t_cdlg_ext_error = kPDErrNoDefaultPrn;
+    char line[224];
+    snprintf(line, sizeof(line),
+             "[comdlg32] %s(PD_RETURNDEFAULT) -> FALSE "
+             "PDERR_NODEFAULTPRN (no printer on Xbox)",
+             name);
+    trt_core_log(line);
+    trt_SetLastError(0);
+    return 0;
+  }
+  cdlg_log_cancel(name, "(no printer)");
+  trt_SetLastError(0);
+  return 0;
+}
+int TRT_GUEST_ABI cdlg_PrintDlgW(void* p) {
+  static const u32 k[] = {68, 120};
+  return cdlg_print("PrintDlgW", p, k, 2, 20, 40);
+}
+int TRT_GUEST_ABI cdlg_PrintDlgA(void* p) {
+  static const u32 k[] = {68, 120};
+  return cdlg_print("PrintDlgA", p, k, 2, 20, 40);
+}
+int TRT_GUEST_ABI cdlg_PageSetupDlgW(void* p) {
+  static const u32 k[] = {84, 128};
+  return cdlg_print("PageSetupDlgW", p, k, 2, 16, 32);
+}
+int TRT_GUEST_ABI cdlg_PageSetupDlgA(void* p) {
+  static const u32 k[] = {84, 128};
+  return cdlg_print("PageSetupDlgA", p, k, 2, 16, 32);
+}
+
+// PRINTDLGEX x86 84 / x64 136; dwResultAction is the last DWORD
+// (+80/+132), Flags at +20/+40. Documented cancel shape (MSDN): the
+// function SUCCEEDS with S_OK and dwResultAction == PD_RESULT_CANCEL
+// (0); the struct is otherwise unchanged and no printer is invented.
+// A bad struct is a COM failure (E_INVALIDARG) with the CommDlg
+// extended error set for callers that check it.
+i32 cdlg_print_ex(const char* name, void* p) {
+  static const u32 kSizes[] = {84, 136};
+  const u32 size = cdlg_validate(name, p, kSizes, 2);
+  if (!size) return E_INVALIDARG_;
+  const bool x64 = (size == 136);
+  const u32 flags = *(const u32*)((const u8*)p + (x64 ? 40 : 20));
+  *(u32*)((u8*)p + (x64 ? 132 : 80)) = 0;  // PD_RESULT_CANCEL
+  char line[256];
+  snprintf(line, sizeof(line),
+           "[comdlg32] %s(flags=0x%x) -> S_OK PD_RESULT_CANCEL "
+           "(no printer on Xbox%s)",
+           name, flags,
+           (flags & 0x400u) ? "; PD_RETURNDEFAULT has no default printer"
+                            : "");
+  trt_core_log(line);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI cdlg_PrintDlgExW(void* p) {
+  return cdlg_print_ex("PrintDlgExW", p);
+}
+i32 TRT_GUEST_ABI cdlg_PrintDlgExA(void* p) {
+  return cdlg_print_ex("PrintDlgExA", p);
+}
+
+// FINDREPLACE x86 40 / x64 80; lpstrFindWhat at +16/+32,
+// wFindWhatLen at +24/+48. A zero-length find buffer is the documented
+// FRERR_BUFFERLENGTHZERO, not a cancel.
+void* cdlg_find_replace(const char* name, void* p) {
+  static const u32 kSizes[] = {40, 80};
+  const u32 size = cdlg_validate(name, p, kSizes, 2);
+  if (!size) return nullptr;
+  const bool x64 = (size == 80);
+  const void* find_what = *(void* const*)((const u8*)p + (x64 ? 32 : 16));
+  const u16 find_len = *(const u16*)((const u8*)p + (x64 ? 48 : 24));
+  if (!find_what || find_len == 0) {
+    t_cdlg_ext_error = kFRErrBufferLengthZero;
+    char line[224];
+    snprintf(line, sizeof(line),
+             "[comdlg32] %s -> NULL FRERR_BUFFERLENGTHZERO "
+             "(lpstrFindWhat/wFindWhatLen empty)",
+             name);
+    trt_core_log(line);
+    return nullptr;
+  }
+  cdlg_log_cancel(name, "");
+  return nullptr;
+}
+void* TRT_GUEST_ABI cdlg_FindTextW(void* p) {
+  return cdlg_find_replace("FindTextW", p);
+}
+void* TRT_GUEST_ABI cdlg_FindTextA(void* p) {
+  return cdlg_find_replace("FindTextA", p);
+}
+void* TRT_GUEST_ABI cdlg_ReplaceTextW(void* p) {
+  return cdlg_find_replace("ReplaceTextW", p);
+}
+void* TRT_GUEST_ABI cdlg_ReplaceTextA(void* p) {
+  return cdlg_find_replace("ReplaceTextA", p);
+}
+
+u32 TRT_GUEST_ABI cdlg_CommDlgExtendedError(void) {
+  return t_cdlg_ext_error;
+}
+
+// GetFileTitleA/W: the display title of a path — the final component
+// after the last separator (a leading drive "C:" is also stripped).
+// The extension stays: whether Windows hides it is a user shell
+// preference, and no such preference surface exists here, so the
+// truthful title includes it. Returns 0 on success; if the buffer is
+// too small, returns the required character count including the NUL
+// and copies a truncated, NUL-terminated title.
+template <typename Char>
+i32 cdlg_file_title(const Char* file, Char* title, u32 cb_buf) {
+  t_cdlg_ext_error = 0;
+  if (!file || !title) {
+    trt_core_log("[comdlg32] GetFileTitle(NULL) -> -1 "
+                 "CDERR_INITIALIZATION");
+    t_cdlg_ext_error = kCDErrInitialization;
+    return -1;
+  }
+  const Char* base = file;
+  for (const Char* s = file; *s; ++s)
+    if (*s == '\\' || *s == '/') base = s + 1;
+  if (base == file && file[0] && file[1] == ':') base = file + 2;
+  u32 len = 0;
+  while (base[len]) ++len;
+  if (cb_buf == 0) return (i32)(len + 1);
+  const u32 copy = len < cb_buf - 1 ? len : cb_buf - 1;
+  for (u32 i = 0; i < copy; ++i) title[i] = base[i];
+  title[copy] = 0;
+  if (len + 1 > cb_buf) return (i32)(len + 1);
+  return 0;
+}
+i32 TRT_GUEST_ABI cdlg_GetFileTitleW(const u16* file, u16* title,
+                                     u32 cb_buf) {
+  return cdlg_file_title<u16>(file, title, cb_buf);
+}
+i32 TRT_GUEST_ABI cdlg_GetFileTitleA(const char* file, char* title,
+                                     u32 cb_buf) {
+  return cdlg_file_title<char>(file, title, cb_buf);
+}
+
+// ---- IFileOpenDialog / IFileSaveDialog: honest-cancel COM object ----
+// CLSID_FileOpenDialog {DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}
+// CLSID_FileSaveDialog {C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}
+// IID_IFileDialog      {42F85136-DB7E-439C-85F1-E4075D135FC8}
+// IID_IFileOpenDialog  {D57C7288-D4AD-4768-BE02-9D969532D960}
+// IID_IFileSaveDialog  {84BCCD23-5FDE-4CDB-AEA4-AF64B83D78AB}
+// IID_IModalWindow     {B4DB1657-70D7-485E-8E3E-6FCB5A5C1802}
+// Setters accept and store (options/title/file name/filters/folders
+// round-trip truthfully); Show returns ERROR_CANCELLED; GetResult and
+// friends fail with a NULL out — no file is ever invented. QI answers
+// IUnknown/IModalWindow/IFileDialog and the object's own derived
+// interface only (IFileDialog2 is parked: E_NOINTERFACE).
+const u8 k_clsid_file_open[16] = {0x9C, 0x5A, 0x1C, 0xDC, 0x8A, 0xE8,
+                                  0xDE, 0x4D, 0xA5, 0xA1, 0x60, 0xF8,
+                                  0x2A, 0x20, 0xAE, 0xF7};
+const u8 k_clsid_file_save[16] = {0xF3, 0xE2, 0xB4, 0xC0, 0x21, 0xBA,
+                                  0x73, 0x47, 0x8D, 0xBA, 0x33, 0x5E,
+                                  0xC9, 0x46, 0xEB, 0x8B};
+const u8 k_iid_iunknown_cdlg[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00, 0x00, 0xC0, 0x00, 0x00, 0x00,
+                                    0x00, 0x00, 0x00, 0x46};
+const u8 k_iid_imodal[16] = {0x57, 0x16, 0xDB, 0xB4, 0xD7, 0x70,
+                             0x5E, 0x48, 0x8E, 0x3E, 0x6F, 0xCB,
+                             0x5A, 0x5C, 0x18, 0x02};
+const u8 k_iid_ifiledialog[16] = {0x36, 0x51, 0xF8, 0x42, 0x7E, 0xDB,
+                                  0x9C, 0x43, 0x85, 0xF1, 0xE4, 0x07,
+                                  0x5D, 0x13, 0x5F, 0xC8};
+const u8 k_iid_ifileopen[16] = {0x88, 0x72, 0x7C, 0xD5, 0xAD, 0xD4,
+                                0x68, 0x47, 0xBE, 0x02, 0x9D, 0x96,
+                                0x95, 0x32, 0xD9, 0x60};
+const u8 k_iid_ifilesave[16] = {0x23, 0xCD, 0xBC, 0x84, 0xDE, 0x5F,
+                                0xDB, 0x4C, 0xAE, 0xA4, 0xAF, 0x64,
+                                0xB8, 0x3D, 0x78, 0xAB};
+
+struct cdlg_filedialog {
+  const void* const* vtbl;
+  i32 refs;
+  bool save;
+  u32 options;
+  u32 type_index;
+  u32 filter_count;
+  u32 places;
+  u16 title[128];
+  u16 filename[260];
+  u16 ok_label[64];
+  u16 filename_label[64];
+  u16 def_ext[32];
+  u8 client_guid[16];
+  bool has_client_guid;
+  void* folder;          // IShellItem, AddRef'd while held
+  void* default_folder;  // IShellItem, AddRef'd while held
+  void* save_as_item;    // IShellItem, AddRef'd while held
+  void* properties;      // IPropertyStore, AddRef'd while held
+  void* filter;          // IShellItemFilter, AddRef'd while held
+  void* advise_sink;     // IFileDialogEvents, AddRef'd while held
+  u32 advise_cookie;
+  u32 next_cookie;
+};
+
+void cdlg_com_addref(void* obj) {
+  if (!obj) return;
+  void* const* vtbl = *(void* const**)obj;
+  ((u32(TRT_GUEST_ABI*)(void*))vtbl[1])(obj);
+}
+void cdlg_com_release(void* obj) {
+  if (!obj) return;
+  void* const* vtbl = *(void* const**)obj;
+  ((u32(TRT_GUEST_ABI*)(void*))vtbl[2])(obj);
+}
+// Replace a held COM pointer, AddRef'ing the new one first so a
+// self-assignment cannot drop the last reference.
+void cdlg_hold(void** slot, void* obj) {
+  cdlg_com_addref(obj);
+  cdlg_com_release(*slot);
+  *slot = obj;
+}
+void cdlg_copy16(u16* dst, int cap, const u16* src) {
+  int i = 0;
+  if (src)
+    for (; i + 1 < cap && src[i]; ++i) dst[i] = src[i];
+  dst[i] = 0;
+}
+
+i32 TRT_GUEST_ABI fd_QueryInterface(void* self, const void* iid,
+                                    void** out) {
+  if (!out) return E_INVALIDARG_;
+  *out = nullptr;
+  if (!iid) return E_INVALIDARG_;
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  const u8* derived = d->save ? k_iid_ifilesave : k_iid_ifileopen;
+  if (memcmp(iid, k_iid_iunknown_cdlg, 16) == 0 ||
+      memcmp(iid, k_iid_imodal, 16) == 0 ||
+      memcmp(iid, k_iid_ifiledialog, 16) == 0 ||
+      memcmp(iid, derived, 16) == 0) {
+    __atomic_add_fetch(&d->refs, 1, __ATOMIC_ACQ_REL);
+    *out = self;
+    return S_OK_;
+  }
+  return E_NOINTERFACE_;
+}
+u32 TRT_GUEST_ABI fd_AddRef(void* self) {
+  return (u32)__atomic_add_fetch(&((cdlg_filedialog*)self)->refs, 1,
+                                 __ATOMIC_ACQ_REL);
+}
+u32 TRT_GUEST_ABI fd_Release(void* self) {
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  const i32 left = __atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL);
+  if (left == 0) {
+    cdlg_com_release(d->folder);
+    cdlg_com_release(d->default_folder);
+    cdlg_com_release(d->save_as_item);
+    cdlg_com_release(d->properties);
+    cdlg_com_release(d->filter);
+    cdlg_com_release(d->advise_sink);
+    free(d);
+  }
+  return (u32)(left > 0 ? left : 0);
+}
+// IModalWindow::Show — the honest cancel. Logs what was asked for so
+// telemetry shows the feature the user reached for.
+i32 TRT_GUEST_ABI fd_Show(void* self, void* owner) {
+  (void)owner;
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  char title[72], name[72];
+  cdlg_log_str16(d->title, title, sizeof(title));
+  cdlg_log_str16(d->filename, name, sizeof(name));
+  char line[320];
+  snprintf(line, sizeof(line),
+           "[comdlg32] IFile%sDialog::Show -> ERROR_CANCELLED (no "
+           "desktop file picker on Xbox; nothing chosen) title='%s' "
+           "fileName='%s' options=0x%x filters=%u",
+           d->save ? "Save" : "Open", title, name, d->options,
+           d->filter_count);
+  trt_core_log(line);
+  return kHrCancelled;
+}
+i32 TRT_GUEST_ABI fd_SetFileTypes(void* self, u32 count, const void* specs) {
+  if (count > 0 && !specs) return E_POINTER_;
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  d->filter_count = count;
+  if (count > 0) {
+    // COMDLG_FILTERSPEC.pszName is the first field in both bitnesses.
+    char first[72];
+    cdlg_log_str16(*(const u16* const*)specs, first, sizeof(first));
+    char line[192];
+    snprintf(line, sizeof(line),
+             "[comdlg32] IFileDialog::SetFileTypes(%u) first='%s' "
+             "(stored; Show still cancels)",
+             count, first);
+    trt_core_log(line);
+  }
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetFileTypeIndex(void* self, u32 index) {
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  if (d->filter_count > 0 && (index == 0 || index > d->filter_count))
+    return E_INVALIDARG_;
+  d->type_index = index;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_GetFileTypeIndex(void* self, u32* out) {
+  if (!out) return E_POINTER_;
+  *out = ((cdlg_filedialog*)self)->type_index;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_Advise(void* self, void* sink, u32* cookie) {
+  if (!sink || !cookie) return E_POINTER_;
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  cdlg_hold(&d->advise_sink, sink);
+  d->advise_cookie = ++d->next_cookie;
+  *cookie = d->advise_cookie;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_Unadvise(void* self, u32 cookie) {
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  if (!d->advise_sink || cookie != d->advise_cookie)
+    return E_INVALIDARG_;
+  cdlg_hold(&d->advise_sink, nullptr);
+  d->advise_cookie = 0;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetOptions(void* self, u32 options) {
+  ((cdlg_filedialog*)self)->options = options;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_GetOptions(void* self, u32* out) {
+  if (!out) return E_POINTER_;
+  *out = ((cdlg_filedialog*)self)->options;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetDefaultFolder(void* self, void* item) {
+  cdlg_hold(&((cdlg_filedialog*)self)->default_folder, item);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetFolder(void* self, void* item) {
+  cdlg_hold(&((cdlg_filedialog*)self)->folder, item);
+  return S_OK_;
+}
+i32 fd_get_held(void* held, void** out) {
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  if (!held) return kHrFail;  // nothing was ever chosen/set
+  cdlg_com_addref(held);
+  *out = held;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_GetFolder(void* self, void** out) {
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  return fd_get_held(d->folder ? d->folder : d->default_folder, out);
+}
+i32 TRT_GUEST_ABI fd_GetCurrentSelection(void* self, void** out) {
+  (void)self;
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  return kHrFail;  // no dialog is shown, so no selection exists
+}
+i32 TRT_GUEST_ABI fd_SetFileName(void* self, const u16* name) {
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  cdlg_copy16(d->filename, 260, name);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_GetFileName(void* self, u16** out) {
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  if (!d->filename[0]) return kHrFail;  // never invent a name
+  u32 len = 0;
+  while (d->filename[len]) ++len;
+  u16* copy = (u16*)ole_CoTaskMemAlloc((len + 1) * 2);
+  if (!copy) return (i32)0x8007000Eu;  // E_OUTOFMEMORY
+  memcpy(copy, d->filename, (len + 1) * 2);
+  *out = copy;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetTitle(void* self, const u16* title) {
+  cdlg_copy16(((cdlg_filedialog*)self)->title, 128, title);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetOkButtonLabel(void* self, const u16* label) {
+  cdlg_copy16(((cdlg_filedialog*)self)->ok_label, 64, label);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetFileNameLabel(void* self, const u16* label) {
+  cdlg_copy16(((cdlg_filedialog*)self)->filename_label, 64, label);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_GetResult(void* self, void** out) {
+  (void)self;
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  trt_core_log("[comdlg32] IFileDialog::GetResult -> E_FAIL "
+               "(dialog cancelled; no file chosen)");
+  return kHrFail;
+}
+i32 TRT_GUEST_ABI fd_AddPlace(void* self, void* item, u32 fdap) {
+  (void)fdap;
+  if (!item) return E_POINTER_;
+  ++((cdlg_filedialog*)self)->places;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetDefaultExtension(void* self, const u16* ext) {
+  cdlg_copy16(((cdlg_filedialog*)self)->def_ext, 32, ext);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_Close(void* self, i32 hr) {
+  (void)self;
+  (void)hr;
+  return S_OK_;  // never shown; closing is a truthful no-op
+}
+i32 TRT_GUEST_ABI fd_SetClientGuid(void* self, const void* guid) {
+  if (!guid) return E_POINTER_;
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  memcpy(d->client_guid, guid, 16);
+  d->has_client_guid = true;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_ClearClientData(void* self) {
+  cdlg_filedialog* d = (cdlg_filedialog*)self;
+  d->has_client_guid = false;
+  memset(d->client_guid, 0, 16);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetFilter(void* self, void* filter) {
+  cdlg_hold(&((cdlg_filedialog*)self)->filter, filter);
+  return S_OK_;
+}
+// IFileOpenDialog extras.
+i32 TRT_GUEST_ABI fd_GetResults(void* self, void** out) {
+  (void)self;
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  return kHrFail;
+}
+i32 TRT_GUEST_ABI fd_GetSelectedItems(void* self, void** out) {
+  (void)self;
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  return kHrFail;
+}
+// IFileSaveDialog extras.
+i32 TRT_GUEST_ABI fd_SetSaveAsItem(void* self, void* item) {
+  cdlg_hold(&((cdlg_filedialog*)self)->save_as_item, item);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetProperties(void* self, void* store) {
+  cdlg_hold(&((cdlg_filedialog*)self)->properties, store);
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI fd_SetCollectedProperties(void* self, void* list,
+                                           i32 append_default) {
+  (void)self;
+  (void)list;
+  (void)append_default;
+  return S_OK_;  // a collection request for a dialog that never shows
+}
+i32 TRT_GUEST_ABI fd_GetProperties(void* self, void** out) {
+  return fd_get_held(((cdlg_filedialog*)self)->properties, out);
+}
+i32 TRT_GUEST_ABI fd_ApplyProperties(void* self, void* item, void* store,
+                                     void* hwnd, void* sink) {
+  (void)self;
+  (void)item;
+  (void)store;
+  (void)hwnd;
+  (void)sink;
+  trt_core_log("[comdlg32] IFileSaveDialog::ApplyProperties -> "
+               "E_NOTIMPL (no file chosen to apply properties to)");
+  return kHrNotImpl;
+}
+
+// IUnknown(3) + IModalWindow::Show + IFileDialog(23) + derived extras.
+#define CDLG_FD_BASE_VTBL                                              \
+  (const void*)&fd_QueryInterface, (const void*)&fd_AddRef,            \
+      (const void*)&fd_Release, (const void*)&fd_Show,                 \
+      (const void*)&fd_SetFileTypes, (const void*)&fd_SetFileTypeIndex,\
+      (const void*)&fd_GetFileTypeIndex, (const void*)&fd_Advise,      \
+      (const void*)&fd_Unadvise, (const void*)&fd_SetOptions,          \
+      (const void*)&fd_GetOptions, (const void*)&fd_SetDefaultFolder,  \
+      (const void*)&fd_SetFolder, (const void*)&fd_GetFolder,          \
+      (const void*)&fd_GetCurrentSelection,                            \
+      (const void*)&fd_SetFileName, (const void*)&fd_GetFileName,      \
+      (const void*)&fd_SetTitle, (const void*)&fd_SetOkButtonLabel,    \
+      (const void*)&fd_SetFileNameLabel, (const void*)&fd_GetResult,   \
+      (const void*)&fd_AddPlace, (const void*)&fd_SetDefaultExtension, \
+      (const void*)&fd_Close, (const void*)&fd_SetClientGuid,         \
+      (const void*)&fd_ClearClientData, (const void*)&fd_SetFilter
+const void* const k_filedialog_open_vtbl[] = {
+    CDLG_FD_BASE_VTBL,
+    (const void*)&fd_GetResults,
+    (const void*)&fd_GetSelectedItems,
+};
+const void* const k_filedialog_save_vtbl[] = {
+    CDLG_FD_BASE_VTBL,
+    (const void*)&fd_SetSaveAsItem,
+    (const void*)&fd_SetProperties,
+    (const void*)&fd_SetCollectedProperties,
+    (const void*)&fd_GetProperties,
+    (const void*)&fd_ApplyProperties,
+};
+#undef CDLG_FD_BASE_VTBL
+
+int cdlg_filedialog_factory(const void* iid, void** out, void* user) {
+  if (!iid || !out) return E_INVALIDARG_;
+  *out = nullptr;
+  const bool save = user != nullptr;
+  cdlg_filedialog* d =
+      (cdlg_filedialog*)calloc(1, sizeof(cdlg_filedialog));
+  if (!d) return (i32)0x8007000Eu;  // E_OUTOFMEMORY
+  d->vtbl = save ? k_filedialog_save_vtbl : k_filedialog_open_vtbl;
+  d->refs = 1;
+  d->save = save;
+  d->type_index = 1;
+  const i32 hr = fd_QueryInterface(d, iid, out);
+  fd_Release(d);
+  if (hr == S_OK_) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "[comdlg32] CoCreate CLSID_File%sDialog -> honest-cancel "
+             "IFileDialog object (Show will ERROR_CANCELLED)",
+             save ? "Save" : "Open");
+    trt_core_log(line);
+  }
+  return hr;
+}
+void cdlg_register_file_dialog_classes(void) {
+  trt_ole_register_class(k_clsid_file_open, &cdlg_filedialog_factory,
+                         nullptr);
+  trt_ole_register_class(k_clsid_file_save, &cdlg_filedialog_factory,
+                         (void*)(uintptr_t)1);
+}
 
 // ---- 9. uxtheme.dll — classic non-themed UWP window chrome ------------------
 
@@ -5614,26 +6296,31 @@ int trt_bridge_register_sys_extras(void) {
                       (int)(sizeof(k_wts) / sizeof(k_wts[0])));
 
   static const trt_named_fn k_comdlg32[] = {
-      {"GetOpenFileNameW", (void*)&cdlg_fail_bool},
-      {"GetOpenFileNameA", (void*)&cdlg_fail_bool},
-      {"GetSaveFileNameW", (void*)&cdlg_fail_bool},
-      {"GetSaveFileNameA", (void*)&cdlg_fail_bool},
-      {"ChooseColorW", (void*)&cdlg_fail_bool},
-      {"ChooseColorA", (void*)&cdlg_fail_bool},
-      {"ChooseFontW", (void*)&cdlg_fail_bool},
-      {"ChooseFontA", (void*)&cdlg_fail_bool},
-      {"PrintDlgW", (void*)&cdlg_fail_bool},
-      {"PrintDlgA", (void*)&cdlg_fail_bool},
-      {"PageSetupDlgW", (void*)&cdlg_fail_bool},
-      {"PageSetupDlgA", (void*)&cdlg_fail_bool},
-      {"FindTextW", (void*)&cdlg_fail_ptr},
-      {"FindTextA", (void*)&cdlg_fail_ptr},
-      {"ReplaceTextW", (void*)&cdlg_fail_ptr},
-      {"ReplaceTextA", (void*)&cdlg_fail_ptr},
+      {"GetOpenFileNameW", (void*)&cdlg_GetOpenFileNameW},
+      {"GetOpenFileNameA", (void*)&cdlg_GetOpenFileNameA},
+      {"GetSaveFileNameW", (void*)&cdlg_GetSaveFileNameW},
+      {"GetSaveFileNameA", (void*)&cdlg_GetSaveFileNameA},
+      {"ChooseColorW", (void*)&cdlg_ChooseColorW},
+      {"ChooseColorA", (void*)&cdlg_ChooseColorA},
+      {"ChooseFontW", (void*)&cdlg_ChooseFontW},
+      {"ChooseFontA", (void*)&cdlg_ChooseFontA},
+      {"PrintDlgW", (void*)&cdlg_PrintDlgW},
+      {"PrintDlgA", (void*)&cdlg_PrintDlgA},
+      {"PrintDlgExW", (void*)&cdlg_PrintDlgExW},
+      {"PrintDlgExA", (void*)&cdlg_PrintDlgExA},
+      {"PageSetupDlgW", (void*)&cdlg_PageSetupDlgW},
+      {"PageSetupDlgA", (void*)&cdlg_PageSetupDlgA},
+      {"FindTextW", (void*)&cdlg_FindTextW},
+      {"FindTextA", (void*)&cdlg_FindTextA},
+      {"ReplaceTextW", (void*)&cdlg_ReplaceTextW},
+      {"ReplaceTextA", (void*)&cdlg_ReplaceTextA},
+      {"GetFileTitleW", (void*)&cdlg_GetFileTitleW},
+      {"GetFileTitleA", (void*)&cdlg_GetFileTitleA},
       {"CommDlgExtendedError", (void*)&cdlg_CommDlgExtendedError},
   };
   trt_module_register("comdlg32.dll", TRT_ROUTE_BUILTIN, k_comdlg32,
                       (int)(sizeof(k_comdlg32) / sizeof(k_comdlg32[0])));
+  cdlg_register_file_dialog_classes();
 
   static const trt_named_fn k_uxtheme[] = {
       {"OpenThemeData", (void*)&uxt_OpenThemeData},

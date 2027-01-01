@@ -633,6 +633,285 @@ int main(int argc, char** argv) {
     destroy_w(parent);
   }
 
+  // R9 slice 3 comdlg32: struct validation, honest cancel, real
+  // GetFileTitle, PrintDlgEx cancel shape, IFileDialog COM object.
+  // Nothing here may ever report a file/printer chosen.
+  {
+    typedef int (TRT_GUEST_ABI * fn_bool1)(void*);
+    typedef void* (TRT_GUEST_ABI * fn_ptr1)(void*);
+    typedef i32 (TRT_GUEST_ABI * fn_hr1)(void*);
+    typedef u32 (TRT_GUEST_ABI * fn_ext)(void);
+    auto resolve_cdlg = [](const char* n) {
+      return trt_resolve_module(nullptr, "comdlg32.dll", n, 0);
+    };
+    const char* k_cdlg[] = {
+        "GetOpenFileNameW", "GetOpenFileNameA", "GetSaveFileNameW",
+        "GetSaveFileNameA", "ChooseColorW",    "ChooseColorA",
+        "ChooseFontW",      "ChooseFontA",     "PrintDlgW",
+        "PrintDlgA",        "PrintDlgExW",     "PrintDlgExA",
+        "PageSetupDlgW",    "PageSetupDlgA",   "FindTextW",
+        "FindTextA",        "ReplaceTextW",    "ReplaceTextA",
+        "GetFileTitleW",    "GetFileTitleA",   "CommDlgExtendedError",
+    };
+    int all_cdlg = 1;
+    for (size_t i = 0; i < sizeof(k_cdlg) / sizeof(k_cdlg[0]); ++i)
+      if (!resolve_cdlg(k_cdlg[i])) all_cdlg = 0;
+    CHECK(all_cdlg == 1, "all 21 comdlg32 exports resolve");
+    auto ext_err = (fn_ext)resolve_cdlg("CommDlgExtendedError");
+
+    // Valid structs cancel with extended error 0; wrong lStructSize is
+    // CDERR_STRUCTSIZE (1), NULL is CDERR_INITIALIZATION (2), and the
+    // next valid call clears the error again.
+    struct { const char* name; u32 size; } k_bool_dlgs[] = {
+        {"GetOpenFileNameW", 152}, {"GetOpenFileNameA", 88},
+        {"GetSaveFileNameW", 136}, {"ChooseColorW", 72},
+        {"ChooseColorA", 36},      {"ChooseFontW", 104},
+        {"ChooseFontA", 60},       {"PrintDlgW", 120},
+        {"PrintDlgA", 68},         {"PageSetupDlgW", 128},
+        {"PageSetupDlgA", 84},
+    };
+    int matrix_ok = 1;
+    for (auto& tc : k_bool_dlgs) {
+      auto fn = (fn_bool1)resolve_cdlg(tc.name);
+      alignas(8) u8 buf[160] = {};
+      *(u32*)buf = tc.size;
+      if (!fn || fn(buf) != 0 || ext_err() != 0) matrix_ok = 0;
+      *(u32*)buf = 64;  // not a canonical size for any of these
+      if (fn(buf) != 0 || ext_err() != 1) matrix_ok = 0;
+      if (fn(nullptr) != 0 || ext_err() != 2) matrix_ok = 0;
+      *(u32*)buf = tc.size;
+      if (fn(buf) != 0 || ext_err() != 0) matrix_ok = 0;
+    }
+    CHECK(matrix_ok == 1,
+          "comdlg struct-size matrix: cancel/STRUCTSIZE/INITIALIZATION/"
+          "cleared");
+
+    // PrintDlg PD_RETURNDEFAULT: no printer exists -> PDERR_NODEFAULTPRN.
+    {
+      auto fn = (fn_bool1)resolve_cdlg("PrintDlgW");
+      alignas(8) u8 buf[160] = {};
+      *(u32*)buf = 120;
+      *(u32*)(buf + 40) = 0x400;  // PD_RETURNDEFAULT
+      CHECK(fn(buf) == 0 && ext_err() == 0x1008,
+            "PrintDlg PD_RETURNDEFAULT -> PDERR_NODEFAULTPRN");
+    }
+
+    // FindText/ReplaceText: NULL cancel, struct validation, and the
+    // documented FRERR_BUFFERLENGTHZERO for an empty find buffer.
+    {
+      auto fn = (fn_ptr1)resolve_cdlg("FindTextW");
+      alignas(8) u8 buf[96] = {};
+      *(u32*)buf = 80;
+      char needle[8] = "x";
+      *(void**)(buf + 32) = needle;
+      *(u16*)(buf + 48) = 8;
+      CHECK(fn(buf) == nullptr && ext_err() == 0,
+            "FindTextW valid -> NULL cancel, ext 0");
+      *(u16*)(buf + 48) = 0;
+      CHECK(fn(buf) == nullptr && ext_err() == 0x4001,
+            "FindTextW empty buffer -> FRERR_BUFFERLENGTHZERO");
+      *(u32*)buf = 64;
+      CHECK(fn(buf) == nullptr && ext_err() == 1,
+            "FindTextW bad size -> CDERR_STRUCTSIZE");
+    }
+
+    // PrintDlgEx: S_OK + PD_RESULT_CANCEL, struct otherwise untouched;
+    // bad struct is E_INVALIDARG with the extended error set.
+    {
+      auto fn = (fn_hr1)resolve_cdlg("PrintDlgExW");
+      alignas(8) u8 buf[160] = {};
+      *(u32*)buf = 136;
+      *(u32*)(buf + 132) = 1;  // dwResultAction preset to PRINT
+      CHECK(fn(buf) == 0 && *(u32*)(buf + 132) == 0 && ext_err() == 0,
+            "PrintDlgExW -> S_OK PD_RESULT_CANCEL");
+      alignas(8) u8 buf32[96] = {};
+      *(u32*)buf32 = 84;
+      *(u32*)(buf32 + 80) = 1;
+      CHECK(fn(buf32) == 0 && *(u32*)(buf32 + 80) == 0,
+            "PrintDlgExW x86 layout -> S_OK PD_RESULT_CANCEL");
+      *(u32*)buf = 64;
+      CHECK(fn(buf) == (i32)0x80070057 && ext_err() == 1,
+            "PrintDlgExW bad size -> E_INVALIDARG + CDERR_STRUCTSIZE");
+      CHECK(fn(nullptr) == (i32)0x80070057 && ext_err() == 2,
+            "PrintDlgExW NULL -> E_INVALIDARG + CDERR_INITIALIZATION");
+    }
+
+    // GetFileTitle: final component, extension kept, small buffer
+    // reports the required count including the NUL.
+    {
+      typedef i32 (TRT_GUEST_ABI * fn_title_w)(const u16*, u16*, u32);
+      typedef i32 (TRT_GUEST_ABI * fn_title_a)(const char*, char*, u32);
+      auto title_w = (fn_title_w)resolve_cdlg("GetFileTitleW");
+      auto title_a = (fn_title_a)resolve_cdlg("GetFileTitleA");
+      u16 path[64], out[64];
+      const char* p = "C:\\probe\\readme.txt";
+      for (int i = 0;; ++i) { path[i] = (u16)p[i]; if (!p[i]) break; }
+      bool ok = title_w(path, out, 64) == 0;
+      const char* want = "readme.txt";
+      for (int i = 0;; ++i) {
+        if (out[i] != (u16)want[i]) ok = false;
+        if (!want[i]) break;
+      }
+      CHECK(ok, "GetFileTitleW strips path, keeps extension");
+      char out_a[64] = {};
+      CHECK(title_a("C:save.dat", out_a, 64) == 0 &&
+                strcmp(out_a, "save.dat") == 0,
+            "GetFileTitleA strips drive-relative prefix");
+      CHECK(title_a("C:\\probe\\readme.txt:ADS", out_a, 64) == 0 &&
+                strcmp(out_a, "readme.txt:ADS") == 0,
+            "GetFileTitleA keeps ADS stream suffix");
+      char small[4] = {};
+      CHECK(title_a("C:\\probe\\readme.txt", small, 4) == 11 &&
+                strcmp(small, "rea") == 0,
+            "GetFileTitleA small buffer -> required count + truncation");
+      CHECK(title_a(nullptr, out_a, 64) != 0,
+            "GetFileTitleA NULL -> failure");
+    }
+
+    // IFileOpenDialog/IFileSaveDialog honest-cancel COM objects.
+    {
+      typedef i32 (TRT_GUEST_ABI * fn_cocreate)(const void*, void*, u32,
+                                                 const void*, void**);
+      typedef void (TRT_GUEST_ABI * fn_cotaskfree)(void*);
+      auto cocreate = (fn_cocreate)trt_resolve_module(
+          nullptr, "ole32.dll", "CoCreateInstance", 0);
+      auto cotaskfree = (fn_cotaskfree)trt_resolve_module(
+          nullptr, "ole32.dll", "CoTaskMemFree", 0);
+      CHECK(cocreate && cotaskfree, "ole32 CoCreateInstance resolves");
+      // GUIDs in memory (LE first three fields).
+      const u8 clsid_open[16] = {0x9C, 0x5A, 0x1C, 0xDC, 0x8A, 0xE8,
+                                 0xDE, 0x4D, 0xA5, 0xA1, 0x60, 0xF8,
+                                 0x2A, 0x20, 0xAE, 0xF7};
+      const u8 clsid_save[16] = {0xF3, 0xE2, 0xB4, 0xC0, 0x21, 0xBA,
+                                 0x73, 0x47, 0x8D, 0xBA, 0x33, 0x5E,
+                                 0xC9, 0x46, 0xEB, 0x8B};
+      const u8 iid_dialog[16] = {0x36, 0x51, 0xF8, 0x42, 0x7E, 0xDB,
+                                 0x9C, 0x43, 0x85, 0xF1, 0xE4, 0x07,
+                                 0x5D, 0x13, 0x5F, 0xC8};
+      const u8 iid_open[16] = {0x88, 0x72, 0x7C, 0xD5, 0xAD, 0xD4,
+                               0x68, 0x47, 0xBE, 0x02, 0x9D, 0x96,
+                               0x95, 0x32, 0xD9, 0x60};
+      const u8 iid_save[16] = {0x23, 0xCD, 0xBC, 0x84, 0xDE, 0x5F,
+                               0xDB, 0x4C, 0xAE, 0xA4, 0xAF, 0x64,
+                               0xB8, 0x3D, 0x78, 0xAB};
+      const u8 iid_modal[16] = {0x57, 0x16, 0xDB, 0xB4, 0xD7, 0x70,
+                                0x5E, 0x48, 0x8E, 0x3E, 0x6F, 0xCB,
+                                0x5A, 0x5C, 0x18, 0x02};
+      // vtable slots: QI 0, AddRef 1, Release 2, Show 3,
+      // SetFileTypes 4, SetFileTypeIndex 5, GetFileTypeIndex 6,
+      // Advise 7, Unadvise 8, SetOptions 9, GetOptions 10,
+      // GetFolder 13, SetFileName 15, GetFileName 16, SetTitle 17,
+      // GetResult 20, GetResults 27 (open).
+      auto slot = [](void* obj, int i) -> void* {
+        return (*(void***)obj)[i];
+      };
+      typedef i32 (TRT_GUEST_ABI * m_hr)(void*);
+      typedef i32 (TRT_GUEST_ABI * m_hr_ptr)(void*, void*);
+      typedef i32 (TRT_GUEST_ABI * m_hr_u32)(void*, u32);
+      typedef i32 (TRT_GUEST_ABI * m_hr_u32p)(void*, u32*);
+      typedef i32 (TRT_GUEST_ABI * m_qi)(void*, const void*, void**);
+      typedef u32 (TRT_GUEST_ABI * m_ref)(void*);
+
+      void* dlg = nullptr;
+      i32 hr = cocreate(clsid_open, nullptr, 1, iid_open, &dlg);
+      CHECK(hr == 0 && dlg != nullptr,
+            "CoCreate CLSID_FileOpenDialog -> IFileOpenDialog");
+      if (dlg) {
+        u16 title[32];
+        const char* t = "Open save";
+        for (int i = 0;; ++i) { title[i] = (u16)t[i]; if (!t[i]) break; }
+        CHECK(((m_hr_ptr)slot(dlg, 17))(dlg, title) == 0,
+              "IFileDialog::SetTitle stores");
+        CHECK(((m_hr_u32)slot(dlg, 9))(dlg, 0x120) == 0,
+              "IFileDialog::SetOptions stores");
+        u32 opts = 0;
+        CHECK(((m_hr_u32p)slot(dlg, 10))(dlg, &opts) == 0 &&
+                  opts == 0x120,
+              "IFileDialog::GetOptions round-trips");
+        struct { const u16* name; const u16* spec; } specs[1];
+        u16 fname[16], fspec[16];
+        const char* fn1 = "Saves";
+        const char* fs1 = "*.sav";
+        for (int i = 0;; ++i) { fname[i] = (u16)fn1[i]; if (!fn1[i]) break; }
+        for (int i = 0;; ++i) { fspec[i] = (u16)fs1[i]; if (!fs1[i]) break; }
+        specs[0].name = fname;
+        specs[0].spec = fspec;
+        typedef i32 (TRT_GUEST_ABI * m_types)(void*, u32, const void*);
+        CHECK(((m_types)slot(dlg, 4))(dlg, 1, specs) == 0 &&
+                  ((m_hr_u32)slot(dlg, 5))(dlg, 1) == 0 &&
+                  ((m_hr_u32)slot(dlg, 5))(dlg, 2) != 0,
+              "SetFileTypes/SetFileTypeIndex validate index");
+        CHECK(((m_hr_ptr)slot(dlg, 3))(dlg, nullptr) ==
+                  (i32)0x800704C7,
+              "IFileOpenDialog::Show -> ERROR_CANCELLED");
+        void* result = (void*)1;
+        CHECK(((m_hr_ptr)slot(dlg, 20))(dlg, &result) != 0 &&
+                  result == nullptr,
+              "GetResult after cancel -> E_FAIL, NULL (never fake file)");
+        result = (void*)1;
+        CHECK(((m_hr_ptr)slot(dlg, 27))(dlg, &result) != 0 &&
+                  result == nullptr,
+              "GetResults after cancel -> E_FAIL, NULL");
+        void* q = nullptr;
+        CHECK(((m_qi)slot(dlg, 0))(dlg, iid_dialog, &q) == 0 && q == dlg,
+              "QI IFileDialog ok");
+        if (q) ((m_ref)slot(q, 2))(q);
+        q = nullptr;
+        CHECK(((m_qi)slot(dlg, 0))(dlg, iid_modal, &q) == 0 && q == dlg,
+              "QI IModalWindow ok");
+        if (q) ((m_ref)slot(q, 2))(q);
+        q = (void*)1;
+        CHECK(((m_qi)slot(dlg, 0))(dlg, iid_save, &q) ==
+                      (i32)0x80004002 &&
+                  q == nullptr,
+              "QI IFileSaveDialog on open dialog -> E_NOINTERFACE");
+        CHECK(((m_ref)slot(dlg, 2))(dlg) == 0,
+              "IFileOpenDialog Release frees at zero");
+      }
+
+      void* sdlg = nullptr;
+      hr = cocreate(clsid_save, nullptr, 1, iid_save, &sdlg);
+      CHECK(hr == 0 && sdlg != nullptr,
+            "CoCreate CLSID_FileSaveDialog -> IFileSaveDialog");
+      if (sdlg) {
+        u16 name[32];
+        const char* n = "slot1.sav";
+        for (int i = 0;; ++i) { name[i] = (u16)n[i]; if (!n[i]) break; }
+        CHECK(((m_hr_ptr)slot(sdlg, 15))(sdlg, name) == 0,
+              "IFileSaveDialog::SetFileName stores");
+        u16* got = nullptr;
+        typedef i32 (TRT_GUEST_ABI * m_getname)(void*, u16**);
+        bool name_ok =
+            ((m_getname)slot(sdlg, 16))(sdlg, &got) == 0 && got;
+        if (name_ok)
+          for (int i = 0;; ++i) {
+            if (got[i] != (u16)n[i]) name_ok = false;
+            if (!n[i]) break;
+          }
+        CHECK(name_ok, "GetFileName round-trips the set name");
+        if (got) cotaskfree(got);
+        CHECK(((m_hr_ptr)slot(sdlg, 3))(sdlg, nullptr) ==
+                  (i32)0x800704C7,
+              "IFileSaveDialog::Show -> ERROR_CANCELLED");
+        void* result = (void*)1;
+        CHECK(((m_hr_ptr)slot(sdlg, 20))(sdlg, &result) != 0 &&
+                  result == nullptr,
+              "save GetResult after cancel -> E_FAIL, NULL");
+        CHECK(((m_ref)slot(sdlg, 2))(sdlg) == 0,
+              "IFileSaveDialog Release frees at zero");
+      }
+
+      void* wrong = (void*)1;
+      hr = cocreate(clsid_open, nullptr, 1, iid_save, &wrong);
+      CHECK(hr == (i32)0x80004002 && wrong == nullptr,
+            "CoCreate open CLSID for save IID -> E_NOINTERFACE");
+    }
+    CHECK(log_contains("IFileOpenDialog::Show -> ERROR_CANCELLED"),
+          "log names the IFileOpenDialog cancel");
+    CHECK(log_contains("CDERR_STRUCTSIZE"),
+          "log names struct-size validation");
+  }
+
   trt_unmap(&be, img);
   free(file);
   if (failures) {
