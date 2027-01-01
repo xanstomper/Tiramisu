@@ -1,6 +1,7 @@
+
 // tiramisu/tests/test_winmm.cpp
-// winmm: the frame-timing clock. The guest busy-spins and requires the
-// clock to advance — a frozen or backwards timeGetTime deadlocks games.
+// winmm: the frame-timing clock. The guest uses bounded polling to verify
+// that timeGetTime advances without allowing a frozen clock to hang the test.
 #include "../src/trt/trt.h"
 
 #include <stdio.h>
@@ -47,6 +48,7 @@ void* linux_alloc(size_t bytes, u64 preferred_base) {
   }
   return p;
 }
+
 int linux_protect(void* base, size_t bytes, unsigned prot) {
   int p = 0;
   if (prot & TRT_PROT_R) p |= PROT_READ;
@@ -57,6 +59,7 @@ int linux_protect(void* base, size_t bytes, unsigned prot) {
   const size_t len = ((uintptr_t)base + bytes - b + page - 1) & ~(uintptr_t)(page - 1);
   return mprotect((void*)b, len, p);
 }
+
 void linux_release(void* base, size_t bytes) {
   for (int i = 0; i < g_extent_count; ++i)
     if (g_extents[i].base == base) {
@@ -66,6 +69,7 @@ void linux_release(void* base, size_t bytes) {
     }
   (void)bytes;
 }
+
 void linux_log(const char* line) { printf("  [trt] %s\n", line); }
 
 u8* read_file(const char* path, size_t* size) {
@@ -75,6 +79,10 @@ u8* read_file(const char* path, size_t* size) {
   const long n = ftell(f);
   fseek(f, 0, SEEK_SET);
   u8* buf = (u8*)malloc((size_t)n);
+  if (!buf) {
+    fclose(f);
+    return nullptr;
+  }
   const size_t got = fread(buf, 1, (size_t)n, f);
   fclose(f);
   *size = got;
@@ -100,6 +108,7 @@ u64 win64_call(void* fn, u64 a, u64 b, u64 c) {
 }
 
 int failures = 0;
+
 #define CHECK(cond, msg)                                             \
   do {                                                               \
     if (cond) printf("  PASS %s\n", msg);                            \
@@ -113,9 +122,14 @@ int main(int argc, char** argv) {
     printf("usage: test_winmm <guest.exe>\n");
     return 2;
   }
+
   size_t size = 0;
   u8* file = read_file(argv[1], &size);
-  if (!file) { printf("cannot read %s\n", argv[1]); return 2; }
+
+  if (!file) {
+    printf("cannot read %s\n", argv[1]);
+    return 2;
+  }
 
   trt_backend be{&linux_alloc, &linux_protect, &linux_release, &linux_log,
                  nullptr};
@@ -128,25 +142,37 @@ int main(int argc, char** argv) {
 
   trt_resolver rs;
   trt_resolver_default(&rs);
+
   trt_image* img = nullptr;
   const int rc = trt_map_pe(&be, &rs, file, size, &img);
+
   CHECK(rc == TRT_OK, "guest PE maps (winmm bound)");
+
   if (rc != TRT_OK || !img) {
     printf("  map failed: %s\n", trt_errstr(rc));
     free(file);
     return 1;
   }
+
   CHECK(trt_seal_image(&be, img) == TRT_OK, "image sealed (W^X)");
 
   const u64 ret = win64_call(img->base + img->entry_rva, 0, 0, 0);
-  printf("  guest returned 0x%llx (want 0x3f)\n", (unsigned long long)ret);
 
-  CHECK(ret & 0x01u, "timeBeginPeriod(1) accepted");
-  CHECK(ret & 0x02u, "clock nondecreasing");
-  CHECK(ret & 0x04u, "clock advances during spin");
-  CHECK(ret & 0x08u, "waveOutGetNumDevs -> 1 real output device");
-  CHECK(ret & 0x10u, "timeGetDevCaps sane");
-  CHECK(ret & 0x20u, "mciSendStringW fails visibly (263)");
+  printf("  guest returned 0x%llx (want 0x3f)\n",
+         (unsigned long long)ret);
+
+  CHECK((ret & 0x01u),
+        "timeBeginPeriod(1) accepted");
+  CHECK((ret & 0x02u),
+        "clock nondecreasing");
+  CHECK((ret & 0x04u),
+        "clock advances within bounded polling");
+  CHECK((ret & 0x08u),
+        "waveOutGetNumDevs -> 1 real output device");
+  CHECK((ret & 0x10u),
+        "timeGetDevCaps sane");
+  CHECK((ret & 0x20u),
+        "mciSendStringW fails visibly (263)");
 
   // Issue #6 regression: joyGetPos and the WinMM joystick API must resolve
   // cleanly for games like The Spike Cross on both winmm.dll and winmmbase.dll.
@@ -162,6 +188,7 @@ int main(int argc, char** argv) {
     void* p_scap = rs.resolve(rs.user, "winmm.dll", "joySetCapture", 0);
     void* p_rcap = rs.resolve(rs.user, "winmm.dll", "joyReleaseCapture", 0);
     void* p_cfg = rs.resolve(rs.user, "winmm.dll", "joyConfigChanged", 0);
+
     CHECK(p_num != nullptr, "winmm.dll!joyGetNumDevs resolves");
     CHECK(p_pos != nullptr, "winmm.dll!joyGetPos resolves");
     CHECK(p_base_pos == p_pos && p_base_pos != nullptr,
@@ -175,32 +202,53 @@ int main(int argc, char** argv) {
     CHECK(p_rcap != nullptr, "winmm.dll!joyReleaseCapture resolves");
     CHECK(p_cfg != nullptr, "winmm.dll!joyConfigChanged resolves");
 
-    u32 joyinfo[4] = {0xAAAAAAAAu, 0xBBBBBBBBu, 0xCCCCCCCCu, 0xDDDDDDDDu};
-    const u64 pos_rc = p_pos ? win64_call(p_pos, 0, (u64)(uintptr_t)joyinfo, 0) : 0;
-    CHECK(pos_rc == 167 && joyinfo[0] == 0 && joyinfo[1] == 0 && joyinfo[2] == 0 && joyinfo[3] == 0,
+    u32 joyinfo[4] = {
+        0xAAAAAAAAu, 0xBBBBBBBBu, 0xCCCCCCCCu, 0xDDDDDDDDu
+    };
+
+    const u64 pos_rc =
+        p_pos ? win64_call(p_pos, 0, (u64)(uintptr_t)joyinfo, 0) : 0;
+
+    CHECK(pos_rc == 167 && joyinfo[0] == 0 && joyinfo[1] == 0 &&
+              joyinfo[2] == 0 && joyinfo[3] == 0,
           "joyGetPos zeroes JOYINFO and returns JOYERR_UNPLUGGED (167)");
+
     const u64 pos_null = p_pos ? win64_call(p_pos, 0, 0, 0) : 0;
-    CHECK(pos_null == 11, "joyGetPos(NULL) returns MMSYSERR_INVALPARAM (11)");
+
+    CHECK(pos_null == 11,
+          "joyGetPos(NULL) returns MMSYSERR_INVALPARAM (11)");
 
     u32 thresh = 999;
-    const u64 gth_rc = p_gth ? win64_call(p_gth, 0, (u64)(uintptr_t)&thresh, 0) : 0;
-    CHECK(gth_rc == 167 && thresh == 0, "joyGetThreshold returns JOYERR_UNPLUGGED and clears threshold");
+
+    const u64 gth_rc =
+        p_gth ? win64_call(p_gth, 0, (u64)(uintptr_t)&thresh, 0) : 0;
+
+    CHECK(gth_rc == 167 && thresh == 0,
+          "joyGetThreshold returns JOYERR_UNPLUGGED and clears threshold");
 
     u8 caps[64];
     memset(caps, 0x5A, sizeof(caps));
-    const u64 cap_rc = p_caps_w ? win64_call(p_caps_w, 0, (u64)(uintptr_t)caps, sizeof(caps)) : 0;
+
+    const u64 cap_rc =
+        p_caps_w ? win64_call(p_caps_w, 0, (u64)(uintptr_t)caps,
+                              sizeof(caps)) : 0;
+
     CHECK(cap_rc == 165 && caps[0] == 0 && caps[63] == 0,
           "joyGetDevCapsW zeroes caps buffer and returns JOYERR_PARMS (165)");
 
     const u64 cfg_rc = p_cfg ? win64_call(p_cfg, 0, 0, 0) : 999;
-    CHECK(cfg_rc == 0, "joyConfigChanged returns JOYERR_NOERROR (0)");
+
+    CHECK(cfg_rc == 0,
+          "joyConfigChanged returns JOYERR_NOERROR (0)");
   }
 
   free(file);
+
   if (failures == 0) {
     printf("RESULT: ALL PASS\n");
     return 0;
   }
+
   printf("RESULT: %d FAILURES\n", failures);
   return 1;
 }
