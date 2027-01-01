@@ -1102,6 +1102,210 @@ int main(int argc, char** argv) {
     if (dev) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)dev)[2])(dev);
   }
 
+  // ---- IDirect3DSwapChain9: GetSwapChain, CreateAdditionalSwapChain,
+  // GetFrontBufferData. The implicit chain wraps the device backbuffer; an
+  // additional chain owns its own CPU-visible backbuffer. ----
+  {
+    typedef void*(TRT_GUEST_ABI * d3d9_create_fn)(u32);
+    auto create9 = (d3d9_create_fn)trt_resolve_module(nullptr, "d3d9.dll",
+                                                      "Direct3DCreate9", 0);
+    void* d3d = create9 ? create9(32) : nullptr;
+    void* dev = nullptr;
+    if (d3d) {
+      void** vt = *(void***)d3d;
+      typedef int(TRT_GUEST_ABI * create_dev_fn)(void*, u32, u32, void*, u32,
+                                                 void*, void**);
+      u32 pp[16] = {640, 480, 21, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      ((create_dev_fn)vt[16])(d3d, 0, 1, nullptr, 0x40, pp, &dev);
+    }
+    CHECK(dev != nullptr, "SwapChain: device for swapchain checks");
+    const int IC = (int)0x8876086C;
+    if (dev) {
+      void** dvt = *(void***)dev;
+      typedef int(TRT_GUEST_ABI * rel_fn)(void*);
+      typedef int(TRT_GUEST_ABI * fill_fn)(void*, void*, const void*, u32);
+      typedef int(TRT_GUEST_ABI * cro_fn)(void*, u32, u32, u32, u32, void**,
+                                          void*);
+      typedef int(TRT_GUEST_ABI * lock_fn)(void*, void*, const void*, u32);
+      typedef int(TRT_GUEST_ABI * unlock_fn)(void*);
+      typedef int(TRT_GUEST_ABI * sdesc_fn)(void*, void*);
+      struct lr { i32 pitch; i32 pad; u8* bits; };
+
+      typedef int(TRT_GUEST_ABI * gsc_fn)(void*, u32, void**);
+      typedef int(TRT_GUEST_ABI * gfbd_fn)(void*, void*);
+      typedef int(TRT_GUEST_ABI * gbb_fn)(void*, u32, u32, void**);
+      void* sys = nullptr;
+      ((cro_fn)dvt[36])(dev, 640, 480, 21, 3, &sys, nullptr);
+      CHECK(sys != nullptr, "SwapChain: system-memory copy target created");
+      void* sc = nullptr;
+      CHECK(((gsc_fn)dvt[14])(dev, 0, &sc) == 0 && sc,
+            "SwapChain: GetSwapChain(0) returns the implicit chain");
+      if (sc && sys) {
+        void** svt = *(void***)sc;
+        void* bb = nullptr;
+        ((gbb_fn)svt[5])(sc, 0, 0, &bb);
+        CHECK(((fill_fn)dvt[35])(dev, bb, nullptr, 0xFF336699u) == 0,
+              "SwapChain: ColorFill on the backbuffer OK");
+        if (bb) ((rel_fn)(*(void***)bb)[2])(bb);
+        CHECK(((gfbd_fn)dvt[33])(dev, sys) == 0,
+              "SwapChain: device GetFrontBufferData copies the backbuffer");
+        lr l{};
+        ((lock_fn)(*(void***)sys)[13])(sys, &l, nullptr, 0);
+        u32 px = l.bits ? *(u32*)l.bits : 0;
+        ((unlock_fn)(*(void***)sys)[14])(sys);
+        CHECK(px == 0xFF336699u, "SwapChain: front buffer pixels match");
+        CHECK(((gfbd_fn)dvt[33])(dev, nullptr) == IC,
+              "SwapChain: GetFrontBufferData rejects null target");
+        void* small = nullptr;
+        ((cro_fn)dvt[36])(dev, 2, 2, 21, 3, &small, nullptr);
+        CHECK(((gfbd_fn)dvt[33])(dev, small) == IC,
+              "SwapChain: GetFrontBufferData rejects size mismatch");
+        if (small) ((rel_fn)(*(void***)small)[2])(small);
+        void* vram = nullptr;
+        ((cro_fn)dvt[36])(dev, 640, 480, 21, 0, &vram, nullptr);
+        CHECK(((gfbd_fn)dvt[33])(dev, vram) == IC,
+              "SwapChain: GetFrontBufferData rejects non-system-memory");
+        if (vram) ((rel_fn)(*(void***)vram)[2])(vram);
+        CHECK(((gfbd_fn)svt[4])(sc, nullptr) == IC,
+              "SwapChain: swapchain GetFrontBufferData rejects null target");
+        CHECK(((gfbd_fn)svt[4])(sc, sys) == 0,
+              "SwapChain: swapchain GetFrontBufferData copies");
+        ((rel_fn)svt[2])(sc);
+      }
+      if (sys) ((rel_fn)(*(void***)sys)[2])(sys);
+
+      // With no cached chain, device GetFrontBufferData creates a temporary
+      // implicit chain, copies, and releases it; the backbuffer content is
+      // still the ColorFill colour from above.
+      sys = nullptr;
+      ((cro_fn)dvt[36])(dev, 640, 480, 21, 3, &sys, nullptr);
+      if (sys) {
+        CHECK(((gfbd_fn)dvt[33])(dev, sys) == 0,
+              "SwapChain: temporary implicit chain serves GetFrontBufferData");
+        lr l{};
+        ((lock_fn)(*(void***)sys)[13])(sys, &l, nullptr, 0);
+        u32 px = l.bits ? *(u32*)l.bits : 0;
+        ((unlock_fn)(*(void***)sys)[14])(sys);
+        CHECK(px == 0xFF336699u,
+              "SwapChain: temporary chain copies the backbuffer pixels");
+        ((rel_fn)(*(void***)sys)[2])(sys);
+      }
+
+      // Implicit chain metadata.
+      sc = nullptr;
+      CHECK(((gsc_fn)dvt[14])(dev, 0, &sc) == 0 && sc,
+            "SwapChain: GetSwapChain(0) returns a chain");
+      CHECK(((gsc_fn)dvt[14])(dev, 1, &sc) == IC && sc == nullptr,
+            "SwapChain: GetSwapChain(1) is invalid and nulls out");
+      CHECK(((gsc_fn)dvt[14])(dev, 0, nullptr) == IC,
+            "SwapChain: GetSwapChain rejects null out");
+      if (sc) {
+        void** svt = *(void***)sc;
+        typedef int(TRT_GUEST_ABI * gdm_fn)(void*, void*);
+        typedef int(TRT_GUEST_ABI * gd_fn)(void*, void**);
+        typedef int(TRT_GUEST_ABI * gpp_fn)(void*, void*);
+        typedef int(TRT_GUEST_ABI * grs_fn)(void*, void*);
+        typedef int(TRT_GUEST_ABI * pres_fn)(void*, const void*, const void*,
+                                             void*, const void*, u32);
+        void* bb = nullptr;
+        CHECK(((gbb_fn)svt[5])(sc, 0, 0, &bb) == 0 && bb,
+              "SwapChain: GetBackBuffer(0, MONO) returns the backbuffer");
+        CHECK(((gbb_fn)svt[5])(sc, 1, 0, &bb) == IC,
+              "SwapChain: GetBackBuffer(1) is invalid");
+        CHECK(((gbb_fn)svt[5])(sc, 0, 1, &bb) == IC,
+              "SwapChain: GetBackBuffer rejects a non-MONO type");
+        if (bb) {
+          u32 desc[8] = {};
+          CHECK(((sdesc_fn)(*(void***)bb)[12])(bb, desc) == 0 &&
+                    desc[0] == 21 && desc[2] == 1 && desc[3] == 0 &&
+                    desc[6] == 640 && desc[7] == 480,
+                "SwapChain: backbuffer GetDesc reports RT/DEFAULT 640x480 A8");
+          ((rel_fn)(*(void***)bb)[2])(bb);
+        }
+        u32 dm[4] = {};
+        CHECK(((gdm_fn)svt[7])(sc, dm) == 0 && dm[0] == 640 && dm[1] == 480 &&
+                  dm[3] == 21,
+              "SwapChain: GetDisplayMode reports size + format");
+        u32 rsa[2] = {7, 7};
+        CHECK(((grs_fn)svt[6])(sc, rsa) == 0 && rsa[0] == 0 && rsa[1] == 0,
+              "SwapChain: GetRasterStatus fills a zeroed status");
+        u32 spp[16] = {};
+        CHECK(((gpp_fn)svt[9])(sc, spp) == 0 && spp[0] == 640 &&
+                  spp[1] == 480 && spp[2] == 21 && spp[3] == 1,
+              "SwapChain: GetPresentParameters matches CreateDevice");
+        void* got_dev = nullptr;
+        CHECK(((gd_fn)svt[8])(sc, &got_dev) == 0 && got_dev == dev,
+              "SwapChain: GetDevice returns the owning device");
+        if (got_dev) ((rel_fn)(*(void***)got_dev)[2])(got_dev);
+        const int before = g_presented;
+        CHECK(((pres_fn)svt[3])(sc, 0, 0, 0, 0, 0) == 0 &&
+                  g_presented == before + 1,
+              "SwapChain: Present reaches the host present hook");
+        ((rel_fn)svt[2])(sc);
+      }
+
+      // Additional swapchain: own backbuffer, own present params.
+      void* sc2 = nullptr;
+      typedef int(TRT_GUEST_ABI * cad_fn)(void*, void*, void**);
+      u32 app[16] = {320, 240, 22, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+      CHECK(((cad_fn)dvt[13])(dev, app, &sc2) == 0 && sc2,
+            "SwapChain: CreateAdditionalSwapChain allocates a chain");
+      u32 badfmt[16] = {320, 240, 75, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+      CHECK(((cad_fn)dvt[13])(dev, badfmt, &sc2) == IC,
+            "SwapChain: CreateAdditionalSwapChain rejects depth format");
+      CHECK(((cad_fn)dvt[13])(dev, nullptr, &sc2) == IC &&
+                ((cad_fn)dvt[13])(dev, app, nullptr) == IC,
+            "SwapChain: CreateAdditionalSwapChain rejects null args");
+      if (sc2) {
+        void** s2 = *(void***)sc2;
+        typedef int(TRT_GUEST_ABI * gbb_fn)(void*, u32, u32, void**);
+        typedef int(TRT_GUEST_ABI * gpp_fn)(void*, void*);
+        typedef int(TRT_GUEST_ABI * gd_fn)(void*, void**);
+        void* bb2 = nullptr;
+        CHECK(((gbb_fn)s2[5])(sc2, 0, 0, &bb2) == 0 && bb2,
+              "SwapChain: additional chain owns a backbuffer");
+        if (bb2) {
+          u32 desc[8] = {};
+          CHECK(((sdesc_fn)(*(void***)bb2)[12])(bb2, desc) == 0 &&
+                    desc[0] == 22 && desc[2] == 1 && desc[3] == 0 &&
+                    desc[6] == 320 && desc[7] == 240,
+                "SwapChain: additional backbuffer GetDesc is 320x240 X8");
+          ((fill_fn)dvt[35])(dev, bb2, nullptr, 0xFF00FF00u);
+          void* sys2 = nullptr;
+          ((cro_fn)dvt[36])(dev, 320, 240, 22, 3, &sys2, nullptr);
+          typedef int(TRT_GUEST_ABI * gfbd_fn)(void*, void*);
+          CHECK(sys2 && ((gfbd_fn)s2[4])(sc2, sys2) == 0,
+                "SwapChain: additional chain front-buffer copy OK");
+          lr l2{};
+          if (sys2) {
+            ((lock_fn)(*(void***)sys2)[13])(sys2, &l2, nullptr, 0);
+            u32 px = l2.bits ? *(u32*)l2.bits : 0;
+            ((unlock_fn)(*(void***)sys2)[14])(sys2);
+            CHECK(px == 0xFF00FF00u,
+                  "SwapChain: additional chain front pixels match");
+            ((rel_fn)(*(void***)sys2)[2])(sys2);
+          }
+          ((rel_fn)(*(void***)bb2)[2])(bb2);
+        }
+        u32 spp[16] = {};
+        CHECK(((gpp_fn)s2[9])(sc2, spp) == 0 && spp[0] == 320 &&
+                  spp[1] == 240 && spp[2] == 22 && spp[3] == 2,
+              "SwapChain: additional GetPresentParameters preserved");
+        void* got_dev = nullptr;
+        CHECK(((gd_fn)s2[8])(sc2, &got_dev) == 0 && got_dev == dev,
+              "SwapChain: additional GetDevice returns the device");
+        if (got_dev) ((rel_fn)(*(void***)got_dev)[2])(got_dev);
+        ((rel_fn)s2[2])(sc2);
+      }
+      // Releasing the additional chain must not disturb the implicit one.
+      void* sc3 = nullptr;
+      CHECK(((gsc_fn)dvt[14])(dev, 0, &sc3) == 0 && sc3,
+            "SwapChain: implicit chain survives an additional chain release");
+      if (sc3) ((rel_fn)(*(void***)sc3)[2])(sc3);
+    }
+    if (dev) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)dev)[2])(dev);
+  }
+
   free(file);
   if (failures == 0) {
     printf("RESULT: ALL PASS\n");

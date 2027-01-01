@@ -58,6 +58,22 @@
   navigation is broken in ULTRAKILL, so the pad must drive the cursor-locked
   raw-mouse look — and caps the guest at 60 FPS. Also matches the
   `ULTRAKILL Demo` folder name.
+- **D3D9 swapchain slots:** replaced the `DEV_STUB_FN` stubs for
+  `GetSwapChain` (slot 14), `CreateAdditionalSwapChain` (slot 13) and
+  `GetFrontBufferData` (slot 33) with a real `IDirect3DSwapChain9`
+  (10-slot COM vtable: Present, GetFrontBufferData, GetBackBuffer,
+  GetRasterStatus, GetDisplayMode, GetDevice, GetPresentParameters). The
+  implicit chain wraps the device backbuffer and the device's recorded
+  `D3DPRESENT_PARAMETERS`; additional chains own their own CPU-visible
+  backbuffer. `GetFrontBufferData` validates the target surface
+  (system-memory pool, matching size/format) before copying the backbuffer
+  pixels, so Source (`shaderapidx9.dll`), GameMaker 1.4 and XNA titles no
+  longer receive `D3DERR_NOTIMPL` on swapchain queries. The backbuffer now
+  keeps a CPU pixel mirror so the copy path and `ColorFill` are observable
+  offline; `IDirect3DSurface9::GetDesc` reports the real usage/pool for
+  offscreen and backbuffer surfaces. Offline `test_d3d9` covers the
+  implicit/additional chains, present, metadata, error cases and
+  front-buffer copy. Unproven on Xbox hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
