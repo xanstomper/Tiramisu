@@ -2,6 +2,16 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Headless Java server sockets + console stdio:** guest TCP servers can bind
+  the LAN wildcard on port 25565, listen, signal `FD_ACCEPT` through
+  `WSAEventSelect`/`WSAEnumNetworkEvents`, and accept/read/write connections.
+  Win32 `ReadFile`/`WriteFile` on the std pseudo-handles and the CRT standard
+  streams (`fread`/`fwrite`/`fgets`/`fputc`/`fputs`/`_read`/`_write`) now share
+  the headless console path: stdout/stderr go to the log ring, stdin reads the
+  host descriptor and reports EOF as a successful 0-byte read instead of an
+  invalid-handle error, and `GetFileType` reports `FILE_TYPE_CHAR`. Covered by
+  an offline `test_wine_networking` server-socket (25565) and console stdio
+  regression; not yet verified on Xbox hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

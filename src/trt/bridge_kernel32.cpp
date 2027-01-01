@@ -3018,8 +3018,42 @@ static void signal_file_completion(void* overlapped, const file_completion& comp
   }
 }
 
+// Headless console stdin for the Win32 STD_INPUT pseudo-handle and the CRT
+// bridges. The UWP host has no console/pipe, so a failed host read is EOF
+// (0 bytes, success), never ERROR_INVALID_HANDLE: a guest console reader such
+// as the Java server's System.in loop exits cleanly instead of throwing.
+static u32 console_stdin_read(char* buf, u32 bytes) {
+  if (!buf || bytes == 0) return 0;
+#if defined(_WIN32)
+  const int n = ::_read(0, buf, (unsigned)bytes);
+  return n > 0 ? (u32)n : 0;
+#elif defined(__linux__)
+  ssize_t n;
+  do {
+    n = ::read(0, buf, (size_t)bytes);
+  } while (n < 0 && errno == EINTR);
+  return n > 0 ? (u32)n : 0;
+#else
+  return 0;
+#endif
+}
+
 int TRT_STDCALL trt_ReadFile(void* h, void* buf, u32 bytes, u32* read,
                              void* overlapped) {
+  const intptr_t hv = (intptr_t)h;
+  if (hv == -10) {  // STD_INPUT_HANDLE: synthetic console stdin
+    if (!buf || (bytes && !trt_va_prepare_data_range(buf, bytes))) {
+      if (read) *read = 0;
+      return 0;
+    }
+    const u32 got = bytes ? console_stdin_read((char*)buf, bytes) : 0;
+    if (read) *read = got;
+    if (overlapped) {
+      file_completion completion{};
+      signal_file_completion(overlapped, completion, got);
+    }
+    return 1;
+  }
   {
     int pipe_result = 0;
     u32 pipe_n = 0;
@@ -11426,8 +11460,8 @@ u32 TRT_STDCALL trt_GetFileType(void* h) {
   // correctly, since they hold a HANDLE not a FILE*).
   const intptr_t hv = (intptr_t)h;
   if (hv == -10 || hv == -11 || hv == -12) {
-    err_ref_for_current_thread() = 0;  // valid std pseudo-handle, unknown type
-    return 0u;
+    err_ref_for_current_thread() = 0;  // synthetic stdio character stream
+    return 2u;  // FILE_TYPE_CHAR
   }
   if (trt_pipe_is_handle(h)) {
     err_ref_for_current_thread() = 0;

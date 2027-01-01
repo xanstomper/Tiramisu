@@ -7,14 +7,20 @@
 #include "../src/trt/bridge_winhttp.h"
 #include "../src/trt/bridge_wininet.h"
 #include "../src/trt/bridge_wldap32.h"
+#include "../src/trt/bridge_msvcrt.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 extern "C" {
 int trt_bridge_register_kernel32(void);
+void* TRT_GUEST_ABI trt_GetStdHandle(u32 handle_id);
+int TRT_STDCALL trt_WriteFile(void* h, const void* buf, u32 bytes, u32* written, void* ov);
+int TRT_STDCALL trt_ReadFile(void* h, void* buf, u32 bytes, u32* read, void* ov);
+u32 TRT_STDCALL trt_GetFileType(void* h);
 }
 
 static int g_pass = 0;
@@ -521,6 +527,213 @@ static void test_wininet() {
   pClose(hReq); pClose(hConn); pClose(hInt);
 }
 
+static void test_minecraft_server() {
+  printf("[minecraft headless server: port 25565 + console stdio]\n");
+  using StrToAddrAFn = i32(TRT_GUEST_ABI*)(const char*, i32, const void*, u8*, i32*);
+  using GetLastErrFn = i32(TRT_GUEST_ABI*)(void);
+  using SocketFn = u64(TRT_GUEST_ABI*)(i32, i32, i32);
+  using BindFn = i32(TRT_GUEST_ABI*)(u64, const u8*, i32);
+  using ListenFn = i32(TRT_GUEST_ABI*)(u64, i32);
+  using GetsocknameFn = i32(TRT_GUEST_ABI*)(u64, u8*, i32*);
+  using ConnectFn = i32(TRT_GUEST_ABI*)(u64, const u8*, i32);
+  using AcceptFn = u64(TRT_GUEST_ABI*)(u64, u8*, i32*);
+  using SendFn = i32(TRT_GUEST_ABI*)(u64, const char*, i32, i32);
+  using RecvFn = i32(TRT_GUEST_ABI*)(u64, char*, i32, i32);
+  using CloseFn = i32(TRT_GUEST_ABI*)(u64);
+  using SetSockOptFn = i32(TRT_GUEST_ABI*)(u64, i32, i32, const char*, i32);
+  using CreateEventFn = void*(TRT_GUEST_ABI*)(void);
+  using EventSelectFn = i32(TRT_GUEST_ABI*)(u64, void*, i32);
+  using EnumEventsFn = i32(TRT_GUEST_ABI*)(u64, void*, void*);
+  using WaitEventsFn = u32(TRT_GUEST_ABI*)(u32, void* const*, i32, u32, i32);
+  using CloseEventFn = i32(TRT_GUEST_ABI*)(void*);
+
+  auto pStrToAddrA = sym_ws2<StrToAddrAFn>("WSAStringToAddressA");
+  auto pGetLastErr = sym_ws2<GetLastErrFn>("WSAGetLastError");
+  auto pSocket = sym_ws2<SocketFn>("socket");
+  auto pBind = sym_ws2<BindFn>("bind");
+  auto pListen = sym_ws2<ListenFn>("listen");
+  auto pGetsockname = sym_ws2<GetsocknameFn>("getsockname");
+  auto pConnect = sym_ws2<ConnectFn>("connect");
+  auto pAccept = sym_ws2<AcceptFn>("accept");
+  auto pSend = sym_ws2<SendFn>("send");
+  auto pRecv = sym_ws2<RecvFn>("recv");
+  auto pClose = sym_ws2<CloseFn>("closesocket");
+  auto pSetSockOpt = sym_ws2<SetSockOptFn>("setsockopt");
+  auto pCreateEvent = sym_ws2<CreateEventFn>("WSACreateEvent");
+  auto pEventSelect = sym_ws2<EventSelectFn>("WSAEventSelect");
+  auto pEnumEvents = sym_ws2<EnumEventsFn>("WSAEnumNetworkEvents");
+  auto pWaitEvents = sym_ws2<WaitEventsFn>("WSAWaitForMultipleEvents");
+  auto pCloseEvent = sym_ws2<CloseEventFn>("WSACloseEvent");
+
+  CHECK(pStrToAddrA && pSocket && pBind && pListen && pGetsockname && pConnect &&
+            pAccept && pSend && pRecv && pClose && pSetSockOpt && pCreateEvent &&
+            pEventSelect && pEnumEvents && pWaitEvents && pCloseEvent,
+        "server socket exports resolved");
+
+  u8 any_sa[16];
+  i32 any_len = 16;
+  CHECK(pStrToAddrA("0.0.0.0:25565", 2, nullptr, any_sa, &any_len) == 0 &&
+            any_len == 16 && ntohs(*(u16*)(any_sa + 2)) == 25565,
+        "wildcard 25565 sockaddr parse");
+
+  u64 srv = pSocket(2, 1, 6);
+  CHECK(srv != ~(u64)0, "listener socket created");
+  i32 reuse = 1;
+  pSetSockOpt(srv, 0xffff, 0x0004, (const char*)&reuse, 4);
+  CHECK(pBind(srv, any_sa, 16) == 0, "bind wildcard 0.0.0.0:25565");
+  CHECK(pListen(srv, 16) == 0, "listen on 25565");
+  u8 bound[16];
+  i32 bound_len = 16;
+  CHECK(pGetsockname(srv, bound, &bound_len) == 0 &&
+            *(u16*)bound == 2 && ntohs(*(u16*)(bound + 2)) == 25565,
+        "getsockname reports port 25565");
+
+  u8 loop_sa[16];
+  i32 loop_len = 16;
+  pStrToAddrA("127.0.0.1:25565", 2, nullptr, loop_sa, &loop_len);
+  u64 cli = pSocket(2, 1, 6);
+  CHECK(cli != ~(u64)0 && pConnect(cli, loop_sa, 16) == 0,
+        "LAN client connects to 127.0.0.1:25565");
+
+  void* ev = pCreateEvent();
+  CHECK(ev != nullptr, "WSA event created");
+  CHECK(ev && pEventSelect(srv, ev, 1 << 3 /*FD_ACCEPT*/) == 0,
+        "WSAEventSelect(FD_ACCEPT)");
+  u32 wait_rc = pWaitEvents(1, &ev, 0, 2000, 0);
+  CHECK(wait_rc == 0, "accept readiness signalled");
+  struct { i32 events; i32 codes[10]; } ne = {};
+  CHECK(pEnumEvents(srv, ev, &ne) == 0 && (ne.events & (1 << 3)) != 0,
+        "WSAEnumNetworkEvents reports FD_ACCEPT");
+
+  u8 peer[16];
+  i32 peer_len = 16;
+  u64 acc = pAccept(srv, peer, &peer_len);
+  CHECK(acc != ~(u64)0, "accept on 25565 succeeded");
+  CHECK(peer_len == 16 && *(u16*)peer == 2 && ntohs(*(u16*)(peer + 2)) != 0,
+        "accepted peer address populated");
+
+  const char hello[7] = {'M', 'C', '|', 'P', 'I', 'N', 'G'};
+  const char response[2] = {'O', 'K'};
+  char rbuf[16] = {};
+  CHECK(acc != ~(u64)0 && pSend(cli, hello, 7, 0) == 7, "client sends handshake");
+  CHECK(acc != ~(u64)0 && pRecv(acc, rbuf, sizeof(rbuf), 0) == 7 &&
+            memcmp(rbuf, hello, 7) == 0,
+        "server reads client handshake");
+  memset(rbuf, 0, sizeof(rbuf));
+  CHECK(acc != ~(u64)0 && pSend(acc, response, 2, 0) == 2, "server sends response");
+  CHECK(pRecv(cli, rbuf, sizeof(rbuf), 0) == 2 &&
+            memcmp(rbuf, response, 2) == 0,
+        "client reads server response");
+
+  CHECK(acc != ~(u64)0 && pAccept(srv, nullptr, nullptr) == ~(u64)0 &&
+            pGetLastErr() == 10035,
+        "nonblocking accept reports WSAEWOULDBLOCK");
+
+  if (acc != ~(u64)0) pClose(acc);
+  pClose(cli);
+  pClose(srv);
+  if (ev) pCloseEvent(ev);
+
+  CHECK(trt_GetStdHandle(0xFFFFFFF6u) == (void*)(intptr_t)-10 &&
+            trt_GetStdHandle(0xFFFFFFF5u) == (void*)(intptr_t)-11 &&
+            trt_GetStdHandle(0xFFFFFFF4u) == (void*)(intptr_t)-12,
+        "GetStdHandle returns std pseudo-handles");
+  CHECK(trt_GetFileType((void*)(intptr_t)-10) == 2u &&
+            trt_GetFileType((void*)(intptr_t)-11) == 2u &&
+            trt_GetFileType((void*)(intptr_t)-12) == 2u,
+        "GetFileType reports FILE_TYPE_CHAR for std streams");
+  u32 written = 0;
+  CHECK(trt_WriteFile((void*)(intptr_t)-11, "server started\n", 15, &written, nullptr) == 1 &&
+            written == 15,
+        "WriteFile(stdout) logs console output");
+  CHECK(trt_WriteFile((void*)(intptr_t)-12, "warn\n", 5, &written, nullptr) == 1 &&
+            written == 5,
+        "WriteFile(stderr) logs console output");
+
+  int saved_stdin = dup(0);
+  int in_pipe[2] = {-1, -1};
+  CHECK(saved_stdin >= 0 && pipe(in_pipe) == 0, "stdin pipe created");
+  if (saved_stdin >= 0 && in_pipe[0] >= 0) {
+    const char *stop = "stop\n";
+    ssize_t pw = write(in_pipe[1], stop, 5);
+    int dr = dup2(in_pipe[0], 0);
+    char ibuf[16] = {};
+    u32 got = 0;
+    CHECK(pw == 5 && dr >= 0, "stdin pipe wired to fd 0");
+    CHECK(trt_ReadFile((void*)(intptr_t)-10, ibuf, sizeof(ibuf), &got, nullptr) == 1 &&
+              got == 5 && memcmp(ibuf, stop, 5) == 0,
+          "ReadFile(stdin) reads console command");
+    close(in_pipe[1]);
+    in_pipe[1] = -1;
+    got = 99;
+    CHECK(trt_ReadFile((void*)(intptr_t)-10, ibuf, sizeof(ibuf), &got, nullptr) == 1 &&
+              got == 0,
+          "ReadFile(stdin) returns EOF success");
+  }
+
+  trt_bridge_register_msvcrt();
+  using IobFn = void*(TRT_GUEST_ABI*)(void);
+  using FreadFn = u64(TRT_GUEST_ABI*)(void*, u64, u64, void*);
+  using FwriteFn = u64(TRT_GUEST_ABI*)(const void*, u64, u64, void*);
+  using FgetsFn = char*(TRT_GUEST_ABI*)(char*, i32, void*);
+  using FeofFn = i32(TRT_GUEST_ABI*)(void*);
+  using ReadFn = i32(TRT_GUEST_ABI*)(i32, void*, u32);
+  using WriteFn = i32(TRT_GUEST_ABI*)(i32, const void*, u32);
+  using GetOsfFn = i64(TRT_GUEST_ABI*)(i32);
+  auto pIob = sym_mod<IobFn>("msvcrt.dll", "__iob_func");
+  auto pFread = sym_mod<FreadFn>("msvcrt.dll", "fread");
+  auto pFwrite = sym_mod<FwriteFn>("msvcrt.dll", "fwrite");
+  auto pFgets = sym_mod<FgetsFn>("msvcrt.dll", "fgets");
+  auto pFeof = sym_mod<FeofFn>("msvcrt.dll", "feof");
+  auto pRead = sym_mod<ReadFn>("msvcrt.dll", "_read");
+  auto pWrite = sym_mod<WriteFn>("msvcrt.dll", "_write");
+  auto pGetOsf = sym_mod<GetOsfFn>("msvcrt.dll", "_get_osfhandle");
+  CHECK(pIob && pFread && pFwrite && pFgets && pFeof && pRead && pWrite && pGetOsf,
+        "msvcrt stdio exports resolved");
+  if (pIob && pFread && pFwrite && pFgets && pFeof && pRead && pWrite && pGetOsf) {
+    u8* iob = (u8*)pIob();
+    void* f_in = iob;
+    void* f_out = iob + 48;
+    void* f_err = iob + 96;
+    CHECK(pGetOsf(0) == -10 && pGetOsf(1) == -11 && pGetOsf(2) == -12,
+          "CRT _get_osfhandle maps std fds to pseudo-handles");
+    CHECK(pWrite(1, "log via fd\n", 11) == 11 && pWrite(2, "err via fd\n", 11) == 11,
+          "CRT _write routes stdout/stderr to console log");
+    const char *out = "msvcrt stdout\n";
+    CHECK(pFwrite(out, 1, 14, f_out) == 14 &&
+              pFwrite("msvcrt stderr\n", 1, 14, f_err) == 14,
+          "CRT fwrite routes stdout/stderr to console log");
+
+    int cpipe[2] = {-1, -1};
+    CHECK(pipe(cpipe) == 0, "CRT stdin pipe created");
+    if (cpipe[0] >= 0 && dup2(cpipe[0], 0) >= 0) {
+      const char *line = "say hi\n";
+      CHECK(write(cpipe[1], line, 7) == 7, "CRT stdin data written");
+      char cbuf[16] = {};
+      CHECK(pFread(cbuf, 1, 7, f_in) == 7 && memcmp(cbuf, line, 7) == 0,
+            "CRT fread reads stdin");
+      CHECK(write(cpipe[1], "list\n", 5) == 5, "CRT stdin line written");
+      char lbuf[16] = {};
+      char* lr = pFgets(lbuf, sizeof(lbuf), f_in);
+      CHECK(lr == lbuf && strcmp(lbuf, "list\n") == 0,
+            "CRT fgets reads console command line");
+      close(cpipe[1]);
+      cpipe[1] = -1;
+      CHECK(pRead(0, cbuf, sizeof(cbuf)) == 0, "CRT _read stdin reports EOF");
+      CHECK(pFeof(f_in) == 1, "CRT feof(stdin) after EOF");
+      if (cpipe[1] >= 0) close(cpipe[1]);
+    }
+    if (cpipe[0] >= 0) close(cpipe[0]);
+  }
+
+  if (saved_stdin >= 0) {
+    dup2(saved_stdin, 0);
+    close(saved_stdin);
+  }
+  if (in_pipe[0] >= 0) close(in_pipe[0]);
+  if (in_pipe[1] >= 0) close(in_pipe[1]);
+}
+
 static void test_wldap32() {
   printf("[wldap32.dll]\n");
   using InitFn = void*(TRT_GUEST_ABI*)(const void*, u32);
@@ -561,6 +774,7 @@ int main() {
   test_winhttp();
   test_wininet();
   test_wldap32();
+  test_minecraft_server();
 
   printf("test_wine_networking: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;

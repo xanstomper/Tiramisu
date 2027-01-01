@@ -53,6 +53,12 @@ extern "C" u64 TRT_STDCALL trt_CreateThread(void* attrs, void* stack_size, void*
 extern "C" int TRT_STDCALL trt_CloseHandle(void* handle);
 extern "C" int TRT_STDCALL trt_QueryPerformanceCounter(i64* out);
 extern "C" int TRT_STDCALL trt_QueryPerformanceFrequency(i64* out);
+// Win32 stdio pseudo-handles: the CRT standard streams share the same
+// synthetic console path as GetStdHandle/ReadFile/WriteFile.
+extern "C" int TRT_STDCALL trt_WriteFile(void* h, const void* buf, u32 bytes,
+                                         u32* written, void* overlapped);
+extern "C" int TRT_STDCALL trt_ReadFile(void* h, void* buf, u32 bytes,
+                                        u32* read, void* overlapped);
 
 #include <ctype.h>
 #include <errno.h>
@@ -250,6 +256,51 @@ void init_files_locked(void) {
   g_files[0]._file = 0; g_os_files[0] = stdin;  g_os_fds[0] = 0; g_os_textmode[0] = 0x4000;
   g_files[1]._file = 1; g_os_files[1] = stdout; g_os_fds[1] = 1; g_os_textmode[1] = 0x4000;
   g_files[2]._file = 2; g_os_files[2] = stderr; g_os_fds[2] = 2; g_os_textmode[2] = 0x4000;
+}
+
+int std_pseudo_handle(int slot) {
+  return slot == 0 ? -10 : slot == 1 ? -11 : -12;
+}
+
+// Guest stdio writes go through kernel32 WriteFile's synthetic console path
+// (log ring for stdout/stderr, the same surface as GetStdHandle handles).
+u64 std_stream_write(int slot, const void* buf, u64 bytes) {
+  if (!buf || bytes == 0) return 0;
+  const u64 chunk = bytes > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : bytes;
+  u32 written = 0;
+  void* h = (void*)(intptr_t)std_pseudo_handle(slot);
+  if (!trt_WriteFile(h, buf, (u32)chunk, &written, nullptr)) return 0;
+  return (u64)written;
+}
+
+thread_local int t_stdin_pushback = -1;
+thread_local bool t_stdin_eof = false;
+
+u64 std_stream_read_stdin(void* buf, u64 bytes) {
+  if (!buf || bytes == 0) return 0;
+  u8* p = (u8*)buf;
+  u64 got = 0;
+  if (t_stdin_pushback >= 0) {
+    p[got++] = (u8)t_stdin_pushback;
+    t_stdin_pushback = -1;
+  }
+  if (got < bytes) {
+    const u64 chunk = (bytes - got) > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : (bytes - got);
+    u32 n = 0;
+    if (!trt_ReadFile((void*)(intptr_t)std_pseudo_handle(0), p + got,
+                      (u32)chunk, &n, nullptr)) {
+      n = 0;
+    }
+    got += n;
+  }
+  t_stdin_eof = (got == 0);
+  return got;
+}
+
+int synth_stdin_getc(void) {
+  unsigned char ch = 0;
+  if (std_stream_read_stdin(&ch, 1) != 1) return EOF;
+  return (int)ch;
 }
 
 int file_slot_of(const void* gf) {
@@ -1757,38 +1808,59 @@ i32 TRT_GUEST_ABI crt__close(i32 fd) {
 }
 
 u64 TRT_GUEST_ABI crt_fread(void* ptr, u64 sz, u64 nm, void* gf) {
-  FILE* osf = os_file_of(gf);
-  return osf ? (u64)fread(ptr, (size_t)sz, (size_t)nm, osf) : 0;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf || !ptr || sz == 0 || nm == 0) return 0;
+  if (slot == 0) {
+    if (sz > ~0ULL / nm) return 0;
+    const u64 got = std_stream_read_stdin(ptr, sz * nm);
+    return got / sz;
+  }
+  if (slot == 1 || slot == 2) return 0;  // output streams are not readable
+  return (u64)fread(ptr, (size_t)sz, (size_t)nm, osf);
 }
 u64 TRT_GUEST_ABI crt_fwrite(const void* ptr, u64 sz, u64 nm, void* gf) {
   int slot = -1;
   FILE* osf = os_file_of(gf, &slot);
   if (!osf) return 0;
   if (slot == 1 || slot == 2) {
-    const size_t tot = (size_t)(sz * nm);
-    char msg[256];
-    const size_t n = tot < 220 ? tot : 220;
-    snprintf(msg, sizeof(msg), "msvcrt: %.*s", (int)n, (const char*)ptr);
-    trt_core_log(msg);
-    return nm;
+    if (!ptr || sz == 0 || nm == 0) return 0;
+    if (sz > ~0ULL / nm) return 0;
+    const u64 wrote = std_stream_write(slot, ptr, sz * nm);
+    return wrote / sz;
   }
+  if (slot == 0) return 0;  // stdin is read-only
   return (u64)fwrite(ptr, (size_t)sz, (size_t)nm, osf);
 }
 i32 TRT_GUEST_ABI crt_fflush(void* gf) {
   if (!gf) return fflush(nullptr);
-  FILE* osf = os_file_of(gf);
-  return osf ? fflush(osf) : EOF;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return EOF;
+  if (slot >= 0 && slot <= 2) return 0;  // synthetic stdio is unbuffered
+  return fflush(osf);
 }
 i32 TRT_GUEST_ABI crt_feof(void* gf) {
-  FILE* osf = os_file_of(gf);
-  return osf ? feof(osf) : 1;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return 1;
+  if (slot == 0) return t_stdin_eof ? 1 : 0;
+  return feof(osf);
 }
 i32 TRT_GUEST_ABI crt_ferror(void* gf) {
-  FILE* osf = os_file_of(gf);
-  return osf ? ferror(osf) : 1;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return 1;
+  if (slot >= 0 && slot <= 2) return 0;
+  return ferror(osf);
 }
 void TRT_GUEST_ABI crt_clearerr(void* gf) {
-  if (FILE* osf = os_file_of(gf)) clearerr(osf);
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return;
+  if (slot == 0) { t_stdin_eof = false; return; }
+  if (slot == 1 || slot == 2) return;
+  clearerr(osf);
 }
 
 i32 TRT_GUEST_ABI crt_fseek(void* gf, i32 off, i32 whence) {
@@ -1840,13 +1912,33 @@ i32 TRT_GUEST_ABI crt__fseeki64(void* gf, i64 off, i32 whence) {
 #endif
 }
 char* TRT_GUEST_ABI crt_fgets(char* s, i32 n, void* gf) {
-  FILE* osf = os_file_of(gf);
-  return osf ? fgets(s, n, osf) : nullptr;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return nullptr;
+  if (slot == 0) {
+    if (!s || n <= 0) return nullptr;
+    int i = 0;
+    while (i + 1 < n) {
+      const int ch = synth_stdin_getc();
+      if (ch == EOF) {
+        if (i == 0) return nullptr;
+        break;
+      }
+      s[i++] = (char)ch;
+      if (ch == '\n') break;
+    }
+    s[i] = 0;
+    return s;
+  }
+  return fgets(s, n, osf);
 }
 // Ported from Wine dlls/msvcrt/file.c (fgetc, wine-mirror/wine @ 42c95e676ec8).
 i32 TRT_GUEST_ABI crt_fgetc(void* gf) {
-  FILE* osf = os_file_of(gf);
-  return osf ? fgetc(osf) : EOF;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return EOF;
+  if (slot == 0) return synth_stdin_getc();
+  return fgetc(osf);
 }
 i32 TRT_GUEST_ABI crt_getc(void* gf) {
   return crt_fgetc(gf);
@@ -1857,43 +1949,51 @@ i32 TRT_GUEST_ABI crt_fputc(i32 c, void* gf);
 i32 TRT_GUEST_ABI crt__filbuf(void* gf) { return crt_fgetc(gf); }
 i32 TRT_GUEST_ABI crt__flsbuf(i32 c, void* gf) { return crt_fputc(c, gf); }
 i32 TRT_GUEST_ABI crt_ungetc(i32 c, void* gf) {
-  FILE* osf = os_file_of(gf);
-  return osf ? ungetc(c, osf) : EOF;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return EOF;
+  if (slot == 0) {
+    t_stdin_pushback = (u8)c;
+    t_stdin_eof = false;
+    return (u8)c;
+  }
+  return ungetc(c, osf);
 }
 i32 TRT_GUEST_ABI crt_fputc(i32 c, void* gf) {
   int slot = -1;
   FILE* osf = os_file_of(gf, &slot);
   if (!osf) return EOF;
-  if (slot == 1 || slot == 2) return (u8)c;
+  if (slot == 1 || slot == 2) {
+    const unsigned char ch = (unsigned char)c;
+    return std_stream_write(slot, &ch, 1) == 1 ? (u8)c : EOF;
+  }
   return fputc(c, osf);
 }
 i32 TRT_GUEST_ABI crt_putc(i32 c, void* gf) { return crt_fputc(c, gf); }
-i32 TRT_GUEST_ABI crt_putchar(i32 c) { return (u8)c; }
+i32 TRT_GUEST_ABI crt_putchar(i32 c) { return crt_fputc(c, &g_files[1]); }
 i32 TRT_GUEST_ABI crt_fputs(const char* s, void* gf) {
   int slot = -1;
   FILE* osf = os_file_of(gf, &slot);
   if (!osf || !s) return EOF;
   if (slot == 1 || slot == 2) {
-    char msg[256];
-    snprintf(msg, sizeof(msg), "msvcrt: %.220s", s);
-    trt_core_log(msg);
-    return 0;
+    const u64 n = (u64)strlen(s);
+    if (n == 0) return 0;
+    return std_stream_write(slot, s, n) == n ? 0 : EOF;
   }
   return fputs(s, osf);
 }
 i32 TRT_GUEST_ABI crt_puts(const char* s) {
   if (!s) return EOF;
-  char msg[256];
-  snprintf(msg, sizeof(msg), "msvcrt: %.220s", s);
-  trt_core_log(msg);
-  return 0;
+  if (crt_fputs(s, &g_files[1]) == EOF) return EOF;
+  return crt_fputc('\n', &g_files[1]) == EOF ? EOF : 0;
 }
 i32 TRT_GUEST_ABI crt_getwc(void* gf) {
-  FILE* osf = os_file_of(gf);
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
   if (!osf) return 0xFFFF;
-  int b0 = fgetc(osf);
+  int b0 = (slot == 0) ? synth_stdin_getc() : fgetc(osf);
   if (b0 == EOF) return 0xFFFF;
-  int b1 = fgetc(osf);
+  int b1 = (slot == 0) ? synth_stdin_getc() : fgetc(osf);
   if (b1 == EOF) return 0xFFFF;
   return (b1 << 8) | b0;
 }
@@ -1901,24 +2001,52 @@ i32 TRT_GUEST_ABI crt_fputwc(u16 c, void* gf) {
   int slot = -1;
   FILE* osf = os_file_of(gf, &slot);
   if (!osf) return 0xFFFF;
-  if (slot == 1 || slot == 2) return c;
+  if (slot == 1 || slot == 2) {
+    char buf[4];
+    u32 n = 0;
+    const u32 cp = c;
+    if (cp < 0x80) {
+      buf[n++] = (char)cp;
+    } else if (cp < 0x800) {
+      buf[n++] = (char)(0xC0 | (cp >> 6));
+      buf[n++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+      buf[n++] = (char)(0xE0 | (cp >> 12));
+      buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+      buf[n++] = (char)(0x80 | (cp & 0x3F));
+    }
+    return std_stream_write(slot, buf, n) == n ? (i32)c : 0xFFFF;
+  }
   u8 buf[2] = {(u8)(c & 0xFF), (u8)(c >> 8)};
   return fwrite(buf, 1, 2, osf) == 2 ? (i32)c : 0xFFFF;
 }
 i32 TRT_GUEST_ABI crt_putwc(u16 c, void* gf) { return crt_fputwc(c, gf); }
 i32 TRT_GUEST_ABI crt_ungetwc(u16 c, void* gf) {
-  FILE* osf = os_file_of(gf);
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
   if (!osf) return 0xFFFF;
+  if (slot == 0) {
+    t_stdin_pushback = (u8)(c & 0xFF);
+    t_stdin_eof = false;
+    return c;
+  }
   ungetc((int)(c >> 8), osf);
   ungetc((int)(c & 0xFF), osf);
   return c;
 }
 void TRT_GUEST_ABI crt_setbuf(void* gf, char* buf) {
-  if (FILE* osf = os_file_of(gf)) setbuf(osf, buf);
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return;
+  if (slot >= 0 && slot <= 2) return;  // synthetic stdio: no buffering
+  setbuf(osf, buf);
 }
 i32 TRT_GUEST_ABI crt_setvbuf(void* gf, char* buf, i32 mode, u64 sz) {
-  FILE* osf = os_file_of(gf);
-  return osf ? setvbuf(osf, buf, mode, (size_t)sz) : -1;
+  int slot = -1;
+  FILE* osf = os_file_of(gf, &slot);
+  if (!osf) return -1;
+  if (slot >= 0 && slot <= 2) return 0;
+  return setvbuf(osf, buf, mode, (size_t)sz);
 }
 i32 TRT_GUEST_ABI crt_remove(const char* path) {
   if (!path) { set_errno_from_host(EINVAL); return -1; }
@@ -1989,12 +2117,26 @@ void* TRT_GUEST_ABI crt__fdopen(i32 gfd, const char* m) {
   return f ? &g_files[slot] : nullptr;
 }
 i32 TRT_GUEST_ABI crt__read(i32 gfd, void* buf, u32 cnt) {
+  if (gfd == 0) {
+    if (!buf && cnt) { set_errno_from_host(EINVAL); return -1; }
+    const u64 got = std_stream_read_stdin(buf, cnt);
+    return (got > 0x7FFFFFFFULL) ? 0x7FFFFFFF : (i32)got;
+  }
   int err = 0;
   const i32 n = trt_crt_read_host(host_fd_of(gfd), buf, cnt, &err);
   if (n < 0 && err) set_errno_from_host(err);
   return n;
 }
 i32 TRT_GUEST_ABI crt__write(i32 gfd, const void* buf, u32 cnt) {
+  if (gfd == 1 || gfd == 2) {
+    if (!buf && cnt) { set_errno_from_host(EINVAL); return -1; }
+    if (cnt == 0) return 0;
+    if (std_stream_write(gfd, buf, cnt) != cnt) {
+      set_errno_from_host(EIO);
+      return -1;
+    }
+    return (i32)cnt;
+  }
   int err = 0;
   const i32 n = trt_crt_write_host(host_fd_of(gfd), buf, cnt, &err);
   if (n < 0 && err) set_errno_from_host(err);
@@ -2218,6 +2360,7 @@ extern "C" i32 TRT_GUEST_ABI trt_ucrt_open_osfhandle(i64 osfhandle, i32 flags) {
 }
 
 i64 TRT_GUEST_ABI crt__get_osfhandle(i32 gfd) {
+  if (gfd >= 0 && gfd <= 2) return (i64)std_pseudo_handle(gfd);
   int hfd = host_fd_of(gfd);
   if (hfd < 0) { set_errno_from_host(EBADF); return -1; }
 #ifdef _WIN32
@@ -8817,26 +8960,26 @@ static trt_msvcp140_env make_pe64_msvcp120_env() {
 }
 
 static i32 TRT_GUEST_ABI msvcp_stdout_overflow(void*, i32 ch) {
-  if (ch != EOF) fputc(ch & 0xff, stdout);
+  if (ch != EOF && crt_fputc(ch, &g_files[1]) == EOF) return EOF;
   return ch & 0xff;
 }
 static i64 TRT_GUEST_ABI msvcp_stdout_xsputn(void*, const char* ptr, i64 count) {
   if (!ptr || count <= 0) return 0;
-  return (i64)fwrite(ptr, 1, (size_t)count, stdout);
+  return (i64)crt_fwrite(ptr, 1, (u64)count, &g_files[1]);
 }
 static i32 TRT_GUEST_ABI msvcp_stdout_sync(void*) {
-  return fflush(stdout) == 0 ? 0 : -1;
+  return 0;  // synthetic console output is unbuffered
 }
 static i32 TRT_GUEST_ABI msvcp_stderr_overflow(void*, i32 ch) {
-  if (ch != EOF) fputc(ch & 0xff, stderr);
+  if (ch != EOF && crt_fputc(ch, &g_files[2]) == EOF) return EOF;
   return ch & 0xff;
 }
 static i64 TRT_GUEST_ABI msvcp_stderr_xsputn(void*, const char* ptr, i64 count) {
   if (!ptr || count <= 0) return 0;
-  return (i64)fwrite(ptr, 1, (size_t)count, stderr);
+  return (i64)crt_fwrite(ptr, 1, (u64)count, &g_files[2]);
 }
 static i32 TRT_GUEST_ABI msvcp_stderr_sync(void*) {
-  return fflush(stderr) == 0 ? 0 : -1;
+  return 0;  // synthetic console output is unbuffered
 }
 
 const void* const g_pe64_vtable_cout_sb[15] = {
