@@ -7576,6 +7576,31 @@ extern "C" __attribute__((used)) void trt_rtl_unwind_ex_sysv(
     if (target_frame && establisher == target_frame) {
       // Stopped at TargetFrame while `ctx` STILL holds TargetFrame's stack
       // pointer and non-volatile registers!
+      if (handler && ex_orig && ex_orig->code == 0x80000029u) {
+        // Target-frame phase 2 for a consolidate unwind (MSVC C++ catch):
+        // run this frame's local destructors with EXCEPTION_TARGET_UNWIND.
+        trt_ex_record trec = ex_local;
+        trec.flags |= 0x20u;  // EXCEPTION_TARGET_UNWIND
+        trt_dispatcher_ctx tdc = {};
+        tdc.control_pc = rip;
+        tdc.image_base = image_base;
+        tdc.function_entry = (u64)(uintptr_t)fn;
+        tdc.establisher_frame = establisher;
+        tdc.target_pc = target_ip;
+        tdc.context_record = (u64)(uintptr_t)ctx;
+        tdc.language_handler = handler;
+        tdc.handler_data = (u64)(uintptr_t)handler_data;
+        tdc.history_table = (u64)(uintptr_t)hist_buf;
+        tdc.control_pc_is_unwound = (depth > 0) ? 1u : 0u;
+        dispatch_node tnode = {};
+        memcpy(tnode.throw_ctx, ctx, k_ctx_size);
+        tnode.prev = t_dispatch_head;
+        t_dispatch_head = &tnode;
+        (void)call_pe_eh_handler(
+            (void*)(uintptr_t)handler, (u64)(uintptr_t)&trec, establisher,
+            (u64)(uintptr_t)ctx, (u64)(uintptr_t)&tdc, &tnode.return_pc);
+        t_dispatch_head = tnode.prev;
+      }
       u64 resume_ip = target_ip;
       if (ex_orig && ex_orig->code == 0x80000029u /*STATUS_UNWIND_CONSOLIDATE*/ &&
           ex_orig->num_params >= 1 && ex_orig->info[0]) {
@@ -9490,6 +9515,9 @@ constexpr u32 kExcUnwinding = 0x02u;  // EXCEPTION_UNWINDING
 // inside __try (same pattern as k32_read_qword_guarded_249): a bad RVA
 // declines instead of faulting the host. On Linux (gate) the test builds
 // the EH tables in process memory, so a direct read is correct there.
+__attribute__((noinline, unused)) static u8 cxx_deref_u8(u64 addr) {
+  return *(const u8*)(uintptr_t)addr;
+}
 __attribute__((noinline, unused)) static u32 cxx_deref_u32(u64 addr) {
   return *(const u32*)(uintptr_t)addr;
 }
@@ -9498,6 +9526,20 @@ __attribute__((noinline, unused)) static u64 cxx_deref_u64(u64 addr) {
 }
 __attribute__((noinline, unused)) static i32 cxx_deref_i32(u64 addr) {
   return *(const i32*)(uintptr_t)addr;
+}
+static bool cxx_read_u8(u64 addr, u8* out) {
+  if (!addr || !out) return false;
+#if defined(_WIN32)
+  __try {
+    *out = cxx_deref_u8(addr);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+#else
+  memcpy(out, (const void*)(uintptr_t)addr, sizeof(*out));
+  return true;
+#endif
 }
 static bool cxx_read_u32(u64 addr, u32* out) {
   if (!addr || !out) return false;
@@ -9551,10 +9593,15 @@ static bool cxx_read_bytes(u64 addr, void* out, size_t size) {
   if (!addr || !out || !size) return false;
 #if defined(_WIN32)
   __try {
-    u64* dst = (u64*)(uintptr_t)out;
-    const size_t nq = (size + 7) / 8;
-    for (size_t i = 0; i < nq; ++i)
-      dst[i] = cxx_deref_u64(addr + i * 8);
+    u8* dst = (u8*)out;
+    size_t done = 0;
+    while (done < size) {
+      const u64 qw = cxx_deref_u64(addr + done);
+      size_t n = size - done;
+      if (n > 8) n = 8;
+      memcpy(dst + done, &qw, n);
+      done += n;
+    }
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
@@ -9712,20 +9759,25 @@ static bool cxx_catch_matches(const cxx_catch_clause& clause, u64 throw_info,
   return false;
 }
 
+constexpr u32 kExcExitUnwind = 0x04u;
+constexpr u32 kExcTargetUnwind = 0x20u;
+constexpr u32 kStatusUnwindConsolidate = 0x80000029u;
+
 static bool cxx_find_catch_inner(const cxx_func_info& fi, u64 image_base,
                                  i32 state, u64 throw_info, u64 throw_image,
                                  cxx_catch_clause* clause_out,
-                                 cxx_catchable_type* catchable_out) {
-  if (!fi.try_map || state < 0) return false;
+                                 cxx_catchable_type* catchable_out,
+                                 i32* start_level_out) {
+  if (!fi.try_map || !fi.n_try_blocks || state < 0) return false;
   const u64 try_base = image_base + fi.try_map;
+  const u32 ntry = std::min<u32>(fi.n_try_blocks, 4096u);
   // Innermost try block containing the state wins: pick the match with the
   // largest try_low.
   cxx_try_entry best{};
   bool have_best = false;
-  for (u32 i = 0; i < 64; ++i) {
+  for (u32 i = 0; i < ntry; ++i) {
     cxx_try_entry t{};
     if (!cxx_read_bytes(try_base + (u64)i * sizeof(cxx_try_entry), &t, sizeof(t))) break;
-    if (t.try_low < 0) break;  // sentinel
     if (state < t.try_low || state > t.try_high) continue;
     if (!have_best || t.try_low > best.try_low) {
       best = t;
@@ -9743,74 +9795,101 @@ static bool cxx_find_catch_inner(const cxx_func_info& fi, u64 image_base,
     if (cxx_catch_matches(c, throw_info, throw_image, image_base, &ct)) {
       if (clause_out) *clause_out = c;
       if (catchable_out) *catchable_out = ct;
+      if (start_level_out) *start_level_out = best.try_low;
       return true;
     }
   }
   return false;
 }
 
-// Set up the catch object in the establisher frame, then unwind to the
-// catch handler. Does not return on the console (RtlUnwindEx resumes at
-// the handler); on Linux (gate) RtlUnwindEx is a no-op and this returns.
-static void cxx_transfer_to_catch(u64 frame, u64 image_base,
+// Apply the catchable type's PMD (this-displacement) to get the subobject
+// address for a base-class catch. pdisp == -1 means no virtual base.
+static u64 cxx_adjust_catch_object(u64 object, const cxx_catchable_type& ct) {
+  u64 adjusted = object;
+  if (ct.pdisp >= 0) {
+    u64 vbptr = 0;
+    if (cxx_read_u64(adjusted + (i64)ct.pdisp, &vbptr) && vbptr) {
+      i32 voff = 0;
+      if (cxx_read_i32(vbptr + (i64)ct.vdisp, &voff))
+        adjusted = object + (i64)voff;
+    }
+  }
+  if (ct.mdisp) adjusted += (i64)ct.mdisp;
+  return adjusted;
+}
+
+// Set up the catch object in the establishing frame before the unwind.
+static void cxx_copy_catch_object(u64 frame, u64 image_base,
+                                  const cxx_catch_clause& clause,
+                                  const cxx_catchable_type& ct, u64 object,
+                                  u64 throw_image) {
+  if (!clause.type_rva) return;  // catch(...): no object
+  const u64 obj_addr = (u64)(uintptr_t)frame + (i64)clause.disp_catch_obj;
+  if (clause.adjectives & CXX_CATCH_REFERENCE) {
+    const u64 adjusted = cxx_adjust_catch_object(object, ct);
+#if defined(_WIN32)
+    __try {
+      *(u64*)(uintptr_t)obj_addr = adjusted;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    memcpy((void*)(uintptr_t)obj_addr, &adjusted, sizeof(adjusted));
+#endif
+    return;
+  }
+  const u64 source = cxx_adjust_catch_object(object, ct);
+  if (ct.copy_fn_rva) {
+    u64 copy_fn = 0;
+    if (cxx_resolve(ct.copy_fn_rva, throw_image, &copy_fn) ||
+        cxx_resolve(ct.copy_fn_rva, image_base, &copy_fn)) {
+      trt_call_guest((void*)(uintptr_t)copy_fn, obj_addr, source, 0, 0);
+    }
+  } else if (ct.size_or_offset > 0 && ct.size_or_offset <= 4096) {
+#if defined(_WIN32)
+    __try {
+      memcpy((void*)(uintptr_t)obj_addr, (const void*)(uintptr_t)source,
+             (size_t)ct.size_or_offset);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    memcpy((void*)(uintptr_t)obj_addr, (const void*)(uintptr_t)source,
+           (size_t)ct.size_or_offset);
+#endif
+  }
+}
+
+// Consolidate callback invoked by RtlRestoreContext after the unwind reaches
+// the establishing frame. The catch funclet is a normal callable procedure
+// that expects RDX = establishing frame and returns the continuation RIP in
+// RAX (MSVC x64 EH contract).
+extern "C" void* TRT_STDCALL trt_cxx_consolidate_catch(void* rec_p);
+
+// Copy the catch object, then unwind to the establishing frame with a
+// STATUS_UNWIND_CONSOLIDATE record. The consolidate callback runs the catch
+// funclet and returns its continuation IP. Does not return on real dispatch
+// paths.
+static void cxx_transfer_to_catch(u64 unwind_frame, u64 catch_frame,
+                                  u64 target_ip, u64 image_base,
                                   const cxx_catch_clause& clause,
                                   const cxx_catchable_type& ct, u64 object,
                                   u64 throw_image, trt_ex_record* rec,
-                                  u8* ctx) {
-  const u64 obj_addr = (u64)(uintptr_t)frame + (i64)clause.disp_catch_obj;
-  if (clause.type_rva) {
-    if (clause.adjectives & CXX_CATCH_REFERENCE) {
-      // Catch by reference: the catch object is a pointer to the thrown
-      // object, adjusted by the this-displacement for the matched base.
-      u64 adjusted = object;
-      if (ct.mdisp) adjusted = object + (i64)ct.mdisp;
-      // pdisp/vdisp handle virtual-base adjustment; the common
-      // single-inheritance case has them 0.
-      if (ct.pdisp) {
-        u64 vbptr = 0;
-        if (cxx_read_u64(adjusted + (i64)ct.pdisp, &vbptr) && vbptr) {
-          i32 voff = 0;
-          if (cxx_read_i32(vbptr + (i64)ct.vdisp, &voff))
-            adjusted = object + voff;
-        }
-      }
-#if defined(_WIN32)
-      __try {
-        *(u64*)(uintptr_t)obj_addr = adjusted;
-      } __except (EXCEPTION_EXECUTE_HANDLER) {
-      }
-#else
-      memcpy((void*)(uintptr_t)obj_addr, &adjusted, sizeof(adjusted));
-#endif
-    } else {
-      // Catch by value: copy the thrown object into the frame. Prefer the
-      // copy function; otherwise memcpy size_or_offset bytes.
-      if (ct.copy_fn_rva) {
-        u64 copy_fn = 0;
-        if (cxx_resolve(ct.copy_fn_rva, throw_image, &copy_fn) ||
-            cxx_resolve(ct.copy_fn_rva, image_base, &copy_fn)) {
-          trt_call_guest((void*)(uintptr_t)copy_fn, obj_addr, object, 0, 0);
-        }
-      } else if (ct.size_or_offset > 0 && ct.size_or_offset <= 4096) {
-#if defined(_WIN32)
-        __try {
-          memcpy((void*)(uintptr_t)obj_addr, (const void*)(uintptr_t)object,
-                 (size_t)ct.size_or_offset);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-        }
-#else
-        memcpy((void*)(uintptr_t)obj_addr, (const void*)(uintptr_t)object,
-               (size_t)ct.size_or_offset);
-#endif
-      }
-    }
-  }
+                                  u8* ctx, i32 start_level) {
+  cxx_copy_catch_object(catch_frame, image_base, clause, ct, object,
+                        throw_image);
   u64 history_buf[16] = {};
-  // The catch handler (funclet) resumes with the thrown object in rax and
-  // the establisher frame intact; the object itself lives at
-  // frame+disp_catch_obj (set above) for reference/value catches.
-  trt_RtlUnwindEx(frame, image_base + clause.handler_rva, rec,
-                  object, ctx, history_buf);
+  trt_ex_record catch_rec = {};
+  catch_rec.code = kStatusUnwindConsolidate;
+  catch_rec.flags = 1u;  // EXCEPTION_NONCONTINUABLE
+  catch_rec.num_params = 11;
+  catch_rec.info[0] = (u64)(uintptr_t)&trt_cxx_consolidate_catch;
+  catch_rec.info[1] = catch_frame;
+  catch_rec.info[2] = image_base + clause.handler_rva;
+  catch_rec.info[3] = (u64)(u32)start_level;
+  catch_rec.info[5] = image_base + clause.handler_rva;
+  catch_rec.info[6] = (u64)(uintptr_t)rec;
+  catch_rec.info[7] = (u64)(uintptr_t)ctx;
+  catch_rec.info[10] = ~0ull;
+  trt_RtlUnwindEx(unwind_frame, target_ip, &catch_rec, 0, ctx, history_buf);
 }
 
 // Phase 2 (unwinding): run destructors/finally actions for the states
@@ -9821,19 +9900,355 @@ static void cxx_unwind_destructors(const cxx_func_info& fi, u64 image_base,
   if (!fi.unwind_map || from_state < 0) return;
   const u64 ubase = image_base + fi.unwind_map;
   i32 state = from_state;
-  for (int guard = 0; guard <= fi.max_state + 1; ++guard) {
+  for (int guard = 0; guard <= fi.max_state + 2; ++guard) {
     if (state <= to_state) break;
-    if (state > fi.max_state) break;
+    if (state >= fi.max_state) break;
     cxx_unwind_entry e{};
     if (!cxx_read_bytes(ubase + (u64)state * sizeof(cxx_unwind_entry), &e, sizeof(e)))
       break;
     const i32 next = e.to_state;
     if (e.action) {
       const u64 fn = image_base + e.action;
-      trt_call_guest((void*)(uintptr_t)fn, frame, 0, 0, 0);
+      // MSVC x64 cleanup funclets take the establishing frame in RDX
+      // (call_exc_handler sets RCX=funclet, RDX=frame, R8=0x100).
+      trt_call_guest((void*)(uintptr_t)fn, fn, frame, 0x100, 0);
     }
     if (next >= state) break;  // malformed map: never loop
     state = next;
+  }
+}
+
+// ---- __CxxFrameHandler4 compressed (FH4) metadata ----
+// MSVC 2017+ emits __CxxFrameHandler4 with compressed tables by default on
+// x64. Format (MSVC ehdata4): a byte header chooses which sections exist,
+// uint fields use an LSB-first variable-length coding, and the unwind/try/IP
+// maps are length-prefixed streams.
+struct cxx_v4_info {
+  u8 header = 0;
+  u64 unwind_entries = 0;  // start of first compressed unwind entry
+  u32 unwind_count = 0;
+  u64 try_entries = 0;     // start of first compressed try-block entry
+  u32 n_try_blocks = 0;
+  u64 ip_entries = 0;      // start of first compressed ip/state entry
+  u32 n_ip_entries = 0;
+  u32 func_begin_rva = 0;
+  i32 catch_frame_off = 0;
+};
+
+static bool cxx_v4_decode_uint(u64* cursor, u32* out) {
+  if (!cursor || !out) return false;
+  u8 b0 = 0;
+  if (!cxx_read_u8(*cursor, &b0)) return false;
+  if ((b0 & 1u) == 0) {
+    *out = (u32)(b0 >> 1);
+    *cursor += 1;
+    return true;
+  }
+  u8 b1 = 0;
+  if (!cxx_read_u8(*cursor + 1, &b1)) return false;
+  if ((b0 & 3u) == 1u) {
+    *out = (u32)(b0 >> 2) | ((u32)b1 << 6);
+    *cursor += 2;
+    return true;
+  }
+  u8 b2 = 0;
+  if (!cxx_read_u8(*cursor + 2, &b2)) return false;
+  if ((b0 & 7u) == 3u) {
+    *out = (u32)(b0 >> 3) | ((u32)b1 << 5) | ((u32)b2 << 13);
+    *cursor += 3;
+    return true;
+  }
+  u8 b3 = 0;
+  if (!cxx_read_u8(*cursor + 3, &b3)) return false;
+  if ((b0 & 15u) == 7u) {
+    *out = (u32)(b0 >> 4) | ((u32)b1 << 4) | ((u32)b2 << 12) |
+           ((u32)b3 << 20);
+    *cursor += 4;
+    return true;
+  }
+  if ((b0 & 15u) == 15u) {
+    // 5-byte form: the first byte is just the 0x0F tag; the next four bytes
+    // are the little-endian payload (MSVC ReadUnsigned / getNETencoded).
+    u8 b4 = 0;
+    if (!cxx_read_u8(*cursor + 4, &b4)) return false;
+    *out = (u32)b1 | ((u32)b2 << 8) | ((u32)b3 << 16) | ((u32)b4 << 24);
+    *cursor += 5;
+    return true;
+  }
+  return false;
+}
+
+static bool cxx_v4_read_u32(u64* cursor, u32* out) {
+  if (!cursor || !out) return false;
+  if (!cxx_read_u32(*cursor, out)) return false;
+  *cursor += 4;
+  return true;
+}
+
+// Read the compressed count prefix at a RVA, returning the address where the
+// entries start (0 on failure).
+static bool cxx_v4_section(u64 image_base, u32 rva, u64* entries_out,
+                           u32* count_out) {
+  if (!rva) return false;
+  u64 p = image_base + (u64)rva;
+  u32 n = 0;
+  if (!cxx_v4_decode_uint(&p, &n)) return false;
+  if (entries_out) *entries_out = p;
+  if (count_out) *count_out = n;
+  return true;
+}
+
+static bool cxx_v4_read_func_begin(const trt_dispatcher_ctx* dc,
+                                   u32* begin_out) {
+  if (!dc || !begin_out) return false;
+  if (dc->function_entry) {
+    u32 begin = 0;
+    if (cxx_read_u32(dc->function_entry, &begin)) {
+      *begin_out = begin;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool cxx_v4_parse_info(const trt_dispatcher_ctx* dc, u64 image_base,
+                              u64 fi_addr, cxx_v4_info* info) {
+  if (!info || !fi_addr) return false;
+  *info = {};
+  u64 p = fi_addr;
+  u8 header = 0;
+  if (!cxx_read_u8(p, &header)) return false;
+  p += 1;
+  info->header = header;
+  if (header & 0x80u) return false;  // reserved/unknown bit
+  if (header & 0x04u) {  // BBT flags
+    u32 bbt = 0;
+    if (!cxx_v4_decode_uint(&p, &bbt)) return false;
+  }
+  if (header & 0x08u) {  // unwind map
+    u32 rva = 0;
+    if (!cxx_v4_read_u32(&p, &rva)) return false;
+    if (rva && !cxx_v4_section(image_base, rva, &info->unwind_entries,
+                               &info->unwind_count))
+      return false;
+  }
+  if (header & 0x10u) {  // try-block map
+    u32 rva = 0;
+    if (!cxx_v4_read_u32(&p, &rva)) return false;
+    if (rva && !cxx_v4_section(image_base, rva, &info->try_entries,
+                               &info->n_try_blocks))
+      return false;
+  }
+  u32 ip_rva = 0;
+  if (!cxx_v4_read_u32(&p, &ip_rva)) return false;
+  if (!ip_rva) return false;
+  if (!cxx_v4_read_func_begin(dc, &info->func_begin_rva)) {
+    // Without a RUNTIME_FUNCTION begin the IP deltas cannot be resolved;
+    // callers may still pass the begin via a synthetic function entry.
+    info->func_begin_rva = 0;
+  }
+  if (header & 0x02u) {  // separated IP map table
+    u64 table = image_base + (u64)ip_rva;
+    u32 num = 0;
+    if (!cxx_v4_decode_uint(&table, &num) || num > 4096) return false;
+    u32 chosen = 0;
+    for (u32 i = 0; i < num; ++i) {
+      u32 func_rva = 0, map_rva = 0;
+      if (!cxx_v4_read_u32(&table, &func_rva)) return false;
+      if (!cxx_v4_read_u32(&table, &map_rva)) return false;
+      if (func_rva == info->func_begin_rva && map_rva) chosen = map_rva;
+    }
+    if (!chosen) return false;
+    ip_rva = chosen;
+  }
+  if (!cxx_v4_section(image_base, ip_rva, &info->ip_entries,
+                      &info->n_ip_entries))
+    return false;
+  if (header & 0x01u) {  // catch funclet header
+    u32 off = 0;
+    if (!cxx_v4_decode_uint(&p, &off)) return false;
+    info->catch_frame_off = (i32)off;
+  }
+  return true;
+}
+
+static i32 cxx_v4_state_for_pc(const cxx_v4_info& info, u32 pc_rva) {
+  if (!info.ip_entries || !info.n_ip_entries) return -1;
+  u64 p = info.ip_entries;
+  u64 state_ip = info.func_begin_rva;
+  i32 state = -1;
+  const u32 n = std::min<u32>(info.n_ip_entries, 4096u);
+  for (u32 i = 0; i < n; ++i) {
+    u32 delta = 0, st = 0;
+    if (!cxx_v4_decode_uint(&p, &delta)) break;
+    if (!cxx_v4_decode_uint(&p, &st)) break;
+    state_ip += delta;
+    if ((u64)pc_rva < state_ip) break;
+    state = (i32)st - 1;
+  }
+  return state;
+}
+
+struct cxx_v4_catch_clause {
+  u8 header = 0;
+  u32 flags = 0;
+  u32 type_rva = 0;
+  i32 offset = 0;
+  u32 handler_rva = 0;
+};
+
+static bool cxx_v4_read_catch(u64* cursor, u32 func_begin_rva,
+                              cxx_v4_catch_clause* out) {
+  if (!cursor || !out) return false;
+  *out = {};
+  u8 h = 0;
+  if (!cxx_read_u8(*cursor, &h)) return false;
+  *cursor += 1;
+  if (h & ~(0x01u | 0x02u | 0x04u | 0x08u | 0x10u | 0x20u)) return false;
+  out->header = h;
+  const u8 ret_type = (u8)(h & 0x30u);
+  if (ret_type == 0x30u) return false;
+  if (h & 0x01u) {
+    if (!cxx_v4_decode_uint(cursor, &out->flags)) return false;
+  }
+  if (h & 0x02u) {
+    if (!cxx_v4_read_u32(cursor, &out->type_rva)) return false;
+  }
+  if (h & 0x04u) {
+    u32 off = 0;
+    if (!cxx_v4_decode_uint(cursor, &off)) return false;
+    out->offset = (i32)off;
+  }
+  if (!cxx_v4_read_u32(cursor, &out->handler_rva)) return false;
+  if (h & 0x08u) {  // separated catch: optional absolute return addresses
+    if (ret_type == 0x10u || ret_type == 0x20u) {
+      u32 tmp = 0;
+      if (!cxx_v4_read_u32(cursor, &tmp)) return false;
+    }
+    if (ret_type == 0x20u) {
+      u32 tmp = 0;
+      if (!cxx_v4_read_u32(cursor, &tmp)) return false;
+    }
+  } else if (ret_type == 0x10u || ret_type == 0x20u) {
+    u32 tmp = 0;
+    if (!cxx_v4_decode_uint(cursor, &tmp)) return false;
+    if (ret_type == 0x20u) {
+      if (!cxx_v4_decode_uint(cursor, &tmp)) return false;
+    }
+  }
+  (void)func_begin_rva;
+  return true;
+}
+
+static bool cxx_v4_find_catch(const cxx_v4_info& info, u64 image_base,
+                              i32 state, u64 throw_info, u64 throw_image,
+                              cxx_catch_clause* clause_out,
+                              cxx_catchable_type* catchable_out,
+                              i32* start_level_out) {
+  if (!info.try_entries || !info.n_try_blocks || state < 0) return false;
+  // Pass 1: choose the innermost matching try block.
+  const u32 ntry = std::min<u32>(info.n_try_blocks, 4096u);
+  u64 tb = info.try_entries;
+  u32 best_start = 0;
+  bool have_best = false;
+  u32 best_catch_rva = 0;
+  for (u32 i = 0; i < ntry; ++i) {
+    u32 start = 0, end = 0, catch_level = 0, catch_rva = 0;
+    if (!cxx_v4_decode_uint(&tb, &start)) break;
+    if (!cxx_v4_decode_uint(&tb, &end)) break;
+    if (!cxx_v4_decode_uint(&tb, &catch_level)) break;
+    if (!cxx_v4_read_u32(&tb, &catch_rva)) break;
+    (void)catch_level;
+    if (state < (i32)start || state > (i32)end) continue;
+    if (!have_best || (i32)start > (i32)best_start) {
+      best_start = start;
+      best_catch_rva = catch_rva;
+      have_best = true;
+    }
+  }
+  if (!have_best || !best_catch_rva) return false;
+  u64 cb = image_base + (u64)best_catch_rva;
+  u32 n_catches = 0;
+  if (!cxx_v4_decode_uint(&cb, &n_catches) || n_catches > 4096u) return false;
+  for (u32 j = 0; j < n_catches; ++j) {
+    cxx_v4_catch_clause vc{};
+    if (!cxx_v4_read_catch(&cb, info.func_begin_rva, &vc)) break;
+    cxx_catch_clause c{};
+    c.adjectives = vc.flags;
+    c.type_rva = vc.type_rva;
+    c.disp_catch_obj = vc.offset;
+    c.handler_rva = vc.handler_rva;
+    cxx_catchable_type ct{};
+    if (cxx_catch_matches(c, throw_info, throw_image, image_base, &ct)) {
+      if (clause_out) *clause_out = c;
+      if (catchable_out) *catchable_out = ct;
+      if (start_level_out) *start_level_out = (i32)best_start;
+      return true;
+    }
+  }
+  return false;
+}
+
+struct cxx_v4_unwind_entry {
+  u64 addr = 0;
+  u32 type = 0;
+  u32 handler_rva = 0;
+  u32 object_off = 0;
+  u64 prev_addr = 0;
+};
+
+static void cxx_v4_unwind_destructors(const cxx_v4_info& info, u64 image_base,
+                                      u64 frame, i32 from_state,
+                                      i32 to_state) {
+  if (!info.unwind_entries || !info.unwind_count || from_state < 0) return;
+  if (from_state <= to_state || from_state >= (i32)info.unwind_count) return;
+  const u32 n = std::min<u32>(info.unwind_count, 4096u);
+  std::vector<cxx_v4_unwind_entry> entries;
+  entries.reserve(n);
+  u64 p = info.unwind_entries;
+  for (u32 i = 0; i < n; ++i) {
+    const u64 entry_addr = p;
+    u32 raw = 0;
+    if (!cxx_v4_decode_uint(&p, &raw)) break;
+    cxx_v4_unwind_entry e{};
+    e.addr = entry_addr;
+    e.type = raw & 3u;
+    const u32 delta = raw >> 2;
+    e.prev_addr = (delta && delta <= entry_addr) ? entry_addr - delta : 0;
+    if (e.type == 1 || e.type == 2) {
+      if (!cxx_v4_read_u32(&p, &e.handler_rva)) break;
+      if (!cxx_v4_decode_uint(&p, &e.object_off)) break;
+    } else if (e.type == 3) {
+      if (!cxx_v4_read_u32(&p, &e.handler_rva)) break;
+    }
+    entries.push_back(e);
+  }
+  if (entries.empty()) return;
+  auto find_entry = [&](u64 addr) -> const cxx_v4_unwind_entry* {
+    for (const auto& e : entries)
+      if (e.addr == addr) return &e;
+    return nullptr;
+  };
+  i32 cur = from_state;
+  for (int guard = 0; guard < 4096; ++guard) {
+    if (cur <= to_state || cur < 0) break;
+    if ((u32)cur >= entries.size()) break;
+    const cxx_v4_unwind_entry& e = entries[(size_t)cur];
+    if (e.handler_rva) {
+      const u64 fn = image_base + (u64)e.handler_rva;
+      u64 obj = frame + (i64)e.object_off;
+      if (e.type == 2) {
+        u64 ptr = 0;
+        if (cxx_read_u64(obj, &ptr)) obj = ptr;
+      }
+      trt_call_guest((void*)(uintptr_t)fn, obj, frame, 0, 0);
+    }
+    if (!e.prev_addr) break;
+    const cxx_v4_unwind_entry* prev = find_entry(e.prev_addr);
+    if (!prev) break;
+    const i32 next = (i32)(size_t)(prev - entries.data());
+    if (next >= cur) break;
+    cur = next;
   }
 }
 
@@ -9841,15 +10256,15 @@ static void cxx_unwind_destructors(const cxx_func_info& fi, u64 image_base,
 
 // Testable entry points (see cxx_eh.h). The personality below calls these.
 extern "C" i32 trt_cxx_state_for_pc(u64 image_base, u32 ip_map_rva,
-                                    u32 pc_rva) {
+                                    u32 n_entries, u32 pc_rva) {
   using namespace cxx_eh;
-  if (!ip_map_rva) return -1;
+  if (!ip_map_rva || !n_entries) return -1;
   const u64 base = image_base + ip_map_rva;
   i32 state = -1;
-  for (u32 i = 0; i < 4096; ++i) {
+  const u32 n = std::min<u32>(n_entries, 4096u);
+  for (u32 i = 0; i < n; ++i) {
     cxx_ip_entry e{};
     if (!cxx_read_bytes(base + (u64)i * sizeof(cxx_ip_entry), &e, sizeof(e))) break;
-    if (e.ip == 0xFFFFFFFFu) break;
     if (pc_rva < e.ip) break;
     state = e.state;
   }
@@ -9862,49 +10277,61 @@ extern "C" int trt_cxx_find_catch(const cxx_func_info* fi, u64 image_base,
                                   cxx_catchable_type* catchable_out) {
   if (!fi) return 0;
   return cxx_eh::cxx_find_catch_inner(*fi, image_base, state, throw_info,
-                                      throw_image, clause_out,
-                                      catchable_out)
+                                      throw_image, clause_out, catchable_out,
+                                      nullptr)
              ? 1
              : 0;
 }
 
+// Consolidate callback: called by RtlRestoreContext (Windows) or our
+// trt_rtl_unwind_ex_sysv (Linux) after the unwind reached the establishing
+// frame. Calls the catch funclet with the MSVC x64 convention and returns
+// the continuation RIP it yields in RAX.
+extern "C" void* TRT_STDCALL trt_cxx_consolidate_catch(void* rec_p) {
+  using namespace cxx_eh;
+  auto* r = (trt_ex_record*)(uintptr_t)rec_p;
+  if (!r || r->num_params < 3) return nullptr;
+  const u64 frame = r->info[1];
+  const u64 handler = r->info[2];
+  if (!handler) return nullptr;
+  const u64 cont =
+      trt_call_guest((void*)(uintptr_t)handler, handler, frame, 0x100, 0);
+  return (void*)(uintptr_t)cont;
+}
+
+static bool trt_cxx_load_classic_fi(const trt_dispatcher_ctx* dc,
+                                    cxx_func_info* fi) {
+  using namespace cxx_eh;
+  const auto magic_ok = [](u32 m) {
+    return m >= CXX_EH_MAGIC_EH3 && m <= CXX_EH_MAGIC_EH4;
+  };
+  // Synthetic tests may place the FuncInfo inline; real guests store the
+  // inline address of a DWORD RVA to the FuncInfo.
+  if (cxx_read_bytes(dc->handler_data, fi, sizeof(*fi)) &&
+      magic_ok(fi->magic))
+    return true;
+  u32 fi_rva = 0;
+  if (!cxx_read_u32(dc->handler_data, &fi_rva) || !fi_rva) return false;
+  const u64 fi_addr = dc->image_base + (u64)fi_rva;
+  if (!cxx_read_bytes(fi_addr, fi, sizeof(*fi))) return false;
+  return magic_ok(fi->magic);
+}
+
 // The personality routine the host unwinder calls for a guest frame whose
-// .pdata names __CxxFrameHandler3/4. Signature matches the Win64
-// EXCEPTION_ROUTINE contract (rec, frame, ctx, dispatcher-context).
+// .pdata names __CxxFrameHandler3 (classic x64 FuncInfo).
 // Returns an EXCEPTION_DISPOSITION: 0 ContinueSearch, 1 ContinueExecution.
-static u32 trt_cxx_frame_handler_impl(u64 rec_p, u64 frame, u64 ctx_p,
-                                      u64 dc_p) {
+static u32 trt_cxx_frame_handler3_impl(u64 rec_p, u64 frame, u64 ctx_p,
+                                       u64 dc_p) {
   using namespace cxx_eh;
   auto* rec = (trt_ex_record*)(uintptr_t)rec_p;
   auto* dc = (trt_dispatcher_ctx*)(uintptr_t)dc_p;
   if (!rec || !dc || !dc->handler_data) return 0;  // ContinueSearch
-  // C++ personality only handles C++ exceptions (0xE06D7363). Anything
-  // else (AV, breakpoint, ...) keeps walking outward.
   if (rec->code != kCxxExceptCode) return 0;
   if (rec->num_params < 3) return 0;
-  if (rec->info[0] != 0x19930520ull) return 0;  // not a C++ throw
-  // FuncInfo lookup. RtlVirtualUnwind hands us the INLINE address
-  // (tail+4). For C++ the FuncInfo is a separate structure referenced by
-  // an RVA stored there (eh_probe.dll: RVA 0x20f0 at tail+4, FuncInfo at
-  // 0x20f0); for C the scope table is inline and this personality is never
-  // entered. Try the FuncInfo directly first (inline layout), then the
-  // RVA indirection (separate FuncInfo). Reading the magic is the
-  // discriminator: only a real FuncInfo has EH3/EH4 magic.
+  if (rec->info[0] < CXX_EH_MAGIC_EH3 || rec->info[0] > CXX_EH_MAGIC_EH4)
+    return 0;  // not a C++ throw
   cxx_func_info fi{};
-  bool fi_ok = false;
-  if (cxx_read_bytes(dc->handler_data, &fi, sizeof(fi)) &&
-      (fi.magic == CXX_EH_MAGIC_EH3 || fi.magic == CXX_EH_MAGIC_EH4)) {
-    fi_ok = true;
-  } else {
-    u32 fi_rva = 0;
-    if (cxx_read_u32(dc->handler_data, &fi_rva) && fi_rva != 0) {
-      const u64 fi_addr = dc->image_base + (u64)fi_rva;
-      if (cxx_read_bytes(fi_addr, &fi, sizeof(fi)) &&
-          (fi.magic == CXX_EH_MAGIC_EH3 || fi.magic == CXX_EH_MAGIC_EH4))
-        fi_ok = true;
-    }
-  }
-  if (!fi_ok) {
+  if (!trt_cxx_load_classic_fi(dc, &fi)) {
     char dl[192];
     snprintf(dl, sizeof(dl),
              "kernel32: C++ handler frame=0x%llx pc=0x%llx: no FuncInfo (direct+RVA) -> ContinueSearch",
@@ -9915,39 +10342,34 @@ static u32 trt_cxx_frame_handler_impl(u64 rec_p, u64 frame, u64 ctx_p,
   }
   const u64 image = dc->image_base;
   const u32 pc_rva = (u32)(dc->control_pc - image);
-  const i32 state = trt_cxx_state_for_pc(image, fi.ip_map, pc_rva);
-  const bool unwinding = (rec->flags & kExcUnwinding) != 0;
+  const i32 state =
+      trt_cxx_state_for_pc(image, fi.ip_map, fi.n_ip_map_entries, pc_rva);
+  const bool unwinding = (rec->flags & (kExcUnwinding | kExcExitUnwind)) != 0;
   if (unwinding) {
-    // Phase 2: run destructors for the states being unwound. When the
-    // unwind target is inside this frame (TargetIp set and within the
-    // frame), stop at the target's state; otherwise unwind the frame fully.
     i32 to_state = -1;
-    if (dc->target_pc && dc->target_pc > image) {
-      const u32 t_rva = (u32)(dc->target_pc - image);
-      const i32 ts = trt_cxx_state_for_pc(image, fi.ip_map, t_rva);
-      if (ts >= 0) to_state = ts;
+    if (rec->flags & kExcTargetUnwind) {
+      if (rec->code == kStatusUnwindConsolidate && rec->num_params >= 4)
+        to_state = (i32)(u32)rec->info[3];
     }
     cxx_unwind_destructors(fi, image, frame, state, to_state);
     return 0;  // ContinueSearch: keep unwinding outward
   }
-  // Phase 1 (search): find a catch for this frame's state.
   const u64 throw_info = rec->info[2];
   const u64 throw_image = (rec->num_params >= 4) ? rec->info[3] : 0;
   const u64 object = rec->info[1];
   if (!throw_info) return 0;
   cxx_catch_clause clause{};
   cxx_catchable_type ct{};
+  i32 start_level = 0;
   if (!cxx_find_catch_inner(fi, image, state, throw_info, throw_image,
-                            &clause, &ct)) {
+                            &clause, &ct, &start_level)) {
     char dl[224];
     snprintf(dl, sizeof(dl),
              "kernel32: C++ handler frame=0x%llx pc_rva=0x%x state=%d: no catch -> ContinueSearch",
              (unsigned long long)frame, pc_rva, state);
     boot_log(dl);
-    return 0;  // no catch here: keep walking outward
+    return 0;
   }
-  // Found it: set up the catch object and unwind to the handler. On the
-  // console RtlUnwindEx resumes at the catch and never returns.
   {
     char dl[224];
     snprintf(dl, sizeof(dl),
@@ -9957,19 +10379,99 @@ static u32 trt_cxx_frame_handler_impl(u64 rec_p, u64 frame, u64 ctx_p,
     boot_log(dl);
   }
   u8* ctx = (u8*)(uintptr_t)ctx_p;
-  cxx_transfer_to_catch(frame, image, clause, ct, object, throw_image, rec,
-                        ctx);
-  return 0;  // Linux gate: RtlUnwindEx is a no-op, so keep searching
+  cxx_transfer_to_catch(frame, frame, dc->control_pc, image, clause, ct,
+                        object, throw_image, rec, ctx, start_level);
+  return 0;  // only reached when the unwind did not resume (synthetic ctx)
+}
+
+// The personality routine for __CxxFrameHandler4 (compressed FH4 metadata).
+static u32 trt_cxx_frame_handler4_impl(u64 rec_p, u64 frame, u64 ctx_p,
+                                       u64 dc_p) {
+  using namespace cxx_eh;
+  auto* rec = (trt_ex_record*)(uintptr_t)rec_p;
+  auto* dc = (trt_dispatcher_ctx*)(uintptr_t)dc_p;
+  if (!rec || !dc || !dc->handler_data) return 0;
+  if (rec->code != kCxxExceptCode) return 0;
+  if (rec->num_params < 3) return 0;
+  if (rec->info[0] < CXX_EH_MAGIC_EH3 || rec->info[0] > CXX_EH_MAGIC_EH4)
+    return 0;
+  u32 fi_rva = 0;
+  if (!cxx_read_u32(dc->handler_data, &fi_rva) || !fi_rva) {
+    char dl[192];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++4 handler frame=0x%llx pc=0x%llx: missing FuncInfo4 RVA -> ContinueSearch",
+             (unsigned long long)frame,
+             (unsigned long long)dc->control_pc);
+    boot_log(dl);
+    return 0;
+  }
+  const u64 image = dc->image_base;
+  cxx_v4_info info{};
+  if (!cxx_v4_parse_info(dc, image, image + (u64)fi_rva, &info)) {
+    char dl[192];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++4 handler frame=0x%llx pc=0x%llx: invalid FuncInfo4 -> ContinueSearch",
+             (unsigned long long)frame,
+             (unsigned long long)dc->control_pc);
+    boot_log(dl);
+    return 0;
+  }
+  const u32 pc_rva = (u32)(dc->control_pc - image);
+  const i32 state = cxx_v4_state_for_pc(info, pc_rva);
+  const bool unwinding = (rec->flags & (kExcUnwinding | kExcExitUnwind)) != 0;
+  if (unwinding) {
+    i32 to_state = -1;
+    if (rec->flags & kExcTargetUnwind) {
+      if (rec->code == kStatusUnwindConsolidate && rec->num_params >= 4)
+        to_state = (i32)(u32)rec->info[3];
+    }
+    cxx_v4_unwind_destructors(info, image, frame, state, to_state);
+    return 0;
+  }
+  const u64 throw_info = rec->info[2];
+  const u64 throw_image = (rec->num_params >= 4) ? rec->info[3] : 0;
+  const u64 object = rec->info[1];
+  if (!throw_info) return 0;
+  cxx_catch_clause clause{};
+  cxx_catchable_type ct{};
+  i32 start_level = 0;
+  if (!cxx_v4_find_catch(info, image, state, throw_info, throw_image,
+                         &clause, &ct, &start_level)) {
+    char dl[224];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++4 handler frame=0x%llx pc_rva=0x%x state=%d: no catch -> ContinueSearch",
+             (unsigned long long)frame, pc_rva, state);
+    boot_log(dl);
+    return 0;
+  }
+  {
+    char dl[224];
+    snprintf(dl, sizeof(dl),
+             "kernel32: C++4 handler frame=0x%llx pc_rva=0x%x state=%d: catch found handler=0x%x -> unwind to catch",
+             (unsigned long long)frame, pc_rva, state,
+             clause.handler_rva);
+    boot_log(dl);
+  }
+  u64 catch_frame = frame;
+  if (info.header & 0x01u) {
+    u64 parent = 0;
+    if (cxx_read_u64(frame + (i64)info.catch_frame_off, &parent) && parent)
+      catch_frame = parent;
+  }
+  u8* ctx = (u8*)(uintptr_t)ctx_p;
+  cxx_transfer_to_catch(frame, catch_frame, dc->control_pc, image, clause, ct,
+                        object, throw_image, rec, ctx, start_level);
+  return 0;
 }
 
 extern "C" u32 TRT_STDCALL trt_CxxFrameHandler3(u64 rec_p, u64 frame,
                                                 u64 ctx_p, u64 dc_p) {
-  return trt_cxx_frame_handler_impl(rec_p, frame, ctx_p, dc_p);
+  return trt_cxx_frame_handler3_impl(rec_p, frame, ctx_p, dc_p);
 }
 
 extern "C" u32 TRT_STDCALL trt_CxxFrameHandler4(u64 rec_p, u64 frame,
                                                 u64 ctx_p, u64 dc_p) {
-  return trt_cxx_frame_handler_impl(rec_p, frame, ctx_p, dc_p);
+  return trt_cxx_frame_handler4_impl(rec_p, frame, ctx_p, dc_p);
 }
 
 // (end __CxxFrameHandler3/4 host personality)

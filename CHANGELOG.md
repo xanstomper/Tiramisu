@@ -31,6 +31,19 @@
   `dev_drive_games` toggle in the web dashboard settings and internal target
   info in `/api/storage`. Offline gate: `test_install_target` (48 checks) and
   the updated `test_webxfer` suite; console hardware proof still pending.
+- **C++ EH (P0, fixes #20):** parse x64 `__CxxFrameHandler3` FuncInfo by its
+  real field counts (`nTryBlocks`/`nIPMapEntries`) instead of assuming
+  sentinel-terminated maps (there are no sentinels on x64), and add real
+  `__CxxFrameHandler4` support for MSVC's compressed FH4 metadata (FuncInfo4
+  header, UWMap4, TryBlockMap4, HandlerType4 and IP-to-state map). Blasphemous's
+  `Galaxy64.dll` worker thread was dying with `0xE06D7363`: its FH4 metadata was
+  read as a classic FuncInfo, so no catch matched and the thrown
+  `gog::RuntimeError` reached the worker's top-level filter. The catch now
+  transfers through a `STATUS_UNWIND_CONSOLIDATE` unwind that runs local
+  destructors and the guest catch funclet. Offline coverage: synthetic classic
+  and FH4 tables in `test_telemetry_fixes`, plus an end-to-end clang-built PE64
+  throw/catch in `test_guest_cxxeh`. Console/hardware behavior remains
+  unverified.
 
 ## [0.2.5.12] — Cuphead rendering and input
 

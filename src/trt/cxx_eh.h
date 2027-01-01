@@ -12,15 +12,22 @@
 extern "C" {
 #endif
 
-// FuncInfo (the "cxx_function_descr") — first 24 bytes are common to
-// EH3 (magic 0x19930520) and EH4 (magic 0x19930522).
+// Classic x64 FuncInfo (the "cxx_function_descr"). The counts are NOT
+// optional on x64: TryBlockMap and IPToStateMap have no sentinel entries,
+// so the counts bound the arrays (LLVM WinException.cpp / MSVC ehdata.h).
+// The same header precedes magic 0x19930520/21/22 on x64; __CxxFrameHandler4
+// uses a separate compressed (FH4) encoding, not this struct.
 typedef struct cxx_func_info {
   u32 magic;
-  i32 max_state;
-  u32 unwind_map;  // RVA -> cxx_unwind_entry[]
-  u32 try_map;     // RVA -> cxx_try_entry[]
-  u32 ip_map;      // RVA -> cxx_ip_entry[]
-  i32 unwind_help; // frame offset to unwind-help var
+  i32 max_state;         // also the unwind-map entry count
+  u32 unwind_map;        // RVA -> cxx_unwind_entry[]
+  u32 n_try_blocks;      // TryBlockMap count
+  u32 try_map;           // RVA -> cxx_try_entry[]
+  u32 n_ip_map_entries;  // IPToStateMap count
+  u32 ip_map;            // RVA -> cxx_ip_entry[]
+  i32 unwind_help;       // frame offset to unwind-help var
+  u32 expect_list;       // RVA -> ESTypeList (0 when absent)
+  u32 flags;             // EHFlags (1 = synchronous)
 } cxx_func_info;
 
 typedef struct cxx_unwind_entry {
@@ -41,6 +48,7 @@ typedef struct cxx_catch_clause {
   u32 type_rva;    // RVA -> _TypeDescriptor; 0 = catch(...)
   i32 disp_catch_obj;  // frame offset to the catch object
   u32 handler_rva;     // RVA -> catch funclet
+  i32 parent_frame_offset;  // x64: offset in the parent frame (funclet link)
 } cxx_catch_clause;
 
 typedef struct cxx_ip_entry {
@@ -83,9 +91,11 @@ int trt_cxx_find_catch(const cxx_func_info* fi, u64 image_base, i32 state,
                        cxx_catch_clause* clause_out,
                        cxx_catchable_type* catchable_out);
 
-// State for the PC (RVA) from the IP-to-state map. Returns -1 when the PC
-// is before the first entry (no try block active). Exposed for the test.
-i32 trt_cxx_state_for_pc(u64 image_base, u32 ip_map_rva, u32 pc_rva);
+// State for the PC (RVA) from the IP-to-state map. `n_entries` is
+// FuncInfo.n_ip_map_entries (the x64 map has no sentinel). Returns -1 when
+// the PC is before the first entry (no try block active). Exposed for the test.
+i32 trt_cxx_state_for_pc(u64 image_base, u32 ip_map_rva, u32 n_entries,
+                         u32 pc_rva);
 
 #ifdef __cplusplus
 }

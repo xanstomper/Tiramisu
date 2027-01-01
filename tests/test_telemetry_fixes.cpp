@@ -9249,44 +9249,45 @@ static void test_blasphemous_cxx_frame_handler() {
   put_i32(0x00c0 + 20, 16);
   // ThrowInfo @0x0100: attributes 0, unwind 0, forward 0, cta 0x0080.
   put32(0x0100 + 12, 0x0080);
-  // FuncInfo @0x0200 (EH3): magic, max_state 10, unwind 0x0300,
-  // try 0x0400, ip 0x0500, unwind_help 0.
+  // FuncInfo @0x0200 (real x64 layout): magic, max_state 11, unwind 0x0300,
+  // n_try_blocks 1, try 0x0400, n_ip_entries 1, ip 0x0500, unwind_help 0.
   put32(0x0200 + 0, CXX_EH_MAGIC_EH3);
-  put_i32(0x0200 + 4, 10);
+  put_i32(0x0200 + 4, 11);
   put32(0x0200 + 8, 0x0300);
-  put32(0x0200 + 12, 0x0400);
-  put32(0x0200 + 16, 0x0500);
+  put32(0x0200 + 12, 1);
+  put32(0x0200 + 16, 0x0400);
+  put32(0x0200 + 20, 1);
+  put32(0x0200 + 24, 0x0500);
   // UnwindMap @0x0300: state s -> to_state s-1, action 0.
-  for (int s = 0; s <= 10; ++s) {
+  for (int s = 0; s < 11; ++s) {
     put_i32(0x0300 + (u64)s * 8 + 0, s - 1);
     put32(0x0300 + (u64)s * 8 + 4, 0);
   }
-  // TryBlockMap @0x0400: [5,5] 1 catch @0x0600, then sentinel (try_low -1).
+  // TryBlockMap @0x0400: [5,5] 1 catch @0x0600.
   put_i32(0x0400 + 0, 5);
   put_i32(0x0400 + 4, 5);
   put_i32(0x0400 + 8, 5);
   put_i32(0x0400 + 12, 1);
   put32(0x0400 + 16, 0x0600);
-  put_i32(0x0400 + 20, -1);
-  // IP map @0x0500: 0x1000 -> state 5, sentinel 0xFFFFFFFF.
+  // IP map @0x0500: 0x1000 -> state 5.
   put32(0x0500 + 0, 0x1000);
   put_i32(0x0500 + 4, 5);
-  put32(0x0500 + 8, 0xFFFFFFFFu);
-  // HandlerType @0x0600: const|reference, type std::exception (0x0000),
-  // disp 0x20, handler 0x2000.
+  // HandlerType @0x0600 (20 bytes on x64): const|reference, type
+  // std::exception (0x0000), disp 0x20, handler 0x2000, parent frame 0.
   put32(0x0600 + 0, CXX_CATCH_CONST | CXX_CATCH_REFERENCE);
   put32(0x0600 + 4, 0x0000);
   put_i32(0x0600 + 8, 0x20);
   put32(0x0600 + 12, 0x2000);
+  put_i32(0x0600 + 16, 0);
 
   cxx_func_info fi{};
   memcpy(&fi, img + 0x0200, sizeof(fi));
   const u64 throw_info = base + 0x0100;
 
   // State lookup: PC 0x1000 is in state 5; PC 0x0800 is before it (-1).
-  check(trt_cxx_state_for_pc(base, 0x0500, 0x1000) == 5,
+  check(trt_cxx_state_for_pc(base, 0x0500, 1, 0x1000) == 5,
         "Blasphemous: IP map gives state 5 for the throw PC");
-  check(trt_cxx_state_for_pc(base, 0x0500, 0x0800) == -1,
+  check(trt_cxx_state_for_pc(base, 0x0500, 1, 0x0800) == -1,
         "Blasphemous: IP map gives -1 before the first entry");
 
   // Base-class catch: const std::exception& catches gog::RuntimeError.
@@ -9415,11 +9416,13 @@ static void test_blasphemous_issue20_eh_dispatch() {
   put_i32(0x00c0 + 20, 16);
   put32(0x0100 + 12, 0x0080);
   put32(0x0200 + 0, CXX_EH_MAGIC_EH3);
-  put_i32(0x0200 + 4, 10);
+  put_i32(0x0200 + 4, 11);
   put32(0x0200 + 8, 0x0300);
-  put32(0x0200 + 12, 0x0400);
-  put32(0x0200 + 16, 0x0500);
-  for (int s = 0; s <= 10; ++s) {
+  put32(0x0200 + 12, 1);
+  put32(0x0200 + 16, 0x0400);
+  put32(0x0200 + 20, 1);
+  put32(0x0200 + 24, 0x0500);
+  for (int s = 0; s < 11; ++s) {
     put_i32(0x0300 + (u64)s * 8 + 0, s - 1);
     put32(0x0300 + (u64)s * 8 + 4, 0);
   }
@@ -9428,14 +9431,13 @@ static void test_blasphemous_issue20_eh_dispatch() {
   put_i32(0x0400 + 8, 5);
   put_i32(0x0400 + 12, 1);
   put32(0x0400 + 16, 0x0600);
-  put_i32(0x0400 + 20, -1);
   put32(0x0500 + 0, 0x1000);
   put_i32(0x0500 + 4, 5);
-  put32(0x0500 + 8, 0xFFFFFFFFu);
   put32(0x0600 + 0, CXX_CATCH_CONST | CXX_CATCH_REFERENCE);
   put32(0x0600 + 4, 0x0000);
   put_i32(0x0600 + 8, 0x20);
   put32(0x0600 + 12, 0x2000);
+  put_i32(0x0600 + 16, 0);
 
   cxx_func_info fi{};
   memcpy(&fi, img + 0x0200, sizeof(fi));
@@ -9455,6 +9457,34 @@ static void test_blasphemous_issue20_eh_dispatch() {
   check(clause.handler_rva == 0x2000,
         "issue20: name-fallback catch targets handler 0x2000");
   put32(0x0600 + 4, 0x0000);  // restore
+
+  // ---- multi-catch stride: HandlerType is 20 bytes on x64 (ParentFrameOffset).
+  // Make catch #1 unrelated and catch #2 the matching std::exception, stored
+  // at +20. A 16-byte walk would read garbage and miss it. ----
+  put_str(0x0780 + 16, ".?AVOther@@");
+  put_i32(0x0400 + 12, 2);  // n_catches = 2
+  put32(0x0600 + 0, CXX_CATCH_REFERENCE);
+  put32(0x0600 + 4, 0x0780);  // catch #1: unrelated
+  put_i32(0x0600 + 8, 0x10);
+  put32(0x0600 + 12, 0x2100);
+  put_i32(0x0600 + 16, 0);
+  put32(0x0600 + 20, CXX_CATCH_CONST | CXX_CATCH_REFERENCE);
+  put32(0x0600 + 24, 0x0000);  // catch #2: std::exception
+  put_i32(0x0600 + 28, 0x24);
+  put32(0x0600 + 32, 0x2200);
+  put_i32(0x0600 + 36, 0);
+  clause = {};
+  const int stride_found = trt_cxx_find_catch(&fi, base, 5, throw_info, base,
+                                              &clause, &ct);
+  check(stride_found == 1 && clause.handler_rva == 0x2200 &&
+            clause.disp_catch_obj == 0x24,
+        "issue20: second catch clause at 20-byte stride is found");
+  // Restore single-clause layout for the personality test below.
+  put_i32(0x0400 + 12, 1);
+  put32(0x0600 + 0, CXX_CATCH_CONST | CXX_CATCH_REFERENCE);
+  put32(0x0600 + 4, 0x0000);
+  put_i32(0x0600 + 8, 0x20);
+  put32(0x0600 + 12, 0x2000);
 
   // ---- (c) full personality: trt_CxxFrameHandler3 sets up the catch ----
   // Point the catch at the duplicate std::exception TD @0x0740 (nonzero
@@ -9521,6 +9551,155 @@ static void test_blasphemous_issue20_eh_dispatch() {
   memcpy(&catch_obj, frame_buf + 0x20, sizeof(catch_obj));
   check(catch_obj == throw_obj,
         "issue20: personality writes the catch object to frame+disp_catch_obj");
+
+  free(img);
+}
+
+// Issue #20 follow-up: Galaxy64 (GOG SDK, MSVC 2017+) emits the compressed
+// FH4 format handled by __CxxFrameHandler4. The old code treated it as the
+// classic FuncInfo layout, so the handler never found FuncInfo/try blocks.
+// Build a synthetic FH4 function (header + compressed IP map + compressed
+// try block + two compressed catch clauses) and drive trt_CxxFrameHandler4.
+static void test_blasphemous_issue20_fh4_dispatch() {
+  constexpr size_t kImgSize = 0x2000;
+  u8* img = (u8*)calloc(1, kImgSize);
+  check(img != nullptr, "issue20-fh4: synthetic image allocates");
+  if (!img) return;
+  const u64 base = (u64)(uintptr_t)img;
+  auto put32 = [&](u64 off, u32 v) { memcpy(img + off, &v, 4); };
+  auto put_i32 = [&](u64 off, i32 v) { memcpy(img + off, &v, 4); };
+  auto put8 = [&](u64 off, u8 v) { img[off] = v; };
+  auto put_str = [&](u64 off, const char* s) {
+    memcpy(img + off, s, strlen(s) + 1);
+  };
+  auto put_var = [&](u64 off, u32 v) -> u64 {
+    // LSB-first FH4 uint: single byte for values < 64.
+    if (v < 64) {
+      img[off] = (u8)(v << 1);
+      return off + 1;
+    }
+    img[off] = (u8)(((v & 0x3F) << 2) | 1);
+    img[off + 1] = (u8)(v >> 6);
+    return off + 2;
+  };
+
+  // Type descriptors must live at nonzero RVAs: RVA 0 is the PE header, not a
+  // TypeDescriptor, and the FH4 matcher reserves type_rva == 0 for catch(...).
+  put_str(0x0300 + 16, ".?AVRuntimeError@gog_1_125_1@@");
+  put_str(0x0340 + 16, ".?AVexception@std@@");
+  put_str(0x0380 + 16, ".?AVOther@@");
+  put_i32(0x0180, 2);
+  put32(0x0180 + 4, 0x01a0);
+  put32(0x0180 + 8, 0x01c0);
+  put32(0x01a0 + 0, 0);
+  put32(0x01a0 + 4, 0x0300);
+  put_i32(0x01a0 + 20, 16);
+  put32(0x01c0 + 0, 0);
+  put32(0x01c0 + 4, 0x0340);
+  put_i32(0x01c0 + 20, 16);
+  put32(0x0100 + 12, 0x0180);
+
+  // FuncInfo4 @0x0200: header = UNWIND_MAP | TRYBLOCK_MAP (no BBT, not
+  // separated, not a catch funclet), then the three section RVAs.
+  put8(0x0200, 0x08 | 0x10);
+  put32(0x0201, 0x0400);  // unwind map
+  put32(0x0205, 0x0420);  // try block map
+  put32(0x0209, 0x0440);  // ip map
+
+  // Unwind map @0x0400: count 0.
+  put_var(0x0400, 0);
+
+  // Try block map @0x0420: count 1, entry {start 5, end 5, catchHigh 6,
+  // handler-array RVA 0x0460}.
+  u64 p = put_var(0x0420, 1);
+  p = put_var(p, 5);
+  p = put_var(p, 5);
+  p = put_var(p, 6);
+  put32(p, 0x0460);
+
+  // Handler array @0x0460: count 2. #1 unrelated type, #2 const
+  // std::exception& at offset 0x28 (handler 0x2200). The matching catch is
+  // the second entry.
+  p = put_var(0x0460, 2);
+  put8(p++, 0x06);  // TYPE_INFO | OFFSET (no flags)
+  put32(p, 0x0380);
+  p += 4;
+  p = put_var(p, 0x10);
+  put32(p, 0x2100);
+  p += 4;
+  put8(p++, 0x07);  // FLAGS | TYPE_INFO | OFFSET
+  p = put_var(p, CXX_CATCH_CONST | CXX_CATCH_REFERENCE);
+  put32(p, 0x0340);
+  p += 4;
+  p = put_var(p, 0x28);
+  put32(p, 0x2200);
+
+  // IP map @0x0440: count 1. Entry delta 0 from function begin RVA 0x1000
+  // gives state 5 (encoded state = state + 1 = 6).
+  p = put_var(0x0440, 1);
+  p = put_var(p, 0);
+  put_var(p, 6);
+
+  // RUNTIME_FUNCTION @0x0500: begin 0x1000, end 0x1100.
+  put32(0x0500, 0x1000);
+  put32(0x0504, 0x1100);
+  put32(0x0508, 0);
+  // handler_data RVA slot @0x0520 -> FuncInfo4 @0x0200.
+  put32(0x0520, 0x0200);
+
+  struct guest_ex_record {
+    u32 code;
+    u32 flags;
+    u64 record;
+    u64 address;
+    u32 num_params;
+    u32 pad;
+    u64 info[15];
+  };
+  struct guest_disp_ctx {
+    u64 control_pc;
+    u64 image_base;
+    u64 function_entry;
+    u64 establisher_frame;
+    u64 target_pc;
+    u64 context_record;
+    u64 language_handler;
+    u64 handler_data;
+    u64 history_table;
+    u32 scope_index;
+    u8 control_pc_is_unwound;
+    u8 pad[3];
+    u64 non_volatile_regs;
+  };
+  static_assert(sizeof(guest_ex_record) == 152, "Win64 EXCEPTION_RECORD");
+  static_assert(sizeof(guest_disp_ctx) == 88, "Win64 DISPATCHER_CONTEXT");
+  const u64 throw_obj = base + 0x0900;
+  guest_ex_record rec{};
+  rec.code = 0xE06D7363u;
+  rec.num_params = 4;
+  rec.info[0] = 0x19930520ull;
+  rec.info[1] = throw_obj;
+  rec.info[2] = base + 0x0100;
+  rec.info[3] = base;
+  guest_disp_ctx dc{};
+  dc.control_pc = base + 0x1000;
+  dc.image_base = base;
+  dc.function_entry = base + 0x0500;
+  dc.handler_data = base + 0x0520;
+  static u8 frame_buf[256];
+  memset(frame_buf, 0, sizeof(frame_buf));
+  static u8 pctx[0x4d0];
+  memset(pctx, 0, sizeof(pctx));
+  const u64 frame = (u64)(uintptr_t)frame_buf;
+  const u32 pret = trt_CxxFrameHandler4((u64)(uintptr_t)&rec, frame,
+                                        (u64)(uintptr_t)pctx,
+                                        (u64)(uintptr_t)&dc);
+  check(pret == 0,
+        "issue20-fh4: personality returns ContinueSearch after transfer");
+  u64 catch_obj = 0;
+  memcpy(&catch_obj, frame_buf + 0x28, sizeof(catch_obj));
+  check(catch_obj == throw_obj,
+        "issue20-fh4: compressed FH4 metadata selects second catch and sets object");
 
   free(img);
 }
@@ -17856,6 +18035,7 @@ int main(int argc, char** argv) {
   test_vcruntime_destruct_exception_object();
   test_blasphemous_cxx_frame_handler();
   test_blasphemous_issue20_eh_dispatch();
+  test_blasphemous_issue20_fh4_dispatch();
   test_csgo_wsprintf_variadic_arity();
   test_cuphead_watchdog_flag_lifetime();
   test_sorrv52_strftime_high_va();

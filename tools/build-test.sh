@@ -533,6 +533,38 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_guest_eh"
 "$out/test_guest_eh" "$out/guest_eh.exe"
 
+# --- 8c2. W1b: real x64 C++ EH metadata (classic FuncInfo) ----------------
+# A clang-built guest with compiler-generated ThrowInfo/FuncInfo/try-map/
+# ip-map and a 20-byte HandlerType array. Its __CxxFrameHandler3 import binds
+# to the host personality; the throw must reach the right catch, run local
+# destructors during target-frame unwind, and resume at the catch funclet's
+# continuation.
+cat > "$out/vcruntime140_cxxeh.def" <<'DEOF'
+LIBRARY vcruntime140.dll
+EXPORTS
+    __CxxFrameHandler3
+DEOF
+rm -f "$out/vcruntime140_cxxeh.lib"
+"$LLD_LINK" /lib /def:"$out/vcruntime140_cxxeh.def" \
+  /out:"$out/vcruntime140_cxxeh.lib" /machine:x64 /noentry
+CLANGXX="$(dirname "$CLANG")/clang++"
+"$CLANGXX" --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions \
+  -fno-rtti -ffreestanding -fno-builtin \
+  -c src/guest/guest_cxxeh.cpp -o "$out/guest_cxxeh.obj"
+"$CLANG" --target=x86_64-pc-windows-msvc \
+  -c src/guest/guest_cxxeh_vt.s -o "$out/guest_cxxeh_vt.obj"
+"$LLD_LINK" "$out/guest_cxxeh.obj" "$out/guest_cxxeh_vt.obj" \
+  "$out/kernel32.lib" "$out/vcruntime140_cxxeh.lib" \
+  /NODEFAULTLIB /ENTRY:guest_cxxeh_catch_base /SUBSYSTEM:WINDOWS /MACHINE:X64 \
+  /DYNAMICBASE /BASE:0x140000000 \
+  /EXPORT:guest_cxxeh_catch_base \
+  /EXPORT:guest_cxxeh_multicatch \
+  /OUT:"$out/guest_cxxeh.exe"
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_guest_cxxeh.cpp "$out/libtrt.a" \
+  -o "$out/test_guest_cxxeh"
+"$out/test_guest_cxxeh" "$out/guest_cxxeh.exe"
+
 # --- 8b. WASAPI pacing + CV wake atomicity (Ultra Pool boot-wedge
 #     regressions: 97%-CPU mix storm, lost SleepConditionVariableSRW wake) ---
 clang++ -std=c++20 -O2 -Wall -no-pie \
