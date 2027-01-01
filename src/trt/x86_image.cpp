@@ -111,8 +111,17 @@ int image_trap(trt_x86_ctx* c, u32 va, void* user) {
       return 0x80000003u;
     }
     if (!fn) {
-      snprintf(t->last, sizeof(t->last), "%s!%s (unresolved -> 0)", mod, sym);
-      c->r[X86_EAX] = 0;
+      // No thunk backend or a refused engine entrypoint: still return the
+      // family's documented failure, never an invented success/zero.
+      const uint32_t fail = (uint32_t)trt_dynamic_deduce_return_val(
+          mod, sym[0] ? sym : nullptr);
+      snprintf(t->last, sizeof(t->last), "%s!%s (unresolved -> honest-fail 0x%x)",
+               mod, sym, fail);
+      snprintf(line, sizeof(line),
+               "x86-32: [HONEST-FAIL] unresolved %s!%s -> honest-fail return 0x%x",
+               mod, sym, fail);
+      trt_core_log(line);
+      c->r[X86_EAX] = fail;
     } else {
       u64 r = call_host_bridge((u64)fn, c);
       c->r[X86_EAX] = (u32)r;

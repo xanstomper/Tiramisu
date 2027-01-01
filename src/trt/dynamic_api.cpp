@@ -142,8 +142,9 @@ uint64_t trt_dynamic_honest_fail_return(const char* module, const char* symbol) 
     return fail32(-160);                        // NVAPI_NVIDIA_NOT_FOUND
   if (has_prefix(symbol, "NvAPI_"))
     return fail32(-178);                        // NVAPI_API_NOT_INITIALIZED
-  if (has_prefix(symbol, "agsGetVersion")) return 0;
-  if (has_prefix(symbol, "ags")) return 1;      // AGS_FAILURE
+  // AGSReturnCode: AGS_SUCCESS is 0, so every AGS entry point (including
+  // agsGetVersion) fails with AGS_FAILURE (1), never a fake success.
+  if (has_prefix(symbol, "ags")) return 1;
   if (has_prefix(symbol, "GFSDK_")) return 1;   // nonzero GFSDK failure
   if (has_prefix(symbol, "Crashpad_") || has_prefix(symbol, "Breakpad_") ||
       has_prefix(symbol, "sentry_"))

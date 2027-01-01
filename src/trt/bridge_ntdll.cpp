@@ -236,7 +236,6 @@ static bool is_tiramisu_tagged_handle(void* h) {
   if ((hv & 0xFFF00000u) == 0x5B000000u) return true;
   if ((hv & 0xFF000000u) == 0x5C000000u) return true;  // pe32 threads
   if ((hv >> 28) == 2u || (hv >> 28) == 3u) return true;  // sync 0x25b/0x35b
-  if ((hv & 0xFF000000u) == 0x77000000u) return true;
   if ((hv & 0xFF000000u) == 0x4D000000u) return true;
   if ((hv & 0xFF000000u) == 0x4B000000u) return true;  // keyed events
   return false;

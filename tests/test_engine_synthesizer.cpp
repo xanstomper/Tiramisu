@@ -11,6 +11,7 @@
 #include "../src/trt/images.h"
 #include "../src/trt/bridge_sys_extras.h"
 #include "../src/trt/input.h"
+#include "../src/trt/x86_cpu.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,8 @@ u32 TRT_STDCALL trt_GetLastError();
 u32 TRT_STDCALL trt_MsgWaitForMultipleObjects(u32 count, const u64* handles, int wait_all, u32 ms, u32 mask);
 u32 TRT_STDCALL trt_MsgWaitForMultipleObjectsEx(u32 count, const u64* handles, u32 ms, u32 mask, u32 flags);
 void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls, const u16* title, u32 style, int x, int y, int w, int h, void* parent, void* menu, void* inst, void* param);
+uint32_t x86_dispatch_import(x86_context* ctx, int trap_index, const char* module,
+                             const char* symbol, int* out_nargs, int* out_cdecl);
 }
 
 namespace {
@@ -2151,6 +2154,198 @@ int main() {
     CHECK(!has_flag(vanilla_prof, "DOTNET_EnableWriteXorExecute=1") &&
               !has_flag(vanilla_prof, "COMPlus_EnableWriteXorExecute=1"),
           "dotnet-core: plain native title gets no CoreCLR W^X env flags");
+  }
+
+  printf("== 27. Fake-success audit: unresolved imports, STUB routes, COM, PE32 ==\n");
+  {
+    typedef uint64_t (TRT_STDCALL *audit_fn)();
+    auto no_pseudo = [](uint64_t v) {
+      return (v & 0xFF000000ULL) != 0x77000000ULL;
+    };
+
+    // (a) Direct honest-fail values: no pseudo-handle, no blanket TRUE, no
+    // S_OK for COM/HRESULT families, no universal-COM interface pointer.
+    CHECK(trt_dynamic_honest_fail_return("audit_fake.dll", "CreateMagicPortal") == 0 &&
+              trt_dynamic_honest_fail_return("audit_fake.dll", "OpenMagicPortal") == 0 &&
+              trt_dynamic_honest_fail_return("audit_fake.dll", "VirtualAlloc") == 0 &&
+              trt_dynamic_honest_fail_return("bink2w64.dll", "BinkOpen") == 0,
+          "audit: handle creators honest-fail NULL (no 0x77000000 pseudo-handle)");
+    CHECK(trt_dynamic_honest_fail_return("audit_fake.dll", "IsMagicEnabled") == 0 &&
+              trt_dynamic_honest_fail_return("audit_fake.dll", "SetMagicFeature") == 0 &&
+              trt_dynamic_honest_fail_return("kernel32.dll", "QueryPerformanceCounter") == 0 &&
+              trt_dynamic_honest_fail_return("user32.dll", "GetSystemMetrics") == 0 &&
+              trt_dynamic_honest_fail_return("kernel32.dll", "GetVersionExW") == 0,
+          "audit: BOOL/query/property calls honest-fail FALSE/0 (no blanket TRUE/version)");
+    CHECK(trt_dynamic_honest_fail_return("ole32.dll", "CoCreateInstance") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001 &&
+              trt_dynamic_honest_fail_return("ole32.dll", "CoGetClassObject") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001 &&
+              trt_dynamic_honest_fail_return("ole32.dll", "CoCreateFreeThreadedMarshaler") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001 &&
+              trt_dynamic_honest_fail_return("d3d11.dll", "D3D11CreateDevice") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001 &&
+              trt_dynamic_honest_fail_return("dxgi.dll", "CreateDXGIFactory2") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001 &&
+              trt_dynamic_honest_fail_return("xaudio2_9.dll", "XAudio2Create") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001 &&
+              trt_dynamic_honest_fail_return("mfplat.dll", "MFStartup") ==
+              (uint64_t)(int64_t)(int32_t)0x80004001,
+          "audit: missing COM/HRESULT creators honest-fail E_NOTIMPL (no universal S_OK)");
+    CHECK(trt_dynamic_honest_fail_return("steam_api64.dll", "SteamAPI_Init") == 0 &&
+              trt_dynamic_honest_fail_return("steam_api64.dll", "SteamInternal_CreateInterface") == 0 &&
+              trt_dynamic_honest_fail_return("steam_api64.dll", "SteamFriends") == 0 &&
+              trt_dynamic_honest_fail_return("steam_api64.dll", "SteamAPI_RestartAppIfNecessary") == 0 &&
+              trt_dynamic_honest_fail_return("steam_api64.dll", "SteamAPI_InitFlat") == 1,
+          "audit: Steam auth/import surface never returns a COM pointer or live client");
+    CHECK(trt_dynamic_honest_fail_return("fmod.dll", "FMOD_System_Create") == 64 &&
+              trt_dynamic_honest_fail_return("AkSoundEngine.dll", "AK::SoundEngine::Init") == 2 &&
+              trt_dynamic_honest_fail_return("EOSSDK-Win64-Shipping.dll", "EOS_Initialize") == 17 &&
+              trt_dynamic_honest_fail_return("EOSSDK-Win64-Shipping.dll", "EOS_Platform_Create") == 0 &&
+              trt_dynamic_honest_fail_return("discord_game_sdk.dll", "DiscordCreate") == 1 &&
+              trt_dynamic_honest_fail_return("nvapi64.dll", "NvAPI_Initialize") ==
+              (uint64_t)(int64_t)-160 &&
+              trt_dynamic_honest_fail_return("nvapi64.dll", "NvAPI_QueryInterface") == 0 &&
+              trt_dynamic_honest_fail_return("GFSDK_SSAO_D3D11.win64.dll", "GFSDK_SSAO_D3D11_CreateContext") == 1 &&
+              trt_dynamic_honest_fail_return("crashpad.dll", "Crashpad_Initialize") == 1,
+          "audit: middleware families return documented failure codes (never success)");
+    CHECK(trt_dynamic_honest_fail_return("amd_ags_x64.dll", "agsInitialize") == 1 &&
+              trt_dynamic_honest_fail_return("amd_ags_x64.dll", "agsGetVersion") == 1 &&
+              trt_dynamic_honest_fail_return("amd_ags_x64.dll", "agsDriverExtensionsDX12_CreateDevice") == 1,
+          "audit: AGS calls (including agsGetVersion) return AGS_FAILURE, never AGS_SUCCESS");
+    CHECK(trt_dynamic_honest_fail_return("tbs.dll", "Tbsi_Context_Create") == 0x80284001u &&
+              trt_dynamic_honest_fail_return("tbs.dll", "Tbsip_Context_Close") == 0x80284001u &&
+              trt_dynamic_honest_fail_return(nullptr, "crs_start_handler") == 0,
+          "audit: TPM Base Services fails TBS_E_TPM_NOT_FOUND; crash reporter disable stays explicit");
+
+    // (b) Thunks the loader binds for unresolved imports invoke honestly.
+    struct audit_case { const char* module; const char* symbol; uint32_t want; };
+    const audit_case cases[] = {
+        {"audit_fake.dll", "CreateMagicPortal", 0},
+        {"audit_fake.dll", "SetMagicFeature", 0},
+        {"audit_fake.dll", "D3D11MagicCall", 0x80004001u},
+        {"audit_fake.dll", "CoCreateInstance", 0x80004001u},
+        {"amd_ags_x64.dll", "agsGetVersion", 1},
+    };
+    for (const audit_case& c : cases) {
+      void* th = trt_dynamic_synthesize_api(c.module, c.symbol, 0);
+      CHECK(th != nullptr, "audit: unresolved import binds a named thunk");
+      const uint64_t got = ((audit_fn)th)();
+      CHECK((uint32_t)got == c.want && no_pseudo(got),
+            "audit: bound thunk returns the documented honest failure (never pseudo-handle/S_OK)");
+    }
+    void* ord_th = trt_dynamic_synthesize_api("audit_fake.dll", nullptr, 99);
+    const uint64_t ord_got = ord_th ? ((audit_fn)ord_th)() : 0;
+    CHECK(ord_th != nullptr && ord_got == 0 && no_pseudo(ord_got),
+          "audit: ordinal-only import honest-fails NULL");
+
+    // (c) TRT_ROUTE_STUB module resolution uses the same honest-fail thunk;
+    // unknown modules still return NULL for the GetProcAddress contract.
+    const char* stub_mod = "audit_stub_fake.dll";
+    trt_module_register(stub_mod, TRT_ROUTE_STUB, nullptr, 0);
+    void* stub_create = trt_resolve_module(nullptr, stub_mod, "CreateStubFake", 0);
+    CHECK(stub_create != nullptr &&
+              trt_dynamic_is_synthesized(stub_mod, "CreateStubFake") == 1 &&
+              ((audit_fn)stub_create)() == 0,
+          "audit: STUB module import resolves to a NULL-returning honest-fail thunk");
+    void* stub_d3d = trt_resolve_module(nullptr, stub_mod, "D3DStubFake", 0);
+    CHECK(stub_d3d != nullptr &&
+              (uint32_t)((audit_fn)stub_d3d)() == 0x80004001u,
+          "audit: STUB module D3D-family import honest-fails E_NOTIMPL");
+    void* stub_ags = trt_resolve_module(nullptr, stub_mod, "agsGetVersion", 0);
+    CHECK(stub_ags != nullptr && ((audit_fn)stub_ags)() == 1,
+          "audit: STUB module AGS version probe honest-fails AGS_FAILURE");
+    CHECK(trt_resolve_module(nullptr, "audit_never_registered.dll", "CreateStubFake", 0) == nullptr,
+          "audit: unknown module still returns NULL (GetProcAddress contract)");
+
+    // (d) PE64 loader binds missing static imports to the same honest thunk.
+    {
+      std::vector<u8> pe(0x2000, 0);
+      auto* dos = reinterpret_cast<trt_dos_header*>(pe.data());
+      dos->e_magic = 0x5A4D;
+      dos->e_lfanew = 0x80;
+      auto* nt = reinterpret_cast<trt_nt_headers64*>(pe.data() + 0x80);
+      nt->signature = 0x00004550u;
+      nt->file_header.machine = TRT_PE_MACHINE_X64;
+      nt->file_header.number_of_sections = 1;
+      nt->file_header.size_of_optional_header = sizeof(trt_optional_header64);
+      nt->file_header.characteristics = 0x0022u;
+      nt->optional_header.magic = TRT_PE_OPT64_MAGIC;
+      nt->optional_header.image_base = 0x140000000ull;
+      nt->optional_header.section_alignment = 0x1000;
+      nt->optional_header.file_alignment = 0x200;
+      nt->optional_header.size_of_image = 0x2000;
+      nt->optional_header.size_of_headers = 0x400;
+      nt->optional_header.dll_characteristics = 0x0040u;
+      nt->optional_header.number_of_rva_and_sizes = TRT_PE_NUM_DIRECTORIES;
+      auto* sec = reinterpret_cast<trt_section_header*>(
+          pe.data() + 0x80 + sizeof(trt_nt_headers64));
+      memcpy(sec->name, ".rdata\0\0", 8);
+      sec->virtual_address = 0x1000;
+      sec->virtual_size = 0x1000;
+      sec->pointer_to_raw_data = 0x1000;
+      sec->size_of_raw_data = 0x1000;
+      sec->characteristics = TRT_SCN_CNT_DATA | TRT_SCN_MEM_READ | TRT_SCN_MEM_WRITE;
+      nt->optional_header.directories[TRT_PE_DIR_IMPORT] = {
+          0x1000, u32(2 * sizeof(trt_import_descriptor))};
+      auto* desc = reinterpret_cast<trt_import_descriptor*>(pe.data() + 0x1000);
+      const char* mod = "audit_missing_pe64.dll";
+      const char* sym = "D3D11MissingPe64";
+      memcpy(pe.data() + 0x1100, mod, strlen(mod) + 1);
+      memcpy(pe.data() + 0x1182, sym, strlen(sym) + 1);
+      desc->original_first_thunk = 0x1140;
+      desc->name = 0x1100;
+      desc->first_thunk = 0x1160;
+      const u64 hint_name = 0x1180;
+      memcpy(pe.data() + 0x1140, &hint_name, 8);
+      trt_resolver rs{};
+      trt_resolver_default(&rs);
+      trt_image* img = nullptr;
+      const int rc = trt_map_pe(&be, &rs, pe.data(), pe.size(), &img);
+      CHECK(rc == TRT_OK && img != nullptr,
+            "audit: PE64 with an unresolved static import maps via a named thunk");
+      if (img) {
+        u64 iat_fn = 0;
+        memcpy(&iat_fn, img->base + 0x1160, 8);
+        CHECK(iat_fn != 0 && no_pseudo(iat_fn),
+              "audit: PE64 IAT holds a real thunk pointer, never 0x77000000");
+        CHECK((uint32_t)((audit_fn)(uintptr_t)iat_fn)() == 0x80004001u,
+              "audit: PE64 unresolved D3D-family import calls honest-fail thunk -> E_NOTIMPL");
+        trt_unmap(&be, img);
+      }
+    }
+
+    // (e) PE32 dispatch and the legacy direct-call path both honest-fail.
+    {
+      x86_context ctx{};
+      x86_cpu_init(&ctx);
+      CHECK(x86_mem_commit(&ctx, 0x10000, 0x10000) == 0,
+            "audit: PE32 dispatch fixture memory committed");
+      ctx.regs.esp = 0x1F000;
+      x86_mem_write32(&ctx, ctx.regs.esp, 0xDEADBEEF);
+      int nargs = -1, cdecl = 0;
+      const uint32_t d3d = x86_dispatch_import(&ctx, -1, "audit_pe32_fake.dll",
+                                               "D3D11MagicCall", &nargs, &cdecl);
+      CHECK(d3d == 0x80004001u,
+            "audit: PE32 unresolved D3D-family import honest-fails E_NOTIMPL");
+      const uint32_t ags = x86_dispatch_import(&ctx, -1, "amd_ags_x64.dll",
+                                               "agsGetVersion", &nargs, &cdecl);
+      CHECK(ags == 1,
+            "audit: PE32 unresolved AGS version probe honest-fails AGS_FAILURE");
+      const uint32_t handle = x86_dispatch_import(&ctx, -1, "audit_pe32_fake.dll",
+                                                  "CreateMagicPortal", &nargs, &cdecl);
+      CHECK(handle == 0 && (handle & 0x77000000u) != 0x77000000u,
+            "audit: PE32 unresolved handle creator honest-fails NULL");
+      uint32_t args[1] = {0};
+      const uint32_t legacy_d3d = x86_call_bridge(
+          &ctx, "audit_legacy_pe32.dll", "D3D11LegacyMissing", args, 0);
+      CHECK(legacy_d3d == 0x80004001u,
+            "audit: legacy PE32 direct-call path honest-fails E_NOTIMPL");
+      const uint32_t legacy_handle = x86_call_bridge(
+          &ctx, "audit_legacy_pe32.dll", "CreateLegacyMissing", args, 0);
+      CHECK(legacy_handle == 0 && (legacy_handle & 0x77000000u) != 0x77000000u,
+            "audit: legacy PE32 direct-call path honest-fails NULL");
+      x86_cpu_reset(&ctx);
+    }
   }
 
   printf("ALL ENGINE SYNTHESIZER CHECKS PASSED CLEANLY.\n");

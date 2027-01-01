@@ -1194,7 +1194,7 @@ static bool spin_host_nearest_export(u64 rip, char* name_buf,
   if (hv == (uintptr_t)-1 || hv == (uintptr_t)-2 ||
       (hv >> 20) == 0x777u || (hv & 0xFFF00000u) == 0x5B000000u ||
       (hv >> 28) == 2u || (hv >> 28) == 3u ||
-      (hv & 0xFF000000u) == 0x77000000u || (hv & 0xFF000000u) == 0x4D000000u) {
+      (hv & 0xFF000000u) == 0x4D000000u) {
     return false;
   }
   struct uni_str {

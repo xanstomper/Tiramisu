@@ -229,7 +229,7 @@ typedef enum {
   TRT_ROUTE_MISSING = 0, // module not registered: import from it fails
   TRT_ROUTE_SYSTEM = 1,  // console ships the real DLL; host binds it
   TRT_ROUTE_BUILTIN = 2, // Tiramisu implements it (function table below)
-  TRT_ROUTE_STUB = 3     // exports exist, log when called, return 0
+  TRT_ROUTE_STUB = 3     // exports exist, log when called, return honest failure
 } trt_route;
 
 // How much of a Win32 symbol Tiramisu actually implements. This is the

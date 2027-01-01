@@ -2855,7 +2855,7 @@ extern "C" int trt_engine_launch_preflight(const trt_engine_profile* prof,
   if (!stub_core.empty()) {
     block(TRT_PRE_STUB_MODULES,
           "graphics/audio imports bind to stubs (" + join(stub_core, 4) +
-              "): their calls answer zero instead of drawing or playing");
+              "): their calls fail by name instead of drawing or playing");
   }
   if (!optional_stubs.empty())
     note("delay-loaded graphics/audio imports have only stub providers (" +

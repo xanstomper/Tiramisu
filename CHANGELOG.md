@@ -99,6 +99,14 @@
   `tools/build-test.sh` runs `tests/py_tools/test_build_docs.py` so the guide
   cannot drift. Removed three empty root `diag-*.txt` runtime markers and
   gitignored future ones.
+- **Fake-success audit:** verified R1 removed the universal dynamic-API blanket
+  and universal COM object from the default launch path; fixed the residual
+  `agsGetVersion -> 0` (`AGS_SUCCESS`) deduction (now `AGS_FAILURE`), made the
+  legacy PE32 direct-call path and x86-image fallback return documented honest
+  failures, and removed dead `0x77000000` handle-tag acceptance. Added
+  `tests/test_engine_synthesizer.cpp` section 27 covering unresolved imports,
+  missing COM interfaces, `TRT_ROUTE_STUB` modules, PE64 static imports and
+  PE32 dispatch; reconciled the stale 2026-11-24 `GAP-MAP.md` entry.
 
 ## [0.2.5.12] — Cuphead rendering and input
 

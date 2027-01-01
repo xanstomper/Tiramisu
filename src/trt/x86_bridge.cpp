@@ -1128,8 +1128,13 @@ uint32_t x86_call_bridge(x86_context* ctx, const char* module, const char* symbo
         if ((x86_vc10_guest_export(symbol) || trt_pe32_find_vc10_exception(symbol)) &&
             special_import(ctx, module, symbol, args, &result))
             return result;
-        if (ctx->log) ctx->log("x86_bridge: unsupported PE32 VC10 direct call");
-        return 0;
+        const uint32_t fail = (uint32_t)trt_dynamic_deduce_return_val(module, symbol);
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "x86_bridge: [HONEST-FAIL] unresolved %s!%s -> honest-fail return 0x%x",
+                 module, symbol ? symbol : "?", fail);
+        if (ctx->log) ctx->log(buf);
+        return fail;
     }
     if (mod_eq(module, "msvcr120") && x86_vc10_guest_export(symbol) &&
         special_import(ctx, module, symbol, args, &result))
@@ -1140,10 +1145,13 @@ uint32_t x86_call_bridge(x86_context* ctx, const char* module, const char* symbo
         return result;
     void* fn = trt_resolve_symbol(module, symbol);
     if (!fn) {
+        const uint32_t fail = (uint32_t)trt_dynamic_deduce_return_val(module, symbol);
         char buf[256];
-        snprintf(buf, sizeof(buf), "x86_bridge: unresolved %s!%s -> returning 0", module, symbol);
+        snprintf(buf, sizeof(buf),
+                 "x86_bridge: [HONEST-FAIL] unresolved %s!%s -> honest-fail return 0x%x",
+                 module, symbol ? symbol : "?", fail);
         if (ctx->log) ctx->log(buf);
-        return 0;
+        return fail;
     }
     return x86_call_fn(ctx, fn, module, symbol, args, nargs);
 }
