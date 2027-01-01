@@ -21,6 +21,7 @@
 #include "fna_platform.h"
 #include "trt_trace.h"
 #include "bridge_fmod_studio.h"  // trt_fmod_studio_pcm_cache_bytes (watchdog memory line)
+#include "bridge_steam.h"  // trt_steam_resolve_appid (AppID before guest entry)
 
 #include <cstdint>
 #include <cstdlib>  // malloc/free for the heap probe
@@ -1230,6 +1231,10 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     // steam_appid.txt from $TIRAMISU_GAME_DIR at Init (the way the real
     // Steam client finds the AppID).
     ::setenv("TIRAMISU_GAME_DIR", game_dir, 1);
+    // Resolve and publish the AppID (SteamAppId/SteamGameId/steam_appid.txt)
+    // before Main runs: a title that reads the environment during its own
+    // static init must already see it, exactly as the Steam client provides.
+    trt_steam_resolve_appid();
     char line[1200];
     std::snprintf(line, sizeof(line), "domain base dir: %s%s", game_dir,
                   has_config ? " (exe .config applied)" : "");
