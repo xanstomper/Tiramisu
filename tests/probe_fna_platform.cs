@@ -30,6 +30,12 @@ class ProbeFNAPlatform
 	[DllImport("__Internal")]
 	static extern void trt_test_fna_feed_mouse_delta();
 
+	[DllImport("__Internal")]
+	static extern void trt_test_fna_feed_lifecycle(int kind);
+
+	[DllImport("__Internal")]
+	static extern int trt_test_fna_osk_visible();
+
 	static void Check(bool cond, string name)
 	{
 		checks += 1;
@@ -279,6 +285,9 @@ class ProbeFNAPlatform
 		Mouse.ClickedEXT += OnClick;
 		TextInputEXT.StartTextInput();
 		Check(TextInputEXT.IsTextInputActive(), "text-input-active");
+		Check(trt_test_fna_osk_visible() == 1,
+			"text-input-shows-host-osk");
+		Check(TextInputEXT.IsScreenKeyboardShown(), "osk-shown-query-true");
 
 		object[] pollArgs = new object[]
 			{ null, null, new bool[7], false };
@@ -302,9 +311,67 @@ class ProbeFNAPlatform
 
 		TextInputEXT.StopTextInput();
 		Check(!TextInputEXT.IsTextInputActive(), "text-input-stopped");
+		Check(trt_test_fna_osk_visible() == 0,
+			"text-input-hides-host-osk");
+		Check(!TextInputEXT.IsScreenKeyboardShown(), "osk-shown-query-false");
 		Invoke("SetTextInputRectangle", window.Handle,
 			new Rectangle(0, 0, 10, 10));
 		Check(true, "set-text-input-rect-no-throw");
+
+		// --- 5b. lifecycle notifications -> Win32 messages -> FNA callbacks ---
+		// The probe drives the same trt_lifecycle_* entry points the host
+		// uses on CoreApplication Suspend/Resume and CoreWindow focus/
+		// visibility edges. PollEvents drains the queued WM_ACTIVATE
+		// messages and flips Game.IsActive, raising the FNA Activated/
+		// Deactivated callbacks (the FNA platform lifecycle path).
+		Game probeGame = (Game)
+			System.Runtime.Serialization.FormatterServices
+				.GetUninitializedObject(typeof(Game));
+		int activated = 0;
+		int deactivated = 0;
+		probeGame.Activated += delegate { activated += 1; };
+		probeGame.Deactivated += delegate { deactivated += 1; };
+		object[] lifecyclePoll = new object[]
+			{ probeGame, null, new bool[7], false };
+		trt_test_fna_feed_lifecycle(2); // suspend (initially active)
+		Invoke("PollEvents", lifecyclePoll);
+		Check(!probeGame.IsActive, "lifecycle-suspend-is-inactive");
+		trt_test_fna_feed_lifecycle(3); // resume
+		Invoke("PollEvents", lifecyclePoll);
+		Check(probeGame.IsActive && activated == 1,
+			"lifecycle-resume-raises-activated");
+		trt_test_fna_feed_lifecycle(2); // suspend
+		Invoke("PollEvents", lifecyclePoll);
+		Check(!probeGame.IsActive && deactivated == 1,
+			"lifecycle-suspend-raises-deactivated");
+		trt_test_fna_feed_lifecycle(3); // resume
+		Invoke("PollEvents", lifecyclePoll);
+		Check(probeGame.IsActive && activated == 2,
+			"lifecycle-resume-raises-activated-again");
+
+		// --- 5c. controller removal/reconnection (FNA polls the host
+		// pad slots, so both edges show up in caps/state). ---
+		trt_test_fna_feed_lifecycle(9); // pad 0 connected
+		GamePadCapabilities hc1 =
+			(GamePadCapabilities) Invoke("GetGamePadCapabilities", 0);
+		GamePadState hs1 = (GamePadState) Invoke("GetGamePadState", 0,
+			GamePadDeadZone.IndependentAxes);
+		Check(hc1.IsConnected && hs1.IsConnected,
+			"lifecycle-controller-connected");
+		trt_test_fna_feed_lifecycle(8); // pad 0 removed
+		GamePadCapabilities hc2 =
+			(GamePadCapabilities) Invoke("GetGamePadCapabilities", 0);
+		GamePadState hs2 = (GamePadState) Invoke("GetGamePadState", 0,
+			GamePadDeadZone.IndependentAxes);
+		Check(!hc2.IsConnected && !hs2.IsConnected,
+			"lifecycle-controller-removed");
+		trt_test_fna_feed_lifecycle(9); // pad 0 re-added
+		GamePadCapabilities hc3 =
+			(GamePadCapabilities) Invoke("GetGamePadCapabilities", 0);
+		Check(hc3.IsConnected && hc3.HasAButton,
+			"lifecycle-controller-reconnected");
+		trt_test_fna_feed_lifecycle(8); // leave pad 0 disconnected
+		Invoke("PollEvents", lifecyclePoll); // drain device-change messages
 
 		// --- 6. mouse state: fed position/buttons + round-trip ---
 		object[] margs = new object[]

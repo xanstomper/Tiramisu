@@ -34,6 +34,39 @@ extern "C" void trt_test_fna_feed_mouse_delta() {
   trt_input_mouse_delta_raw(7, -4);
 }
 
+// Test-only InputPane stand-in: the host passes real WinRT hooks on the
+// console; the offline probe records what the FNA backend asks the native
+// layer to do so StartTextInput/IsScreenKeyboardShown are observable.
+static bool g_test_osk_visible = false;
+static void test_osk_show(bool show) { g_test_osk_visible = show; }
+static int test_osk_visible() { return g_test_osk_visible ? 1 : 0; }
+
+extern "C" int trt_test_fna_osk_visible() {
+  return g_test_osk_visible ? 1 : 0;
+}
+
+// Internal lifecycle notification from the managed probe: exactly the same
+// trt_lifecycle_* path src/host/main.cpp uses on CoreApplication/CoreWindow
+// edges (0 focus lost, 1 focus gained, 2 suspend, 3 resume, 4 background,
+// 5 foreground, 6 hide, 7 show, 8 controller removed, 9 controller added).
+extern "C" void trt_test_fna_feed_lifecycle(int kind) {
+  switch (kind) {
+    case 0: trt_lifecycle_focus(false); break;
+    case 1: trt_lifecycle_focus(true); break;
+    case 2: trt_lifecycle_suspend(); break;
+    case 3: trt_lifecycle_resume(); break;
+    case 4: trt_lifecycle_background(true); break;
+    case 5: trt_lifecycle_background(false); break;
+    case 6: trt_lifecycle_visibility(false); break;
+    case 7: trt_lifecycle_visibility(true); break;
+    case 8: trt_input_pad_state_n(0, false, 0, 0, 0, 0, 0, 0, 0); break;
+    case 9:
+      trt_input_pad_state_n(0, true, 0, 0, 0, 0, 0x1000 /*A*/, 0, 0);
+      break;
+    default: break;
+  }
+}
+
 namespace {
 
 bool file_exists(const char* path) {
@@ -56,6 +89,7 @@ int main(int argc, char** argv) {
   const char* libmono = argv[3];
   const char* mode = argv[4];
   const bool use_config = std::strcmp(mode, "config") == 0;
+  trt_input_set_osk_hooks(&test_osk_show, &test_osk_visible);
   const bool use_env = std::strcmp(mode, "env") == 0;
   if (!use_config && !use_env) {
     std::fprintf(stderr, "FAIL fna/platform: unknown mode %s\n", mode);

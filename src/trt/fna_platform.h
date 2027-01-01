@@ -38,7 +38,9 @@ extern "C" {
 
 // ABI version of the managed<->native internal-call surface. The managed
 // backend checks it in ProgramInit and refuses to run on a mismatch.
-#define TRT_FNA_ABI_VERSION 1
+// v2 adds NativeShowScreenKeyboard / NativeIsScreenKeyboardShown (host
+// InputPane hook for controller-only text entry).
+#define TRT_FNA_ABI_VERSION 2
 
 // ---- host side (called by src/host on UWP; inert on Linux) ----
 // The CoreWindow the game renders into, as an ICoreWindow* ABI pointer
@@ -68,6 +70,12 @@ void TiramisuFNA_GetMouseState(int32_t* x, int32_t* y, int32_t* buttons);
 void TiramisuFNA_GetMouseDelta(int32_t* dx, int32_t* dy);
 void TiramisuFNA_SetMousePosition(int32_t x, int32_t y);
 void TiramisuFNA_SetCursorVisible(int32_t visible);
+// On-screen keyboard connection to the host InputPane hook (src/host).
+// Show returns 1 when the host hook accepted the request, 0 when no host
+// keyboard is available (headless/offline; named gap, not a fake show).
+// IsScreenKeyboardShown reports the host InputPane visibility.
+int32_t TiramisuFNA_ShowScreenKeyboard(int32_t show);
+int32_t TiramisuFNA_IsScreenKeyboardShown(void);
 // 1 = pad connected (state filled), 0 = not connected / bad index.
 // Sticks are raw XInput range; triggers are 0..255; buttons is the
 // XInput wButtons word (bits identical to XNA Buttons).

@@ -86,6 +86,196 @@ void note_input_locked() { g_last_input_tick = input_now_tick(); }
 // thread; recursive_mutex keeps internal trt_msg_post / trt_raw_post safe.
 std::recursive_mutex g_input_mu;
 
+// ---- lifecycle state (host UI thread -> guest + FNA) ----
+struct lifecycle_state {
+  bool focused = true;
+  bool visible = true;
+  bool suspended = false;
+  bool background = false;
+};
+lifecycle_state g_lifecycle;
+
+// Weak user32 hooks: present whenever bridge_user32 is linked (the normal
+// guest/test build); a user32-less input harness still compiles and only
+// loses target-window routing.
+extern "C" {
+u64 trt_user32_lifecycle_window(void) __attribute__((weak));
+int trt_user32_top_level_windows(u64* out, int cap) __attribute__((weak));
+void trt_user32_set_app_focused(bool focused) __attribute__((weak));
+}
+
+// RegisterDeviceNotificationW/A recipients (SDL2's joystick thread and
+// other games register a message-only window for HID interface changes).
+struct device_notify_rec {
+  u64 handle;
+  u64 recipient;
+  u32 flags;
+  bool used;
+};
+device_notify_rec g_device_notify[16];
+u64 g_next_device_notify = 0x00070001ULL;
+
+// RawInput registrations carrying RIDEV_DEVNOTIFY (SDL2 RAWINPUT registers
+// its message window for GIDC_ARRIVAL/GIDC_REMOVAL).
+struct raw_notify_rec {
+  u16 page;
+  u16 usage;
+  u32 flags;
+  u64 window;
+  bool used;
+};
+raw_notify_rec g_raw_notify[16];
+
+// A WM_DEVICECHANGE lParam must point at a readable DEV_BROADCAST_*
+// structure when the guest pumps the message. Use a small persistent ring
+// so queued events do not overwrite each other's payload.
+struct dev_broadcast_interface {
+  u32 dbcc_size;
+  u32 dbcc_devicetype;
+  u32 dbcc_reserved;
+  u8 classguid[16];
+  u16 name[80];
+};
+dev_broadcast_interface g_dev_broadcast_ring[16];
+unsigned g_dev_broadcast_next = 0;
+
+const u8 k_guid_devinterface_hid[16] = {
+    0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xCF, 0x11,
+    0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30};
+
+trt_osk_show_fn g_osk_show = nullptr;
+trt_osk_visible_fn g_osk_visible = nullptr;
+
+u64 lifecycle_target_window() {
+  if (trt_user32_lifecycle_window) {
+    const u64 hwnd = trt_user32_lifecycle_window();
+    if (hwnd) return hwnd;
+  }
+  return 0;
+}
+
+void lifecycle_post(u64 target, u32 message, u64 wparam, i64 lparam) {
+  if (target) trt_msg_post_to(target, message, wparam, lparam);
+  else trt_msg_post(message, wparam, lparam);
+}
+
+i64 make_device_broadcast_locked(u32 pad_index) {
+  dev_broadcast_interface& b =
+      g_dev_broadcast_ring[(g_dev_broadcast_next++) % 16];
+  memset(&b, 0, sizeof(b));
+  char ascii[160];
+  snprintf(ascii, sizeof(ascii),
+           "\\\\?\\HID#VID_045E&PID_02EA&IG_00#6&%u&0&0000#"
+           "{4D1E55B2-F16F-11CF-88CB-001111000030}",
+           2u + pad_index);
+  size_t n = 0;
+  for (; ascii[n] && n < 79; ++n) b.name[n] = (u16)(u8)ascii[n];
+  b.name[n] = 0;
+  b.dbcc_size = (u32)(12 + 16 + (n + 1) * 2);  // header + GUID + name
+  b.dbcc_devicetype = 5;                        // DBT_DEVTYP_DEVICEINTERFACE
+  b.dbcc_reserved = 0;
+  memcpy(b.classguid, k_guid_devinterface_hid, sizeof(b.classguid));
+  return (i64)(uintptr_t)&b;
+}
+
+// Controller slot transition: deliver WM_DEVICECHANGE to registered
+// notification windows / top-level guest windows and WM_INPUT_DEVICE_CHANGE
+// to RawInput DEVNOTIFY registrations. Caller holds g_input_mu.
+void emit_pad_device_change_locked(u32 index, bool connected) {
+  const u64 wParam = connected ? 0x8000ULL /*DBT_DEVICEARRIVAL*/
+                               : 0x8004ULL /*DBT_DEVICEREMOVECOMPLETE*/;
+  const i64 lparam = make_device_broadcast_locked(index);
+  u64 posted[32];
+  int posted_n = 0;
+  for (const auto& rec : g_device_notify) {
+    if (!rec.used || rec.flags != 0 || !rec.recipient) continue;
+    trt_msg_post_to(rec.recipient, 0x0219u /*WM_DEVICECHANGE*/, wParam,
+                    lparam);
+    if (posted_n < 32) posted[posted_n++] = rec.recipient;
+  }
+  if (trt_user32_top_level_windows) {
+    u64 tops[32] = {};
+    int total = trt_user32_top_level_windows(tops, 32);
+    if (total > 32) total = 32;
+    for (int i = 0; i < total; ++i) {
+      const u64 hwnd = tops[i];
+      if (!hwnd) continue;
+      bool duplicate = false;
+      for (int j = 0; j < posted_n; ++j)
+        if (posted[j] == hwnd) duplicate = true;
+      if (duplicate) continue;
+      trt_msg_post_to(hwnd, 0x0219u /*WM_DEVICECHANGE*/, wParam, lparam);
+      if (posted_n < 32) posted[posted_n++] = hwnd;
+    }
+  }
+  const u64 hdevice = 0x00060003ULL + index;
+  const u64 raw_wparam = connected ? 1u /*GIDC_ARRIVAL*/ : 2u /*GIDC_REMOVAL*/;
+  u64 raw_posted[16];
+  int raw_n = 0;
+  for (const auto& rec : g_raw_notify) {
+    if (!rec.used || rec.page != 1 || (rec.usage != 4 && rec.usage != 5))
+      continue;
+    if ((rec.flags & 0x2000u /*RIDEV_DEVNOTIFY*/) == 0 || !rec.window)
+      continue;
+    bool duplicate = false;
+    for (int j = 0; j < raw_n; ++j)
+      if (raw_posted[j] == rec.window) duplicate = true;
+    if (duplicate) continue;
+    if (raw_n < 16) raw_posted[raw_n++] = rec.window;
+    trt_msg_post_to(rec.window, 0x00FEu /*WM_INPUT_DEVICE_CHANGE*/,
+                    raw_wparam, (i64)hdevice);
+  }
+}
+
+void lifecycle_post_focus_locked(bool focused, u64 target) {
+  if (!focused) {
+    lifecycle_post(target, 0x001Cu /*WM_ACTIVATEAPP*/, 0, 0);
+    lifecycle_post(target, 0x0086u /*WM_NCACTIVATE*/, 0, 0);
+    lifecycle_post(target, 0x0006u /*WM_ACTIVATE*/, 0 /*WA_INACTIVE*/, 0);
+    lifecycle_post(target, 0x0008u /*WM_KILLFOCUS*/, 0, 0);
+  } else {
+    lifecycle_post(target, 0x001Cu /*WM_ACTIVATEAPP*/, 1, 0);
+    lifecycle_post(target, 0x0086u /*WM_NCACTIVATE*/, 1, 0);
+    lifecycle_post(target, 0x0006u /*WM_ACTIVATE*/, 1 /*WA_ACTIVE*/, 0);
+    lifecycle_post(target, 0x0007u /*WM_SETFOCUS*/, 0, 0);
+  }
+}
+
+void lifecycle_focus_locked(bool focused) {
+  if (g_lifecycle.focused == focused) return;
+  g_lifecycle.focused = focused;
+  if (!focused) {
+    const u64 target = lifecycle_target_window();
+    trt_input_release_all();
+    if (trt_user32_set_app_focused) trt_user32_set_app_focused(false);
+    lifecycle_post_focus_locked(false, target);
+  } else {
+    if (trt_user32_set_app_focused) trt_user32_set_app_focused(true);
+    const u64 target = lifecycle_target_window();
+    trt_input_release_all();
+    lifecycle_post_focus_locked(true, target);
+  }
+}
+
+void lifecycle_visibility_locked(bool visible) {
+  if (g_lifecycle.visible == visible) return;
+  g_lifecycle.visible = visible;
+  const u64 target = lifecycle_target_window();
+  if (!visible) {
+    lifecycle_post(target, 0x0018u /*WM_SHOWWINDOW*/, 0, 0);
+    lifecycle_post(target, 0x0005u /*WM_SIZE*/, 1u /*SIZE_MINIMIZED*/, 0);
+    lifecycle_focus_locked(false);
+  } else {
+    int dw = 1920, dh = 1080;
+    trt_display_size(&dw, &dh);
+    const i64 size_lp = (i64)(u64)(((u32)(u16)dw) | ((u32)(u16)dh << 16));
+    lifecycle_post(target, 0x0018u /*WM_SHOWWINDOW*/, 1, 0);
+    lifecycle_post(target, 0x0005u /*WM_SIZE*/, 0u /*SIZE_RESTORED*/,
+                   size_lp);
+    lifecycle_focus_locked(true);
+  }
+}
+
 } // namespace
 
 extern "C" {
@@ -578,6 +768,8 @@ void trt_input_pad_state_n(u32 index, bool connected, i16 lx, i16 ly,
   if (index >= 4) return;
   std::lock_guard<std::recursive_mutex> lk(g_input_mu);
   auto& slot = g.pads[index];
+  const bool was_known = slot.conn_known;
+  const bool was_connected = slot.connected;
   const trt_pad_controls controls = connected
       ? trt_pad_controls{buttons, tl, tr, lx, ly, rx, ry} : trt_pad_controls{};
   const bool changed = !slot.conn_known || slot.connected != connected ||
@@ -591,6 +783,13 @@ void trt_input_pad_state_n(u32 index, bool connected, i16 lx, i16 ly,
   // every state change, same remapped controls every other API serves.
   if (changed && connected && g.raw_pad_reg && !g_guest_starved)
     trt_raw_post_pad(index);
+  // A real disconnect/reconnect is a device change event, not just a
+  // neutral sample: SDL's joystick thread and RawInput consumers need
+  // WM_DEVICECHANGE / WM_INPUT_DEVICE_CHANGE to emit controller
+  // removed/added. The initial presence (conn_known == false) is not an
+  // arrival: SDL enumerates existing slots during init.
+  if (was_known && was_connected != connected)
+    emit_pad_device_change_locked(index, connected);
 }
 
 void trt_input_pad_state(i16 lx, i16 ly, i16 rx, i16 ry,
@@ -927,6 +1126,126 @@ void trt_input_release_all(void) {
   g.abs_init = false;
 }
 
+void trt_lifecycle_focus(bool focused) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  lifecycle_focus_locked(focused);
+}
+
+void trt_lifecycle_visibility(bool visible) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  lifecycle_visibility_locked(visible);
+}
+
+void trt_lifecycle_suspend(void) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  g_lifecycle.suspended = true;
+  g_lifecycle.background = true;
+  trt_input_release_all();
+  const u64 target = lifecycle_target_window();
+  lifecycle_post(target, 0x0218u /*WM_POWERBROADCAST*/, 4u /*PBT_APMSUSPEND*/, 0);
+  lifecycle_visibility_locked(false);
+}
+
+void trt_lifecycle_resume(void) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  g_lifecycle.suspended = false;
+  g_lifecycle.background = false;
+  trt_input_release_all();
+  const u64 target = lifecycle_target_window();
+  lifecycle_post(target, 0x0218u /*WM_POWERBROADCAST*/,
+                 18u /*PBT_APMRESUMEAUTOMATIC*/, 0);
+  lifecycle_visibility_locked(true);
+}
+
+void trt_lifecycle_background(bool background) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  g_lifecycle.background = background;
+  trt_input_release_all();
+  lifecycle_visibility_locked(!background);
+}
+
+bool trt_lifecycle_focused(void) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  return g_lifecycle.focused;
+}
+
+bool trt_lifecycle_visible(void) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  return g_lifecycle.visible;
+}
+
+bool trt_lifecycle_suspended(void) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  return g_lifecycle.suspended;
+}
+
+bool trt_lifecycle_in_background(void) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  return g_lifecycle.background;
+}
+
+void* trt_input_register_device_notification(void* recipient,
+                                             const void* filter, u32 flags) {
+  (void)filter;  // all registered HID/pad interfaces share the same delivery
+  if (!recipient) return nullptr;
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  for (auto& rec : g_device_notify) {
+    if (rec.used) continue;
+    rec.used = true;
+    rec.handle = g_next_device_notify++;
+    rec.recipient = (u64)(uintptr_t)recipient;
+    rec.flags = flags;
+    return (void*)(uintptr_t)rec.handle;
+  }
+  return nullptr;  // registry full: caller logs the failure
+}
+
+int trt_input_unregister_device_notification(void* handle) {
+  if (!handle) return 0;
+  const u64 h = (u64)(uintptr_t)handle;
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  for (auto& rec : g_device_notify) {
+    if (rec.used && rec.handle == h) {
+      rec.used = false;
+      rec.recipient = 0;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+void trt_input_set_osk_hooks(trt_osk_show_fn show, trt_osk_visible_fn visible) {
+  std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+  g_osk_show = show;
+  g_osk_visible = visible;
+}
+
+bool trt_input_osk_show(bool show) {
+  trt_osk_show_fn fn = nullptr;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+    fn = g_osk_show;
+  }
+  if (!fn) {
+    static int logged = 0;
+    if (logged++ < 3)
+      trt_trace("input: on-screen keyboard unavailable (no host hook); "
+                "text input stays on the WM_CHAR path");
+    return false;
+  }
+  fn(show);
+  return true;
+}
+
+bool trt_input_osk_visible(void) {
+  trt_osk_visible_fn fn = nullptr;
+  {
+    std::lock_guard<std::recursive_mutex> lk(g_input_mu);
+    fn = g_osk_visible;
+  }
+  return fn ? fn() != 0 : false;
+}
+
 void trt_set_cursor_visible(bool v) {
   std::lock_guard<std::recursive_mutex> lk(g_input_mu);
   g.cursor_hidden = !v;
@@ -1056,7 +1375,8 @@ bool trt_raw_register(const void* devices, u32 count) {
   struct rid { u16 page; u16 usage; u32 flags; u64 hwnd; };
   const rid* d = (const rid*)devices;
   for (u32 i = 0; i < count; ++i) {
-    const u8 reg = (d[i].flags & 0x00000001u /*RIDEV_REMOVE*/) ? 0 : 1;
+    const bool remove = (d[i].flags & 0x00000001u /*RIDEV_REMOVE*/) != 0;
+    const u8 reg = remove ? 0 : 1;
     if (d[i].page != 1) continue;
     if (d[i].usage == 2) {
       g.raw_mouse_reg = reg;
@@ -1068,6 +1388,36 @@ bool trt_raw_register(const void* devices, u32 count) {
       // joystick / gamepad (SDL2 registers both)
       g.raw_pad_reg = reg;
       g.raw_pad_window = reg ? d[i].hwnd : 0;
+    }
+    // Remember every registration for device-change notifications: the
+    // notification message window (RIDEV_DEVNOTIFY) is distinct from the
+    // raw stream target in some hosts, and removing it must stop
+    // WM_INPUT_DEVICE_CHANGE delivery.
+    if (remove) {
+      for (auto& rec : g_raw_notify)
+        if (rec.used && rec.page == d[i].page && rec.usage == d[i].usage)
+          rec.used = false;
+    } else {
+      bool updated = false;
+      for (auto& rec : g_raw_notify) {
+        if (rec.used && rec.page == d[i].page && rec.usage == d[i].usage) {
+          rec.flags = d[i].flags;
+          rec.window = d[i].hwnd;
+          updated = true;
+          break;
+        }
+      }
+      if (!updated) {
+        for (auto& rec : g_raw_notify) {
+          if (rec.used) continue;
+          rec.page = d[i].page;
+          rec.usage = d[i].usage;
+          rec.flags = d[i].flags;
+          rec.window = d[i].hwnd;
+          rec.used = true;
+          break;
+        }
+      }
     }
   }
   return true;

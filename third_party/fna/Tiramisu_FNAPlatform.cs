@@ -50,7 +50,7 @@ namespace Microsoft.Xna.Framework
 		/* Must match TRT_FNA_ABI_VERSION in src/trt/fna_platform.h.
 		 * ProgramInit refuses to run on a mismatch.
 		 */
-		private const int ABI_VERSION = 1;
+		private const int ABI_VERSION = 2;
 
 		/* Headless window sentinel: a non-zero handle that is never
 		 * dereferenced. On the console CreateWindow returns the real
@@ -118,6 +118,16 @@ namespace Microsoft.Xna.Framework
 
 		[MethodImpl(MethodImplOptions.InternalCall)]
 		internal static extern void NativeSetCursorVisible(int visible);
+
+		/* On-screen keyboard via the host's InputPane hook (src/host).
+		 * Show returns 1 when the host accepted the request, 0 when no
+		 * host keyboard is available (headless/offline).
+		 */
+		[MethodImpl(MethodImplOptions.InternalCall)]
+		internal static extern int NativeShowScreenKeyboard(int show);
+
+		[MethodImpl(MethodImplOptions.InternalCall)]
+		internal static extern int NativeIsScreenKeyboardShown();
 
 		/* XInput pad state. Returns 1 when connected, 0 otherwise.
 		 * Sticks are raw XInput range (-32768..32767, +Y is up);
@@ -400,8 +410,10 @@ namespace Microsoft.Xna.Framework
 
 		public static bool IsScreenKeyboardShown(IntPtr window)
 		{
-			/* No on-screen keyboard is surfaced by this backend. */
-			return false;
+			/* Connected to the host InputPane hook; false when the host
+			 * has no keyboard (headless/offline) or it is hidden.
+			 */
+			return NativeIsScreenKeyboardShown() != 0;
 		}
 
 		public static IntPtr WrapWindow(IntPtr handle)
@@ -833,10 +845,12 @@ namespace Microsoft.Xna.Framework
 
 		#region Text Input Methods
 
-		/* Text input state is tracked in managed code; there is no
-		 * on-screen keyboard to show on the console, but physical
-		 * keyboard WM_CHAR events still flow through PollEvents while
-		 * text input is started. Named gap: no OSK.
+		/* Text input state is tracked in managed code; StartTextInput
+		 * asks the host's InputPane hook to show the on-screen keyboard
+		 * for controller-only entry (WM_CHAR from the OSK still flows
+		 * through PollEvents while text input is started). On hosts
+		 * without an InputPane the hook returns 0 and the physical
+		 * keyboard text path still works.
 		 */
 		public static bool IsTextInputActive(IntPtr window)
 		{
@@ -846,16 +860,18 @@ namespace Microsoft.Xna.Framework
 		public static void StartTextInput(IntPtr window)
 		{
 			textInputActive = true;
+			NativeShowScreenKeyboard(1);
 		}
 
 		public static void StopTextInput(IntPtr window)
 		{
 			textInputActive = false;
+			NativeShowScreenKeyboard(0);
 		}
 
 		public static void SetTextInputRectangle(IntPtr window, Rectangle rectangle)
 		{
-			/* No on-screen keyboard to position. */
+			/* The host InputPane owns its own placement. */
 		}
 
 		#endregion

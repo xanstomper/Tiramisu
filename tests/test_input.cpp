@@ -31,6 +31,7 @@ void* TRT_STDCALL trt_CreateWindowExW(u32, const u16*, const u16*, u32,
                                      int, int, int, int, void*, void*, void*, void*);
 void* TRT_STDCALL trt_SetFocus(void*);
 void* TRT_STDCALL trt_GetFocus(void);
+void* TRT_STDCALL trt_GetForegroundWindow(void);
 int TRT_STDCALL trt_ShowWindow(void*, int);
 int TRT_STDCALL trt_DestroyWindow(void*);
 int TRT_STDCALL trt_SetWindowPos(void*, void*, i32, i32, i32, i32, u32);
@@ -44,6 +45,9 @@ int TRT_STDCALL trt_EnableMouseInPointer(int);
 int TRT_STDCALL trt_IsMouseInPointerEnabled(void);
 int TRT_STDCALL trt_GetPointerInfo(u32, void*);
 u32 TRT_STDCALL trt_MapVirtualKeyW(u32 code, u32 type);
+void* TRT_STDCALL trt_RegisterDeviceNotificationW(void* recipient,
+                                                  void* filter, u32 flags);
+int TRT_STDCALL trt_UnregisterDeviceNotification(void* handle);
 int TRT_STDCALL trt_ToUnicode(u32 vk, u32 scan, const u8* ks, u16* buf,
                               int cap, u32 flags);
 i16 TRT_STDCALL trt_VkKeyScanW(u16 ch);
@@ -102,6 +106,9 @@ static i64 TRT_STDCALL grab_window_proc(u64 window, u32 message, u64 other,
   (void)window; (void)other; (void)reserved;
   return message == 0x0081u;  // WM_NCCREATE
 }
+static bool g_test_osk_visible = false;
+static void test_osk_show(bool show) { g_test_osk_visible = show; }
+static int test_osk_visible() { return g_test_osk_visible ? 1 : 0; }
 
 static i64 TRT_STDCALL focus_window_proc(u64 window, u32 message, u64 other, i64 reserved) {
   if (message == 0x81u && rejected_window_message == message) return 0;
@@ -1197,6 +1204,266 @@ int main() {
     CHECK(trt_pad_read_sample(0, &sample) &&
               sample.controls.buttons == 0x1000,
           "remap off restores physical reads");
+  }
+
+  // ---- SDL/FNA UWP lifecycle + controller hotplug notifications ----
+  // These are the same trt_lifecycle_* entry points src/host/main.cpp calls
+  // on CoreApplication Suspend/Resume/EnteredBackground/LeavingBackground
+  // and CoreWindow Activated/VisibilityChanged. They must release held
+  // input and queue the Win32 messages SDL2/FNA/native games read.
+  {
+    trt_msg drain{};
+    while (trt_msg_peek(&drain, true)) {}
+
+    struct {
+      u32 size, style;
+      void* proc;
+      int class_extra, window_extra;
+      void* instance;
+      void* icon;
+      void* cursor;
+      void* background;
+      const u16* menu;
+      const u16* name;
+      void* small_icon;
+    } lcls{};
+    lcls.size = sizeof(lcls);
+    lcls.name = reinterpret_cast<const u16*>(u"TiramisuLifecycleTest");
+    lcls.proc = reinterpret_cast<void*>(&focus_window_proc);
+    CHECK(trt_RegisterClassExW(&lcls) != 0, "registered lifecycle test class");
+    auto* win = trt_CreateWindowExW(0, lcls.name, nullptr, 0x10000000u,
+                                    0, 0, 640, 480, nullptr, nullptr,
+                                    nullptr, nullptr);
+    CHECK(win && trt_GetFocus() == win,
+          "lifecycle test window owns keyboard focus");
+    const u64 win_hwnd = reinterpret_cast<u64>(win);
+
+    // Focus loss: held key/mouse/pad release + SDL2 focus messages.
+    trt_input_key_event2('K', true, 0x25, 0, 0);
+    trt_input_mouse_button(0, true);
+    trt_input_pad_state_n(0, true, 0, 0, 0, 0, 0x1000, 0, 0);
+    CHECK(trt_key_down('K') && trt_mouse_button(0) && trt_pad_down(0x1000),
+          "inputs held before focus loss are visible");
+    while (trt_msg_peek(&drain, true)) {}
+    trt_lifecycle_focus(false);
+    CHECK(!trt_lifecycle_focused() && !trt_key_down('K') &&
+              !trt_mouse_button(0) && !trt_pad_down(0x1000),
+          "focus loss releases held keys, buttons and pad state");
+    CHECK(trt_GetForegroundWindow() == nullptr && trt_GetFocus() == nullptr,
+          "focus loss clears guest foreground and focus");
+    bool loss_app = false, loss_nc = false, loss_act = false, loss_kill = false;
+    bool key_up = false, mouse_up = false;
+    trt_msg m{};
+    while (trt_msg_peek(&m, true)) {
+      if (m.target_window == win_hwnd) {
+        if (m.message == 0x001Cu && m.wparam == 0) loss_app = true;
+        if (m.message == 0x0086u && m.wparam == 0) loss_nc = true;
+        if (m.message == 0x0006u && m.wparam == 0) loss_act = true;
+        if (m.message == 0x0008u && m.wparam == 0) loss_kill = true;
+      }
+      if (m.message == 0x0101u && m.wparam == 'K') key_up = true;
+      if (m.message == 0x0202u) mouse_up = true;
+    }
+    CHECK(loss_app && loss_nc && loss_act && loss_kill,
+          "focus loss queues WM_ACTIVATEAPP/NC/ACTIVATE/KILLFOCUS to window");
+    CHECK(key_up && mouse_up,
+          "focus loss queues key-up and mouse-up releases");
+
+    trt_lifecycle_focus(true);
+    CHECK(trt_lifecycle_focused() && trt_GetForegroundWindow() == win &&
+              trt_GetFocus() == win,
+          "focus regain restores guest foreground and focus");
+    bool gain_app = false, gain_nc = false, gain_act = false, gain_set = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.target_window != win_hwnd) continue;
+      if (m.message == 0x001Cu && m.wparam == 1) gain_app = true;
+      if (m.message == 0x0086u && m.wparam == 1) gain_nc = true;
+      if (m.message == 0x0006u && m.wparam == 1) gain_act = true;
+      if (m.message == 0x0007u && m.wparam == 0) gain_set = true;
+    }
+    CHECK(gain_app && gain_nc && gain_act && gain_set,
+          "focus regain queues WM_ACTIVATEAPP/NC/ACTIVATE/SETFOCUS");
+
+    // Visibility: WM_SHOWWINDOW + WM_SIZE(SIZE_MINIMIZED/RESTORED), and
+    // visibility false implies focus loss / true implies focus gain.
+    while (trt_msg_peek(&drain, true)) {}
+    trt_lifecycle_visibility(false);
+    CHECK(!trt_lifecycle_visible() && !trt_lifecycle_focused(),
+          "visibility false hides and deactivates the guest");
+    bool hide_show = false, hide_size = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.target_window != win_hwnd) continue;
+      if (m.message == 0x0018u && m.wparam == 0) hide_show = true;
+      if (m.message == 0x0005u && m.wparam == 1) hide_size = true;
+    }
+    CHECK(hide_show && hide_size,
+          "visibility false queues WM_SHOWWINDOW(FALSE) + SIZE_MINIMIZED");
+    trt_lifecycle_visibility(true);
+    CHECK(trt_lifecycle_visible() && trt_lifecycle_focused(),
+          "visibility true shows and reactivates the guest");
+    bool show_show = false, show_size = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.target_window != win_hwnd) continue;
+      if (m.message == 0x0018u && m.wparam == 1) show_show = true;
+      if (m.message == 0x0005u && m.wparam == 0) show_size = true;
+    }
+    CHECK(show_show && show_size,
+          "visibility true queues WM_SHOWWINDOW(TRUE) + SIZE_RESTORED");
+
+    // Suspend/resume: power broadcast + hidden/minimized/focus loss on
+    // suspend, restored/focus gain on resume, inputs released both ways.
+    trt_input_key_event2('J', true, 0x24, 0, 0);
+    trt_input_mouse_button(0, true);
+    trt_input_pad_state_n(0, true, 0, 0, 0, 0, 0x2000, 0, 0);
+    while (trt_msg_peek(&drain, true)) {}
+    trt_lifecycle_suspend();
+    CHECK(trt_lifecycle_suspended() && trt_lifecycle_in_background() &&
+              !trt_lifecycle_visible() && !trt_lifecycle_focused(),
+          "suspend marks lifecycle state and deactivates input");
+    CHECK(!trt_key_down('J') && !trt_mouse_button(0) &&
+              !trt_pad_down(0x2000),
+          "suspend releases held keys, buttons and pad state");
+    bool pwr_suspend = false, sus_hide = false, sus_focus = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.target_window != win_hwnd) continue;
+      if (m.message == 0x0218u && m.wparam == 4) pwr_suspend = true;
+      if (m.message == 0x0018u && m.wparam == 0) sus_hide = true;
+      if (m.message == 0x0008u && m.wparam == 0) sus_focus = true;
+    }
+    CHECK(pwr_suspend && sus_hide && sus_focus,
+          "suspend queues WM_POWERBROADCAST(PBT_APMSUSPEND) and focus loss");
+
+    trt_lifecycle_resume();
+    CHECK(!trt_lifecycle_suspended() && !trt_lifecycle_in_background() &&
+              trt_lifecycle_visible() && trt_lifecycle_focused(),
+          "resume clears suspend/background and restores focus");
+    bool pwr_resume = false, res_show = false, res_focus = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.target_window != win_hwnd) continue;
+      if (m.message == 0x0218u && m.wparam == 18) pwr_resume = true;
+      if (m.message == 0x0018u && m.wparam == 1) res_show = true;
+      if (m.message == 0x0007u && m.wparam == 0) res_focus = true;
+    }
+    CHECK(pwr_resume && res_show && res_focus,
+          "resume queues PBT_APMRESUMEAUTOMATIC, WM_SHOWWINDOW + WM_SETFOCUS");
+
+    while (trt_msg_peek(&drain, true)) {}
+    trt_lifecycle_focus(true);
+    trt_lifecycle_visibility(true);
+    trt_lifecycle_suspend();
+    trt_lifecycle_resume();
+    while (trt_msg_peek(&drain, true)) {}
+    trt_lifecycle_focus(true);
+    trt_lifecycle_visibility(true);
+    CHECK(!trt_msg_pending(),
+          "repeated lifecycle edges do not duplicate queued messages");
+
+    // Controller removal/reconnection: WM_DEVICECHANGE (registered window
+    // + top-level broadcast) and WM_INPUT_DEVICE_CHANGE (RIDEV_DEVNOTIFY).
+    struct dbdi {
+      u32 size;
+      u32 devicetype;
+      u32 reserved;
+      u8 guid[16];
+    } filter{};
+    filter.size = sizeof(filter);
+    filter.devicetype = 5;  // DBT_DEVTYP_DEVICEINTERFACE
+    static const u8 hid_guid[16] = {
+        0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xCF, 0x11,
+        0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30};
+    memcpy(filter.guid, hid_guid, sizeof(filter.guid));
+    // Use a message-only recipient like SDL2's joystick thread so the
+    // registered WM_DEVICECHANGE can be distinguished from the ordinary
+    // top-level broadcast (which Windows still sends after unregister).
+    auto* msg_win = trt_CreateWindowExW(0, lcls.name, nullptr, 0,
+                                        0, 0, 0, 0,
+                                        reinterpret_cast<void*>(
+                                            static_cast<uintptr_t>(-3)),
+                                        nullptr, nullptr, nullptr);
+    CHECK(msg_win != nullptr, "created message-only device notify window");
+    const u64 msg_hwnd = reinterpret_cast<u64>(msg_win);
+    void* note = trt_RegisterDeviceNotificationW(msg_win, &filter, 0);
+    CHECK(note != nullptr, "RegisterDeviceNotificationW returns a token");
+    struct rid_n { u16 page, usage; u32 flags; u64 hwnd; };
+    rid_n raw_devs[2] = {{1, 4, 0x2000u /*RIDEV_DEVNOTIFY*/, win_hwnd},
+                         {1, 5, 0x2000u /*RIDEV_DEVNOTIFY*/, win_hwnd}};
+    CHECK(trt_RegisterRawInputDevices(raw_devs, 2, 16) == 1,
+          "RegisterRawInputDevices gamepad DEVNOTIFY");
+    while (trt_msg_peek(&drain, true)) {}
+
+    trt_input_pad_state_n(0, false, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(!trt_pad_connected(0), "pad 0 reports disconnected");
+    bool dev_remove = false, dev_broadcast = false, raw_remove = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.message == 0x0219u && m.wparam == 0x8004u) {
+        const u32* hdr = reinterpret_cast<const u32*>(uintptr_t(m.lparam));
+        if (hdr[0] >= 12 && hdr[1] == 5) {
+          if (m.target_window == msg_hwnd) dev_remove = true;
+          if (m.target_window == win_hwnd) dev_broadcast = true;
+        }
+      }
+      if (m.message == 0x00FEu && m.wparam == 2 &&
+          m.lparam == 0x00060003LL && m.target_window == win_hwnd)
+        raw_remove = true;
+    }
+    CHECK(dev_remove,
+          "disconnect queues WM_DEVICECHANGE removal to registered window");
+    CHECK(dev_broadcast,
+          "disconnect also broadcasts WM_DEVICECHANGE to top-level window");
+    CHECK(raw_remove, "disconnect queues WM_INPUT_DEVICE_CHANGE removal");
+
+    while (trt_msg_peek(&drain, true)) {}
+    trt_input_pad_state_n(0, true, 0, 0, 0, 0, 0x1000, 0, 0);
+    CHECK(trt_pad_connected(0) && trt_pad_down(0x1000),
+          "pad 0 reconnects with its sample");
+    bool dev_arrive = false, raw_arrive = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.message == 0x0219u && m.wparam == 0x8000u) {
+        const u32* hdr = reinterpret_cast<const u32*>(uintptr_t(m.lparam));
+        if (hdr[0] >= 12 && hdr[1] == 5 && m.target_window == msg_hwnd)
+          dev_arrive = true;
+      }
+      if (m.message == 0x00FEu && m.wparam == 1 &&
+          m.lparam == 0x00060003LL && m.target_window == win_hwnd)
+        raw_arrive = true;
+    }
+    CHECK(dev_arrive, "reconnect queues WM_DEVICECHANGE arrival");
+    CHECK(raw_arrive, "reconnect queues WM_INPUT_DEVICE_CHANGE arrival");
+
+    // Unregistering stops the registered/RAWINPUT delivery paths; the
+    // ordinary top-level WM_DEVICECHANGE broadcast remains (as on Windows).
+    CHECK(trt_UnregisterDeviceNotification(note) == 1,
+          "UnregisterDeviceNotification accepts the token");
+    rid_n raw_rem[2] = {{1, 4, 1 /*RIDEV_REMOVE*/, 0},
+                        {1, 5, 1 /*RIDEV_REMOVE*/, 0}};
+    CHECK(trt_RegisterRawInputDevices(raw_rem, 2, 16) == 1,
+          "RegisterRawInputDevices removes DEVNOTIFY targets");
+    while (trt_msg_peek(&drain, true)) {}
+    trt_input_pad_state_n(0, false, 0, 0, 0, 0, 0, 0, 0);
+    trt_input_pad_state_n(0, true, 0, 0, 0, 0, 0, 0, 0);
+    bool registered_dev = false, any_raw = false;
+    while (trt_msg_peek(&m, true)) {
+      if (m.message == 0x0219u && m.target_window == msg_hwnd)
+        registered_dev = true;
+      if (m.message == 0x00FEu) any_raw = true;
+    }
+    CHECK(!registered_dev && !any_raw,
+          "unregistered device notifications deliver no further events");
+
+    // On-screen keyboard hook contract: FNA StartTextInput uses this path;
+    // offline without a host hook it fails visibly (false) instead of
+    // pretending a keyboard was shown.
+    trt_input_set_osk_hooks(&test_osk_show, &test_osk_visible);
+    CHECK(!trt_input_osk_visible(), "OSK starts hidden");
+    CHECK(trt_input_osk_show(true) && g_test_osk_visible &&
+              trt_input_osk_visible(),
+          "OSK show hook updates visible state");
+    CHECK(trt_input_osk_show(false) && !g_test_osk_visible &&
+              !trt_input_osk_visible(),
+          "OSK hide hook clears visible state");
+    trt_input_set_osk_hooks(nullptr, nullptr);
+    CHECK(!trt_input_osk_show(true) && !trt_input_osk_visible(),
+          "no OSK host hook reports unavailable/hidden, not fake success");
   }
 
   printf(failures ? "\nRESULT: %d FAILURES\n" : "\nRESULT: ALL PASS\n",

@@ -214,6 +214,11 @@ static bool g_quit_posted = false;
 static bool g_quit_pending = false;
 static void* g_focus_window = nullptr;
 static void* g_capture_window = nullptr;
+// Host app foreground state (CoreWindow Activated). The focused guest
+// window is remembered across deactivation so a resume can restore it and
+// so SDL2's GetForegroundWindow()==hwnd focus check sees both edges.
+static bool g_app_focused = true;
+static void* g_saved_focus_window = nullptr;
 void* TRT_STDCALL trt_GetFocus(void);
 void* TRT_STDCALL trt_SetFocus(void* hwnd);
 
@@ -557,6 +562,7 @@ int TRT_STDCALL trt_DestroyWindow(void* hwnd) {
   {
     std::lock_guard<std::mutex> lk(g_win_mu);
     if (g_capture_window == hwnd) g_capture_window = nullptr;
+    if (g_saved_focus_window == hwnd) g_saved_focus_window = nullptr;
     if (g_focus_window == hwnd) {
       g_focus_window = nullptr;
       for (size_t i = g_wins.size(); i > 0; --i) {
@@ -653,6 +659,7 @@ i64 TRT_STDCALL trt_DefWindowProcW(void* hwnd, u32 msg, u64 wp, i64 lp) {
 void* TRT_STDCALL trt_GetActiveWindow(void);
 void* TRT_STDCALL trt_GetActiveWindow(void) {
   std::lock_guard<std::mutex> lk(g_win_mu);
+  if (!g_app_focused) return nullptr;
   if (g_focus_window && find_win_locked((u64)(uintptr_t)g_focus_window)) {
     return g_focus_window;
   }
@@ -660,6 +667,49 @@ void* TRT_STDCALL trt_GetActiveWindow(void) {
     if (g_wins[i - 1].handle) return (void*)(uintptr_t)g_wins[i - 1].handle;
   }
   return nullptr;
+}
+
+// Host lifecycle helpers (src/trt/input.cpp calls these on suspend/resume/
+// focus/visibility edges): target window for lifecycle messages, the list
+// of top-level guest windows for WM_DEVICECHANGE broadcasts, and the
+// foreground/focus flag behind GetForegroundWindow/GetFocus.
+extern "C" u64 trt_user32_lifecycle_window(void) {
+  std::lock_guard<std::mutex> lk(g_win_mu);
+  if (g_focus_window && find_win_locked((u64)(uintptr_t)g_focus_window))
+    return (u64)(uintptr_t)g_focus_window;
+  for (size_t i = g_wins.size(); i > 0; --i) {
+    if (g_wins[i - 1].handle && g_wins[i - 1].parent == 0)
+      return g_wins[i - 1].handle;
+  }
+  for (size_t i = g_wins.size(); i > 0; --i) {
+    if (g_wins[i - 1].handle) return g_wins[i - 1].handle;
+  }
+  return 0;
+}
+
+extern "C" int trt_user32_top_level_windows(u64* out, int cap) {
+  std::lock_guard<std::mutex> lk(g_win_mu);
+  int total = 0;
+  for (const guest_window& w : g_wins) {
+    if (!w.handle || w.parent != 0) continue;
+    if (out && total < cap) out[total] = w.handle;
+    ++total;
+  }
+  return total;
+}
+
+extern "C" void trt_user32_set_app_focused(bool focused) {
+  std::lock_guard<std::mutex> lk(g_win_mu);
+  if (focused) {
+    if (!g_focus_window && g_saved_focus_window &&
+        find_win_locked((u64)(uintptr_t)g_saved_focus_window))
+      g_focus_window = g_saved_focus_window;
+    g_saved_focus_window = nullptr;
+    g_app_focused = true;
+  } else {
+    if (g_focus_window) g_saved_focus_window = g_focus_window;
+    g_app_focused = false;
+  }
 }
 
 // ---- pump: fill a guest MSG from queued input or due WM_TIMERs ----
@@ -1505,7 +1555,7 @@ void TRT_STDCALL trt_PostQuitMessage(i32 code) {
 // Focus notifications go directly to the old and new window procedures.
 void* TRT_STDCALL trt_GetFocus(void) {
   std::lock_guard<std::mutex> lock(g_win_mu);
-  return g_focus_window;
+  return g_app_focused ? g_focus_window : nullptr;
 }
 
 void* TRT_STDCALL trt_SetFocus(void* hwnd) {

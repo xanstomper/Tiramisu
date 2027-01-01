@@ -160,6 +160,14 @@ std::atomic<bool> g_steam_needs_rescan{false};
 std::atomic<bool> g_shutdown{false};
 std::atomic<bool> g_guest_running{false};
 DWORD g_ui_tid = 0;
+// Host on-screen keyboard (Windows.UI.ViewManagement.InputPane) is owned
+// by the UI thread; FNA (or other guest threads) set a request flag here
+// and the main loop calls TryShow/TryHide on the UI thread. Visibility is
+// mirrored by the InputPane Showing/Hiding events for IsScreenKeyboardShown.
+std::atomic<int> g_osk_show_request{0};  // 1=show, 2=hide
+std::atomic<bool> g_osk_visible{false};
+void host_osk_show(bool show) { g_osk_show_request.store(show ? 1 : 2); }
+int host_osk_visible() { return g_osk_visible.load() ? 1 : 0; }
 std::thread g_guest_thread;
 std::string g_running_game_name;  // guest currently running ("" when idle) — heartbeat + logs
 ULONGLONG g_boot_ms = 0;          // GetTickCount64 at Run() start — heartbeat uptime
@@ -4092,8 +4100,14 @@ struct tiramisu_host
       m_visibility = window.VisibilityChanged(
           [this](CoreWindow const&, VisibilityChangedEventArgs const& args) {
             m_window_visible = args.Visible();
+            trt_lifecycle_visibility(args.Visible());
+            char lc[128];
+            snprintf(lc, sizeof(lc), "lifecycle: visibility=%s",
+                     args.Visible() ? "visible" : "hidden");
+            longan::log_line(lc);
           });
       m_window_visible = window.Visible();
+      trt_lifecycle_visibility(m_window_visible);
     } catch (...) {
       longan::log_line("dashboard: CoreWindow visibility unavailable");
     }
@@ -4110,13 +4124,11 @@ struct tiramisu_host
         g_native_input.resume();
       } else {
         g_native_input.suspend();
-        trt_input_release_all();
       }
-      if (g_guest_running.load()) {
-        trt_msg_post(0x001Cu /*WM_ACTIVATEAPP*/, focused ? 1 : 0, 0);
-        trt_msg_post(0x0006u /*WM_ACTIVATE*/, focused ? 1 : 0, 0);
-        trt_msg_post(focused ? 0x0007u /*WM_SETFOCUS*/ : 0x0008u /*WM_KILLFOCUS*/, 0, 0);
-      }
+      // Releases held keys/buttons/pad state and queues the Win32
+      // focus-loss/gain messages SDL2, FNA and native guests read
+      // (WM_KILLFOCUS/WM_SETFOCUS, WM_NCACTIVATE, WM_ACTIVATE/APP).
+      trt_lifecycle_focus(focused);
     });
 
   }
@@ -5947,6 +5959,20 @@ struct tiramisu_host
       g_native_input.open();
     }
     setup_mouse_device();
+    trt_input_set_osk_hooks(&host_osk_show, &host_osk_visible);
+    try {
+      auto input_pane =
+          winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView();
+      m_ip_showing = input_pane.Showing([](auto const&, auto const&) {
+        g_osk_visible.store(true);
+      });
+      m_ip_hiding = input_pane.Hiding([](auto const&, auto const&) {
+        g_osk_visible.store(false);
+      });
+    } catch (...) {
+      longan::log_line("lifecycle: InputPane events unavailable; "
+                       "OSK queries report hidden");
+    }
     longan::log_line(active_window.IsInputEnabled()
                          ? "input: CoreWindow initially enabled"
                          : "input: CoreWindow initially disabled");
@@ -5983,6 +6009,16 @@ struct tiramisu_host
       CoreWindow::GetForCurrentThread()
           .Dispatcher()
           .ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+      const int osk_request = g_osk_show_request.exchange(0);
+      if (osk_request) {
+        try {
+          auto input_pane =
+              winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView();
+          if (osk_request == 1) input_pane.TryShow();
+          else input_pane.TryHide();
+        } catch (...) {
+        }
+      }
       if (g_input_focused && g_native_input.poll()) launcher_click();
       apply_web_controls();
 
@@ -7609,9 +7645,13 @@ struct tiramisu_host
                                       // swapchain_present: no extra sleep)
         continue;
       }
-      // A hidden CoreWindow cannot display launcher frames. Keep servicing LAN
-      // controls and CoreWindow events without waiting on the compositor.
-      if (!m_window_visible || FAILED(m_graphics_status)) {
+      // A hidden CoreWindow (or a backgrounded/suspended lifecycle) cannot
+      // display launcher frames. Keep servicing LAN controls and CoreWindow
+      // events without waiting on the compositor. The host swapchain is
+      // kept alive across the transition; the visible branch below resumes
+      // on that same swapchain instead of recreating it.
+      if (!m_window_visible || !trt_lifecycle_visible() ||
+          FAILED(m_graphics_status)) {
         if (dashboard_drawing) {
           dashboard_presents.pause();
           longan::swapchain_suspend_motion();
@@ -7623,7 +7663,7 @@ struct tiramisu_host
       }
       if (!dashboard_drawing) {
         dashboard_drawing = true;
-        longan::log_line("dashboard: visible, resuming presentation");
+        longan::log_line("dashboard: visible, resuming presentation on existing swapchain");
       }
       longan::swapchain_restore_d3d11();
       longan::swapchain_restore_launcher_format();
@@ -7738,7 +7778,8 @@ struct tiramisu_host
   winrt::Windows::Devices::Input::MouseDevice m_mouse_device{nullptr};
   winrt::Windows::UI::Input::KeyboardDeliveryInterceptor m_keyboard_interceptor{nullptr};
   winrt::event_token m_kd{}, m_ku{}, m_cr{}, m_pp{}, m_pr{}, m_pm{}, m_pw{},
-      m_pe{}, m_mm{}, m_focus{}, m_input_enabled{}, m_visibility{}, m_ikd{}, m_iku{}, m_aka{};
+      m_pe{}, m_mm{}, m_focus{}, m_input_enabled{}, m_visibility{}, m_ikd{}, m_iku{}, m_aka{},
+      m_ip_showing{}, m_ip_hiding{};
 };
 
 } // namespace
@@ -8026,10 +8067,14 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         [](const winrt::Windows::Foundation::IInspectable&,
            const winrt::Windows::ApplicationModel::SuspendingEventArgs& e) {
           auto deferral = e.SuspendingOperation().GetDeferral();
-          trt_input_release_all();
+          // Release held input, deliver focus/visibility loss messages
+          // (SDL2/FNA/native), and send WM_POWERBROADCAST PBT_APMSUSPEND.
+          // The host CoreWindow swapchain stays alive; nothing here calls
+          // swapchain_create/shutdown or detaches FNA3D.
+          trt_lifecycle_suspend();
           {
             char lc[256];
-            snprintf(lc, sizeof(lc), "lifecycle: suspending - inputs released game=%s",
+            snprintf(lc, sizeof(lc), "lifecycle: suspending - inputs released, focus lost, swapchain kept game=%s",
                      g_running_game_name.empty() ? "(none)" : g_running_game_name.c_str());
             longan::log_line(lc);
           }
@@ -8037,17 +8082,20 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         });
     winrt::Windows::ApplicationModel::Core::CoreApplication::Resuming(
         [](auto&&, auto&&) {
-          trt_input_release_all();  // devices are re-polled on the way back
+          // Re-poll devices, restore focus/visibility (WM_SETFOCUS,
+          // WM_SHOWWINDOW, WM_SIZE SIZE_RESTORED), and resume presenting
+          // on the existing host swapchain.
+          trt_lifecycle_resume();
           {
             char lc[256];
-            snprintf(lc, sizeof(lc), "lifecycle: resumed - inputs re-polled game=%s",
+            snprintf(lc, sizeof(lc), "lifecycle: resumed - inputs re-polled, resume on existing swapchain game=%s",
                      g_running_game_name.empty() ? "(none)" : g_running_game_name.c_str());
             longan::log_line(lc);
           }
         });
     winrt::Windows::ApplicationModel::Core::CoreApplication::EnteredBackground(
         [](auto&&, auto&&) {
-          trt_input_release_all();
+          trt_lifecycle_background(true);
           {
             char lc[256];
             snprintf(lc, sizeof(lc), "lifecycle: entered background - inputs released game=%s",
@@ -8057,6 +8105,7 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         });
     winrt::Windows::ApplicationModel::Core::CoreApplication::LeavingBackground(
         [](auto&&, auto&&) {
+          trt_lifecycle_background(false);
           {
             char lc[256];
             snprintf(lc, sizeof(lc), "lifecycle: leaving background game=%s",

@@ -2326,20 +2326,40 @@ void* TRT_STDCALL trt_RemovePropW(u64 hwnd, const u16* lpString) {
 }
 
 // ---- Device notifications & mouse tracking ----
+// Real registration: the input layer remembers each window recipient and
+// delivers WM_DEVICECHANGE (DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE)
+// when a controller slot connects or disconnects. SERVICE_HANDLE
+// registrations have no window to post to but still return a token.
 void* TRT_STDCALL trt_RegisterDeviceNotificationW(void* hRecipient,
                                                   void* NotificationFilter,
                                                   u32 Flags) {
-  (void)hRecipient; (void)NotificationFilter; (void)Flags;
-  return (void*)(uintptr_t)0x00070001ULL;
+  if (!hRecipient || Flags > 1) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return nullptr;
+  }
+  void* handle = trt_input_register_device_notification(
+      hRecipient, NotificationFilter, Flags);
+  if (!handle) {
+    trt_SetLastError(1450);  // ERROR_INSUFFICIENT_BUFFER (registry full)
+    return nullptr;
+  }
+  return handle;
 }
 void* TRT_STDCALL trt_RegisterDeviceNotificationA(void* hRecipient,
                                                   void* NotificationFilter,
                                                   u32 Flags) {
-  (void)hRecipient; (void)NotificationFilter; (void)Flags;
-  return (void*)(uintptr_t)0x00070001ULL;
+  return trt_RegisterDeviceNotificationW(hRecipient, NotificationFilter,
+                                         Flags);
 }
 int TRT_STDCALL trt_UnregisterDeviceNotification(void* Handle) {
-  (void)Handle;
+  if (!Handle) {
+    trt_SetLastError(87);
+    return 0;
+  }
+  if (!trt_input_unregister_device_notification(Handle)) {
+    trt_SetLastError(87);
+    return 0;
+  }
   return 1;
 }
 int TRT_STDCALL trt_TrackMouseEvent(void* lpEventTrack) {

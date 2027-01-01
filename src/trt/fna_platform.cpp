@@ -154,6 +154,16 @@ void TiramisuFNA_SetCursorVisible(int32_t visible) {
   trt_set_cursor_visible(visible != 0);
 }
 
+int32_t TiramisuFNA_ShowScreenKeyboard(int32_t show) {
+  fna_trace("ShowScreenKeyboard");
+  return trt_input_osk_show(show != 0) ? 1 : 0;
+}
+
+int32_t TiramisuFNA_IsScreenKeyboardShown(void) {
+  fna_trace("IsScreenKeyboardShown");
+  return trt_input_osk_visible() ? 1 : 0;
+}
+
 int32_t TiramisuFNA_GetPadState(int32_t index, int32_t* lx, int32_t* ly,
                                 int32_t* rx, int32_t* ry, int32_t* buttons,
                                 int32_t* tl, int32_t* tr) {
@@ -252,6 +262,10 @@ void trt_fna_register_internal_calls(trt_fna_add_internal_call_fn add) {
       (const void*)TiramisuFNA_SetMousePosition);
   add("Microsoft.Xna.Framework.Tiramisu_FNAPlatform::NativeSetCursorVisible",
       (const void*)TiramisuFNA_SetCursorVisible);
+  add("Microsoft.Xna.Framework.Tiramisu_FNAPlatform::NativeShowScreenKeyboard",
+      (const void*)TiramisuFNA_ShowScreenKeyboard);
+  add("Microsoft.Xna.Framework.Tiramisu_FNAPlatform::NativeIsScreenKeyboardShown",
+      (const void*)TiramisuFNA_IsScreenKeyboardShown);
   add("Microsoft.Xna.Framework.Tiramisu_FNAPlatform::NativeGetPadState",
       (const void*)TiramisuFNA_GetPadState);
   add("Microsoft.Xna.Framework.Tiramisu_FNAPlatform::NativeSetPadVibration",

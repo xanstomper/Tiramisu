@@ -56,6 +56,41 @@ void trt_input_pad_state_n(u32 index /*0..3*/, bool connected,
 void trt_input_display_size(int w, int h);             // GetSystemMetrics
 void trt_input_frame_begin();                          // clears per-frame bits
 void trt_input_release_all(void);
+
+// ---- host lifecycle notifications (UWP -> guest + FNA) ----
+// Called on the host UI thread from CoreApplication Suspend/Resume/
+// EnteredBackground/LeavingBackground and CoreWindow Activated/
+// VisibilityChanged. Each transition releases held input and queues the
+// Win32 messages SDL2/FNA/native guests read: WM_KILLFOCUS/WM_SETFOCUS,
+// WM_NCACTIVATE, WM_ACTIVATE/WM_ACTIVATEAPP, WM_SHOWWINDOW,
+// WM_SIZE(SIZE_MINIMIZED/SIZE_RESTORED) and WM_POWERBROADCAST
+// PBT_APMSUSPEND/PBT_APMRESUMEAUTOMATIC. The host CoreWindow swapchain is
+// owned by src/host/swapchain.cpp and is never recreated or released here.
+void trt_lifecycle_focus(bool focused);
+void trt_lifecycle_visibility(bool visible);
+void trt_lifecycle_suspend(void);
+void trt_lifecycle_resume(void);
+void trt_lifecycle_background(bool background);
+bool trt_lifecycle_focused(void);
+bool trt_lifecycle_visible(void);
+bool trt_lifecycle_suspended(void);
+bool trt_lifecycle_in_background(void);
+
+// Device notification registry backing RegisterDeviceNotificationW/A:
+// windows registered for HID device-interface arrival/removal receive
+// WM_DEVICECHANGE when a host pad slot connects or disconnects.
+void* trt_input_register_device_notification(void* recipient,
+                                             const void* filter, u32 flags);
+int trt_input_unregister_device_notification(void* handle);
+
+// Host on-screen keyboard hooks (set once by src/host when an InputPane is
+// available). NULL/unsupported offline: show returns 0 (named gap) and
+// visible returns false. FNA StartTextInput/StopTextInput call these.
+typedef void (*trt_osk_show_fn)(bool show);
+typedef int (*trt_osk_visible_fn)(void);
+void trt_input_set_osk_hooks(trt_osk_show_fn show, trt_osk_visible_fn visible);
+bool trt_input_osk_show(bool show);
+bool trt_input_osk_visible(void);
 // In-game overlay input isolation: while starved, every guest-facing read
 // below returns neutral (keys up, pad centered, input messages purged) so
 // the overlay owns the devices. The host-side reads bypass the starve so
