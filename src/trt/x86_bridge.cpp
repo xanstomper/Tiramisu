@@ -2263,13 +2263,29 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"dxgi","CreateDXGIFactory1",2},{"dxgi","CreateDXGIFactory2",3},
         {"d3dcompiler_47","D3DCompile",10},{"d3dcompiler_47","D3DCompileFromFile",7},
         // input / audio
-        {"dinput8","DirectInput8Create",5},{"xinput1_3","XInputGetState",2},
-        {"xinput1_4","XInputGetState",2},{"dsound","DirectSoundCreate",3},
+        {"dinput8","DirectInput8Create",5},{"dsound","DirectSoundCreate",3},
+        // XInput PE32 ABI: SDL2 probes xinput1_4, xinput1_3 and xinput9_1_0
+        // by name and by ordinal #100 (XInputGetStateEx). #101..#103 and
+        // #108 carry the same arity on every generation. Keeping these
+        // explicit means the dispatcher answers even if the generated
+        // Wine-spec table later loses a spelling.
+        {"xinput1_3","XInputGetState",2},{"xinput1_3","XInputGetStateEx",2},
+        {"xinput1_3","XInputSetState",2},{"xinput1_3","XInputGetCapabilities",3},
+        {"xinput1_3","#100",2},{"xinput1_3","#101",3},
+        {"xinput1_3","#102",1},{"xinput1_3","#103",1},
+        {"xinput1_3","XInputGetBaseBusInformation",2},{"xinput1_3","#108",2},
+        {"xinput1_4","XInputGetState",2},{"xinput1_4","XInputGetStateEx",2},
+        {"xinput1_4","XInputSetState",2},{"xinput1_4","XInputGetCapabilities",3},
+        {"xinput1_4","#100",2},{"xinput1_4","#101",3},
+        {"xinput1_4","#102",1},{"xinput1_4","#103",1},
+        {"xinput1_4","XInputGetBaseBusInformation",2},{"xinput1_4","#108",2},
+        {"xinput9_1_0","XInputGetState",2},{"xinput9_1_0","XInputGetStateEx",2},
+        {"xinput9_1_0","XInputSetState",2},{"xinput9_1_0","XInputGetCapabilities",3},
+        {"xinput9_1_0","#100",2},{"xinput9_1_0","#101",3},
+        {"xinput9_1_0","#102",1},{"xinput9_1_0","#103",1},
+        {"xinput9_1_0","XInputGetBaseBusInformation",2},{"xinput9_1_0","#108",2},
         {"xinput1_1","XInputGetBaseBusInformation",2},{"xinput1_1","#108",2},
         {"xinput1_2","XInputGetBaseBusInformation",2},{"xinput1_2","#108",2},
-        {"xinput1_3","XInputGetBaseBusInformation",2},{"xinput1_3","#108",2},
-        {"xinput1_4","XInputGetBaseBusInformation",2},{"xinput1_4","#108",2},
-        {"xinput9_1_0","XInputGetBaseBusInformation",2},{"xinput9_1_0","#108",2},
         {"xinputuap","XInputGetBaseBusInformation",2},{"xinputuap","#108",2},
         {"dsound","DirectSoundCreate8",3},{"xaudio2_9","XAudio2Create",3},
         {"opengl32","wglGetProcAddress",1},{"opengl32","wglCreateContext",1},
