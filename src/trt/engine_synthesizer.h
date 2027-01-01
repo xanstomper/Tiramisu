@@ -96,6 +96,13 @@ struct trt_engine_profile {
   bool is_pe32 = false;
   bool is_pe64 = false;
   bool is_managed = false; // .NET / CLR (Mono)
+  // .NET 5+/CoreCLR apphost detected from *.runtimeconfig.json or a bundled
+  // hostfxr.dll / coreclr.dll. The apphost loads CoreCLR by name at runtime,
+  // so this is directory evidence, not a PE CLR-directory bit. Detected titles
+  // get DOTNET_EnableWriteXorExecute=1 + COMPlus_EnableWriteXorExecute=1 in
+  // needs_env_flags (applied to the guest environment before entry).
+  bool is_dotnet_core = false;
+  std::string dotnet_runtimeconfig;  // install-relative path, if present
   // False when the chosen exe could not be read as a PE. The synthesizer then
   // refuses by name instead of guessing PE64 (a guess used to reach the loader
   // as a wrong-arch launch).

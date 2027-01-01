@@ -523,6 +523,9 @@ bool write_profile_json(const std::string& base_dir,
           p->is_managed ? "Managed (.NET)"
                         : (p->is_pe32 ? "PE32 (x86)"
                                       : (p->is_pe64 ? "PE64 (x64)" : "unknown")));
+  fprintf(pf, "  \"dotnet_core\": {\"detected\": %s, \"runtimeconfig\": \"%s\"},\n",
+          p->is_dotnet_core ? "true" : "false",
+          json_escape(p->dotnet_runtimeconfig).c_str());
   fprintf(pf, "  \"pe_scanned\": %s,\n", p->pe_scanned ? "true" : "false");
   fprintf(pf, "  \"main_exe\": \"%s\",\n", json_escape(p->main_exe_rel).c_str());
   fprintf(pf, "  \"graphics\": \"%s\",\n",
@@ -1647,6 +1650,34 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
   const bool is_fna = imp_fna || imp_monogame || imp_xna || disk_fna ||
                       (have_sig && sig.xna);
 
+  // .NET 5+/CoreCLR apphost: a *.runtimeconfig.json beside the exe or a
+  // bundled hostfxr.dll / coreclr.dll pair. The native apphost loads the
+  // runtime by name (often with no static import of either DLL), so the
+  // folder is the evidence. This is separate from .NET Framework/Mono titles
+  // that go through mscoree.dll.
+  {
+    const std::string preferred_rc =
+        lower_str(stem) + ".runtimeconfig.json";
+    for (const auto& f : all_files) {
+      if (!ends_with_ci(f, ".runtimeconfig.json")) continue;
+      if (base_name_lower(f) == preferred_rc) {
+        out_profile->dotnet_runtimeconfig = f;
+        break;
+      }
+      if (out_profile->dotnet_runtimeconfig.empty() ||
+          f < out_profile->dotnet_runtimeconfig) {
+        out_profile->dotnet_runtimeconfig = f;
+      }
+    }
+    const bool imp_hostfxr = mod_is("hostfxr.dll");
+    const bool imp_coreclr = mod_is("coreclr.dll");
+    const bool disk_hostfxr = file_suffix("hostfxr.dll");
+    const bool disk_coreclr = file_suffix("coreclr.dll");
+    out_profile->is_dotnet_core =
+        !out_profile->dotnet_runtimeconfig.empty() || imp_hostfxr ||
+        imp_coreclr || disk_hostfxr || disk_coreclr;
+  }
+
   // Other engines also use .pak archives. Look for Unreal's asset layout.
   const bool unreal_pak_layout = std::any_of(all_files.begin(), all_files.end(),
       [](const std::string& file) {
@@ -2144,6 +2175,39 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
     trt_core_log(line);
   }
 
+  if (out_profile->is_dotnet_core) {
+    // CoreCLR under W^X: keep JIT code and data pages non-writable together
+    // instead of failing on RWX, and pin tiered compilation off so the JIT
+    // does not churn extra code pages. Both DOTNET_ and COMPlus_ prefixes are
+    // emitted because .NET 6 reads either and .NET 8 still honors the legacy
+    // COMPlus_ spelling. Existing per-title overrides win.
+    static const char* const kDotnetEnvFlags[] = {
+        "DOTNET_EnableWriteXorExecute=1",
+        "COMPlus_EnableWriteXorExecute=1",
+        "DOTNET_TieredCompilation=0",
+    };
+    for (const char* flag : kDotnetEnvFlags) {
+      const char* eq = strchr(flag, '=');
+      const std::string key(flag, eq ? static_cast<size_t>(eq - flag) : 0);
+      const bool present = std::any_of(
+          out_profile->needs_env_flags.begin(), out_profile->needs_env_flags.end(),
+          [&](const std::string& existing) {
+            return existing.size() >= key.size() &&
+                   existing.compare(0, key.size(), key) == 0 &&
+                   (existing.size() == key.size() || existing[key.size()] == '=');
+          });
+      if (!present) out_profile->needs_env_flags.emplace_back(flag);
+    }
+    char line[512];
+    snprintf(line, sizeof(line),
+             "synthesizer: .NET CoreCLR apphost for %s (runtimeconfig=%s) -> guest env DOTNET_EnableWriteXorExecute=1",
+             game_name.c_str(),
+             out_profile->dotnet_runtimeconfig.empty()
+                 ? "none"
+                 : out_profile->dotnet_runtimeconfig.c_str());
+    trt_core_log(line);
+  }
+
   std::unordered_set<std::string> bundled_modules;
   for (const auto& dependency : out_profile->dependencies) {
     if (dependency.probe == trt_import_probe::bundled)
@@ -2423,6 +2487,7 @@ static int preflight_core_module(const char* m) {
       "openal32.dll",  "mfplat.dll",     "mfreadwrite.dll",
       "bink2w64.dll",  "binkw64.dll",    "mss64.dll",
       "cri_ware_unity.dll", "dstorage.dll",
+      "hostfxr.dll",   "coreclr.dll",
   };
   for (const char* c : k_core)
     if (strcmp(c, m) == 0) return 1;

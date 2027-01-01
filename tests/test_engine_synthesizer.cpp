@@ -2042,6 +2042,117 @@ int main() {
           "w2-hardening: legacy VA-based delay-load descriptor module scanned");
   }
 
+  printf("== 25. .NET 6/8 CoreCLR apphost detection & W^X env ==\n");
+  {
+    const std::string dotnet_root = "tests/out/dotnet_core";
+    std::filesystem::remove_all(dotnet_root);
+    auto has_flag = [](const trt_engine_profile& p, const char* flag) {
+      return std::find(p.needs_env_flags.begin(), p.needs_env_flags.end(),
+                       flag) != p.needs_env_flags.end();
+    };
+
+    // (a) Stardew Valley 1.6-style self-contained .NET 6 apphost: native
+    //     apphost imports hostfxr.dll, hostfxr imports coreclr.dll, and a
+    //     runtimeconfig.json sits beside the exe.
+    const std::string stardew = dotnet_root + "/Stardew Valley";
+    std::filesystem::create_directories(stardew + "/Content");
+    make_pe_with_imports(stardew + "/Stardew Valley.exe", 0x20b,
+                         {"hostfxr.dll", "d3d11.dll"});
+    make_pe_with_imports(stardew + "/hostfxr.dll", 0x20b, {"coreclr.dll"});
+    make_pe_with_imports(stardew + "/coreclr.dll", 0x20b, {"kernel32.dll"});
+    make_pe_with_imports(stardew + "/MonoGame.Framework.dll", 0x20b,
+                         {"kernel32.dll"});
+    make_fake_file(stardew + "/Stardew Valley.runtimeconfig.json",
+                   "{\"runtimeOptions\":{\"tfm\":\"net6.0\",\"framework\":"
+                   "{\"name\":\"Microsoft.NETCore.App\",\"version\":\"6.0.0\"}}}");
+    make_fake_file(stardew + "/steam_appid.txt", "413150\n");
+    trt_engine_profile stardew_prof{};
+    CHECK(trt_synthesize_engine(stardew.c_str(), nullptr, &stardew_prof),
+          "dotnet-core: Stardew Valley 1.6 apphost synthesizes");
+    CHECK(stardew_prof.is_dotnet_core &&
+              stardew_prof.dotnet_runtimeconfig ==
+                  "Stardew Valley.runtimeconfig.json",
+          "dotnet-core: runtimeconfig.json detects the .NET 6 apphost");
+    CHECK(has_flag(stardew_prof, "DOTNET_EnableWriteXorExecute=1") &&
+              has_flag(stardew_prof, "COMPlus_EnableWriteXorExecute=1") &&
+              has_flag(stardew_prof, "DOTNET_TieredCompilation=0"),
+          "dotnet-core: CoreCLR title gets W^X guest env flags");
+    bool hostfxr_bundled = false, coreclr_bundled = false;
+    for (const auto& dep : stardew_prof.dependencies) {
+      if (dep.module == "hostfxr.dll" &&
+          dep.probe == trt_import_probe::bundled)
+        hostfxr_bundled = true;
+      if (dep.module == "coreclr.dll" &&
+          dep.probe == trt_import_probe::bundled &&
+          dep.requester == "hostfxr.dll")
+        coreclr_bundled = true;
+    }
+    CHECK(hostfxr_bundled && coreclr_bundled,
+          "dotnet-core: hostfxr.dll and coreclr.dll imports resolve as bundled DLLs");
+    CHECK(std::find(stardew_prof.synthesized_modules.begin(),
+                    stardew_prof.synthesized_modules.end(),
+                    "hostfxr.dll") == stardew_prof.synthesized_modules.end() &&
+              std::find(stardew_prof.synthesized_modules.begin(),
+                        stardew_prof.synthesized_modules.end(),
+                        "coreclr.dll") == stardew_prof.synthesized_modules.end(),
+          "dotnet-core: bundled CoreCLR modules are not replaced by stubs");
+    {
+      std::ifstream pj(stardew + "/.tiramisu/profile.json");
+      std::string js((std::istreambuf_iterator<char>(pj)),
+                     std::istreambuf_iterator<char>());
+      CHECK(js.find("\"dotnet_core\": {\"detected\": true, "
+                    "\"runtimeconfig\": \"Stardew Valley.runtimeconfig.json\"}") !=
+                std::string::npos,
+            "dotnet-core: profile.json records CoreCLR detection and evidence");
+      CHECK(js.find("DOTNET_EnableWriteXorExecute=1") != std::string::npos &&
+                js.find("COMPlus_EnableWriteXorExecute=1") != std::string::npos,
+            "dotnet-core: profile.json records the injected W^X guest env flags");
+    }
+
+    // (b) Modern MonoGame on .NET 8: runtimeconfig.json alone, no bundled
+    //     hostfxr/coreclr DLLs yet.
+    const std::string net8 = dotnet_root + "/ModernMonoGame";
+    std::filesystem::create_directories(net8);
+    make_pe_with_imports(net8 + "/ModernMonoGame.exe", 0x20b, {"d3d11.dll"});
+    make_fake_file(net8 + "/ModernMonoGame.runtimeconfig.json",
+                   "{\"runtimeOptions\":{\"tfm\":\"net8.0\"}}");
+    trt_engine_profile net8_prof{};
+    CHECK(trt_synthesize_engine(net8.c_str(), "ModernMonoGame.exe", &net8_prof) &&
+              net8_prof.is_dotnet_core,
+          "dotnet-core: .NET 8 runtimeconfig-only title is detected");
+    CHECK(has_flag(net8_prof, "DOTNET_EnableWriteXorExecute=1") &&
+              has_flag(net8_prof, "COMPlus_EnableWriteXorExecute=1"),
+          "dotnet-core: .NET 8 runtimeconfig-only title gets W^X guest env flags");
+
+    // (c) hostfxr.dll / coreclr.dll presence alone (no runtimeconfig).
+    const std::string fxr = dotnet_root + "/HostFxrOnly";
+    std::filesystem::create_directories(fxr);
+    make_pe_with_imports(fxr + "/HostFxrOnly.exe", 0x20b, {"d3d11.dll"});
+    make_pe_with_imports(fxr + "/hostfxr.dll", 0x20b, {"d3d11.dll"});
+    make_pe_with_imports(fxr + "/coreclr.dll", 0x20b, {"d3d11.dll"});
+    trt_engine_profile fxr_prof{};
+    CHECK(trt_synthesize_engine(fxr.c_str(), "HostFxrOnly.exe", &fxr_prof) &&
+              fxr_prof.is_dotnet_core &&
+              fxr_prof.dotnet_runtimeconfig.empty(),
+          "dotnet-core: hostfxr.dll/coreclr.dll presence alone detects CoreCLR");
+    CHECK(has_flag(fxr_prof, "DOTNET_EnableWriteXorExecute=1") &&
+              has_flag(fxr_prof, "COMPlus_EnableWriteXorExecute=1"),
+          "dotnet-core: hostfxr/coreclr-only title gets W^X guest env flags");
+
+    // (d) Plain native title stays unflagged.
+    const std::string vanilla = dotnet_root + "/VanillaNative";
+    std::filesystem::create_directories(vanilla);
+    make_pe_with_imports(vanilla + "/VanillaNative.exe", 0x20b, {"d3d11.dll"});
+    trt_engine_profile vanilla_prof{};
+    CHECK(trt_synthesize_engine(vanilla.c_str(), "VanillaNative.exe",
+                                &vanilla_prof) &&
+              !vanilla_prof.is_dotnet_core,
+          "dotnet-core: plain native title is not flagged as CoreCLR");
+    CHECK(!has_flag(vanilla_prof, "DOTNET_EnableWriteXorExecute=1") &&
+              !has_flag(vanilla_prof, "COMPlus_EnableWriteXorExecute=1"),
+          "dotnet-core: plain native title gets no CoreCLR W^X env flags");
+  }
+
   printf("ALL ENGINE SYNTHESIZER CHECKS PASSED CLEANLY.\n");
   return 0;
 }

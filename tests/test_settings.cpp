@@ -417,6 +417,15 @@ int main() {
     std::string sfpa_ini = longan::settings_title_preset_ini(668210, "Super Fancy Pants Adventure");
     CHECK(sfpa_ini.find("default_input=controller") != std::string::npos, "SFPA preset sets controller");
 
+    std::string stardew_ini = longan::settings_title_preset_ini(413150, "Stardew Valley");
+    CHECK(stardew_ini.find("default_input=controller") != std::string::npos,
+          "Stardew Valley preset sets controller");
+    CHECK(stardew_ini.find("frame_rate_cap=60") != std::string::npos,
+          "Stardew Valley preset sets 60 fps cap");
+    std::string stardew_by_name = longan::settings_title_preset_ini(0, "Stardew Valley");
+    CHECK(stardew_by_name.find("frame_rate_cap=60") != std::string::npos,
+          "Stardew Valley preset matches by title name");
+
     // Test automatic profile layering for a title directory
     std::string title_dir = root + "/FactorioGame";
 #ifdef _WIN32

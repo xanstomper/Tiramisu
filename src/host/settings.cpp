@@ -1184,6 +1184,13 @@ std::string settings_title_preset_ini(uint32_t app_id, const std::string& title_
            "resolution_scale=100\n";
   }
 
+  // 25. Stardew Valley (AppID 413150, MonoGame / XNA; .NET 6 CoreCLR apphost
+  //     since 1.6) — controller pad mapping, native 60 fps cap.
+  if (app_id == 413150 || contains("stardew")) {
+    return "default_input=controller\n"
+           "frame_rate_cap=60\n";
+  }
+
   return "";
 }
 
