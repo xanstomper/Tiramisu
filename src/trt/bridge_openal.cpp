@@ -212,12 +212,11 @@ int fmt_is_float(u32 fmt) {
 
 // handles are 1-based; 0 = AL invalid name
 u32 buf_alloc() {
-  if (g_buf_next >= k_max_bufs) return 0;
   // reuse freed slots
   for (u32 i = 0; i < k_max_bufs; ++i) {
     const u32 idx = (g_buf_next + i) % k_max_bufs;
     if (!g_bufs[idx].alive) {
-      ++g_buf_next;
+      g_buf_next = (idx + 1) % k_max_bufs;
       memset(&g_bufs[idx], 0, sizeof(g_bufs[idx]));
       g_bufs[idx].alive = 1;
       return idx + 1;
@@ -256,11 +255,10 @@ al_src g_srcs[k_max_srcs];
 u32 g_src_next = 0;
 
 u32 src_alloc() {
-  if (g_src_next >= k_max_srcs) return 0;
   for (u32 i = 0; i < k_max_srcs; ++i) {
     const u32 idx = (g_src_next + i) % k_max_srcs;
     if (!g_srcs[idx].alive) {
-      ++g_src_next;
+      g_src_next = (idx + 1) % k_max_srcs;
       memset(&g_srcs[idx], 0, sizeof(g_srcs[idx]));
       g_srcs[idx].alive = 1;
       g_srcs[idx].state = AL_INITIAL;
@@ -911,11 +909,10 @@ al_effect* effect_at(u32 h) {
   return g_effects[h - 1].alive ? &g_effects[h - 1] : nullptr;
 }
 u32 effect_alloc() {
-  if (g_effect_next >= k_max_effects) return 0;
   for (u32 i = 0; i < k_max_effects; ++i) {
     const u32 idx = (g_effect_next + i) % k_max_effects;
     if (!g_effects[idx].alive) {
-      ++g_effect_next;
+      g_effect_next = (idx + 1) % k_max_effects;
       memset(&g_effects[idx], 0, sizeof(g_effects[idx]));
       g_effects[idx].alive = 1;
       return idx + 1;
@@ -935,11 +932,10 @@ al_filter* filter_at(u32 h) {
   return g_filters[h - 1].alive ? &g_filters[h - 1] : nullptr;
 }
 u32 filter_alloc() {
-  if (g_filter_next >= k_max_filters) return 0;
   for (u32 i = 0; i < k_max_filters; ++i) {
     const u32 idx = (g_filter_next + i) % k_max_filters;
     if (!g_filters[idx].alive) {
-      ++g_filter_next;
+      g_filter_next = (idx + 1) % k_max_filters;
       memset(&g_filters[idx], 0, sizeof(g_filters[idx]));
       g_filters[idx].alive = 1;
       return idx + 1;
@@ -957,11 +953,10 @@ al_slot* slot_at(u32 h) {
   return g_slots[h - 1].alive ? &g_slots[h - 1] : nullptr;
 }
 u32 slot_alloc() {
-  if (g_slot_next >= k_max_slots) return 0;
   for (u32 i = 0; i < k_max_slots; ++i) {
     const u32 idx = (g_slot_next + i) % k_max_slots;
     if (!g_slots[idx].alive) {
-      ++g_slot_next;
+      g_slot_next = (idx + 1) % k_max_slots;
       memset(&g_slots[idx], 0, sizeof(g_slots[idx]));
       g_slots[idx].alive = 1;
       g_slots[idx].gain = 1.0f;

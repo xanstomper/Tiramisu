@@ -69,7 +69,11 @@
   AL_SOFT_loop_points`; `ALC_EXTENSIONS` advertises `ALC_EXT_EFX`. The
   offline `test_openal` guest harness covers float decoding, loop-point
   validation/attachment rules, offset seeking, proc lookup, and EFX
-  lifecycle. Not yet verified on Xbox hardware.
+  lifecycle. Offline `test_openal` also exercises create/delete churn past
+  the fixed effect/filter/slot table sizes (72 effects, 72 filters, 40 slots
+  cumulatively) to verify the round-robin handles wrap instead of exhausting;
+  the buffer and source allocators wrap the same way. Not yet verified on
+  Xbox hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

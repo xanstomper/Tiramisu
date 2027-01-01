@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
   CHECK(ret & 0x80000u, "sample/byte/sec offset seek + query");
   CHECK(ret & 0x100000u, "EFX effect/filter/slot lifecycle + params");
   CHECK(ret & 0x200000u, "EFX delete clears object handles");
+  CHECK(ret & 0x400000u, "EFX churn beyond table capacity stays allocatable");
 
   // host-side observation: the sink actually received the PCM
   CHECK(g_submit_count >= 5, "sink: >= 5 PCM submissions");

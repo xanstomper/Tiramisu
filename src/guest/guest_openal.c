@@ -27,6 +27,7 @@
 //   0x80000 sample/byte/sec offset get/set
 //   0x100000 EFX effect/filter/slot lifecycle + params
 //   0x200000 EFX delete clears handles
+//   0x400000 EFX create/delete churn beyond table capacity
 typedef unsigned short u16;
 typedef unsigned int u32;
 typedef int i32;
@@ -362,6 +363,45 @@ u64 GSTD guest_openal_main(u64 a, u64 b, u64 c) {
         (!filt || !alIsFilter(filt)) && (!eff || !alIsEffect(eff)) &&
         alGetError() == 0)
       bits |= 0x200000u;
+  }
+
+  // ---- 9b. create/delete churn beyond the fixed table sizes ----
+  {
+    int churn_ok = 1;
+    for (u32 cycle = 0; cycle < 9 && churn_ok; ++cycle) {
+      u32 es[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+      alGenEffects(8, es);
+      if (alGetError() != 0) churn_ok = 0;
+      for (u32 i = 0; i < 8; ++i)
+        if (!es[i] || !alIsEffect(es[i])) churn_ok = 0;
+      alDeleteEffects(8, es);
+      if (alGetError() != 0) churn_ok = 0;
+      for (u32 i = 0; i < 8; ++i)
+        if (alIsEffect(es[i])) churn_ok = 0;
+    }
+    for (u32 cycle = 0; cycle < 9 && churn_ok; ++cycle) {
+      u32 fs[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+      alGenFilters(8, fs);
+      if (alGetError() != 0) churn_ok = 0;
+      for (u32 i = 0; i < 8; ++i)
+        if (!fs[i] || !alIsFilter(fs[i])) churn_ok = 0;
+      alDeleteFilters(8, fs);
+      if (alGetError() != 0) churn_ok = 0;
+      for (u32 i = 0; i < 8; ++i)
+        if (alIsFilter(fs[i])) churn_ok = 0;
+    }
+    for (u32 cycle = 0; cycle < 5 && churn_ok; ++cycle) {
+      u32 ss[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+      alGenAuxiliaryEffectSlots(8, ss);
+      if (alGetError() != 0) churn_ok = 0;
+      for (u32 i = 0; i < 8; ++i)
+        if (!ss[i] || !alIsAuxiliaryEffectSlot(ss[i])) churn_ok = 0;
+      alDeleteAuxiliaryEffectSlots(8, ss);
+      if (alGetError() != 0) churn_ok = 0;
+      for (u32 i = 0; i < 8; ++i)
+        if (alIsAuxiliaryEffectSlot(ss[i])) churn_ok = 0;
+    }
+    if (churn_ok) bits |= 0x400000u;
   }
 
   // ---- 10. stop + teardown ----
