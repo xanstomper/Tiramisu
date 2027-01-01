@@ -115,7 +115,7 @@ def render(missing: list[str], header: Path) -> str:
         "  line +=",
         "      \"' not implemented -> named no-op (GL_INVALID_OPERATION). \"",
         "      \"Work item: implement it or lower the advertised GL version.\";",
-        "  gl_log_once(line.c_str());",
+        "  opengl_log(line.c_str());",
         "}",
         "",
         "// Every stub has the same (void) signature and returns 0: the guest",
@@ -151,16 +151,16 @@ def main() -> int:
     have = registered_names(BRIDGE)
     missing = sorted(core - have)
 
-    if not INC.is_file():
-        if check:
-            print("FAIL gl core stubs: src/trt/gl_core_stubs.inc missing "
-                  f"({len(missing)} unimplemented core names); run the generator")
-            return 1
+    if not check:
         print(f"generating {INC.relative_to(ROOT)} for {len(missing)} core names")
         INC.write_text(render(missing, header))
         return 0
 
-    inc_text = INC.read_text()
+    if not INC.is_file():
+        print("FAIL gl core stubs: src/trt/gl_core_stubs.inc missing "
+              f"({len(missing)} unimplemented core names); run the generator")
+        return 1
+
     stubbed = stubbed_names()
     still_missing = sorted(core - have - stubbed)
     stale = stubbed - (core - have)
@@ -178,9 +178,8 @@ def main() -> int:
         for n in sorted(stale)[:10]:
             print("  " + n)
         return 1
-    if check:
-        print(f"gl core coverage: {len(core)} core names, {len(have & core)} "
-              f"implemented, {len(stubbed)} named stubs, 0 gaps")
+    print(f"gl core coverage: {len(core)} core names, {len(have & core)} "
+          f"implemented, {len(stubbed)} named stubs, 0 gaps")
     return 0
 
 

@@ -128,8 +128,12 @@ struct gl_obs {
   u8 bgra_px[4] = {};
   u32 last_tex_fmt = 0;
   u32 last_tex_bytes = 0;
+  u32 last_tex_target = 0;
+  u32 last_tex_depth = 1;
+  u32 last_tex_mips = 1;
   u32 last_upload_x = 0, last_upload_y = 0;
-  u32 last_upload_w = 0, last_upload_h = 0;
+  u32 last_upload_z = 0, last_upload_w = 0, last_upload_h = 0;
+  u32 last_upload_d = 0;
   int fbo_syncs = 0;
   int read_px_calls = 0;
   u32 last_read_fbo = 0;
@@ -171,10 +175,15 @@ u32 ob_sync_tex(u32, const trt_gl_tex_desc* d, const void* data, u32 bytes,
     g_obs.last_tex_h = d->h;
     g_obs.last_tex_fmt = d->fmt;
     g_obs.last_tex_bytes = bytes;
+    g_obs.last_tex_target = d->target;
+    g_obs.last_tex_depth = d->depth;
+    g_obs.last_tex_mips = d->mip_count;
     g_obs.last_upload_x = d->upload_x;
     g_obs.last_upload_y = d->upload_y;
+    g_obs.last_upload_z = d->upload_z;
     g_obs.last_upload_w = d->upload_w;
     g_obs.last_upload_h = d->upload_h;
+    g_obs.last_upload_d = d->upload_d;
     // Sonic 3D Blast: record the BGRA texture's uploaded bytes — the
     // old code swizzled them to RGBA before uploading into a BGRA
     // texture, turning blue into red.
@@ -1478,6 +1487,103 @@ int main(int argc, char** argv) {
         CHECK(get_err() == 0x502,
               "compressed sub-image format mismatch -> GL_INVALID_OPERATION");
         trt_gl_set_hooks(&hk);  // restore caps-less hooks
+      }
+    }
+
+    // Issue #31: Godot 3 looks up glTexImage3D for its 3D/LUT textures.
+    // The old bridge returned NULL for every 3D entry point, so the guest
+    // called address 0. These must resolve and carry depth/z to the host.
+    {
+      using p_gen = void(TRT_GUEST_ABI*)(int, u32*);
+      using p_bind = void(TRT_GUEST_ABI*)(u32, u32);
+      using p_err = u32(TRT_GUEST_ABI*)();
+      using p_tex3 = void(TRT_GUEST_ABI*)(u32, int, int, int, int, int, int,
+                                          u32, u32, const void*);
+      using p_sub3 = void(TRT_GUEST_ABI*)(u32, int, int, int, int, int, int,
+                                          int, u32, u32, const void*);
+      using p_comp3 = void(TRT_GUEST_ABI*)(u32, int, u32, int, int, int, int,
+                                           int, const void*);
+      using p_compsub3 = void(TRT_GUEST_ABI*)(u32, int, int, int, int, int, int,
+                                              int, u32, int, const void*);
+      using p_store1 = void(TRT_GUEST_ABI*)(u32, int, u32, int);
+      using p_store3 = void(TRT_GUEST_ABI*)(u32, int, u32, int, int, int);
+      using p_copy3 = void(TRT_GUEST_ABI*)(u32, int, int, int, int, int, int,
+                                           int, int);
+      auto gen_tex = (p_gen)gpa("glGenTextures");
+      auto bind_tex = (p_bind)gpa("glBindTexture");
+      auto get_err = (p_err)gpa("glGetError");
+      auto tex3 = (p_tex3)gpa("glTexImage3D");
+      auto sub3 = (p_sub3)gpa("glTexSubImage3D");
+      auto comp3 = (p_comp3)gpa("glCompressedTexImage3D");
+      auto compsub3 = (p_compsub3)gpa("glCompressedTexSubImage3D");
+      auto store1 = (p_store1)gpa("glTexStorage1D");
+      auto store3 = (p_store3)gpa("glTexStorage3D");
+      auto copy3 = (p_copy3)gpa("glCopyTexSubImage3D");
+      CHECK(tex3 && sub3 && comp3 && compsub3 && store1 && store3 && copy3,
+            "issue #31: 3D texture entry points resolve via wglGetProcAddress");
+      // GetProcAddress(opengl32.dll, ...) resolves through the module table,
+      // a separate path from wglGetProcAddress. The issue log shows NULL here
+      // for glTexImage3D; the real implementation must answer on both paths.
+      CHECK(resolve_gl("opengl32.dll", "glTexImage3D") != nullptr &&
+                resolve_gl("opengl32.dll", "glTexSubImage3D") != nullptr,
+            "issue #31: GetProcAddress resolves the 3D entry points");
+      if (tex3 && sub3 && comp3 && compsub3 && store1 && store3 && copy3 &&
+          gen_tex && bind_tex && get_err) {
+        constexpr u32 texture_3d = 0x806Fu;
+        u32 tid = 0;
+        gen_tex(1, &tid);
+        bind_tex(texture_3d, tid);
+        u8 px[32];
+        for (int i = 0; i < 32; ++i) px[i] = (u8)(i + 1);
+        get_err();
+        tex3(texture_3d, 0, 0x8051 /*GL_RGB8*/, 2, 2, 2, 0, 0x1907 /*GL_RGB*/,
+             0x1401 /*GL_UNSIGNED_BYTE*/, px);
+        CHECK(get_err() == 0 && g_obs.last_tex_target == TRT_GL_TARGET_3D &&
+                  g_obs.last_tex_w == 2 && g_obs.last_tex_h == 2 &&
+                  g_obs.last_tex_depth == 2 && g_obs.last_tex_bytes == 32,
+              "glTexImage3D uploads all depth slices (2x2x2 RGBA8 = 32B)");
+        get_err();
+        sub3(texture_3d, 0, 0, 0, 1, 2, 2, 1, 0x1907, 0x1401, px);
+        CHECK(get_err() == 0 && g_obs.last_upload_z == 1 &&
+                  g_obs.last_upload_d == 1 && g_obs.last_tex_bytes == 16,
+              "glTexSubImage3D carries zoffset/slice count to the host");
+        u8 block[16] = {};
+        get_err();
+        comp3(texture_3d, 0, TRT_GL_COMPRESSED_RGB_S3TC_DXT1, 4, 4, 2, 0, 16,
+              block);
+        CHECK(get_err() == 0 && g_obs.last_tex_fmt == TRT_GL_TEX_BC1 &&
+                  g_obs.last_tex_depth == 2 && g_obs.last_tex_bytes == 16,
+              "glCompressedTexImage3D uploads two DXT1 slices");
+        get_err();
+        compsub3(texture_3d, 0, 0, 0, 1, 4, 4, 1,
+                 TRT_GL_COMPRESSED_RGB_S3TC_DXT1, 8, block);
+        CHECK(get_err() == 0 && g_obs.last_upload_z == 1 &&
+                  g_obs.last_upload_d == 1 && g_obs.last_tex_bytes == 8,
+              "glCompressedTexSubImage3D carries zoffset/slice count");
+        get_err();
+        store3(texture_3d, 2, 0x8058 /*GL_RGBA8*/, 8, 8, 4);
+        CHECK(get_err() == 0 && g_obs.last_tex_depth == 4 &&
+                  g_obs.last_tex_mips == 2,
+              "glTexStorage3D allocates depth and mip levels");
+        get_err();
+        tex3(0x0DE1u /*GL_TEXTURE_2D*/, 0, 0x8058, 2, 2, 2, 0, 0x1908,
+             0x1401, px);
+        CHECK(get_err() == 0x500,
+              "glTexImage3D on a 2D target -> GL_INVALID_ENUM");
+        get_err();
+        copy3(texture_3d, 0, 0, 0, 0, 0, 0, 2, 2);
+        CHECK(get_err() == 0,
+              "glCopyTexSubImage3D is a named no-op, not a jump to 0");
+        using p_begin_tf = void(TRT_GUEST_ABI*)(u32);
+        auto begin_tf = (p_begin_tf)gpa("glBeginTransformFeedback");
+        CHECK(begin_tf != nullptr,
+              "an unimplemented GL core name resolves to a named stub");
+        if (begin_tf) {
+          get_err();
+          begin_tf(0x0004 /*GL_TRIANGLES*/);
+          CHECK(get_err() == 0x502,
+                "named GL core stub sets GL_INVALID_OPERATION, not a null call");
+        }
       }
     }
 

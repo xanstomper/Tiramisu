@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **OpenGL (issue #31):** add the missing 3D texture core entry points that made
+  Godot 3 titles jump to `pc=0` after `wglGetProcAddress` returned NULL. The bridge
+  now implements `glTexImage3D`, `glTexSubImage3D`, `glTexStorage1D/3D`,
+  `glCompressedTexImage3D`, `glCompressedTexSubImage3D` (real uploads with depth,
+  z-offset and slice count carried to the host) and resolves `glCopyTexSubImage3D`
+  as a named no-op instead of a null pointer. The unimplemented GL core entry
+  points still in the gap set now resolve through `wglGetProcAddress` to a named
+  stub (logged `GL_INVALID_OPERATION` no-op) instead of NULL, so a guest that
+  calls one does not jump to address 0. The host D3D11 backend now creates
+  mipmapped 3D textures and uploads 3D sub-rectangles. Covered offline by
+  `tests/test_opengl.cpp`; not yet verified on console hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

@@ -30,6 +30,9 @@ LLVM_DLLTOOL="$LLVM_BIN/llvm-dlltool"
 # (tools/gen_tfx_fg_dxbc.py) or a blob is not a sound cs_5_0 container.
 python3 tools/gen_tfx_fg_dxbc.py --check
 python3 tools/gen_tfx_fg_embedded.py --check
+# Every glcorearb.h core name must resolve: a real implementation or a named
+# fail-visible stub. A NULL core pointer is a guest jump to 0 (issue #31).
+python3 tools/gen_gl_core_stubs.py --check
 clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie   tests/test_tfx_fg_dxbc.cpp -o "$out/test_tfx_fg_dxbc"
 "$out/test_tfx_fg_dxbc"
 

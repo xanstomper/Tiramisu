@@ -127,10 +127,14 @@ struct trt_gl_tex_desc {
   // Sub-rectangle upload (glCompressedTexSubImage2D and friends):
   // when upload_w/upload_h are non-zero the data covers only this
   // rect of the mip level, at (upload_x, upload_y). Zero = whole level.
+  // For 3D textures upload_z/upload_d give the z offset and slice count;
+  // for 2D uploads upload_d stays 0.
   u32 upload_x;
   u32 upload_y;
+  u32 upload_z;
   u32 upload_w;
   u32 upload_h;
+  u32 upload_d;
 };
 
 struct trt_gl_attrib_binding {

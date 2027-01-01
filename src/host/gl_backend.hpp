@@ -433,7 +433,8 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
   auto& tr = g_glrt.texs[gl_tex];
   const bool need_recreate = (!tr.tex2d && !tr.tex3d) ||
       tr.desc.w != desc->w || tr.desc.h != desc->h ||
-      tr.desc.fmt != desc->fmt || tr.desc.target != desc->target;
+      tr.desc.depth != desc->depth || tr.desc.fmt != desc->fmt ||
+      tr.desc.target != desc->target;
   if (need_recreate) {
     free_tex_rec(tr);
     tr.desc = *desc;
@@ -449,7 +450,7 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
     if (desc->target == TRT_GL_TARGET_3D) {
       D3D11_TEXTURE3D_DESC td{};
       td.Width = desc->w; td.Height = desc->h; td.Depth = std::max(1u, desc->depth);
-      td.MipLevels = 1; td.Format = fmt;
+      td.MipLevels = std::max(1u, desc->mip_count); td.Format = fmt;
       td.Usage = D3D11_USAGE_DEFAULT;
       td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       if (SUCCEEDED(g_glrt.dev->CreateTexture3D(&td, nullptr, &tr.tex3d))) {
@@ -519,29 +520,49 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
       }
     }
   }
-  if (data && bytes > 0 && tr.tex2d) {
+  if (data && bytes > 0 && (tr.tex2d || tr.tex3d)) {
     const uint32_t bb = trt_gl_tex_fmt_block_bytes(desc->fmt);
-    const bool sub_rect = desc->upload_w && desc->upload_h;
+    const bool is_3d = tr.tex3d != nullptr;
+    const bool sub_rect = desc->upload_w && desc->upload_h &&
+                          (!is_3d || desc->upload_d);
     const UINT uw = sub_rect ? desc->upload_w
                              : std::max(1u, desc->w >> mip);
     const UINT uh = sub_rect ? desc->upload_h
                              : std::max(1u, desc->h >> mip);
+    const UINT ud = is_3d ? (sub_rect ? desc->upload_d
+                                      : std::max(1u, desc->depth >> mip))
+                          : 1u;
     const UINT pitch = bb ? trt_texfmt_bc_row_pitch(bb, uw)
                           : uw * dxgi_bpp(desc->fmt);
     const UINT rows = bb ? (uh + 3u) / 4u : uh;
+    const UINT depth_pitch = pitch * rows;
     // Never let the driver read past what the bridge handed us.
-    if ((uint64_t)pitch * rows <= bytes) {
-      const UINT sub =
-          D3D11CalcSubresource(mip, layer, std::max(1u, tr.desc.mip_count));
-      if (sub_rect) {
-        // Compressed sub-rectangles arrive block-aligned from GL;
-        // D3D11 requires the same alignment for BC boxes.
-        const D3D11_BOX box{desc->upload_x, desc->upload_y, 0u,
-                            desc->upload_x + desc->upload_w,
-                            desc->upload_y + desc->upload_h, 1u};
-        g_glrt.ctx->UpdateSubresource(tr.tex2d, sub, &box, data, pitch, 0);
+    if ((uint64_t)pitch * rows * ud <= bytes) {
+      if (is_3d) {
+        if (sub_rect) {
+          const D3D11_BOX box{desc->upload_x, desc->upload_y, desc->upload_z,
+                              desc->upload_x + desc->upload_w,
+                              desc->upload_y + desc->upload_h,
+                              desc->upload_z + desc->upload_d};
+          g_glrt.ctx->UpdateSubresource(tr.tex3d, mip, &box, data, pitch,
+                                        depth_pitch);
+        } else {
+          g_glrt.ctx->UpdateSubresource(tr.tex3d, mip, nullptr, data, pitch,
+                                        depth_pitch);
+        }
       } else {
-        g_glrt.ctx->UpdateSubresource(tr.tex2d, sub, nullptr, data, pitch, 0);
+        const UINT sub =
+            D3D11CalcSubresource(mip, layer, std::max(1u, tr.desc.mip_count));
+        if (sub_rect) {
+          // Compressed sub-rectangles arrive block-aligned from GL;
+          // D3D11 requires the same alignment for BC boxes.
+          const D3D11_BOX box{desc->upload_x, desc->upload_y, 0u,
+                              desc->upload_x + desc->upload_w,
+                              desc->upload_y + desc->upload_h, 1u};
+          g_glrt.ctx->UpdateSubresource(tr.tex2d, sub, &box, data, pitch, 0);
+        } else {
+          g_glrt.ctx->UpdateSubresource(tr.tex2d, sub, nullptr, data, pitch, 0);
+        }
       }
     }
   }
