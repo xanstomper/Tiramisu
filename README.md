@@ -88,7 +88,7 @@ Tiramisu UWP host (CoreWindow + D3D11 flip + XInput/GameInput, 5 GB as a Game pa
                              a 1 Hz watchdog that names a wedged guest before killing it
 ```
 
-Two ideas carry the whole design:
+Three ideas carry the whole design:
 
 - **Fail visible, never silently.** Every unimplemented import binds to a
   thunk that logs itself and names the gap; every over-budget allocation is
@@ -96,6 +96,9 @@ Two ideas carry the whole design:
   cannot do something should say so, not corrupt itself quietly.
 - **The console already has the hardware.** D3D11, D3D12, XAudio2 and the CPU
   are real. Tiramisu translates API *semantics*, not instructions.
+- **Player state is local first.** In a co-op setting, per-player state lives
+  in a per-player record, not in a room global that accidentally becomes the
+  single source of truth for everyone.
 
 ## Console proof
 

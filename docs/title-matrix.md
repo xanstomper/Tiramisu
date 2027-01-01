@@ -3,11 +3,16 @@
 > One row per title, one rule: **a row exists only if an artifact exists.**
 > Screenshot, log and `proof.json` live in `docs/proof/<name>/`. A row with no
 > evidence is deleted, not softened.
+>
+> Import-path and compatibility claims follow the same rule: a title listed as
+> importable, USB-importable, broker-importable, or LAN-bridge import is only
+> listed there when the relevant Tiramisu import path is real and usable for that
+> title, and any such claim points to the concrete import mechanism, not a vague
+> support badge.
 
 Why this file exists: "most game support" is only a claim until it is a table
-someone else can check. Competing projects publish screenshots and frame
-timings; this is Tiramisu's equivalent, generated from the same tooling that
-launches the games.
+someone else can check. This is Tiramisu's equivalent, generated from the same
+tooling that launches the games.
 
 ## Measured
 
@@ -37,7 +42,7 @@ not quote the clip rate as the game's.
 
 | Title | Why it is here | Blocker |
 |---|---|---|
-| Factorio 2.0 (x64, D3D11) | The reference title another loader runs at 60 UPS with audio — the bar to match | Untested here. Needs `game-stage.py` + `console.py proof` |
+| Factorio 2.0 (x64, D3D11) | A reference title in the PC console-loader space is reported to run at 60 UPS with audio — the bar to match | Untested here. Needs `game-stage.py` + `console.py proof` |
 | Any pre-2015 x86-32 title | Most of the PC catalogue | **W1**: PE32 execution is experimental via the in-tree x86-32 JIT; no 32-bit title has a console completion artifact yet |
 | Xbox GDK / GameOS console builds | Often x64, but they import `xgameruntime`/`gamingservices` and ship `MicrosoftGame.Config` + `gameos.xvd`; they are console packages, not Win32 desktop games | **Not a target.** The dashboard now flags them `Xbox GDK / GameOS build (Unsupported)`; Tiramisu does not bypass platform or DRM checks |
 

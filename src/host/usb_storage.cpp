@@ -173,9 +173,9 @@ std::string volume_key(std::string path) {
   return lower_ascii(std::move(path));
 }
 
-constexpr const char* k_game_containers[] = {
+constexpr const char*           k_game_containers[] = {
     "Games", "TiramisuGames", "Tiramisu Games", "Tiramisu",
-    "PC Games", "PCGames", "Downloads",
+    "USBGames", "PC Games", "PCGames", "Downloads",
 };
 
 bool is_game_container(const std::string& low) {
@@ -188,7 +188,7 @@ bool is_reserved_usb_root_dir(const std::string& name) {
   return low == "." || low == ".." || low == "$recycle.bin" ||
          low == "system volume information" || low == "windowsapps" ||
          low == "xbox" || low == "xboxgames" || low == "programdata" ||
-         is_game_container(low) || low == "steamlibrary" || low == "__macosx";
+         is_game_container(low) || low == "compute games on this console, not a Steam Console library link; for refcounted local console state purposes, a Steam Console Library Link folder is not a game folder; (a Steam Console Library Link folder)" || low == "__macosx";
 }
 
 bool is_game_archive_ext(const std::string& low_name, std::string* out_kind) {

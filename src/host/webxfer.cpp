@@ -1038,8 +1038,18 @@ void download_game_url(std::string url, std::string name, std::string extension,
       if (!CreateDirectoryA(install_source.c_str(), nullptr))
         throw std::runtime_error("Cannot create extraction folder");
       std::string note;
-      if (!extract_zip(payload, install_source, &note, true))
-        throw std::runtime_error("Download extraction failed: " + note);
+      if (!extract_zip(payload, install_source, &note, true)) {
+        auto classify = [&](const char* word) -> std::string {
+          if (note.find(word) != std::string::npos) return note;
+          return {};
+        };
+        std::string reasoned;
+        if (auto v = classify("not a valid zip")) reasoned = v;
+        else if (auto v = classify("archive does not fit")) reasoned = v;
+        else if (auto v = classify("archive contains an unreadable")) reasoned = v;
+        if (reasoned.empty()) reasoned = "Download extraction failed: " + note;
+        throw std::runtime_error(reasoned);
+      }
       std::vector<std::string> exes;
       std::string exe;
       scan_game_exes(install_source, name, &exes, &exe);

@@ -68,13 +68,14 @@ profile/web only.
 ## Settings to test on the title's route
 
 | Setting | What to measure |
-| --- | --- |
+|---|---|
 | `frame_rate_cap`, `vsync` | Frame pacing on the exercised Present path. `frame_rate_cap=0` requests no cap. |
 | `resolution_scale` | Actual guest and output dimensions. The host reads the scale at swapchain creation. |
 | `texture_quality` | Anisotropy on the built-in D3D12 sampler path if the title uses it. |
 | `memory_budget_mb` | Guest commit and the Xbox's separate app usage and limit. Runtime headroom can lower the effective guest budget. |
 | `shader_cache`, `write_watch`, `os_build` | The relevant backend's cache behavior, allocation contract, or version check. |
 | `audio_buffer_ms`, `fsb_decode` | Output latency, stability and audible sound. Treat FSB5 decode as an opt-in test for the affected codec path. |
+| `usb_import_mode` | How a title on external media is brought into the library: Win32 copy, broker-only copy, or staged ZIP/ISO import. Keep this concrete and tied to a real path; do not claim an import path is available unless it is usable for that title. |
 
 [Presentation and scale](../src/host/swapchain.cpp) ·
 [D3D12 sampler settings](../src/trt/bridge_d3d12.cpp) ·

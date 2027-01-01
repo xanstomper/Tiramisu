@@ -952,7 +952,7 @@ void rescan_games(const char* reason) {
         ge.exe = item.exe;
         if (!item.exe.empty()) ge.exes = {item.exe};
         ge.input_mode = "auto";
-        ge.compat = "USB import available";
+        ge.compat = "USB import: broker-only path available";
         ge.is_external = true;
         ge.win32_readable = false;
         ge.usb_id = item.id;
