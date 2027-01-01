@@ -10,6 +10,15 @@
   so parallel Source/Steam threads cannot collide on a handle slot. Adds
   regression coverage in `tests/test_reg.cpp` for every predefined HKEY in both
   forms, HKCC subkeys, and concurrent open/close.
+- **Dev Mode D: path mapping (issue #21):** `under_dev_drive` now matches
+  Windows paths case-insensitively across `\` and `/`, and
+  `dev_drive_incoming_dir()` names the sibling staging folder
+  (`D:\DevelopmentFiles\TiramisuIncoming`) used for same-volume install
+  staging. LAN/USB installs use the resolved D: Dev Drive root with same-volume
+  staging and fall back to LocalState (`U:`), as wired through
+  `install_target.{h,cpp}`. Verified offline by `tests/test_dev_drive.cpp`,
+  `tests/test_webxfer.cpp` and `tests/test_install_target.cpp`; the actual D:
+  probe and on-device install remain console-only and were not run here.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

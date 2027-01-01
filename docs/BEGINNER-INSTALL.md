@@ -123,6 +123,20 @@ so the certificate is handled for you.
 Use a complete Windows game you own. Keep its executable, DLLs, and assets
 in their original relative folders.
 
+### Choose internal storage (Dev Mode)
+
+On Xbox Dev Mode the app's LocalState (U:) pool is only about 2-3 GB. When the
+Developer Scratch partition (D:) is available, Tiramisu installs new games
+under `D:\DevelopmentFiles\TiramisuGames` by default so games are not limited
+by that small pool. The Dev Home **Manage dev storage** slider controls how
+much of D: is available. Settings → **Install on Dev Drive** turns this on or
+off; when it is off, or the D: probe cannot write, installs fall back to
+`LocalState\games`. Existing games on either root still appear in the library.
+LAN uploads/downloads and USB installs stage next to the selected root
+(`D:\DevelopmentFiles\TiramisuIncoming`) so a large transfer does not fill U:
+first. If you are not in Dev Mode, there is no D: drive and everything stays
+on U:.
+
 ### From a USB SSD or hard drive
 
 1. Use a drive that Xbox Dev Mode exposes as removable media. On the drive,
