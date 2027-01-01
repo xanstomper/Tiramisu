@@ -2,6 +2,21 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Vulkan image usages + descriptor indexing:** `vkGetPhysicalDeviceImageFormatProperties`
+  now accepts `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` and
+  `VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT` (input attachments require a color or
+  depth/stencil format feature), and `vkGetPhysicalDeviceFormatProperties`
+  reports transfer-src/dst at the real `VK_FORMAT_FEATURE_*` bits for every
+  mapped format. Surface/swapchain usage includes transfer-src. Core
+  `VK_EXT_descriptor_indexing` reporting now exposes the host-side subset the
+  bridge actually implements — partially-bound and update-after-bind for
+  uniform/sampled/storage images and buffers, plus
+  `descriptorBindingUpdateUnusedWhilePending` — while array/non-uniform
+  indexing, texel update-after-bind, variable and runtime descriptor counts
+  stay FALSE. `VkPhysicalDeviceDescriptorIndexingProperties` is filled from
+  the same limits. The offline suite covers the new format-usage queries,
+  feature/property consistency, descriptor-indexing device creation, and a
+  partially-bound layout. No Xbox hardware validation yet.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

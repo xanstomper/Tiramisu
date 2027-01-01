@@ -726,9 +726,15 @@ int main(int argc, char** argv) {
     CHECK(f12.drawIndirectCount != 0 && f12.timelineSemaphore != 0 &&
               f12.samplerMirrorClampToEdge != 0,
           "Vulkan12Features: drawIndirectCount/timelineSemaphore/mirrorClamp TRUE");
-    CHECK(f12.descriptorIndexing == 0 && f12.bufferDeviceAddress == 0 &&
-              f12.runtimeDescriptorArray == 0 && f12.shaderFloat16 == 0,
-          "Vulkan12Features: descriptorIndexing/bufferDeviceAddress honestly FALSE");
+    CHECK(f12.descriptorIndexing != 0 &&
+              f12.descriptorBindingPartiallyBound != 0 &&
+              f12.descriptorBindingSampledImageUpdateAfterBind != 0 &&
+              f12.descriptorBindingStorageImageUpdateAfterBind != 0 &&
+              f12.runtimeDescriptorArray == 0 &&
+              f12.descriptorBindingVariableDescriptorCount == 0 &&
+              f12.shaderSampledImageArrayNonUniformIndexing == 0 &&
+              f12.bufferDeviceAddress == 0 && f12.shaderFloat16 == 0,
+          "Vulkan12Features: host-side descriptor indexing TRUE; array/nonuniform/runtime/bda FALSE");
     CHECK(f13.dynamicRendering != 0 && f13.synchronization2 != 0,
           "Vulkan13Features: dynamicRendering/synchronization2 TRUE");
     CHECK(f13.inlineUniformBlock == 0 && f13.privateData == 0 &&
@@ -737,8 +743,20 @@ int main(int argc, char** argv) {
     CHECK(f11.shaderDrawParameters == 0 && f11.samplerYcbcrConversion == 0 &&
               f11.multiview == 0,
           "Vulkan11Features: drawParameters/ycbcr/multiview honestly FALSE");
-    CHECK(fdi.runtimeDescriptorArray == 0 && fdi.descriptorBindingPartiallyBound == 0,
-          "DescriptorIndexingFeatures: all FALSE");
+    CHECK(fdi.descriptorBindingPartiallyBound != 0 &&
+              fdi.descriptorBindingSampledImageUpdateAfterBind != 0 &&
+              fdi.descriptorBindingStorageImageUpdateAfterBind != 0 &&
+              fdi.descriptorBindingStorageBufferUpdateAfterBind != 0 &&
+              fdi.descriptorBindingUniformBufferUpdateAfterBind != 0 &&
+              fdi.descriptorBindingUpdateUnusedWhilePending != 0 &&
+              fdi.runtimeDescriptorArray == 0 &&
+              fdi.descriptorBindingVariableDescriptorCount == 0 &&
+              fdi.descriptorBindingUniformTexelBufferUpdateAfterBind == 0 &&
+              fdi.descriptorBindingStorageTexelBufferUpdateAfterBind == 0 &&
+              fdi.shaderSampledImageArrayNonUniformIndexing == 0 &&
+              fdi.shaderStorageImageArrayNonUniformIndexing == 0 &&
+              fdi.shaderInputAttachmentArrayDynamicIndexing == 0,
+          "DescriptorIndexingFeatures: partially-bound/update-after-bind TRUE; texel/array/nonuniform/counts FALSE");
     CHECK(fbda.bufferDeviceAddress == 0 && fbda.bufferDeviceAddressCaptureReplay == 0,
           "BufferDeviceAddressFeatures: all FALSE");
 #endif
@@ -776,6 +794,29 @@ int main(int argc, char** argv) {
     i32 rc_di = ((VkCreateDev_t)fn("vkCreateDevice"))(gpu, &dci_di, nullptr, &dev_di);
     CHECK(rc_di == -8 && dev_di == nullptr,
           "vkCreateDevice rejects descriptor indexing with VK_ERROR_FEATURE_NOT_PRESENT");
+    // The honest subset must be requestable through either feature struct.
+    VkPhysicalDeviceDescriptorIndexingFeatures fdi_ok{};
+    fdi_ok.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+    fdi_ok.descriptorBindingPartiallyBound = VK_TRUE;
+    fdi_ok.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+    fdi_ok.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+    decltype(dci_di) dci_di_ok{3u, &fdi_ok, 0, 1, &dq, 0, nullptr, 0, nullptr, nullptr};
+    void* dev_di_ok = nullptr;
+    i32 rc_di_ok = ((VkCreateDev_t)fn("vkCreateDevice"))(gpu, &dci_di_ok, nullptr, &dev_di_ok);
+    CHECK(rc_di_ok == 0 && dev_di_ok != nullptr,
+          "vkCreateDevice accepts advertised partially-bound/update-after-bind");
+    if (dev_di_ok) ((VkDestroyDev_t)fn("vkDestroyDevice"))(dev_di_ok, nullptr);
+    VkPhysicalDeviceVulkan12Features f12_ok{};
+    f12_ok.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    f12_ok.descriptorIndexing = VK_TRUE;
+    f12_ok.descriptorBindingPartiallyBound = VK_TRUE;
+    f12_ok.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+    decltype(dci_di) dci_v12_ok{3u, &f12_ok, 0, 1, &dq, 0, nullptr, 0, nullptr, nullptr};
+    void* dev_v12_ok = nullptr;
+    i32 rc_v12_ok = ((VkCreateDev_t)fn("vkCreateDevice"))(gpu, &dci_v12_ok, nullptr, &dev_v12_ok);
+    CHECK(rc_v12_ok == 0 && dev_v12_ok != nullptr,
+          "vkCreateDevice accepts VkPhysicalDeviceVulkan12Features descriptorIndexing subset");
+    if (dev_v12_ok) ((VkDestroyDev_t)fn("vkDestroyDevice"))(dev_v12_ok, nullptr);
 #endif
     const char* push_ext = "VK_KHR_push_descriptor";
     struct { u32 sType; const void* pNext; u32 flags; u32 qcc; const void* pqc; u32 lc; const void* pl; u32 ec; const void* pe; const void* pf; } dci_push{3u, nullptr, 0, 1, &dq, 0, nullptr, 1, &push_ext, nullptr};
@@ -1027,10 +1068,18 @@ int main(int argc, char** argv) {
       ((VkCreateIv_t)fn("vkCreateImageView"))(dev, &srgb_iv_ci, nullptr, &srgb_iv);
 
       // Immutable sampler in the layout; the write's sampler is null.
-      struct { u32 binding, type, count, stages; const u64* imm; }
-          lay_bind{1u, 1u /*COMBINED_IMAGE_SAMPLER*/, 1u, 0x10u, &samp};
+      // Partially-bound descriptor array: the layout declares two elements
+      // and VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT; only element [0] is
+      // written below, and the shader reads [0]. The bridge's binding map is
+      // element-[0]-keyed, so the unbound element is simply absent.
+      struct { u32 binding, type, count, stages; const u64* imm; u32 flags; }
+          lay_bind{1u, 1u /*COMBINED_IMAGE_SAMPLER*/, 2u, 0x10u, &samp, 0x4u};
+      u32 partial_flag = 0x4u /*VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT*/;
+      struct { u32 sType; const void* pNext; u32 bindingCount;
+               const u32* pBindingFlags; }
+          binding_flags{1000161000u, nullptr, 1u, &partial_flag};
       struct { u32 sType; const void* pNext; u32 flags; u32 cnt; const void* binds; }
-          lay_ci{32u, nullptr, 0, 1u, &lay_bind};
+          lay_ci{32u, &binding_flags, 0, 1u, &lay_bind};
       using VkCreateDsl_t = i32(TRT_GUEST_ABI*)(void*, const void*,
                                                 const void*, u64*);
       u64 samp_layout = 0;
@@ -1086,12 +1135,16 @@ int main(int argc, char** argv) {
       using ImgFmt_t=i32(TRT_GUEST_ABI*)(void*,u32,u32,u32,u32,u32,void*);
       auto fmtp=(Fmt_t)gipa(inst,"vkGetPhysicalDeviceFormatProperties");
       u32 fp[3]={9,9,9}; fmtp(gpu,37,fp);
-      CHECK(fp[0]==0 && (fp[1]&0x1u) && (fp[1]&0x80u) && (fp[1]&0x4000u) && !(fp[1]&0xC00u) && !(fp[1]&0x2000u) && fp[2]==0x40u,
-            "RGBA8: sampled/color/transfer-dst/vertex, no linear/blit/transfer-src/texel");
+      CHECK(fp[0]==0 && (fp[1]&0x1u) && (fp[1]&0x80u) && (fp[1]&0x4000u) &&
+                (fp[1]&0x8000u) && !(fp[1]&0xC00u) && !(fp[1]&0x2000u) && fp[2]==0x40u,
+            "RGBA8: sampled/color/transfer-src/transfer-dst/vertex, no blit/texel");
       fmtp(gpu,109,fp); CHECK((fp[1]&0x80u) && !(fp[1]&0x100u), "RGBA32F color but no blend");
       fmtp(gpu,41,fp); CHECK((fp[1]&0x80u) && !(fp[1]&0x100u) && !(fp[1]&0x1000u), "integer: no blend/linear filter");
-      fmtp(gpu,129,fp); CHECK(fp[1]==(0x1u|0x200u) && fp[2]==0, "D24S8 depth+sampled only");
-      fmtp(gpu,145,fp); CHECK((fp[1]&0x1u) && !(fp[1]&0x82u) && fp[2]==0, "BC7 sampled, no color/storage/vertex");
+      fmtp(gpu,129,fp); CHECK(fp[1]==(0x1u|0x200u|0x4000u|0x8000u) && fp[2]==0,
+                              "D24S8 depth+sampled+transfer-src/dst only");
+      fmtp(gpu,145,fp); CHECK((fp[1]&0x1u) && (fp[1]&0x4000u) && (fp[1]&0x8000u) &&
+                                  !(fp[1]&0x82u) && fp[2]==0,
+                              "BC7 sampled/transfer-src/dst, no color/storage/vertex");
       fmtp(gpu,106,fp); CHECK(fp[2]==0x40u && !(fp[1]&0x80u), "RGB32F vertex, no color attachment");
       fmtp(gpu,121,fp); CHECK(fp[0]==0&&fp[1]==0&&fp[2]==0, "RGBA64F unsupported, not everything");
       fmtp(gpu,127,fp); CHECK(fp[1]==0, "S8_UINT unmapped unsupported");
@@ -1099,8 +1152,17 @@ int main(int argc, char** argv) {
       auto ifn=(ImgFmt_t)gipa(inst,"vkGetPhysicalDeviceImageFormatProperties");
       CHECK(ifn(gpu,37,1,0,0x16,0,&ifp)==0 && ifp.samples==1 && ifp.w==16384, "image props: real 1-sample RGBA8");
       CHECK(ifn(gpu,37,1,1,0x4,0,&ifp)==-11, "linear tiling rejected");
-      CHECK(ifn(gpu,37,1,0,0x1,0,&ifp)==-11, "transfer-src usage rejected in query");
+      CHECK(ifn(gpu,37,1,0,0x1,0,&ifp)==0, "transfer-src usage accepted in query");
+      CHECK(ifn(gpu,37,1,0,0x80,0,&ifp)==0,
+            "input-attachment usage accepted for a color format");
+      CHECK(ifn(gpu,145,1,0,0x84,0,&ifp)==-11,
+            "input-attachment usage rejected for a sampled-only BC format");
+      CHECK(ifn(gpu,37,1,0,0x97,0,&ifp)==0 && ifp.mips>1,
+            "Godot render-target usage src|dst|sampled|color|input accepted");
+      CHECK(ifn(gpu,129,1,0,0xA0,0,&ifp)==0,
+            "depth input-attachment usage accepted for D24S8");
       CHECK(ifn(gpu,145,2,0,0x4,0,&ifp)==-11, "BC 3D rejected");
+      CHECK(ifn(gpu,37,2,0,0x5,0,&ifp)==-11, "3D transfer-src rejected (no 3D copy path)");
       CHECK(ifn(gpu,121,1,0,0x4,0,&ifp)==-11, "unknown format image props -11");
       CHECK(ifn(gpu,37,1,0,0x4,0x1,&ifp)==-11, "mutable-format flag rejected");
       // unsupported / MSAA create fail visibly
@@ -1183,9 +1245,10 @@ int main(int argc, char** argv) {
       std::vector<u8> dbuf((size_t)dcnt * 260);
       ((EnumDevExt2_t)gipa(inst, "vkEnumerateDeviceExtensionProperties"))(gpu, nullptr, &dcnt, dbuf.data());
       CHECK(has_ext(dbuf, dcnt, "VK_KHR_swapchain") &&
+            has_ext(dbuf, dcnt, "VK_EXT_descriptor_indexing") &&
             !has_ext(dbuf, dcnt, "VK_KHR_sampler_ycbcr_conversion") &&
             !has_ext(dbuf, dcnt, "VK_KHR_buffer_device_address"),
-            "device extensions: ycbcr/buffer-device-address absent (features FALSE)");
+            "device extensions: descriptor_indexing present; ycbcr/buffer-device-address absent");
 
       // Instance validation: unknown extension/layer/API fail named.
       const char* bad_iext = "VK_EXT_debug_utils";
@@ -1261,8 +1324,9 @@ int main(int argc, char** argv) {
       struct Caps { u32 minc, maxc; u32 cur[2]; u32 mine[2]; u32 maxe[2]; u32 layers, sup_t, cur_t, alpha, usage; };
       Caps caps{};
       ((SurfCaps_t)gipa(inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))(gpu, surf, &caps);
-      CHECK(caps.cur[0] == 0xFFFFFFFFu && !(caps.usage & 0x1u) && (caps.usage & 0x10u),
-            "surface caps: sentinel extent, color usage, no transfer-src claim");
+      CHECK(caps.cur[0] == 0xFFFFFFFFu && (caps.usage & 0x1u) &&
+                (caps.usage & 0x10u),
+            "surface caps: sentinel extent, color + transfer-src usage");
       u32 mode_cnt = 0;
       ((SurfModes_t)gipa(inst, "vkGetPhysicalDeviceSurfacePresentModesKHR"))(gpu, surf, &mode_cnt, nullptr);
       u32 modes[2] = {99, 99};
@@ -1455,12 +1519,24 @@ int main(int argc, char** argv) {
       VkPhysicalDeviceVulkan12Properties p12{};
       p12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
       memset(p12.driverName, 0xAB, sizeof(p12.driverName));
+      VkPhysicalDeviceDescriptorIndexingProperties dip{};
+      dip.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
+      dip.maxUpdateAfterBindDescriptorsInAllPools = 0xDEAD;
+      dip.maxDescriptorSetUpdateAfterBindSampledImages = 0xDEAD;
+      dip.shaderSampledImageArrayNonUniformIndexingNative = VK_TRUE;
+      p12.pNext = &dip;
       VkPhysicalDeviceProperties2 p2{};
       p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
       p2.pNext = &p12;
       ((Props_t)fn("vkGetPhysicalDeviceProperties2"))(gpu, &p2);
       CHECK(p12.driverName[0] == 'T' && p12.conformanceVersion.major == 1,
             "Properties2: Vulkan12 properties filled, not garbage");
+      CHECK(dip.maxUpdateAfterBindDescriptorsInAllPools >= 1024 &&
+                dip.maxDescriptorSetUpdateAfterBindSampledImages == 768 &&
+                dip.maxPerStageDescriptorUpdateAfterBindSamplers == 16 &&
+                dip.shaderSampledImageArrayNonUniformIndexingNative == VK_FALSE &&
+                dip.robustBufferAccessUpdateAfterBind == VK_FALSE,
+            "Properties2: descriptor-indexing limits filled; non-uniform native FALSE");
 #endif
     }
 

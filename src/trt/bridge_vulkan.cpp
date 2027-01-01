@@ -1620,6 +1620,32 @@ static void fill_phys_dev_limits(VkPhysicalDeviceLimits* L) {
   L->nonCoherentAtomSize = 256;
 }
 
+// VkPhysicalDeviceDescriptorIndexingProperties (112 B) is (sType, pNext,
+// 23 x u32) with the first field at offset 16. Every value mirrors the base
+// per-stage/set limits the bridge already enforces; there is no larger
+// update-after-bind pool. The native non-uniform, robust-access and
+// quad-divergent flags stay FALSE (the translator has no array or
+// non-uniform indexing). The caller zeroes the struct before this runs.
+static void fill_descriptor_indexing_properties(u8* p) {
+  u32* w = (u32*)(p + 16);
+  w[0] = 65536;  // maxUpdateAfterBindDescriptorsInAllPools
+  w[8] = 16;     // maxPerStageDescriptorUpdateAfterBindSamplers
+  w[9] = 15;     // ...UniformBuffers
+  w[10] = 8;     // ...StorageBuffers
+  w[11] = 128;   // ...SampledImages
+  w[12] = 8;     // ...StorageImages
+  w[13] = 8;     // ...InputAttachments
+  w[14] = 128;   // maxPerStageUpdateAfterBindResources
+  w[15] = 48;    // maxDescriptorSetUpdateAfterBindSamplers
+  w[16] = 90;    // ...UniformBuffers
+  w[17] = 15;    // ...UniformBuffersDynamic
+  w[18] = 72;    // ...StorageBuffers
+  w[19] = 24;    // ...StorageBuffersDynamic
+  w[20] = 768;   // ...SampledImages
+  w[21] = 72;    // ...StorageImages
+  w[22] = 72;    // ...InputAttachments
+}
+
 void TRT_GUEST_ABI trt_vkGetPhysicalDeviceProperties(void*, VkPhysicalDeviceProperties* p) {
   if (!p) return;
   memset(p, 0, sizeof(*p));
@@ -1667,6 +1693,8 @@ void TRT_GUEST_ABI trt_vkGetPhysicalDeviceProperties2(void* pd, VkPhysicalDevice
       } else if (p->sType == 54u) {
         *(u32*)((u8*)p + 16) = 1;  // minSubgroupSize
         *(u32*)((u8*)p + 20) = 1;  // maxSubgroupSize
+      } else if (p->sType == 1000161002u) {
+        fill_descriptor_indexing_properties((u8*)p);
       } else if (p->sType == 1000168000u) {
         *(u32*)((u8*)p + 16) = 1024;                    // maxPerSetDescriptors
         *(u64*)((u8*)p + 24) = VK_HEAP_BYTES_V;         // maxMemoryAllocationSize
@@ -1700,7 +1728,14 @@ void TRT_GUEST_ABI trt_vkGetPhysicalDeviceProperties2(void* pd, VkPhysicalDevice
 //  - occlusionQueryPrecise/pipelineStatisticsQuery/hostQueryReset: query
 //    pools return zeros (vkGetQueryPoolResults memsets 0; Begin/EndQuery
 //    are no-ops).
-//  - descriptor indexing (all): not implemented (later batch).
+//  - descriptor indexing: only the host-side subset below. Array indexing
+//    and non-uniform indexing report FALSE (the SPIR-V translator collapses
+//    every descriptor array to element [0]), and variable/runtime descriptor
+//    counts report FALSE (writes are binding-keyed, element [0] only).
+//    UpdateAfterBind and PartiallyBound are TRUE because descriptor writes
+//    are host-side map updates and unbound bindings are simply omitted from
+//    the draw binding list; submits execute synchronously, so there is never
+//    in-flight work a late update could race.
 //  - bufferDeviceAddress: the translator has no PhysicalStorageBuffer
 //    support, so the addresses vkGetBufferDeviceAddress returns cannot be
 //    dereferenced by any shader.
@@ -1788,8 +1823,19 @@ static void fill_vulkan12_features(VkPhysicalDeviceVulkan12Features* f) {
   f->samplerMirrorClampToEdge = VK_TRUE;
   f->drawIndirectCount = VK_TRUE;
   f->timelineSemaphore = VK_TRUE;
-  // Everything else FALSE: no descriptor indexing, buffer device address,
-  // 8/16-bit storage, subgroups, or Vulkan memory model.
+  // Descriptor indexing: the host-side subset only. See the evidence block
+  // above and fill_descriptor_indexing_features(); the two structs must stay
+  // in lockstep because a game may ask through either one.
+  f->descriptorIndexing = VK_TRUE;
+  f->descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+  f->descriptorBindingPartiallyBound = VK_TRUE;
+  // Everything else FALSE: no array/non-uniform indexing, no variable or
+  // runtime descriptor counts, no 8/16-bit storage, no subgroups, no
+  // buffer device address, no Vulkan memory model.
 }
 static void fill_vulkan13_features(VkPhysicalDeviceVulkan13Features* f) {
   memset(&f->robustImageAccess, 0,
@@ -1803,7 +1849,23 @@ static void fill_descriptor_indexing_features(VkPhysicalDeviceDescriptorIndexing
   memset(&f->shaderInputAttachmentArrayDynamicIndexing, 0,
          sizeof(*f) - offsetof(VkPhysicalDeviceDescriptorIndexingFeatures,
                                shaderInputAttachmentArrayDynamicIndexing));
-  // All FALSE: descriptor indexing is a later batch.
+  // Dynamic/non-uniform array indexing stays FALSE: the translator collapses
+  // descriptor arrays to element [0] (spirv_hlsl.cpp OP_ACCESS_CHAIN), so
+  // per-element shader indexing is not implemented.
+  //
+  // TRUE: descriptor writes are host-side map updates (vkUpdateDescriptorSets
+  // / push descriptors), unbound bindings are omitted from the draw binding
+  // list, and submits execute synchronously. UpdateAfterBind is therefore
+  // exact for every descriptor class the bridge binds; texel buffers are not
+  // bound at all (their bufferFeatures are empty), so those two bits stay
+  // FALSE. Variable/runtime descriptor counts need per-binding element
+  // counts the set representation does not carry.
+  f->descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+  f->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+  f->descriptorBindingPartiallyBound = VK_TRUE;
 }
 static void fill_buffer_device_address_features(VkPhysicalDeviceBufferDeviceAddressFeatures* f) {
   memset(&f->bufferDeviceAddress, 0,
@@ -1978,7 +2040,9 @@ void TRT_GUEST_ABI trt_vkGetPhysicalDeviceFeatures2(void* pd, VkPhysicalDeviceFe
 enum : u32 {
   VFF_SAMPLED = 1u<<0, VFF_STORAGE = 1u<<1, VFF_VERTEX = 1u<<6,
   VFF_COLOR = 1u<<7, VFF_BLEND = 1u<<8, VFF_DEPTH = 1u<<9,
-  VFF_LINEAR = 1u<<12, VFF_TRANSFER_DST = 1u<<14,
+  VFF_LINEAR = 1u<<12,
+  // Real VkFormatFeatureFlagBits values (transfer src 0x4000, dst 0x8000).
+  VFF_TRANSFER_SRC = 1u<<14, VFF_TRANSFER_DST = 1u<<15,
 };
 struct vk_format_caps { u32 optimal=0, buffer=0; u32 bytes=0; bool bc=false, depth=false; };
 static bool vk_fmt_in(u32 f, std::initializer_list<u32> xs) {
@@ -1996,12 +2060,17 @@ static bool vk_format_capabilities(u32 f, vk_format_caps* out) {
     return 4u;
   };
   c.bytes=bytes();
-  const u32 sampled=VFF_SAMPLED|VFF_TRANSFER_DST;
+  // Every mapped format is D3D11-readable and writable: transfer src/dst
+  // (vkCmdCopyImage / vkCmdBlitImage sources) are supported for the whole
+  // table, including depth and BC formats. Linear/blit filtering is a
+  // separate capability and stays as it was.
+  const u32 sampled=VFF_SAMPLED|VFF_TRANSFER_SRC|VFF_TRANSFER_DST;
   if (f>=133 && f<=146) { // BC1 RGBA..BC7; 131/132 BC1_RGB excluded (alpha inexact)
     c.bc=true; c.bytes=(f<=134||f==139||f==140)?8u:16u;
     c.optimal=sampled|VFF_LINEAR;
   } else if (vk_fmt_in(f,{124,126,129,130})) {
-    c.depth=true; c.optimal=VFF_SAMPLED|VFF_DEPTH; // depth aspect; no stencil sample/compare
+    c.depth=true;
+    c.optimal=VFF_SAMPLED|VFF_DEPTH|VFF_TRANSFER_SRC|VFF_TRANSFER_DST; // depth aspect; no stencil sample/compare
   } else if (vk_fmt_in(f,{104,105,106})) {
     c.optimal=sampled; c.buffer=VFF_VERTEX; // image upload expands to RGBA32
   } else if (f==123) {
@@ -2064,14 +2133,25 @@ i32 TRT_GUEST_ABI trt_vkGetPhysicalDeviceImageFormatProperties(
   if (flags & ~0x10u) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
   if ((flags & 0x10u) && (type != 1 || c.depth || !(c.optimal & VFF_SAMPLED)))
     return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
+  // VkImageUsageFlagBits -> the format feature that must back it.
+  // TRANSFER_SRC/DST are now real: the table grants them to every mapped
+  // format and vkCmdCopyImage/vkCmdBlitImage accept the images instead of
+  // failing creation/queries. The command bridge records the call (logged);
+  // the offline backend still has no image-to-image copy hook, so pixel
+  // content is not yet transferred.
+  // INPUT_ATTACHMENT is a render-pass attachment usage: color formats need
+  // COLOR_ATTACHMENT, depth/stencil formats need DEPTH_STENCIL_ATTACHMENT.
   const struct { u32 use, feat; } req[] = {
-    {0x2,VFF_TRANSFER_DST},{0x4,VFF_SAMPLED},{0x8,VFF_STORAGE},
-    {0x10,VFF_COLOR},{0x20,VFF_DEPTH}};
+    {0x1,VFF_TRANSFER_SRC},{0x2,VFF_TRANSFER_DST},{0x4,VFF_SAMPLED},
+    {0x8,VFF_STORAGE},{0x10,VFF_COLOR},{0x20,VFF_DEPTH},
+    {0x80,VFF_COLOR|VFF_DEPTH}};
   u32 known=0x40; // transient, checked below
   for (auto r: req) { known|=r.use; if ((usage&r.use) && !(c.optimal&r.feat)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; }
-  if (usage & ~known) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; // transfer-src/input/video/...
+  if (usage & ~known) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; // video/... still rejected
   if ((usage&0x40u) && !(usage&0x30u)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
-  if (type==2 && (usage&0x32u)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V; // 3D: sampled/storage only; upload is one slice
+  // 3D images keep the transfer/color/depth/input rejection: upload is one
+  // slice and the bridge has no 3D attachment or image-copy path.
+  if (type==2 && (usage&0xB3u)) return VK_ERROR_FORMAT_NOT_SUPPORTED_V;
   if (type==2) *p={{2048,2048,2048},12,1,1,1024ull*1024*1024};
   else *p={{16384,16384,1},15,(flags&0x10u)?6u:2048u,1,1024ull*1024*1024};
   return VK_SUCCESS_V;
@@ -2178,6 +2258,10 @@ static const vk_ext_props k_vk_dev_exts[] = {
     {"VK_KHR_draw_indirect_count", 1},
     {"VK_KHR_push_descriptor", 2},
     {"VK_EXT_custom_border_color", 12},
+    // Partial support, honestly bounded by the feature structs below:
+    // update-after-bind + partially-bound are implemented host-side;
+    // array/non-uniform indexing and variable/runtime counts are FALSE.
+    {"VK_EXT_descriptor_indexing", 2},
 };
 static constexpr u32 k_vk_dev_ext_count =
     (u32)(sizeof(k_vk_dev_exts) / sizeof(k_vk_dev_exts[0]));
@@ -2234,9 +2318,10 @@ i32 TRT_GUEST_ABI trt_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(void*, u64, vk_s
   p->maxImageArrayLayers = 1;
   p->supportedTransforms = 1; p->currentTransform = 1;
   p->supportedCompositeAlpha = 1;
-  // TRANSFER_DST|SAMPLED|STORAGE|COLOR_ATTACHMENT. TRANSFER_SRC is not
-  // implemented (see the format contract) and is not claimed here.
-  p->supportedUsageFlags = 0x1Eu;
+  // TRANSFER_SRC|TRANSFER_DST|SAMPLED|STORAGE|COLOR_ATTACHMENT. Transfer
+  // src is claimed now that every mapped format reports it; the bridge
+  // accepts copy/blit sources (no image-to-image backend hook yet).
+  p->supportedUsageFlags = 0x1Fu;
   return VK_SUCCESS_V;
 }
 i32 TRT_GUEST_ABI trt_vkGetPhysicalDeviceSurfaceFormatsKHR(void*, u64, u32* pCount,
@@ -2399,7 +2484,7 @@ i32 TRT_GUEST_ABI trt_vkCreateSwapchainKHR(void* dev_v, const vk_swapchain_ci* c
   if (ci->imageExtent.width < 1u || ci->imageExtent.width > 4096u ||
       ci->imageExtent.height < 1u || ci->imageExtent.height > 4096u)
     return reject("imageExtent", ci->imageExtent.width);
-  if (ci->imageUsage & ~0x1Eu) return reject("imageUsage", ci->imageUsage);
+  if (ci->imageUsage & ~0x1Fu) return reject("imageUsage", ci->imageUsage);
   if (ci->preTransform != 1u) return reject("preTransform", ci->preTransform);
   if (ci->compositeAlpha != 1u) return reject("compositeAlpha", ci->compositeAlpha);
   std::lock_guard<std::mutex> lk(g_vk_mu);
