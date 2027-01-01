@@ -336,6 +336,7 @@ extern "C" int trt_pe_is_managed(const u8* file, size_t file_size) {
 #include <mono/metadata/mono-config.h>
 #include <mono/metadata/object.h>
 #include <mono/metadata/exception.h>
+extern "C" void mono_threads_request_thread_dump(void);
 
 // WinRT MemoryManager for the watchdog memory line (patch 06): the UWP
 // app memory usage + limit. Inside the enclosing _WIN32 block.
@@ -1239,13 +1240,20 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     // freeze) and probes heap health each cycle: a hung malloc = the
     // CRT heap lock is held (H1). Per cycle: PROBE enter -> malloc ->
     // PROBE ok. If "enter" appears with no "ok", the heap is locked.
-    for (int i = 0; i < 40 && !wd_stop.load(); ++i) {
+    for (int i = 0; i < 200 && !wd_stop.load(); ++i) {
       std::this_thread::sleep_for(std::chrono::seconds(3));
       if (!wd_stop.load()) {
         char t[96];
         std::snprintf(t, sizeof(t), "TRACE watchdog: Main still running (%ds)",
                       (i + 1) * 3);
         trt_trace(t);
+        if (i == 9 || i == 29) {
+          // Hang diagnosis: managed stack of every Mono thread (main
+          // thread silent after SteamInput.Init on Terraria). Output
+          // routes via the Mono log handler into tiramisu.log.
+          trt_trace("TRACE watchdog: requesting Mono thread dump");
+          mono_threads_request_thread_dump();
+        }
         trt_trace("TRACE PROBE malloc enter");
         void* p = std::malloc(64);
         if (p) {

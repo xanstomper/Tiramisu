@@ -415,6 +415,13 @@ int ISteamInput_GetDeviceBindingRevision(u64 handle, int* major, int* minor) { (
 unsigned int ISteamInput_GetRemotePlaySessionID(u64 handle) { (void)handle; return 0; }
 unsigned short ISteamInput_GetSessionInputConfigurationSettings(void) { return 0; }
 void ISteamInput_SetDualSenseTriggerEffect(u64 handle, void* param) { (void)handle; (void)param; }
+int ISteamInput_SetInputActionManifestFilePath(const char* path) { char l[256]; std::snprintf(l,sizeof(l),"steam-door: SetInputActionManifestFilePath path=%.160s", path ? path : "(null)"); trt_core_log(l); return 1; }
+void ISteamInput_GetDigitalActionData(u64 handle, u64 action, void* data) { (void)handle; (void)action; if (data) memset(data, 0, 8); }
+void ISteamInput_GetAnalogActionData(u64 handle, u64 action, void* data) { (void)handle; (void)action; if (data) memset(data, 0, 16); }
+int ISteamInput_GetActionOriginFromXboxOrigin(int input_type, int origin) { (void)input_type; return origin; }
+const char* ISteamInput_GetGlyphPNGForActionOrigin(int origin, int size, int flags) { (void)origin; (void)size; (void)flags; return ""; }
+const char* ISteamInput_GetGlyphSVGForActionOrigin(int origin, int flags) { (void)origin; (void)flags; return ""; }
+const char* ISteamInput_GetGlyphForActionOrigin_Legacy(int origin) { (void)origin; return ""; }
 
 // ---- ISteamController (old Steamworks.NET names for the input API) ----
 int ISteamController_Init(void) {
@@ -1577,4 +1584,11 @@ uintptr_t SteamAPI_ISteamInput_GetDeviceBindingRevision(void* self, uintptr_t a,
 uintptr_t SteamAPI_ISteamInput_GetRemotePlaySessionID(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetRemotePlaySessionID)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamInput_GetSessionInputConfigurationSettings(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetSessionInputConfigurationSettings)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamInput_SetDualSenseTriggerEffect(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_SetDualSenseTriggerEffect)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_SetInputActionManifestFilePath(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_SetInputActionManifestFilePath)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetDigitalActionData(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetDigitalActionData)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetAnalogActionData(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetAnalogActionData)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetActionOriginFromXboxOrigin(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetActionOriginFromXboxOrigin)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetGlyphPNGForActionOrigin(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetGlyphPNGForActionOrigin)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetGlyphSVGForActionOrigin(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetGlyphSVGForActionOrigin)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetGlyphForActionOrigin_Legacy(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetGlyphForActionOrigin_Legacy)(a, b, c, d, e, f); }
 }  // extern "C"
