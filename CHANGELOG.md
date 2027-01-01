@@ -15,6 +15,10 @@
   so `Channel::getPosition(FMOD_TIMEUNIT_MS)` advances/pauses/seeks in real time.
   `tests/test_fmod_core2_cpp.cpp` exercises symbol resolution, MP3/OGG
   `createStream` decode, and the playback/position lifecycle offline.
+  Regenerated `src/trt/gen/gen_abi_arity.inc` so the PE32 dispatcher has an
+  exact wrapper arity for all 27 new C++ names on each of the three FMOD
+  module names, and corrected the existing Ex `Sound::getFormat`,
+  `System::playDSP` and `Channel::set3DAttributes` rows.
 - **Registry (fixes #24):** corrected the predefined HKEY table so
   `HKEY_CURRENT_CONFIG` is `0x80000005` and `0x80000004` is the live
   `HKEY_PERFORMANCE_DATA` pseudo-key (plus `HKEY_CURRENT_USER_LOCAL_SETTINGS`),
