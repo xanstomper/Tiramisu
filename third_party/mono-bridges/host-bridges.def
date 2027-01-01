@@ -1,10 +1,10 @@
 EXPORTS
-  FreeLibrary
-  GetProcAddress
-  LoadLibraryA
-  LoadLibraryW
-  LoadLibraryExA
-  LoadLibraryExW
+  FreeLibrary=trt_mono_k32_FreeLibrary
+  GetProcAddress=trt_mono_k32_GetProcAddress
+  LoadLibraryA=trt_mono_k32_LoadLibraryA
+  LoadLibraryW=trt_mono_k32_LoadLibraryW
+  LoadLibraryExA=trt_mono_k32_LoadLibraryExA
+  LoadLibraryExW=trt_mono_k32_LoadLibraryExW
   FMOD_ChannelGroup_AddDSP
   FMOD_ChannelGroup_AddFadePoint
   FMOD_ChannelGroup_AddGroup

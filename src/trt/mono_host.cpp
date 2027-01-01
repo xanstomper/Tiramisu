@@ -556,12 +556,14 @@ void* __stdcall trt_LoadLibraryExW(const u16* path, void* file, u32 flags);
 int __stdcall trt_FreeLibrary(void* handle);
 void* __stdcall trt_GetProcAddress(void* handle, const char* name);
 
-__declspec(dllexport) void* __stdcall LoadLibraryExW(const u16* path,
-                                                     void* file, u32 flags) {
+// Exported under their Win32 names via host-bridges.def aliases; internal
+// names avoid clashing with libloaderapi.h's dllimport declarations.
+void* __stdcall trt_mono_k32_LoadLibraryExW(const u16* path, void* file,
+                                            u32 flags) {
   return trt_LoadLibraryExW(path, file, flags);
 }
-__declspec(dllexport) void* __stdcall LoadLibraryExA(const char* path,
-                                                     void* file, u32 flags) {
+void* __stdcall trt_mono_k32_LoadLibraryExA(const char* path, void* file,
+                                            u32 flags) {
   if (!path) return trt_LoadLibraryExW(nullptr, file, flags);
   u16 wide[1024];
   size_t i = 0;
@@ -570,17 +572,16 @@ __declspec(dllexport) void* __stdcall LoadLibraryExA(const char* path,
   wide[i] = 0;
   return trt_LoadLibraryExW(wide, file, flags);
 }
-__declspec(dllexport) void* __stdcall LoadLibraryW(const u16* path) {
+void* __stdcall trt_mono_k32_LoadLibraryW(const u16* path) {
   return trt_LoadLibraryExW(path, nullptr, 0);
 }
-__declspec(dllexport) void* __stdcall LoadLibraryA(const char* path) {
-  return LoadLibraryExA(path, nullptr, 0);
+void* __stdcall trt_mono_k32_LoadLibraryA(const char* path) {
+  return trt_mono_k32_LoadLibraryExA(path, nullptr, 0);
 }
-__declspec(dllexport) int __stdcall FreeLibrary(void* handle) {
+int __stdcall trt_mono_k32_FreeLibrary(void* handle) {
   return trt_FreeLibrary(handle);
 }
-__declspec(dllexport) void* __stdcall GetProcAddress(void* handle,
-                                                     const char* name) {
+void* __stdcall trt_mono_k32_GetProcAddress(void* handle, const char* name) {
   return trt_GetProcAddress(handle, name);
 }
 }  // extern "C"
