@@ -52,6 +52,10 @@ required=(
   System.Numerics
   Mono.Security
   Mono.Btls.Interface
+  System.Windows.Forms
+  System.Drawing
+  System.Data
+  Accessibility
 )
 
 # Smallest real 4.5-profile assembly here is Mono.Btls.Interface.dll (~22 KB).

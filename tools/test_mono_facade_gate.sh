@@ -25,7 +25,8 @@ ok() { echo "PASS $1"; pass=$((pass + 1)); }
 no() { echo "FAIL $1"; fail=$((fail + 1)); }
 
 required=(mscorlib System System.Core System.Xml System.Configuration \
-          System.Security System.Numerics Mono.Security Mono.Btls.Interface)
+          System.Security System.Numerics Mono.Security Mono.Btls.Interface \
+          System.Windows.Forms System.Drawing System.Data Accessibility)
 
 # Minimal syntactically valid PE: MZ, e_lfanew at 0x3c -> PE\0\0 + COFF.
 write_pe() {
