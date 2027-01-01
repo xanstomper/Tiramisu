@@ -3758,6 +3758,11 @@ static i32 TRT_GUEST_ABI crt__dup2(i32 fd1, i32 fd2) {
   if (os) trt_crt_close_host(os, -1, nullptr); else if (of >= 0) trt_crt_close_host(nullptr, of, nullptr);
   return 0;
 }
+#ifdef _WIN32
+// UCRT declares _pipe only in the desktop partition; the symbol is present
+// in ucrt.lib and works for the guest's MSVCRT _pipe bridge.
+extern "C" int __cdecl _pipe(int* pfds, unsigned int psize, int textmode);
+#endif
 static i32 TRT_GUEST_ABI crt__pipe(i32* pfds, u32 psize, i32 textmode) {
   if (!pfds) { set_errno_from_host(EINVAL); return -1; }
   int h[2] = {-1, -1};
