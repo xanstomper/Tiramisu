@@ -6162,6 +6162,8 @@ int trt_bridge_register_registry(void) {
       {"CryptDestroyKey", (void*)&trt_CryptDestroyKey},
       {"CryptImportKey", (void*)&trt_CryptImportKey},
       {"CryptEncrypt", (void*)&trt_CryptEncrypt},
+      {"CryptSetKeyParam", (void*)&trt_CryptSetKeyParam},
+      {"CryptGetKeyParam", (void*)&trt_CryptGetKeyParam},
       {"CryptEnumProvidersW", (void*)&trt_CryptEnumProvidersW},
       {"CryptEnumProvidersA", (void*)&trt_CryptEnumProvidersA},
       {"CryptEnumProviderTypesW", (void*)&trt_CryptEnumProviderTypesW},

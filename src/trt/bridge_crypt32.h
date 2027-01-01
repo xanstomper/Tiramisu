@@ -57,6 +57,10 @@ int TRT_GUEST_ABI trt_CryptEncrypt(u64 key, u64 hash, int final, u32 flags,
 int TRT_GUEST_ABI trt_CryptDecrypt(u64 key, u64 hash, int final, u32 flags,
                                   u8* data, u32* size);
 int TRT_GUEST_ABI trt_CryptDestroyKey(u64 key);
+int TRT_GUEST_ABI trt_CryptSetKeyParam(u64 key, u32 param, const u8* value,
+                                       u32 flags);
+int TRT_GUEST_ABI trt_CryptGetKeyParam(u64 key, u32 param, u8* value,
+                                       u32* size, u32 flags);
 void trt_crypto_keys_reset(void);
 
 struct trt_crypt_blob {

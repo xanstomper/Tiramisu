@@ -17,20 +17,12 @@
 # abi class universe is gen_abi_arity.inc, not full Wine export lists.
 abi!advapi32!CryptDeriveKey
 abi!advapi32!CryptGenKey
-abi!advapi32!CryptGetKeyParam
-abi!advapi32!CryptSetKeyParam
 abi!api-ms-win-core-registry-l1-1-0!CryptDeriveKey
 abi!api-ms-win-core-registry-l1-1-0!CryptGenKey
-abi!api-ms-win-core-registry-l1-1-0!CryptGetKeyParam
-abi!api-ms-win-core-registry-l1-1-0!CryptSetKeyParam
 abi!api-ms-win-core-registry-l1-1-1!CryptDeriveKey
 abi!api-ms-win-core-registry-l1-1-1!CryptGenKey
-abi!api-ms-win-core-registry-l1-1-1!CryptGetKeyParam
-abi!api-ms-win-core-registry-l1-1-1!CryptSetKeyParam
 abi!api-ms-win-core-registry-l2-1-0!CryptDeriveKey
 abi!api-ms-win-core-registry-l2-1-0!CryptGenKey
-abi!api-ms-win-core-registry-l2-1-0!CryptGetKeyParam
-abi!api-ms-win-core-registry-l2-1-0!CryptSetKeyParam
 spec!comctl32!AddMRUData
 spec!comctl32!AddMRUStringA
 spec!comctl32!AddMRUStringW

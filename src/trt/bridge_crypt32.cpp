@@ -351,17 +351,28 @@ bool valid_der_blob(const trt_crypt_blob& blob) {
   return blob.size <= 16 * 1024 * 1024 && (blob.bytes || !blob.size);
 }
 
-#ifdef _WIN32
+// The CryptoAPI key object is kept on every platform: the offline gate
+// exercises CryptSetKeyParam/GetKeyParam and the AES-CBC vector with the
+// software AES below, while the console keeps the raw key material so the
+// IV and key length can be reported back before/after BCrypt owns the key.
 struct legacy_key {
+#ifdef _WIN32
   BCRYPT_ALG_HANDLE algorithm = nullptr;
   BCRYPT_KEY_HANDLE key = nullptr;
+#endif
   u64 handle = 0;
-  u32 rsa_bytes = 0;
+  u32 rsa_bytes = 0;            // RSA modulus bytes (0 for AES)
+  u32 aes_bytes = 0;            // AES key bytes (0 for RSA)
+  u32 key_bits = 0;             // AES key bits (128/192/256)
+  bool is_rsa = false;
+  std::vector<u8> aes_key;      // raw AES key bytes (offline CBC + KP_KEYLEN)
   std::array<u8, 16> iv{};
 
   void reset() {
+#ifdef _WIN32
     if (key) ::BCryptDestroyKey(key);
     if (algorithm) ::BCryptCloseAlgorithmProvider(algorithm, 0);
+#endif
     *this = {};
   }
 };
@@ -377,6 +388,7 @@ legacy_key* find_legacy_key(u64 handle) {
   return it == g_legacy_keys.end() ? nullptr : &*it;
 }
 
+#ifdef _WIN32
 bool import_rsa(legacy_key& slot, const rsa_public_blob& key) {
   u8 exponent[4];
   store_be32(exponent, key.exponent);
@@ -667,35 +679,113 @@ int TRT_GUEST_ABI trt_CryptImportKey(u64 provider, const u8* data, u32 size,
   } else {
     return crypto_fail(crypto_bad_type);
   }
-#ifdef _WIN32
   std::lock_guard lock(g_legacy_key_mutex);
   const auto slot = std::find_if(g_legacy_keys.begin(), g_legacy_keys.end(),
       [](const legacy_key& entry) { return entry.handle == 0; });
   if (slot == g_legacy_keys.end() || g_next_legacy_key > 0xC7ffffffu) return crypto_fail(8);
-  if (!(rsa ? import_rsa(*slot, public_blob) : import_aes(*slot, data + 12, aes_bytes))) {
+  bool ok = true;
+  if (rsa) {
+    slot->is_rsa = true;
+    slot->rsa_bytes = public_blob.bits / 8;
+#ifdef _WIN32
+    ok = import_rsa(*slot, public_blob);
+#endif
+  } else {
+    slot->aes_bytes = aes_bytes;
+    slot->key_bits = aes_bytes * 8;
+    slot->aes_key.assign(data + 12, data + 12 + aes_bytes);
+#ifdef _WIN32
+    ok = import_aes(*slot, data + 12, aes_bytes);
+#endif
+  }
+  if (!ok) {
     slot->reset();
     return crypto_fail(crypto_bad_data);
   }
   slot->handle = g_next_legacy_key++;
   *key = slot->handle;
   return 1;
-#else
-  return crypto_fail(crypto_no_backend);
-#endif
+}
+
+// CryptoAPI key parameters. Only the two the AES-CBC path needs are
+// honoured (KP_IV and KP_MODE=CBC); anything else fails visibly with
+// NTE_BAD_TYPE instead of silently pretending to apply it.
+int TRT_GUEST_ABI trt_CryptSetKeyParam(u64 hKey, u32 param, const u8* value,
+                                       u32 flags) {
+  if (!value) return crypto_fail(k_err_invalid_parameter);
+  if (flags) return crypto_fail(crypto_bad_flags);
+  std::lock_guard lock(g_legacy_key_mutex);
+  auto* key = find_legacy_key(hKey);
+  if (!key) return crypto_fail(crypto_bad_key);
+  switch (param) {
+    case 1: {  // KP_IV
+      if (key->is_rsa) return crypto_fail(crypto_bad_type);
+      memcpy(key->iv.data(), value, key->iv.size());
+      return 1;
+    }
+    case 4: {  // KP_MODE: DWORD; only CRYPT_MODE_CBC (1) is implemented
+      u32 mode = 0;
+      memcpy(&mode, value, sizeof(mode));
+      return mode == 1u ? 1 : crypto_fail(crypto_bad_type);
+    }
+    default:
+      return crypto_fail(crypto_bad_type);
+  }
+}
+
+int TRT_GUEST_ABI trt_CryptGetKeyParam(u64 hKey, u32 param, u8* value,
+                                       u32* size, u32 flags) {
+  if (!size) return crypto_fail(k_err_invalid_parameter);
+  if (flags) return crypto_fail(crypto_bad_flags);
+  std::lock_guard lock(g_legacy_key_mutex);
+  auto* key = find_legacy_key(hKey);
+  if (!key) return crypto_fail(crypto_bad_key);
+  const auto write_blob = [&](const void* src, u32 n) -> int {
+    if (!value) { *size = n; return 1; }
+    if (*size < n) { *size = n; return crypto_fail(234); }
+    memcpy(value, src, n);
+    *size = n;
+    return 1;
+  };
+  switch (param) {
+    case 1: {  // KP_IV
+      if (key->is_rsa) return crypto_fail(crypto_bad_type);
+      return write_blob(key->iv.data(), (u32)key->iv.size());
+    }
+    case 4: {  // KP_MODE
+      const u32 mode = 1u;  // CRYPT_MODE_CBC
+      return write_blob(&mode, sizeof(mode));
+    }
+    case 7: {  // KP_ALGID
+      const u32 alg = key->is_rsa
+          ? 0xa400u  // CALG_RSA_KEYX
+          : 0x660eu + (key->key_bits / 8 - 16u) / 8u;
+      return write_blob(&alg, sizeof(alg));
+    }
+    case 8: {  // KP_BLOCKLEN
+      const u32 block = key->is_rsa ? 0u : 16u;
+      return write_blob(&block, sizeof(block));
+    }
+    case 9:    // KP_KEYLEN
+    case 19: { // KP_EFFECTIVE_KEYLEN
+      return write_blob(&key->key_bits, sizeof(key->key_bits));
+    }
+    default:
+      return crypto_fail(crypto_bad_type);
+  }
 }
 
 int TRT_GUEST_ABI trt_CryptEncrypt(u64 handle, u64 hash, int final, u32 flags,
                                   u8* data, u32* size, u32 capacity) {
   if (!size) return crypto_fail(k_err_invalid_parameter);
   if (hash) return crypto_fail(crypto_bad_hash);
-#ifdef _WIN32
   std::lock_guard lock(g_legacy_key_mutex);
   auto* key = find_legacy_key(handle);
   if (!key) return crypto_fail(crypto_bad_key);
   const u32 in = *size;
   u32 required;
-  ULONG written = 0;
-  if (key->rsa_bytes) {
+  u32 written = 0;
+  if (key->is_rsa) {
     if (flags & ~0x40u) return crypto_fail(crypto_bad_flags);  // CRYPT_OAEP
     required = key->rsa_bytes;
     const u32 overhead = flags ? 42 : 11;
@@ -705,6 +795,7 @@ int TRT_GUEST_ABI trt_CryptEncrypt(u64 handle, u64 hash, int final, u32 flags,
       *size = required;
       return data ? crypto_fail(234) : 1;
     }
+#ifdef _WIN32
     std::array<u8, 2048> cipher{};
     BCRYPT_OAEP_PADDING_INFO oaep{BCRYPT_SHA1_ALGORITHM, nullptr, 0};
     if (::BCryptEncrypt(key->key, data, in, flags ? &oaep : nullptr, nullptr, 0,
@@ -712,6 +803,9 @@ int TRT_GUEST_ABI trt_CryptEncrypt(u64 handle, u64 hash, int final, u32 flags,
       return crypto_fail(crypto_bad_data);
     // CryptoAPI represents RSA ciphertext in little-endian order.
     std::reverse_copy(cipher.data(), cipher.data() + written, data);
+#else
+    return crypto_fail(crypto_no_backend);
+#endif
   } else {
     if (flags) return crypto_fail(crypto_bad_flags);
     if ((!final && in % 16) || (final && in > UINT32_MAX - 16))
@@ -723,18 +817,34 @@ int TRT_GUEST_ABI trt_CryptEncrypt(u64 handle, u64 hash, int final, u32 flags,
     }
     if (!required) return 1;
     auto iv = key->iv;
+#ifdef _WIN32
+    ULONG bc_written = 0;
     if (::BCryptEncrypt(key->key, data, in, nullptr, iv.data(), sizeof(iv),
-                        data, capacity, &written, final ? BCRYPT_BLOCK_PADDING : 0) < 0)
+                        data, capacity, &bc_written, final ? BCRYPT_BLOCK_PADDING : 0) < 0)
       return crypto_fail(crypto_bad_data);
+    written = bc_written;
     if (final) key->iv.fill(0);
     else memcpy(key->iv.data(), data + written - key->iv.size(), key->iv.size());
+#else
+    const aes_key ek = aes_expand(key->aes_key.data(), key->aes_bytes);
+    if (final) {
+      const u8 p = (u8)(required - in);
+      memset(data + in, p, p);
+    }
+    for (u32 off = 0; off < required; off += 16) {
+      u8 block[16], out[16];
+      for (int i = 0; i < 16; ++i) block[i] = (u8)(data[off + i] ^ iv[i]);
+      aes_encrypt_block(ek, block, out);
+      memcpy(iv.data(), out, 16);
+      memcpy(data + off, out, 16);
+    }
+    written = required;
+    if (final) key->iv.fill(0);
+    else key->iv = iv;
+#endif
   }
   *size = written;
   return 1;
-#else
-  (void)handle; (void)final; (void)flags; (void)data; (void)capacity;
-  return crypto_fail(crypto_no_backend);
-#endif
 }
 
 int TRT_GUEST_ABI trt_CryptDecrypt(u64 handle, u64 hash, int final, u32 flags,
@@ -742,47 +852,58 @@ int TRT_GUEST_ABI trt_CryptDecrypt(u64 handle, u64 hash, int final, u32 flags,
   if (!size || !data) return crypto_fail(k_err_invalid_parameter);
   if (hash) return crypto_fail(crypto_bad_hash);
   if (flags) return crypto_fail(crypto_bad_flags);
-#ifdef _WIN32
   std::lock_guard lock(g_legacy_key_mutex);
   auto* key = find_legacy_key(handle);
-  if (!key || key->rsa_bytes) return crypto_fail(crypto_bad_key);
+  if (!key || key->is_rsa) return crypto_fail(crypto_bad_key);
   if (*size % 16 || (final && !*size)) return crypto_fail(crypto_bad_data);
   if (!*size) return 1;
   auto iv = key->iv;
   std::array<u8, 16> next_iv;
   memcpy(next_iv.data(), data + *size - next_iv.size(), next_iv.size());
-  ULONG written = 0;
+  u32 written = 0;
+#ifdef _WIN32
+  ULONG bc_written = 0;
   if (::BCryptDecrypt(key->key, data, *size, nullptr, iv.data(), sizeof(iv),
-                      data, *size, &written, final ? BCRYPT_BLOCK_PADDING : 0) < 0)
+                      data, *size, &bc_written, final ? BCRYPT_BLOCK_PADDING : 0) < 0)
     return crypto_fail(crypto_bad_data);
+  written = bc_written;
+#else
+  const aes_key ek = aes_expand(key->aes_key.data(), key->aes_bytes);
+  for (u32 off = 0; off < *size; off += 16) {
+    u8 block[16], out[16];
+    memcpy(block, data + off, 16);
+    aes_decrypt_block(ek, block, out);
+    for (int i = 0; i < 16; ++i) out[i] ^= iv[i];
+    memcpy(iv.data(), block, 16);
+    memcpy(data + off, out, 16);
+  }
+  written = *size;
+  if (final) {
+    const u32 p = data[*size - 1];
+    if (p == 0 || p > 16 || p > *size) return crypto_fail(crypto_bad_data);
+    for (u32 i = *size - p; i < *size; ++i)
+      if (data[i] != p) return crypto_fail(crypto_bad_data);
+    written = *size - p;
+  }
+#endif
   if (final) key->iv.fill(0);
   else key->iv = next_iv;
   *size = written;
   return 1;
-#else
-  (void)handle; (void)final;
-  return crypto_fail(crypto_no_backend);
-#endif
 }
 
 int TRT_GUEST_ABI trt_CryptDestroyKey(u64 handle) {
-#ifdef _WIN32
   std::lock_guard lock(g_legacy_key_mutex);
   if (auto* key = find_legacy_key(handle)) {
     key->reset();
     return 1;
   }
-#else
-  (void)handle;
-#endif
   return crypto_fail(crypto_bad_key);
 }
 
 void trt_crypto_keys_reset(void) {
-#ifdef _WIN32
   std::lock_guard lock(g_legacy_key_mutex);
   for (auto& key : g_legacy_keys) key.reset();
-#endif
 }
 
 int TRT_GUEST_ABI trt_CryptEncodeObject(u32 encoding, const char* type,

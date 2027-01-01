@@ -2328,6 +2328,122 @@ extern "C" int TRT_GUEST_ABI trt_CryptDecrypt(u64, u64, int, u32, u8*, u32*);
 extern "C" int TRT_GUEST_ABI trt_CryptDestroyKey(u64);
 extern "C" int TRT_GUEST_ABI trt_CryptExportKey(u64, u64, u32, u32, u8*, u32*);
 extern "C" int TRT_GUEST_ABI trt_CryptSetKeyParam(u64, u32, const u8*, u32);
+extern "C" int TRT_GUEST_ABI trt_CryptGetKeyParam(u64, u32, u8*, u32*, u32);
+
+// advapi32 CryptoAPI AES-CBC end to end. The ULTRAKILL/Muck exit-127 rows
+// named CryptImportKey + CryptEncrypt falling through to the OS; Unity's
+// path sets the IV with CryptSetKeyParam(KP_IV) in between, which was not
+// bridged at all (it had an ABI entry and a coverage-gap baseline line but
+// no implementation). Import a PLAINTEXTKEYBLOB, set the IV, run the NIST
+// SP 800-38A AES-256-CBC vector, round-trip PKCS#7 padding, and check the
+// honest-failure paths.
+static void test_advapi32_crypto_key_params() {
+  auto import = resolve_fn<decltype(&trt_CryptImportKey)>("advapi32.dll",
+                                                          "CryptImportKey");
+  auto encrypt = resolve_fn<decltype(&trt_CryptEncrypt)>("advapi32.dll",
+                                                         "CryptEncrypt");
+  auto decrypt = resolve_fn<decltype(&trt_CryptDecrypt)>("advapi32.dll",
+                                                         "CryptDecrypt");
+  auto set_param = resolve_fn<decltype(&trt_CryptSetKeyParam)>(
+      "advapi32.dll", "CryptSetKeyParam");
+  auto get_param = resolve_fn<decltype(&trt_CryptGetKeyParam)>(
+      "advapi32.dll", "CryptGetKeyParam");
+  auto destroy = resolve_fn<decltype(&trt_CryptDestroyKey)>(
+      "advapi32.dll", "CryptDestroyKey");
+  check(import && encrypt && decrypt && set_param && get_param && destroy,
+        "advapi32 CryptoAPI key surface resolves");
+  if (!import || !encrypt || !decrypt || !set_param || !get_param || !destroy)
+    return;
+
+  // NIST SP 800-38A F.2.5 AES-256-CBC.
+  static const u8 key[32] = {
+      0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0,
+      0x85, 0x7d, 0x77, 0x81, 0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7,
+      0x2d, 0x98, 0x10, 0xa3, 0x09, 0x14, 0xdf, 0xf4};
+  static const u8 iv[16] = {
+      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+      0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
+  static const u8 plain[64] = {
+      0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11,
+      0x73, 0x93, 0x17, 0x2a, 0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c,
+      0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf, 0x8e, 0x51, 0x30, 0xc8, 0x1c, 0x46,
+      0xa3, 0x5c, 0xe4, 0x11, 0xe5, 0xfb, 0xc1, 0x19, 0x1a, 0x0a, 0x52, 0xef,
+      0xf6, 0x9f, 0x24, 0x45, 0xdf, 0x4f, 0x9b, 0x17, 0xad, 0x2b, 0x41, 0x7b,
+      0xe6, 0x6c, 0x37, 0x10};
+  static const u8 cipher[64] = {
+      0xf5, 0x8c, 0x4c, 0x04, 0xd6, 0xe5, 0xf1, 0xba, 0x77, 0x9e, 0xab, 0xfb,
+      0x5f, 0x7b, 0xfb, 0xd6, 0x9c, 0xfc, 0x4e, 0x96, 0x7e, 0xdb, 0x80, 0x8d,
+      0x67, 0x9f, 0x77, 0x7b, 0xc6, 0x70, 0x2c, 0x7d, 0x39, 0xf2, 0x33, 0x69,
+      0xa9, 0xd9, 0xba, 0xcf, 0xa5, 0x30, 0xe2, 0x63, 0x04, 0x23, 0x14, 0x61,
+      0xb2, 0xeb, 0x05, 0xe2, 0xc3, 0x9b, 0xe9, 0xfc, 0xda, 0x6c, 0x19, 0x07,
+      0x8c, 0x6a, 0x9d, 0x1b};
+
+  u8 blob[12 + sizeof(key)];
+  blob[0] = 8; blob[1] = 2; blob[2] = 0; blob[3] = 0;  // PLAINTEXTKEYBLOB, CUR_BLOB_VERSION
+  const u32 alg = 0x6610;  // CALG_AES_256
+  blob[4] = (u8)alg; blob[5] = (u8)(alg >> 8); blob[6] = (u8)(alg >> 16);
+  blob[7] = (u8)(alg >> 24);
+  const u32 key_len = (u32)sizeof(key);
+  blob[8] = (u8)key_len; blob[9] = (u8)(key_len >> 8);
+  blob[10] = (u8)(key_len >> 16); blob[11] = (u8)(key_len >> 24);
+  memcpy(blob + 12, key, sizeof(key));
+  u64 hkey = 0;
+  check(import(0xc4190001u, blob, sizeof(blob), 0, 0, &hkey) && hkey != 0,
+        "advapi32 imports an AES-256 PLAINTEXTKEYBLOB");
+  if (!hkey) return;
+
+  check(set_param(hkey, 1, iv, 0) == 1,
+        "CryptSetKeyParam(KP_IV) accepts a 16-byte IV");
+  u8 iv_out[16]{};
+  u32 iv_len = sizeof(iv_out);
+  check(get_param(hkey, 1, iv_out, &iv_len, 0) == 1 && iv_len == 16 &&
+            memcmp(iv_out, iv, 16) == 0,
+        "CryptGetKeyParam(KP_IV) reads the IV back");
+
+  u8 buf[64];
+  memcpy(buf, plain, sizeof(plain));
+  u32 len = sizeof(plain);
+  check(encrypt(hkey, 0, 0, 0, buf, &len, sizeof(buf)) == 1 && len == 64 &&
+            memcmp(buf, cipher, sizeof(cipher)) == 0,
+        "CryptEncrypt matches the NIST AES-256-CBC vector after KP_IV");
+  check(set_param(hkey, 1, iv, 0) == 1, "reset the IV before decrypting");
+  len = sizeof(cipher);
+  check(decrypt(hkey, 0, 0, 0, buf, &len) == 1 && len == 64 &&
+            memcmp(buf, plain, sizeof(plain)) == 0,
+        "CryptDecrypt round-trips the NIST AES-256-CBC vector");
+
+  // PKCS#7: final=TRUE pads to the next full block and strips on decrypt.
+  check(set_param(hkey, 1, iv, 0) == 1, "reset the IV for the padded round trip");
+  u8 pad_buf[64];
+  memcpy(pad_buf, plain, 32);
+  len = 32;
+  check(encrypt(hkey, 0, 1, 0, pad_buf, &len, sizeof(pad_buf)) == 1 && len == 48,
+        "CryptEncrypt(final) pads 32 bytes to a 48-byte block");
+  check(set_param(hkey, 1, iv, 0) == 1, "reset the IV after final encryption");
+  check(decrypt(hkey, 0, 1, 0, pad_buf, &len) == 1 && len == 32 &&
+            memcmp(pad_buf, plain, 32) == 0,
+        "CryptDecrypt(final) strips PKCS#7 padding");
+
+  u32 bits = 0;
+  u32 bits_len = sizeof(bits);
+  check(get_param(hkey, 9, (u8*)&bits, &bits_len, 0) == 1 && bits == 256,
+        "CryptGetKeyParam(KP_KEYLEN) reports 256 bits");
+
+  trt_SetLastError(0);
+  check(set_param(0, 1, iv, 0) == 0 && trt_GetLastError() == 0x80090003u,
+        "CryptSetKeyParam rejects an unknown key handle");
+  check(set_param(hkey, 9999, iv, 0) == 0 && trt_GetLastError() == 0x8009000au,
+        "CryptSetKeyParam rejects an unsupported parameter");
+  check(set_param(hkey, 1, iv, 0x8000u) == 0 &&
+            trt_GetLastError() == 0x80090009u,
+        "CryptSetKeyParam rejects unsupported flags");
+  u32 short_len = 4;
+  check(get_param(hkey, 1, iv_out, &short_len, 0) == 0 && short_len == 16 &&
+            trt_GetLastError() == 234u,
+        "CryptGetKeyParam reports the required IV size without writing");
+
+  check(destroy(hkey) == 1, "CryptDestroyKey releases the key");
+}
 
 // ntdll!LdrGetProcedureAddress: the loader path UnityPlayer actually uses.
 // Resolves through the bridge (synthetic kernel32 handle here), returns
@@ -17610,6 +17726,7 @@ int main(int argc, char** argv) {
   test_oledlg_module();
   test_unity_loader_and_crypto();
   test_pe32_loader_and_crypto_layout();
+  test_advapi32_crypto_key_params();
   test_ldr_get_procedure_address();
   test_batch3_small_sets();
   test_batch67_crt_d3dx();
