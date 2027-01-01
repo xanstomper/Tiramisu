@@ -2,6 +2,22 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Media Foundation (`mfplat.dll` / `mfreadwrite.dll`):** implement the surface
+  Unity `VideoPlayer` and Unreal `WmfMedia` drive for cutscenes. `MFPutWorkItem`
+  and `MFPutWorkItem2` now queue onto real worker queues that invoke
+  `IMFAsyncCallback::Invoke` with the caller's state and honour priority;
+  they also accept the predefined `MFASYNC_CALLBACK_QUEUE_*` ids, which are
+  kept clear of allocated ids. `MFAllocateSerialWorkQueue` runs items strictly
+  one at a time and `MFUnlockWorkQueue` drains and joins its queue.
+  `MFCreateDXGIDeviceManager`
+  exposes the Windows SDK `IMFDXGIDeviceManager` vtable order
+  (`CloseDeviceHandle`/`GetVideoService`/`LockDevice`/`OpenDeviceHandle`/
+  `ResetDevice`/`TestDevice`/`UnlockDevice`) with per-manager reset tokens
+  and real device reference counting, and `MFTEnumEx` returns zero transforms
+  cleanly (`S_OK`, null array, count 0). `IMFSourceReader::ReadSample` keeps
+  signalling `MF_SOURCE_READERF_ENDOFSTREAM` for undecodable video so titles
+  skip logos/cutscenes instead of spinning. Verified offline by
+  `tests/test_mf_steam_impl.cpp`; not yet verified on Xbox hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

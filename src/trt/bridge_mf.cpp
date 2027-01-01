@@ -24,7 +24,12 @@
 #include "thunk.h"
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +52,6 @@
 namespace {
 
 constexpr i32 S_OK_ = 0;
-constexpr i32 E_NOINTERFACE_ = (i32)0x80004002u;
 constexpr i32 E_POINTER_ = (i32)0x80004003u;
 constexpr i32 E_INVALIDARG_ = (i32)0x80070057u;
 constexpr i32 E_NOTIMPL_ = (i32)0x80004001u;
@@ -56,6 +60,8 @@ constexpr i32 MF_E_INVALIDINDEX_ = (i32)0xC00D36E7u;
 constexpr i32 MF_E_NO_MORE_TYPES_ = (i32)0xC00D36B9u;
 constexpr i32 MF_E_INVALIDMEDIATYPE_ = (i32)0xC00D36B4u;
 constexpr i32 MF_E_UNSUPPORTED_BYTESTREAM_TYPE_ = (i32)0xC00D36C4u;
+constexpr i32 MF_E_NOT_INITIALIZED_ = (i32)0xC00D36B6u;
+constexpr i32 MF_E_INVALIDWORKQUEUE_ = (i32)0xC00D36F4u;
 constexpr i32 E_FILE_NOT_FOUND_ = (i32)0x80070002u;  // HRESULT_FROM_WIN32(2)
 
 // Well-known MF GUIDs
@@ -809,9 +815,25 @@ const void* g_mfasync_vtbl[8] = {
 struct mf_dxgi_mgr {
   const void** vtbl = nullptr;
   std::atomic<u32> ref{1};
+  std::mutex mu;
   void* device = nullptr;
-  u32 token = 1;
+  u32 token = 0;
 };
+std::atomic<u32> g_mf_dxgi_token_next{1};
+
+// The stored device is a guest COM object: AddRef/Release and QueryInterface
+// must cross the host->guest thunk rather than a host function-pointer call.
+static void dm_addref_device(void* unk) {
+  if (!unk) return;
+  const void** vt = *(const void***)unk;
+  if (vt && vt[1]) trt_call_guest((void*)vt[1], (u64)(uintptr_t)unk, 0, 0, 0);
+}
+static void dm_release_device(void* unk) {
+  if (!unk) return;
+  const void** vt = *(const void***)unk;
+  if (vt && vt[2]) trt_call_guest((void*)vt[2], (u64)(uintptr_t)unk, 0, 0, 0);
+}
+
 i32 TRT_GUEST_ABI mfdm_QI(void* s, const u8*, void** out) {
   if (!out) return E_POINTER_;
   *out = s;
@@ -824,39 +846,90 @@ u32 TRT_GUEST_ABI mfdm_AddRef(void* s) {
 u32 TRT_GUEST_ABI mfdm_Release(void* s) {
   auto* m = (mf_dxgi_mgr*)s;
   const u32 c = m->ref.fetch_sub(1, std::memory_order_acq_rel) - 1u;
-  if (c == 0) delete m;
+  if (c == 0) {
+    void* dev = nullptr;
+    {
+      std::lock_guard<std::mutex> lk(m->mu);
+      dev = m->device;
+      m->device = nullptr;
+    }
+    dm_release_device(dev);
+    delete m;
+  }
   return c;
 }
-i32 TRT_GUEST_ABI mfdm_CloseDeviceHandle(void*, void*) { return S_OK_; }
-i32 TRT_GUEST_ABI mfdm_GetVideoService(void* s, void* h, const u8* riid, void** out) {
-  (void)h; (void)riid;
-  if (!out) return E_POINTER_;
-  *out = ((mf_dxgi_mgr*)s)->device;
-  return *out ? S_OK_ : E_NOINTERFACE_;
-}
-i32 TRT_GUEST_ABI mfdm_LockDevice(void* s, void* h, const u8* riid, void** out, int) {
-  (void)h; (void)riid;
-  if (!out) return E_POINTER_;
-  *out = ((mf_dxgi_mgr*)s)->device;
-  return *out ? S_OK_ : E_NOTIMPL_;
-}
-i32 TRT_GUEST_ABI mfdm_OpenDeviceHandle(void*, void** ph) {
-  if (ph) *ph = (void*)(uintptr_t)0x4D46D001ULL;
-  return S_OK_;
-}
 i32 TRT_GUEST_ABI mfdm_ResetDevice(void* s, void* dev, u32 tok) {
-  ((mf_dxgi_mgr*)s)->device = dev;
-  ((mf_dxgi_mgr*)s)->token = tok;
+  auto* m = (mf_dxgi_mgr*)s;
+  if (tok != m->token || !dev) return E_INVALIDARG_;
+  dm_addref_device(dev);
+  void* old = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(m->mu);
+    old = m->device;
+    m->device = dev;
+  }
+  dm_release_device(old);
   return S_OK_;
 }
-i32 TRT_GUEST_ABI mfdm_TestDevice(void*, void*) { return S_OK_; }
+i32 TRT_GUEST_ABI mfdm_OpenDeviceHandle(void* s, void** ph) {
+  (void)s;
+  if (!ph) return E_POINTER_;
+  *ph = (void*)(uintptr_t)0x4D46D001ULL;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI mfdm_CloseDeviceHandle(void*, void*) { return S_OK_; }
+i32 TRT_GUEST_ABI mfdm_TestDevice(void* s, void*) {
+  auto* m = (mf_dxgi_mgr*)s;
+  std::lock_guard<std::mutex> lk(m->mu);
+  return m->device ? S_OK_ : MF_E_NOT_INITIALIZED_;
+}
+static i32 mf_dxgi_get_interface(void* s, const u8* riid, void** out) {
+  if (!out) return E_POINTER_;
+  *out = nullptr;
+  auto* m = (mf_dxgi_mgr*)s;
+  void* dev = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(m->mu);
+    dev = m->device;
+    dm_addref_device(dev);
+  }
+  if (!dev) return MF_E_NOT_INITIALIZED_;
+  if (riid) {
+    const void** vt = *(const void***)dev;
+    if (vt && vt[0]) {
+      void* iface = nullptr;
+      const u64 hr = trt_call_guest((void*)vt[0], (u64)(uintptr_t)dev,
+                                    (u64)(uintptr_t)riid,
+                                    (u64)(uintptr_t)&iface, 0);
+      dm_release_device(dev);
+      if ((i32)(u32)hr < 0) return (i32)(u32)hr;
+      *out = iface;
+      return S_OK_;
+    }
+  }
+  *out = dev;
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI mfdm_LockDevice(void* s, void* h, const u8* riid, void** out,
+                                  int) {
+  (void)h;
+  return mf_dxgi_get_interface(s, riid, out);
+}
 i32 TRT_GUEST_ABI mfdm_UnlockDevice(void*, void*, int) { return S_OK_; }
+i32 TRT_GUEST_ABI mfdm_GetVideoService(void* s, void* h, const u8* riid,
+                                       void** out) {
+  (void)h;
+  return mf_dxgi_get_interface(s, riid, out);
+}
+// Vtable order is the Windows SDK mfobjects.h IMFDXGIDeviceManager order:
+// IUnknown, then CloseDeviceHandle, GetVideoService, LockDevice,
+// OpenDeviceHandle, ResetDevice, TestDevice, UnlockDevice.
 const void* g_mfdxmgr_vtbl[10] = {
-    (const void*)&mfdm_QI, (const void*)&mfdm_AddRef, (const void*)&mfdm_Release,
-    (const void*)&mfdm_CloseDeviceHandle, (const void*)&mfdm_GetVideoService,
-    (const void*)&mfdm_LockDevice, (const void*)&mfdm_OpenDeviceHandle,
-    (const void*)&mfdm_ResetDevice, (const void*)&mfdm_TestDevice,
-    (const void*)&mfdm_UnlockDevice,
+    (const void*)&mfdm_QI, (const void*)&mfdm_AddRef,
+    (const void*)&mfdm_Release, (const void*)&mfdm_CloseDeviceHandle,
+    (const void*)&mfdm_GetVideoService, (const void*)&mfdm_LockDevice,
+    (const void*)&mfdm_OpenDeviceHandle, (const void*)&mfdm_ResetDevice,
+    (const void*)&mfdm_TestDevice, (const void*)&mfdm_UnlockDevice,
 };
 
 // ============================================================================
@@ -1331,7 +1404,6 @@ const void* g_mfsr_vtbl[13] = {
 // ============================================================================
 // DLL Exports
 // ============================================================================
-std::atomic<u32> g_mf_wq_next{1};
 
 // Fix 1a probe: does the console host itself ship Media Foundation?
 // Runs once, on the first MFStartup / CreateSourceReader, and only logs:
@@ -1400,16 +1472,159 @@ i32 TRT_GUEST_ABI mf_MFStartup(u32 version, u32 flags) {
 i32 TRT_GUEST_ABI mf_MFShutdown(void) { return S_OK_; }
 i32 TRT_GUEST_ABI mf_MFLockPlatform(void) { return S_OK_; }
 i32 TRT_GUEST_ABI mf_MFUnlockPlatform(void) { return S_OK_; }
-i32 TRT_GUEST_ABI mf_MFAllocateWorkQueue(u32* pq) {
+i32 TRT_GUEST_ABI mf_MFCreateAsyncResult(void* obj, void* cb, void* state,
+                                         void** out);
+struct mf_work_item {
+  i32 priority = 0;
+  void* cb = nullptr;
+  void* result = nullptr;
+};
+struct mf_work_queue {
+  std::mutex mu;
+  std::condition_variable cv;
+  std::deque<mf_work_item> items;
+  std::thread worker;
+  bool stop = false;
+};
+struct mf_wq_registry {
+  std::mutex mu;
+  std::map<u32, std::shared_ptr<mf_work_queue>> queues;
+  // MFASYNC_CALLBACK_QUEUE_* occupies the low ids (0..7) and the private
+  // mask is 0xffff0000, so allocated ids start above the constants but
+  // below the private range.
+  u32 next_id = 0x1000;
+};
+static mf_wq_registry& mf_wq_reg() {
+  static mf_wq_registry* r = new mf_wq_registry();
+  return *r;
+}
+// MFPutWorkItem* accepts either an allocated queue id or one of the
+// MFASYNC_CALLBACK_QUEUE_* values (UNDEFINED=0, STANDARD=1, RT=2, IO=3,
+// TIMER=4, LONG_FUNCTION=7, ALL=0xffffffff). Those predefined queues have
+// no caller-owned lifetime, so they share one lazily-started worker and are
+// never freed.
+static bool mf_wq_is_predefined(u32 qid) {
+  return qid <= 4u || qid == 7u || qid == 0xFFFFFFFFu;
+}
+static void mf_wq_worker(mf_work_queue* q) {
+  for (;;) {
+    mf_work_item it;
+    {
+      std::unique_lock<std::mutex> lk(q->mu);
+      q->cv.wait(lk, [q] { return q->stop || !q->items.empty(); });
+      if (q->items.empty()) {
+        if (q->stop) return;
+        continue;
+      }
+      it = q->items.front();
+      q->items.pop_front();
+    }
+    if (it.cb) {
+      const void** vt = *(const void***)it.cb;
+      if (vt && vt[4]) {
+        trt_call_guest((void*)vt[4], (u64)(uintptr_t)it.cb,
+                       (u64)(uintptr_t)it.result, 0, 0);
+      }
+    }
+    if (it.result) mfar_Release(it.result);
+    attr_release_unk(it.cb);
+  }
+}
+static mf_work_queue* mf_wq_predefined() {
+  static mf_work_queue* q = [] {
+    auto* nq = new mf_work_queue();
+    nq->worker = std::thread(mf_wq_worker, nq);
+    return nq;
+  }();
+  return q;
+}
+static i32 mf_wq_alloc(u32* pq) {
   if (!pq) return E_POINTER_;
-  *pq = g_mf_wq_next.fetch_add(1, std::memory_order_relaxed);
+  auto q = std::make_shared<mf_work_queue>();
+  q->worker = std::thread(mf_wq_worker, q.get());
+  auto& reg = mf_wq_reg();
+  u32 id = 0;
+  {
+    std::lock_guard<std::mutex> lk(reg.mu);
+    id = reg.next_id++;
+    if (id == 0) id = reg.next_id++;
+    reg.queues.emplace(id, q);
+  }
+  *pq = id;
   return S_OK_;
 }
-i32 TRT_GUEST_ABI mf_MFAllocateWorkQueueEx(u32, u32* pq) {
-  return mf_MFAllocateWorkQueue(pq);
+static i32 mf_wq_put(u32 qid, i32 priority, void* cb, void* state) {
+  if (!cb) return E_INVALIDARG_;
+  void* res = nullptr;
+  const i32 hr = mf_MFCreateAsyncResult(nullptr, cb, state, &res);
+  if (hr < 0) return hr;
+  attr_addref_unk(cb);
+  auto insert_item = [&](mf_work_queue* q) {
+    std::lock_guard<std::mutex> qlk(q->mu);
+    auto pos = q->items.begin();
+    while (pos != q->items.end() && pos->priority >= priority) ++pos;
+    q->items.insert(pos, mf_work_item{priority, cb, res});
+  };
+  mf_work_queue* q = nullptr;
+  std::shared_ptr<mf_work_queue> hold;
+  bool found = false;
+  if (mf_wq_is_predefined(qid)) {
+    q = mf_wq_predefined();
+    insert_item(q);
+    found = true;
+  } else {
+    auto& reg = mf_wq_reg();
+    std::lock_guard<std::mutex> lk(reg.mu);
+    auto it = reg.queues.find(qid);
+    if (it != reg.queues.end()) {
+      hold = it->second;
+      q = hold.get();
+      insert_item(q);
+      found = true;
+    }
+  }
+  if (!found) {
+    mfar_Release(res);
+    attr_release_unk(cb);
+    return MF_E_INVALIDWORKQUEUE_;
+  }
+  q->cv.notify_one();
+  return S_OK_;
+}
+i32 TRT_GUEST_ABI mf_MFAllocateWorkQueue(u32* pq) {
+  return mf_wq_alloc(pq);
+}
+i32 TRT_GUEST_ABI mf_MFAllocateWorkQueueEx(u32 type, u32* pq) {
+  if (type > 2u) return E_INVALIDARG_;
+  return mf_wq_alloc(pq);
+}
+// The first argument is the parent work queue (a queue id or one of the
+// MFASYNC_CALLBACK_QUEUE_* constants), not a queue type. Every queue this
+// bridge creates already serialises on a single worker, so wrapping any
+// parent simply allocates another serial queue.
+i32 TRT_GUEST_ABI mf_MFAllocateSerialWorkQueue(u32 parent, u32* pq) {
+  (void)parent;
+  return mf_wq_alloc(pq);
 }
 i32 TRT_GUEST_ABI mf_MFLockWorkQueue(u32) { return S_OK_; }
-i32 TRT_GUEST_ABI mf_MFUnlockWorkQueue(u32) { return S_OK_; }
+i32 TRT_GUEST_ABI mf_MFUnlockWorkQueue(u32 qid) {
+  std::shared_ptr<mf_work_queue> q;
+  {
+    auto& reg = mf_wq_reg();
+    std::lock_guard<std::mutex> lk(reg.mu);
+    auto it = reg.queues.find(qid);
+    if (it == reg.queues.end()) return MF_E_INVALIDWORKQUEUE_;
+    q = it->second;
+    reg.queues.erase(it);
+  }
+  {
+    std::lock_guard<std::mutex> lk(q->mu);
+    q->stop = true;
+  }
+  q->cv.notify_all();
+  if (q->worker.joinable()) q->worker.join();
+  return S_OK_;
+}
 i32 TRT_GUEST_ABI mf_MFGetTimerPeriodicity(u32* p) {
   if (!p) return E_POINTER_;
   *p = 10u;
@@ -1465,15 +1680,11 @@ i32 TRT_GUEST_ABI mf_MFCreateAsyncResult(void* obj, void* cb, void* state,
   return S_OK_;
 }
 i32 TRT_GUEST_ABI mf_MFPutWorkItem(u32 q, void* cb, void* state) {
-  (void)q;
-  if (!cb) return E_INVALIDARG_;
-  void* res = nullptr;
-  mf_MFCreateAsyncResult(nullptr, cb, state, &res);
-  // IMFAsyncCallback::Invoke is slot 4
-  const void** vt = *(const void***)cb;
-  if (vt && vt[4]) trt_call_guest((void*)vt[4], (u64)(uintptr_t)cb, (u64)(uintptr_t)res, 0, 0);
-  if (res) mfar_Release(res);
-  return S_OK_;
+  return mf_wq_put(q, 0, cb, state);
+}
+i32 TRT_GUEST_ABI mf_MFPutWorkItem2(u32 q, i32 priority, void* cb,
+                                     void* state) {
+  return mf_wq_put(q, priority, cb, state);
 }
 
 // MFInvokeCallback(pCallback, pAsyncResult): synchronously invoke the
@@ -1498,7 +1709,11 @@ i32 TRT_GUEST_ABI mf_MFCreateDXGIDeviceManager(u32* reset_token, void** out) {
   if (!out) return E_POINTER_;
   auto* m = new mf_dxgi_mgr();
   m->vtbl = g_mfdxmgr_vtbl;
-  if (reset_token) *reset_token = m->token;
+  u32 token = g_mf_dxgi_token_next.fetch_add(1, std::memory_order_relaxed);
+  if (token == 0)
+    token = g_mf_dxgi_token_next.fetch_add(1, std::memory_order_relaxed);
+  m->token = token;
+  if (reset_token) *reset_token = token;
   *out = m;
   return S_OK_;
 }
@@ -2298,7 +2513,8 @@ extern "C" int trt_bridge_register_mf(void) {
       {"MFUnlockPlatform", (void*)&mf_MFUnlockPlatform},
       {"MFAllocateWorkQueue", (void*)&mf_MFAllocateWorkQueue},
       {"MFAllocateWorkQueueEx", (void*)&mf_MFAllocateWorkQueueEx},
-      {"MFAllocateSerialWorkQueue", (void*)&mf_MFAllocateWorkQueueEx},
+      {"MFAllocateSerialWorkQueue",
+       (void*)&mf_MFAllocateSerialWorkQueue},
       {"MFLockWorkQueue", (void*)&mf_MFLockWorkQueue},
       {"MFUnlockWorkQueue", (void*)&mf_MFUnlockWorkQueue},
       {"MFGetTimerPeriodicity", (void*)&mf_MFGetTimerPeriodicity},
@@ -2309,6 +2525,7 @@ extern "C" int trt_bridge_register_mf(void) {
       {"MFCreateSample", (void*)&mf_MFCreateSample},
       {"MFCreateAsyncResult", (void*)&mf_MFCreateAsyncResult},
       {"MFPutWorkItem", (void*)&mf_MFPutWorkItem},
+      {"MFPutWorkItem2", (void*)&mf_MFPutWorkItem2},
       {"MFInvokeCallback", (void*)&mf_MFInvokeCallback},
       {"MFTEnumEx", (void*)&mf_MFTEnumEx},
       {"MFCreateDXGIDeviceManager", (void*)&mf_MFCreateDXGIDeviceManager},

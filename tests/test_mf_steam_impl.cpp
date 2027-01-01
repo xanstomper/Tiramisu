@@ -23,8 +23,11 @@
 // the second half.
 #include "../src/trt/trt.h"
 
+#include <atomic>
+#include <chrono>
 #include <stdio.h>
 #include <string.h>
+#include <thread>
 
 extern "C" {
 int trt_bridge_register_mf(void);
@@ -109,6 +112,105 @@ using get_time_fn = i32(TRT_GUEST_ABI*)(void*, i64*);
 using add_buf_fn = i32(TRT_GUEST_ABI*)(void*, void*);
 using plain_fn = i32(TRT_GUEST_ABI*)(void*);
 using delete_fn = i32(TRT_GUEST_ABI*)(void*, const u8*);
+
+// --------------------------------------------------------------------------
+// Lightweight fake COM objects for work queues and the DXGI device manager.
+// --------------------------------------------------------------------------
+struct fake_work_cb {
+  void** vtable;
+  std::atomic<int> refs{1};
+  std::atomic<int> hits{0};
+  std::atomic<int> active{0};
+  std::atomic<int> max_active{0};
+  std::atomic<u32> status_seen{0xFFFFFFFFu};
+  std::atomic<void*> state_seen{nullptr};
+  std::atomic<int>* shared_active = nullptr;
+  std::atomic<int>* shared_max = nullptr;
+  std::atomic<int>* order = nullptr;
+  std::atomic<int>* order_n = nullptr;
+  int tag = 0;
+  int sleep_ms = 0;
+};
+
+i32 TRT_GUEST_ABI fake_work_qi(void* self, const void*, void** out) {
+  if (!out) return (i32)0x80004003u;
+  *out = self;
+  ((fake_work_cb*)self)->refs.fetch_add(1);
+  return 0;
+}
+u32 TRT_GUEST_ABI fake_work_addref(void* self) {
+  return (u32)((fake_work_cb*)self)->refs.fetch_add(1) + 1u;
+}
+u32 TRT_GUEST_ABI fake_work_release(void* self) {
+  return (u32)((fake_work_cb*)self)->refs.fetch_sub(1) - 1u;
+}
+i32 TRT_GUEST_ABI fake_work_getparams(void*, u32* flags, u32* queue) {
+  if (flags) *flags = 0;
+  if (queue) *queue = 0;
+  return 0;
+}
+i32 TRT_GUEST_ABI fake_work_invoke(void* self, void* async_result) {
+  auto* c = (fake_work_cb*)self;
+  if (async_result) {
+    const void** vt = *(const void***)async_result;
+    using get_status_fn = i32(TRT_GUEST_ABI*)(void*);
+    using get_state_fn = i32(TRT_GUEST_ABI*)(void*, void**);
+    using rel_fn = u32(TRT_GUEST_ABI*)(void*);
+    if (vt && vt[4])
+      c->status_seen.store((u32)((get_status_fn)vt[4])(async_result));
+    if (vt && vt[3]) {
+      void* st = nullptr;
+      if (((get_state_fn)vt[3])(async_result, &st) == 0 && st) {
+        c->state_seen.store(st);
+        const void** svt = *(const void***)st;
+        if (svt && svt[2]) ((rel_fn)svt[2])(st);
+      } else {
+        c->state_seen.store(nullptr);
+      }
+    }
+  }
+  const int cur = c->active.fetch_add(1) + 1;
+  int prev = c->max_active.load();
+  while (cur > prev && !c->max_active.compare_exchange_weak(prev, cur)) {}
+  if (c->shared_active) {
+    const int scur = c->shared_active->fetch_add(1) + 1;
+    int sprev = c->shared_max ? c->shared_max->load() : 0;
+    while (c->shared_max && scur > sprev &&
+           !c->shared_max->compare_exchange_weak(sprev, scur)) {}
+  }
+  if (c->sleep_ms > 0)
+    std::this_thread::sleep_for(std::chrono::milliseconds(c->sleep_ms));
+  if (c->shared_active) c->shared_active->fetch_sub(1);
+  if (c->order && c->order_n) {
+    const int idx = c->order_n->fetch_add(1);
+    if (idx < 8) c->order[idx].store(c->tag);
+  }
+  c->active.fetch_sub(1);
+  c->hits.fetch_add(1);
+  return 0;
+}
+void* g_fake_work_vtbl[5] = {
+    (void*)&fake_work_qi, (void*)&fake_work_addref, (void*)&fake_work_release,
+    (void*)&fake_work_getparams, (void*)&fake_work_invoke};
+
+struct fake_d3d_dev {
+  void** vtable;
+  std::atomic<int> refs{1};
+};
+i32 TRT_GUEST_ABI fake_dev_qi(void* self, const u8*, void** out) {
+  if (!out) return (i32)0x80004003u;
+  *out = self;
+  ((fake_d3d_dev*)self)->refs.fetch_add(1);
+  return 0;
+}
+u32 TRT_GUEST_ABI fake_dev_addref(void* self) {
+  return (u32)((fake_d3d_dev*)self)->refs.fetch_add(1) + 1u;
+}
+u32 TRT_GUEST_ABI fake_dev_release(void* self) {
+  return (u32)((fake_d3d_dev*)self)->refs.fetch_sub(1) - 1u;
+}
+void* g_fake_dev_vtbl[3] = {
+    (void*)&fake_dev_qi, (void*)&fake_dev_addref, (void*)&fake_dev_release};
 
 // --------------------------------------------------------------------------
 // mfplat: the four entry points must hand out working objects, not shells.
@@ -641,6 +743,267 @@ void test_mfplat() {
 }
 
 // --------------------------------------------------------------------------
+// Work queues, MFTEnumEx, and IMFDXGIDeviceManager.
+// --------------------------------------------------------------------------
+void test_mfplat_queues_dxgi() {
+  auto resolve = [](const char* mod, const char* sym) -> void* {
+    return trt_resolve_module(nullptr, mod, sym, 0);
+  };
+  auto wait_for = [](auto pred) {
+    for (int i = 0; i < 5000; ++i) {
+      if (pred()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return pred();
+  };
+
+  using alloc_q_fn = i32(TRT_GUEST_ABI*)(u32*);
+  using alloc_qex_fn = i32(TRT_GUEST_ABI*)(u32, u32*);
+  using unlock_q_fn = i32(TRT_GUEST_ABI*)(u32);
+  using put_fn = i32(TRT_GUEST_ABI*)(u32, void*, void*);
+  using put2_fn = i32(TRT_GUEST_ABI*)(u32, i32, void*, void*);
+  auto p_alloc = (alloc_q_fn)resolve("mfplat.dll", "MFAllocateWorkQueue");
+  auto p_alloc_ex = (alloc_qex_fn)resolve("mfplat.dll", "MFAllocateWorkQueueEx");
+  auto p_alloc_ser =
+      (alloc_qex_fn)resolve("mfplat.dll", "MFAllocateSerialWorkQueue");
+  auto p_unlock = (unlock_q_fn)resolve("mfplat.dll", "MFUnlockWorkQueue");
+  auto p_put = (put_fn)resolve("mfplat.dll", "MFPutWorkItem");
+  auto p_put2 = (put2_fn)resolve("mfplat.dll", "MFPutWorkItem2");
+  CHECK(p_alloc && p_alloc_ex && p_alloc_ser && p_unlock && p_put && p_put2,
+        "mfplat resolves work queue allocate/unlock/put (including PutWorkItem2)");
+
+  u32 q = 0, qex = 0, sq = 0;
+  CHECK(p_alloc && p_alloc(&q) == 0 && q != 0,
+        "MFAllocateWorkQueue returns a live queue id");
+  CHECK(p_alloc_ex && p_alloc_ex(0, &qex) == 0 && qex != 0 && qex != q,
+        "MFAllocateWorkQueueEx returns a distinct queue id");
+  CHECK(p_alloc_ser && p_alloc_ser(q, &sq) == 0 && sq != 0 && sq != q,
+        "MFAllocateSerialWorkQueue wraps a parent queue id");
+  CHECK(p_alloc && p_alloc(nullptr) != 0,
+        "MFAllocateWorkQueue(null) -> named error");
+  u32 sq_child = 0;
+  CHECK(p_alloc_ser && p_alloc_ser(sq, &sq_child) == 0 && sq_child != 0 &&
+            sq_child != sq,
+        "MFAllocateSerialWorkQueue accepts a serial parent");
+
+  using attrs_fn = i32(TRT_GUEST_ABI*)(void**, u32);
+  auto p_attrs = (attrs_fn)resolve("mfplat.dll", "MFCreateAttributes");
+  void* state = nullptr;
+  CHECK(p_attrs && p_attrs(&state, 0) == 0 && state != nullptr,
+        "state object for work queue callbacks");
+
+  fake_work_cb cb{};
+  cb.vtable = g_fake_work_vtbl;
+  CHECK(p_put && p_put(q, &cb, state) == 0,
+        "MFPutWorkItem queues a work item");
+  CHECK(wait_for([&] { return cb.hits.load() == 1; }),
+        "MFPutWorkItem invokes IMFAsyncCallback::Invoke on the worker");
+  CHECK(cb.status_seen.load() == 0 && cb.state_seen.load() == state,
+        "callback sees S_OK status and the caller's state via IMFAsyncResult");
+  CHECK(wait_for([&] { return cb.refs.load() == 1; }),
+        "the queue releases its callback reference after invoking");
+
+  fake_work_cb bad{};
+  bad.vtable = g_fake_work_vtbl;
+  CHECK(p_put && p_put(0xDEADBEEFu, &bad, nullptr) != 0 &&
+            bad.hits.load() == 0,
+        "MFPutWorkItem rejects an unknown queue id without invoking");
+  CHECK(p_put && p_put(q, nullptr, nullptr) != 0,
+        "MFPutWorkItem(null callback) -> named error");
+
+  fake_work_cb cb2{};
+  cb2.vtable = g_fake_work_vtbl;
+  CHECK(p_put2 && p_put2(q, 5, &cb2, nullptr) == 0 &&
+            wait_for([&] { return cb2.hits.load() == 1; }),
+        "MFPutWorkItem2 accepts a priority and invokes the callback");
+
+  // The predefined MFASYNC_CALLBACK_QUEUE_* ids must be accepted too; they
+  // are not allocated queue ids and must not collide with what we hand out.
+  CHECK(q >= 0x1000u, "allocated queue ids stay clear of the predefined ids");
+  fake_work_cb std_cb{};
+  std_cb.vtable = g_fake_work_vtbl;
+  CHECK(p_put && p_put(1 /*STANDARD*/, &std_cb, nullptr) == 0 &&
+            wait_for([&] { return std_cb.hits.load() == 1; }),
+        "MFPutWorkItem accepts MFASYNC_CALLBACK_QUEUE_STANDARD");
+  fake_work_cb all_cb{};
+  all_cb.vtable = g_fake_work_vtbl;
+  CHECK(p_put2 && p_put2(0xFFFFFFFFu /*ALL*/, 0, &all_cb, nullptr) == 0 &&
+            wait_for([&] { return all_cb.hits.load() == 1; }),
+        "MFPutWorkItem2 accepts MFASYNC_CALLBACK_QUEUE_ALL");
+
+  // Priority ordering: hold the worker on a gate, queue low then high, and
+  // require the high-priority item to run first after the gate returns.
+  {
+    u32 pq = 0;
+    CHECK(p_alloc && p_alloc(&pq) == 0,
+          "priority test queue allocated");
+    std::atomic<int> order[8];
+    std::atomic<int> order_n{0};
+    for (auto& v : order) v.store(-99);
+    fake_work_cb gate{};
+    gate.vtable = g_fake_work_vtbl;
+    gate.tag = 0;
+    gate.sleep_ms = 120;
+    gate.order = order;
+    gate.order_n = &order_n;
+    fake_work_cb low{};
+    low.vtable = g_fake_work_vtbl;
+    low.tag = -1;
+    low.order = order;
+    low.order_n = &order_n;
+    fake_work_cb high{};
+    high.vtable = g_fake_work_vtbl;
+    high.tag = 10;
+    high.order = order;
+    high.order_n = &order_n;
+    CHECK(p_put && p_put(pq, &gate, nullptr) == 0 &&
+              wait_for([&] { return gate.active.load() > 0; }),
+          "priority gate item is running on the worker");
+    CHECK(p_put2 && p_put2(pq, -1, &low, nullptr) == 0 &&
+              p_put2 && p_put2(pq, 10, &high, nullptr) == 0,
+          "low/high priority items queued behind the gate");
+    CHECK(wait_for([&] { return order_n.load() == 3; }),
+          "all priority work items completed");
+    CHECK(order[0].load() == 0 && order[1].load() == 10 &&
+              order[2].load() == -1,
+          "MFPutWorkItem2 runs the higher priority item first");
+    CHECK(p_unlock && p_unlock(pq) == 0,
+          "unlock priority test queue");
+  }
+
+  // Serial queue: two slow items must never overlap.
+  {
+    std::atomic<int> shared_active{0};
+    std::atomic<int> shared_max{0};
+    fake_work_cb s1{};
+    s1.vtable = g_fake_work_vtbl;
+    s1.sleep_ms = 30;
+    s1.shared_active = &shared_active;
+    s1.shared_max = &shared_max;
+    fake_work_cb s2{};
+    s2.vtable = g_fake_work_vtbl;
+    s2.sleep_ms = 30;
+    s2.shared_active = &shared_active;
+    s2.shared_max = &shared_max;
+    CHECK(p_put && p_put(sq, &s1, nullptr) == 0 &&
+              p_put && p_put(sq, &s2, nullptr) == 0,
+          "two work items queued on the serial queue");
+    CHECK(wait_for([&] { return s1.hits.load() == 1 && s2.hits.load() == 1; }),
+          "both serial queue items ran");
+    CHECK(shared_max.load() == 1,
+          "serial work queue never ran two items concurrently");
+  }
+
+  // MFUnlockWorkQueue drains pending items and joins the worker.
+  {
+    fake_work_cb drain{};
+    drain.vtable = g_fake_work_vtbl;
+    for (int i = 0; i < 4; ++i)
+      p_put && p_put(q, &drain, nullptr);
+    CHECK(p_unlock && p_unlock(q) == 0,
+          "MFUnlockWorkQueue accepts a live queue");
+    CHECK(drain.hits.load() == 4,
+          "MFUnlockWorkQueue drains queued items before returning");
+    CHECK(p_unlock && p_unlock(q) != 0,
+          "MFUnlockWorkQueue rejects an already-released queue");
+    CHECK(p_put && p_put(q, &drain, nullptr) != 0,
+          "MFPutWorkItem on a released queue is a named error");
+  }
+  CHECK(p_unlock && p_unlock(qex) == 0, "MFUnlockWorkQueue(qex)");
+  CHECK(p_unlock && p_unlock(sq) == 0, "MFUnlockWorkQueue(serial)");
+  CHECK(p_unlock && p_unlock(sq_child) == 0,
+        "MFUnlockWorkQueue(serial child)");
+  if (state) slot<release_fn>(state, k_release)(state);
+
+  // ---- MFTEnumEx: clean empty enumeration --------------------------------
+  {
+    using enum_fn = i32(TRT_GUEST_ABI*)(const u8*, u32, const void*,
+                                        const void*, void***, u32*);
+    auto p_enum = (enum_fn)resolve("mfplat.dll", "MFTEnumEx");
+    const u8 cat[16] = {};
+    void** arr = (void**)0x1;
+    u32 count = 99;
+    CHECK(p_enum &&
+              p_enum(cat, 0, nullptr, nullptr, &arr, &count) == 0 &&
+              arr == nullptr && count == 0,
+          "MFTEnumEx returns zero transforms cleanly with S_OK");
+    CHECK(p_enum &&
+              p_enum(cat, 1, nullptr, nullptr, nullptr, nullptr) == 0,
+          "MFTEnumEx tolerates null output pointers");
+  }
+
+  // ---- IMFDXGIDeviceManager ----------------------------------------------
+  {
+    using create_dm_fn = i32(TRT_GUEST_ABI*)(u32*, void**);
+    auto p_create = (create_dm_fn)resolve("mfplat.dll",
+                                          "MFCreateDXGIDeviceManager");
+    u32 tok = 0;
+    void* mgr = nullptr;
+    CHECK(p_create && p_create(&tok, &mgr) == 0 && mgr != nullptr &&
+              tok != 0,
+          "MFCreateDXGIDeviceManager returns a manager and nonzero reset token");
+    u32 tok2 = 0;
+    void* mgr2 = nullptr;
+    CHECK(p_create && p_create(&tok2, &mgr2) == 0 && mgr2 != nullptr &&
+              tok2 != tok,
+          "each DXGI device manager gets a distinct reset token");
+    if (mgr2) slot<release_fn>(mgr2, k_release)(mgr2);
+    if (mgr) {
+      // Windows SDK mfobjects.h vtable slots: 3 CloseDeviceHandle,
+      // 4 GetVideoService, 5 LockDevice, 6 OpenDeviceHandle,
+      // 7 ResetDevice, 8 TestDevice, 9 UnlockDevice.
+      using reset_dev_fn = i32(TRT_GUEST_ABI*)(void*, void*, u32);
+      using open_h_fn = i32(TRT_GUEST_ABI*)(void*, void**);
+      using close_h_fn = i32(TRT_GUEST_ABI*)(void*, void*);
+      using test_dev_fn = i32(TRT_GUEST_ABI*)(void*, void*);
+      using lock_dev_fn =
+          i32(TRT_GUEST_ABI*)(void*, void*, const u8*, void**, int);
+      using unlock_dev_fn = i32(TRT_GUEST_ABI*)(void*, void*, int);
+      using get_svc_fn =
+          i32(TRT_GUEST_ABI*)(void*, void*, const u8*, void**);
+      fake_d3d_dev dev;
+      dev.vtable = g_fake_dev_vtbl;
+      const u8 iid[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                          0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x0f, 0x10};
+      CHECK(slot<reset_dev_fn>(mgr, 7)(mgr, &dev, tok) == 0,
+            "slot 7 ResetDevice accepts the manager reset token");
+      CHECK(dev.refs.load() == 2,
+            "ResetDevice AddRefs the device it stores");
+      CHECK(slot<reset_dev_fn>(mgr, 7)(mgr, &dev, tok + 1) != 0,
+            "ResetDevice rejects a wrong token (slot 7, not OpenDeviceHandle)");
+      CHECK(dev.refs.load() == 2,
+            "rejected ResetDevice leaves the stored device untouched");
+      void* h = nullptr;
+      CHECK(slot<open_h_fn>(mgr, 6)(mgr, &h) == 0 && h != nullptr,
+            "slot 6 OpenDeviceHandle returns a device handle");
+      CHECK(slot<open_h_fn>(mgr, 6)(mgr, nullptr) != 0,
+            "OpenDeviceHandle(null) -> E_POINTER (slot 6)");
+      CHECK(slot<test_dev_fn>(mgr, 8)(mgr, h) == 0,
+            "slot 8 TestDevice accepts the handle");
+      void* locked = nullptr;
+      CHECK(slot<lock_dev_fn>(mgr, 5)(mgr, h, iid, &locked, 1) == 0 &&
+                locked == &dev,
+            "slot 5 LockDevice returns the device interface");
+      CHECK(dev.refs.load() == 3, "LockDevice AddRefs the returned interface");
+      if (locked) slot<release_fn>(locked, k_release)(locked);
+      CHECK(dev.refs.load() == 2, "releasing the locked device ref balances");
+      CHECK(slot<unlock_dev_fn>(mgr, 9)(mgr, h, 1) == 0,
+            "slot 9 UnlockDevice -> S_OK");
+      void* svc = nullptr;
+      CHECK(slot<get_svc_fn>(mgr, 4)(mgr, h, iid, &svc) == 0 && svc == &dev,
+            "slot 4 GetVideoService returns the device interface");
+      if (svc) slot<release_fn>(svc, k_release)(svc);
+      CHECK(slot<close_h_fn>(mgr, 3)(mgr, h) == 0,
+            "slot 3 CloseDeviceHandle -> S_OK");
+      slot<release_fn>(mgr, k_release)(mgr);
+      CHECK(dev.refs.load() == 1,
+            "releasing the manager releases its stored device");
+      slot<release_fn>((void*)&dev, k_release)((void*)&dev);
+    }
+  }
+}
+
+// --------------------------------------------------------------------------
 // Steam: lifecycle, callback table, and the interface accessors.
 // --------------------------------------------------------------------------
 struct fake_callback {
@@ -927,6 +1290,14 @@ void test_classification() {
       {"mfplat.dll", "MFGetStrideForBitmapInfoHeader"},
       {"mfplat.dll", "MFCreateAttributes"},
       {"mfplat.dll", "MFCreateAsyncResult"},
+      {"mfplat.dll", "MFAllocateWorkQueue"},
+      {"mfplat.dll", "MFAllocateWorkQueueEx"},
+      {"mfplat.dll", "MFAllocateSerialWorkQueue"},
+      {"mfplat.dll", "MFUnlockWorkQueue"},
+      {"mfplat.dll", "MFPutWorkItem"},
+      {"mfplat.dll", "MFPutWorkItem2"},
+      {"mfplat.dll", "MFTEnumEx"},
+      {"mfplat.dll", "MFCreateDXGIDeviceManager"},
       {"mfplat.dll", "MFCreateFile"},
       {"mfplat.dll", "MFCreateSourceResolver"},
       {"mfreadwrite.dll", "MFCreateSourceReaderFromURL"},
@@ -1009,6 +1380,8 @@ int main() {
 
   printf("-- mfplat objects\n");
   test_mfplat();
+  printf("-- mfplat work queues, MFTEnumEx, DXGI device manager\n");
+  test_mfplat_queues_dxgi();
   printf("-- steam lifecycle and interfaces\n");
   test_steam();
   printf("-- implementation classification\n");

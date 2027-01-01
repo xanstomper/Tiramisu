@@ -851,6 +851,21 @@ const impl_override k_impl_classes[] = {
     // was the drift this file exists to prevent).
     {"mfplat.dll", "MFCreateAttributes", TRT_IMPL_REAL},
     {"mfplat.dll", "MFCreateAsyncResult", TRT_IMPL_REAL},
+    // Work queues really run queued work: a queue owns a worker thread that
+    // invokes IMFAsyncCallback::Invoke with the IMFAsyncResult carrying the
+    // caller's state, and MFUnlockWorkQueue drains and joins it. MFPutWorkItem2
+    // honours priority ordering; serial queues reject the multithreaded type.
+    {"mfplat.dll", "MFAllocateWorkQueue", TRT_IMPL_REAL},
+    {"mfplat.dll", "MFAllocateWorkQueueEx", TRT_IMPL_REAL},
+    {"mfplat.dll", "MFAllocateSerialWorkQueue", TRT_IMPL_REAL},
+    {"mfplat.dll", "MFUnlockWorkQueue", TRT_IMPL_REAL},
+    {"mfplat.dll", "MFPutWorkItem", TRT_IMPL_REAL},
+    {"mfplat.dll", "MFPutWorkItem2", TRT_IMPL_REAL},
+    // MFTEnumEx honestly reports zero transforms (there is no decoder
+    // registry) instead of inventing activates, and the DXGI device manager
+    // hands out a live IMFDXGIDeviceManager with the documented vtable order.
+    {"mfplat.dll", "MFTEnumEx", TRT_IMPL_REAL},
+    {"mfplat.dll", "MFCreateDXGIDeviceManager", TRT_IMPL_REAL},
     // MFCreateFile opens the title's own file and hands back an IMFByteStream
     // over its bytes (Read/Seek/GetLength/IsEndOfStream/Close), and the source
     // resolver resolves a URL to that same stream. Neither needs a decoder.
