@@ -49,6 +49,7 @@ namespace {
 
 constexpr int D3D_OK_ = 0;
 constexpr int D3DERR_NOTFOUND_ = (int)0x88760866;
+constexpr int D3DERR_MOREDATA_ = (int)0x88760867;
 constexpr int D3DERR_NOTIMPL_ = (int)0x8876086A;
 constexpr int D3DERR_INVALIDCALL_ = (int)0x8876086C;
 // D3DTEXTUREFILTERTYPE (d3d9types.h): NONE=0, POINT=1, LINEAR=2, ANISOTROPIC=3,
@@ -61,6 +62,8 @@ d3d9_hooks g_hooks;
 
 // self-test observation: (prim_type<<16)|prim_count of the last draw
 u32 g_last_draw = 0;
+
+struct d9_priv;  // private-data list node (defined with the surface helpers)
 
 // ---- shared COM header: every object starts with this ----
 struct d9_obj {
@@ -77,6 +80,8 @@ struct d9_obj {
   void* extra;
   u32 priority;        // IDirect3DResource9 Set/GetPriority store (default 0)
   u32 autogen_filter;  // IDirect3DBaseTexture9 auto-gen mip filter (default LINEAR)
+  d9_priv* priv;       // IDirect3DResource9 private-data list (Get/SetPrivateData)
+  void* mirror;        // d9_surf_cpu* CPU mirror for handle-less surfaces (backbuffer)
 };
 
 // Free-list object pool (never invalidates live pointers returned to guests)
@@ -547,6 +552,16 @@ struct d9_surf_cpu {
   u64 charged = 0;  // governor charge when this store is the resource
 };
 
+// IDirect3DResource9 private data (Set/Get/FreePrivateData). Same shape as
+// the D3D8 bridge's store: GUID-keyed blobs, D3DSPD_IUNKNOWN refcounting.
+struct d9_priv {
+  u8 guid[16];
+  u8* data;
+  u32 size;
+  u32 flags;
+  d9_priv* next;
+};
+
 }  // namespace
 
 extern "C" const void* trt_d3d9_mojo_parse(const u32* bytecode, u32 byte_len,
@@ -726,6 +741,44 @@ void ensure_ex_vtbls();
 
 extern "C" {
 
+// ---- named failure helpers ----
+// Fail-visible contract: every unsupported / unimplemented path leaves a
+// named line in the log before returning its error (state getters, RT
+// readbacks, palettes, caps). Keep the return value identical to the
+// original stub — only the visibility changes.
+static int d9_named_notimpl(const char* what) {
+  char line[192];
+  snprintf(line, sizeof(line), "d3d9: %s -> D3DERR_NOTIMPL", what);
+  trt_core_log(line);
+  return D3DERR_NOTIMPL_;
+}
+static int d9_named_invalidcall(const char* what) {
+  char line[192];
+  snprintf(line, sizeof(line), "d3d9: %s -> D3DERR_INVALIDCALL", what);
+  trt_core_log(line);
+  return D3DERR_INVALIDCALL_;
+}
+
+// ---- IDirect3DResource9 private data ----
+void d9_priv_free_all(d9_obj* o) {
+  d9_priv* p = o ? o->priv : nullptr;
+  while (p) {
+    d9_priv* n = p->next;
+    if ((p->flags & 1u /*D3DSPD_IUNKNOWN*/) && p->data) {
+      void* unk = nullptr;
+      memcpy(&unk, p->data, sizeof(void*));
+      if (unk) {
+        typedef u32(TRT_GUEST_ABI * rel_fn)(void*);
+        ((rel_fn)(*(void***)unk)[2])(unk);
+      }
+    }
+    free(p->data);
+    free(p);
+    p = n;
+  }
+  if (o) o->priv = nullptr;
+}
+
 // ---- IUnknown ----
 int TRT_GUEST_ABI d9_QI(void* self, const void*, void** ppv) {
   if (!ppv) return D3DERR_INVALIDCALL_;
@@ -743,6 +796,8 @@ u32 TRT_GUEST_ABI d9_Rel(void* self) {
       o != (d9_obj*)g_devex && o != (d9_obj*)g_backbuffer &&
       o != (d9_obj*)g_default_ds) {
     if (o->parent_tex) {
+      d9_priv_free_all(o);
+      if (o->mirror) { delete (d9_surf_cpu*)o->mirror; o->mirror = nullptr; }
       d9_Rel(o->parent_tex);
     } else {
       if ((o->kind == 5 || o->kind == 6) && o->extra) {
@@ -772,6 +827,8 @@ u32 TRT_GUEST_ABI d9_Rel(void* self) {
       if (g_hooks.release && o->handle) g_hooks.release(o->handle, g_hooks.user);
       gpu_free_meta(o->handle);
     }
+    d9_priv_free_all(o);
+    if (o->mirror) { delete (d9_surf_cpu*)o->mirror; o->mirror = nullptr; }
     obj_free(o);
     return 0;
   }
@@ -779,8 +836,17 @@ u32 TRT_GUEST_ABI d9_Rel(void* self) {
 }
 
 // ---- IDirect3D9 (17 slots) ----
-int TRT_GUEST_ABI d9_RegisterSoftwareDevice(void*, void*) {
-  return D3DERR_NOTIMPL_;
+int TRT_GUEST_ABI d9_RegisterSoftwareDevice(void*, void* init) {
+  // D3D9 has no pluggable software rasterizer on the console; the legacy
+  // call (pluggable software device, D3D8/9 line-up probes) answers
+  // D3DERR_INVALIDCALL and names itself in the log.
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: RegisterSoftwareDevice(%p) -> D3DERR_INVALIDCALL "
+           "(no software rasterizer)",
+           init);
+  trt_core_log(line);
+  return D3DERR_INVALIDCALL_;
 }
 u32 TRT_GUEST_ABI d9_GetAdapterCount(void*) { return 1; }
 int TRT_GUEST_ABI d9_GetAdapterIdentifier(void*, u32, u32, void* out) {
@@ -1077,7 +1143,8 @@ int TRT_GUEST_ABI trt_Direct3DCreate9Ex(u32 sdk_version, void** out) {
   ensure_ex_vtbls();
   if (!g_d3d9ex_root) {
     g_d3d9ex_root = obj_alloc(g_d3d9ex_vtbl, 0, 0);
-    if (!g_d3d9ex_root) return D3DERR_NOTIMPL_;
+    if (!g_d3d9ex_root)
+      return d9_named_notimpl("Direct3DCreate9Ex: interface alloc failed");
   }
   ++g_d3d9ex_root->refcount;
   *out = g_d3d9ex_root;
@@ -1095,7 +1162,11 @@ int d9_CreateDeviceImpl(u32 adapter, u32 dev_type, void* hwnd, u32 flags,
            ex ? "Ex" : "", dev_type, flags);
   trt_core_log(line);
   if (!out_dev || !pp) return D3DERR_INVALIDCALL_;
-  if (!g_hooks.present) return D3DERR_NOTIMPL_;  // no host backend bound
+  if (!g_hooks.present) {
+    trt_core_log("d3d9: CreateDevice -> D3DERR_NOTIMPL "
+                 "(no host D3D11 backend bound)");
+    return D3DERR_NOTIMPL_;  // no host backend bound
+  }
   if (trt_telemetry_progress) trt_telemetry_progress("device9");
   init_default_state();
   g_creation.adapter = adapter;
@@ -1117,14 +1188,15 @@ int d9_CreateDeviceImpl(u32 adapter, u32 dev_type, void* hwnd, u32 flags,
     ensure_ex_vtbls();
     if (!g_devex) {
       g_devex = obj_alloc(g_dev9ex_vtbl, 0, 0);
-      if (!g_devex) return D3DERR_NOTIMPL_;
+      if (!g_devex)
+        return d9_named_notimpl("CreateDeviceEx: device alloc failed");
     }
     ++g_devex->refcount;
     *out_dev = g_devex;
   } else {
     if (!g_dev) {
       g_dev = obj_alloc(g_dev9_vtbl, 0, 0);
-      if (!g_dev) return D3DERR_NOTIMPL_;
+      if (!g_dev) return d9_named_notimpl("CreateDevice: device alloc failed");
     }
     ++g_dev->refcount;
     *out_dev = g_dev;
@@ -1217,7 +1289,10 @@ int TRT_GUEST_ABI dev_CreateTexture(void*, u32 w, u32 h, u32 levels, u32 usage,
   }
   d9_attach_charge(hnd, TRT_GPU_CLASS_TEXTURE, footprint);
   d9_obj* o = obj_alloc(g_tex9_vtbl, hnd, 1, w, h, fmt);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   o->sub_level = lv;
   o->pool = pool;
   *out = o;
@@ -1247,7 +1322,10 @@ int TRT_GUEST_ABI dev_CreateVolumeTexture(void*, u32 w, u32 h, u32 depth,
   }
   d9_attach_charge(hnd, TRT_GPU_CLASS_TEXTURE, footprint);
   d9_obj* o = obj_alloc(g_voltex9_vtbl, hnd, 9, w, h, fmt);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   o->sub_face = d;
   o->sub_level = lv;
   o->pool = pool;
@@ -1277,7 +1355,10 @@ int TRT_GUEST_ABI dev_CreateCubeTexture(void*, u32 edge, u32 levels, u32 usage,
   }
   d9_attach_charge(hnd, TRT_GPU_CLASS_TEXTURE, footprint);
   d9_obj* o = obj_alloc(g_cube9_vtbl, hnd, 8, edge, edge, fmt);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   o->sub_face = 6;
   o->sub_level = lv;
   o->pool = pool;
@@ -1299,7 +1380,10 @@ int TRT_GUEST_ABI dev_CreateVertexBuffer(void*, u32 bytes, u32 usage, u32 fvf,
   }
   d9_attach_charge(hnd, TRT_GPU_CLASS_BUFFER, bytes);
   d9_obj* o = obj_alloc(g_vb9_vtbl, hnd, 2);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   *out = o;
   return D3D_OK_;
 }
@@ -1321,7 +1405,10 @@ int TRT_GUEST_ABI dev_CreateIndexBuffer(void*, u32 bytes, u32 usage, u32 fmt,
     g_hooks.set_index_fmt(hnd, fmt == 102u ? 1u : 0u, g_hooks.user);
   }
   d9_obj* o = obj_alloc(g_ib9_vtbl, hnd, 3, 0, 0, fmt);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   *out = o;
   return D3D_OK_;
 }
@@ -1344,7 +1431,10 @@ int TRT_GUEST_ABI dev_CreateRenderTarget(void*, u32 w, u32 h, u32 fmt, u32 multi
   }
   d9_attach_charge(hnd, TRT_GPU_CLASS_SURFACE, footprint);
   d9_obj* o = obj_alloc(g_surf9_vtbl, hnd, 4, w, h, fmt);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   *out = o;
   return D3D_OK_;
 }
@@ -1368,7 +1458,10 @@ int TRT_GUEST_ABI dev_CreateDepthStencilSurface(void*, u32 w, u32 h,
   }
   d9_attach_charge(hnd, TRT_GPU_CLASS_SURFACE, footprint);
   d9_obj* o = obj_alloc(g_surf9_vtbl, hnd, 4, w, h, fmt);
-  if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  if (!o) {
+    d9_rollback_create(hnd);
+    return d9_named_notimpl("resource create: object alloc failed");
+  }
   *out = o;
   return D3D_OK_;
 }
@@ -1385,7 +1478,7 @@ int TRT_GUEST_ABI dev_CreateOffscreenPlainSurface(void*, u32 w, u32 h, u32 fmt,
   d9_obj* o = obj_alloc(g_offscreen_surf9_vtbl, 0, 4, w, h, fmt);
   if (!o) {
     trt_mem_budget_discharge_gpu(TRT_GPU_CLASS_SURFACE, footprint);
-    return D3DERR_NOTIMPL_;
+    return d9_named_notimpl("CreateOffscreenPlainSurface: object alloc failed");
   }
   auto* cpu = new d9_surf_cpu();
   cpu->w = w; cpu->h = h; cpu->depth = 1; cpu->pitch = pitch; cpu->fmt = fmt;
@@ -1426,7 +1519,7 @@ int TRT_GUEST_ABI dev_CreateShaderCommon(u32 is_ps, const u32* code, void** out)
   if (!o) {
     trt_mem_budget_discharge_gpu(TRT_GPU_CLASS_SHADER, footprint);
     if (pd) MOJOSHADER_freeParseData(pd);
-    return D3DERR_NOTIMPL_;
+    return d9_named_notimpl("shader create: object alloc failed");
   }
   auto* sb = new d9_shader_blob();
   sb->bytecode.assign(code, code + (bytes / 4u));
@@ -1456,7 +1549,7 @@ int TRT_GUEST_ABI dev_CreateVertexDeclaration(void*, const void* elems_v,
                       ? g_hooks.create_decl(in, n, g_hooks.user)
                       : 0u;
   d9_obj* o = obj_alloc(g_decl9_vtbl, hnd, 7);
-  if (!o) return D3DERR_NOTIMPL_;
+  if (!o) return d9_named_notimpl("CreateVertexDeclaration: object alloc failed");
   auto* db = new d9_decl_blob();
   db->elems.assign(in, in + n);
   o->extra = db;
@@ -1638,6 +1731,10 @@ u32 g_d9_lights[k_d9_max_lights][26] = {};
 int g_d9_light_enabled[k_d9_max_lights] = {};
 u32 g_d9_clip_status[2] = {};
 u32 g_d9_cur_palette = 0;
+// 256 texture palettes x 256 PALETTEENTRY (4 bytes: peRed, peGreen, peBlue,
+// peFlags). D3D8 has the same store; D3D9's Set/GetPaletteEntries now round-
+// trip instead of Set silently succeeding on a discarded buffer.
+u8 g_d9_palettes[256][256 * 4] = {};
 u16 g_d9_gamma_ramp[3 * 256] = {};
 bool g_d9_gamma_set = false;
 
@@ -1862,7 +1959,7 @@ int TRT_GUEST_ABI dev_CreateStateBlock(void*, u32 type, void** out) {
   auto* sb = new d9_state_block();
   sb_capture_block(sb, type);
   d9_obj* o = obj_alloc(g_sb9_vtbl, 0, 11);
-  if (!o) { delete sb; return D3DERR_NOTIMPL_; }
+  if (!o) { delete sb; return d9_named_notimpl("CreateStateBlock: object alloc failed"); }
   o->extra = sb;
   *out = o;
   return D3D_OK_;
@@ -1880,17 +1977,38 @@ int TRT_GUEST_ABI dev_EndStateBlock(void*, void** out) {
   g_recording_sb = nullptr;
   if (!out) { delete sb; return D3DERR_INVALIDCALL_; }
   d9_obj* o = obj_alloc(g_sb9_vtbl, 0, 11);
-  if (!o) { delete sb; return D3DERR_NOTIMPL_; }
+  if (!o) { delete sb; return d9_named_notimpl("CreateStateBlock: object alloc failed"); }
   o->extra = sb;
   *out = o;
   return D3D_OK_;
 }
 
 // ---- frame lifecycle ----
+// Pixel-format helpers (defined with the surface-copy code below): every CPU
+// mirror write goes through the surface's real byte layout, never a raw
+// 32-bit store into a 16/24/8-bit surface.
+u32 d9_fmt_bpp(u32 fmt);
+static void d9_store_px(u8* row, int x, u32 fmt, u32 color);
+static u32 d9_load_px(const u8* row, int x, u32 fmt);
+static void d9_fill_pixels(u8* bits, size_t len, u32 pitch, u32 fmt, int w,
+                           int h, int rx, int ry, int rw, int rh, u32 color);
+static bool d9_fill_surface_cpu(d9_obj* o, int rx, int ry, int rw, int rh,
+                                u32 color);
+
 int TRT_GUEST_ABI dev_BeginScene(void*) { return D3D_OK_; }
 int TRT_GUEST_ABI dev_EndScene(void*) { return D3D_OK_; }
-int TRT_GUEST_ABI dev_Clear(void*, u32, const void*, u32 flags, u32 color,
-                            float z, u32 stencil) {
+int TRT_GUEST_ABI dev_Clear(void*, u32 count, const void* rects, u32 flags,
+                            u32 color, float z, u32 stencil) {
+  // Keep the CPU mirror of the current target in step with the clear: a
+  // legacy title that clears then reads back through GetRenderTargetData /
+  // GetFrontBufferData / StretchRect sees the cleared colour, encoded in the
+  // target's real pixel format (alpha included). Rect clears are left to the
+  // backend: mirroring a partial clear with no rect parsing would invent
+  // pixels.
+  if ((flags & 1u /*D3DCLEAR_TARGET*/) && !count && !rects) {
+    d9_obj* tgt = g_cur_rt[0] ? g_cur_rt[0] : g_backbuffer;
+    if (tgt) d9_fill_surface_cpu(tgt, 0, 0, (int)tgt->w, (int)tgt->h, color);
+  }
   if (g_hooks.clear) g_hooks.clear(flags, color, z, stencil, g_hooks.user);
   return D3D_OK_;
 }
@@ -1948,7 +2066,7 @@ int TRT_GUEST_ABI dev_GetBackBuffer(void*, u32, u32, u32, void** out) {
   if (!out) return D3DERR_INVALIDCALL_;
   if (!g_backbuffer) {
     g_backbuffer = obj_alloc(g_surf9_vtbl, 0, 4);
-    if (!g_backbuffer) return D3DERR_NOTIMPL_;
+    if (!g_backbuffer) return d9_named_notimpl("GetBackBuffer: backbuffer alloc failed");
   }
   ++g_backbuffer->refcount;
   *out = g_backbuffer;
@@ -2010,12 +2128,23 @@ int TRT_GUEST_ABI dev_GetDisplayMode(void*, u32 swapchain, void* out) {
 // either a thin delegate onto the matching non-Ex method or an honest
 // NOTIMPL for something the console backend cannot observe (residency,
 // convolution kernels, rect composition).
-int TRT_GUEST_ABI devex_SetConvolutionMonoKernel(void*, u32, u32, const float*,
+int TRT_GUEST_ABI devex_SetConvolutionMonoKernel(void*, u32 w, u32 h, const float*,
                                                  const float*) {
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: SetConvolutionMonoKernel(%ux%u) -> D3DERR_NOTIMPL "
+           "(no monochrome convolution filter)", w, h);
+  trt_core_log(line);
   return D3DERR_NOTIMPL_;
 }
-int TRT_GUEST_ABI devex_ComposeRects(void*, void*, void*, void*, u32, void*,
-                                     u32, i32, i32) {
+int TRT_GUEST_ABI devex_ComposeRects(void*, void* src, void* dst, void* src_v,
+                                     u32, void*, u32, i32, i32) {
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: ComposeRects(src=%p dst=%p vectors=%p) -> D3DERR_NOTIMPL "
+           "(no GUI rect composition)",
+           src, dst, src_v);
+  trt_core_log(line);
   return D3DERR_NOTIMPL_;
 }
 int TRT_GUEST_ABI devex_PresentEx(void*, const void*, const void*, const void*,
@@ -2039,8 +2168,23 @@ int TRT_GUEST_ABI devex_WaitForVBlank(void*, u32 swapchain) {
   if (swapchain != 0u) return D3DERR_INVALIDCALL_;
   return D3D_OK_;
 }
-int TRT_GUEST_ABI devex_CheckResourceResidency(void*, void**, u32) {
-  return D3DERR_NOTIMPL_;  // residency is not observable through the hooks
+int TRT_GUEST_ABI devex_CheckResourceResidency(void*, void** resources,
+                                               u32 count) {
+  // D3D9Ex residency is a hint for the driver's eviction policy. Every
+  // resource this bridge hands out is backed by guest CPU storage or a
+  // host object that is never moved off the console's unified pool, so
+  // nothing is ever evicted: all resources are resident/busy. Report
+  // D3D_OK truthfully (and name the answer in the log).
+  if (count && !resources) {
+    return d9_named_invalidcall("CheckResourceResidency(null array)");
+  }
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: CheckResourceResidency(%u resources) -> D3D_OK "
+           "(all resident/busy: bridge owns every resource)",
+           count);
+  trt_core_log(line);
+  return D3D_OK_;
 }
 int TRT_GUEST_ABI devex_SetMaximumFrameLatency(void*, u32 max_latency) {
   if (max_latency > 16u) return D3DERR_INVALIDCALL_;  // DXGI/D3D9Ex limit
@@ -2198,25 +2342,9 @@ int TRT_GUEST_ABI dev_GetIndices(void*, void** out) {
 }
 
 // ---- surface copies & fills (slots 30, 31, 32, 34, 35) ----
-void copy_cpu_surface_data(d9_obj* dst, d9_obj* src) {
-  if (!dst || !src) return;
-  const gpu_obj* sg = gpu_at(src->handle);
-  gpu_obj* dg = gpu_at(dst->handle);
-  if (sg && dg && !sg->cpu_copy.empty()) {
-    dg->cpu_copy = sg->cpu_copy;
-  } else if (src->extra && (src->kind == 4 || src->kind == 9)) {
-    const auto* sc = (const d9_surf_cpu*)src->extra;
-    if (dg && !sc->pixels.empty()) dg->cpu_copy = sc->pixels;
-    else if (dst->extra && (dst->kind == 4 || dst->kind == 9)) {
-      ((d9_surf_cpu*)dst->extra)->pixels = sc->pixels;
-    }
-  } else if (sg && !sg->cpu_copy.empty() && dst->extra && dst->kind == 4) {
-    ((d9_surf_cpu*)dst->extra)->pixels = sg->cpu_copy;
-  }
-}
-
 // CPU-side view of a surface's pixels (offscreen plain surfaces keep their own
-// buffer; texture levels / render targets use the owning gpu_obj cpu_copy).
+// buffer; texture levels / render targets use the owning gpu_obj cpu_copy;
+// handle-less surfaces such as the backbuffer use a lazily allocated mirror).
 struct d9_px_view {
   u8* bits = nullptr;
   u32 pitch = 0, w = 0, h = 0, fmt = 0, bpp = 4;
@@ -2232,6 +2360,217 @@ u32 d9_fmt_bpp(u32 fmt) {
 bool d9_fmt_compressed(u32 fmt) {
   return trt_texfmt_d3d9_block_bytes(fmt) != 0u;
 }
+
+// ---- pixel encode/decode: D3DCOLOR (0xAARRGGBB) <-> surface byte layout ----
+// D3DFMT_A8R8G8B8 / X8R8G8B8 store BGRA in memory on little-endian (a raw
+// u32 D3DCOLOR store matches only these), R8G8B8 is three bytes B,G,R,
+// R5G6B5 / X1R5G5B5 / A1R5G5B5 / A4R4G4B4 are packed 16-bit words, and
+// A8/L8/A8L8 are 1-2 bytes. A raw 32-bit store into a narrower surface
+// overran the row and the buffer, and interpreting a 16-bit surface as
+// A8R8G8B8 reads swapped/inverted channels (#14).
+static u32 d9_pack_px(u32 fmt, u32 color) {
+  const u32 a = (color >> 24) & 0xFFu, r = (color >> 16) & 0xFFu,
+            g = (color >> 8) & 0xFFu, b = color & 0xFFu;
+  const u32 l8 = (r * 77u + g * 150u + b * 29u) >> 8;
+  switch (fmt) {
+    case 23:  // R5G6B5
+      return ((r * 31u + 127u) / 255u) << 11 |
+             ((g * 63u + 127u) / 255u) << 5 | ((b * 31u + 127u) / 255u);
+    case 24:  // X1R5G5B5 (alpha bit unused)
+    case 25:  // A1R5G5B5
+      return ((a ? 1u : 0u) << 15) | ((r * 31u + 127u) / 255u) << 10 |
+             ((g * 31u + 127u) / 255u) << 5 | ((b * 31u + 127u) / 255u);
+    case 26:  // A4R4G4B4
+      return ((a >> 4) << 12) | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    case 28:  // A8
+      return a;
+    case 50:  // L8
+      return l8;
+    case 51:  // A8L8: luminance in the low byte, alpha in the high byte
+      return (a << 8) | l8;
+    case 20:  // R8G8B8: memory order B,G,R
+      return (b & 0xFFu) | ((g & 0xFFu) << 8) | ((r & 0xFFu) << 16);
+    default:  // A8R8G8B8 / X8R8G8B8 (and any other 32-bit format): verbatim
+      return color;
+  }
+}
+static u32 d9_unpack_px(u32 fmt, u32 px) {
+  switch (fmt) {
+    case 23: {
+      const u32 r5 = (px >> 11) & 31u, g6 = (px >> 5) & 63u, b5 = px & 31u;
+      return 0xFF000000u | ((r5 * 255u / 31u) << 16) |
+             ((g6 * 255u / 63u) << 8) | (b5 * 255u / 31u);
+    }
+    case 24:
+    case 25: {
+      const u32 r5 = (px >> 10) & 31u, g5 = (px >> 5) & 31u, b5 = px & 31u;
+      const u32 a = (fmt == 25u) ? ((px >> 15) ? 0xFFu : 0u) : 0xFFu;
+      return (a << 24) | ((r5 * 255u / 31u) << 16) |
+             ((g5 * 255u / 31u) << 8) | (b5 * 255u / 31u);
+    }
+    case 26: {
+      const u32 a4 = (px >> 12) & 15u, r4 = (px >> 8) & 15u,
+                g4 = (px >> 4) & 15u, b4 = px & 15u;
+      return ((a4 * 17u) << 24) | ((r4 * 17u) << 16) | ((g4 * 17u) << 8) |
+             (b4 * 17u);
+    }
+    case 28:
+      return (px & 0xFFu) << 24;
+    case 50:
+      return 0xFF000000u | ((px & 0xFFu) << 16) | ((px & 0xFFu) << 8) |
+             (px & 0xFFu);
+    case 51:
+      return (((px >> 8) & 0xFFu) << 24) | ((px & 0xFFu) << 16) |
+             ((px & 0xFFu) << 8) | (px & 0xFFu);
+    case 20:
+      return 0xFF000000u | ((px & 0xFFu) << 16) | (((px >> 8) & 0xFFu) << 8) |
+             ((px >> 16) & 0xFFu);
+    case 22:
+      return px | 0xFF000000u;
+    default:
+      return px;
+  }
+}
+static void d9_store_px(u8* row, int x, u32 fmt, u32 color) {
+  const u32 bpp = d9_fmt_bpp(fmt);
+  const u32 v = d9_pack_px(fmt, color);
+  if (bpp == 1) {
+    row[x] = (u8)v;
+  } else if (bpp == 2) {
+    const u16 p16 = (u16)v;
+    memcpy(row + (size_t)x * 2u, &p16, 2u);
+  } else if (bpp == 3) {
+    row[(size_t)x * 3u] = (u8)v;
+    row[(size_t)x * 3u + 1u] = (u8)(v >> 8);
+    row[(size_t)x * 3u + 2u] = (u8)(v >> 16);
+  } else {
+    memcpy(row + (size_t)x * 4u, &v, 4u);
+  }
+}
+static u32 d9_load_px(const u8* row, int x, u32 fmt) {
+  const u32 bpp = d9_fmt_bpp(fmt);
+  u32 raw = 0;
+  if (bpp == 1) {
+    raw = row[x];
+  } else if (bpp == 2) {
+    u16 p16 = 0;
+    memcpy(&p16, row + (size_t)x * 2u, 2u);
+    raw = p16;
+  } else if (bpp == 3) {
+    raw = (u32)row[(size_t)x * 3u] | ((u32)row[(size_t)x * 3u + 1u] << 8) |
+          ((u32)row[(size_t)x * 3u + 2u] << 16);
+  } else {
+    memcpy(&raw, row + (size_t)x * 4u, 4u);
+  }
+  return d9_unpack_px(fmt, raw);
+}
+// Fill a rectangle of a CPU pixel store in the surface's own encoding.
+static void d9_fill_pixels(u8* bits, size_t len, u32 pitch, u32 fmt, int w,
+                           int h, int rx, int ry, int rw, int rh, u32 color) {
+  if (!bits || !pitch) return;
+  const u32 bpp = d9_fmt_bpp(fmt);
+  if (bpp == 0 || bpp > 4u || d9_fmt_compressed(fmt)) return;
+  if (rx < 0) { rw += rx; rx = 0; }
+  if (ry < 0) { rh += ry; ry = 0; }
+  for (int y = ry; y < ry + rh && y < h; ++y) {
+    const size_t row_off = (size_t)y * pitch;
+    if (row_off >= len) break;
+    u8* row = bits + row_off;
+    for (int x = rx; x < rx + rw && x < w; ++x) {
+      if (row_off + (size_t)x * bpp + bpp > len) break;
+      d9_store_px(row, x, fmt, color);
+    }
+  }
+}
+
+// CPU mirror for surfaces with no CPU storage of their own (the swapchain
+// backbuffer wraps a host handle 0, so offline/clone readbacks need one).
+static d9_surf_cpu* d9_mirror_of(d9_obj* o, bool create) {
+  if (!o || o->kind != 4) return nullptr;
+  d9_surf_cpu* m = (d9_surf_cpu*)o->mirror;
+  if (m && (m->w != o->w || m->h != o->h || m->fmt != o->fmt)) {
+    delete m;
+    m = nullptr;
+    o->mirror = nullptr;
+  }
+  if (!m && create && o->w && o->h && !d9_fmt_compressed(o->fmt)) {
+    m = new d9_surf_cpu();
+    m->w = o->w; m->h = o->h; m->depth = 1; m->fmt = o->fmt;
+    m->pitch = (u32)trt_d3d9_row_pitch(o->w, o->fmt);
+    const size_t need = (size_t)m->pitch * (size_t)o->h;
+    if (need > (64u << 20)) { delete m; return nullptr; }
+    m->pixels.assign(need, 0);
+    o->mirror = m;
+  }
+  return m;
+}
+// Fill one rectangle of a surface's CPU storage (offscreen pixels, gpu_obj
+// cpu_copy, or the handle-less mirror). Returns true when something was
+// written. Format-aware: see d9_pack_px.
+static bool d9_fill_surface_cpu(d9_obj* o, int rx, int ry, int rw, int rh,
+                                u32 color) {
+  if (!o || o->kind != 4 || d9_fmt_compressed(o->fmt)) return false;
+  if (rw <= 0 || rh <= 0) return false;
+  if (o->extra) {
+    auto* c = (d9_surf_cpu*)o->extra;
+    if (c->pixels.empty()) return false;
+    d9_fill_pixels(c->pixels.data(), c->pixels.size(), c->pitch, o->fmt,
+                   (int)c->w, (int)c->h, rx, ry, rw, rh, color);
+    return true;
+  }
+  if (o->sub_level == 0u && o->sub_face == 0u) {
+    if (gpu_obj* g = gpu_at(o->handle)) {
+      if (g->w && g->h && !d9_fmt_compressed(o->fmt)) {
+        const u32 pitch = (u32)trt_d3d9_row_pitch(g->w, o->fmt);
+        const size_t need = (size_t)pitch * (size_t)g->h;
+        if (need <= (64u << 20)) {
+          if (g->cpu_copy.size() < need) g->cpu_copy.resize(need, 0);
+          d9_fill_pixels(g->cpu_copy.data(), g->cpu_copy.size(), pitch, o->fmt,
+                         (int)g->w, (int)g->h, rx, ry, rw, rh, color);
+          return true;
+        }
+      }
+    }
+  }
+  // Handle-less surfaces (the swapchain backbuffer): mirror in a CPU store so
+  // Clear/ColorFill are readable by GetFrontBufferData/GetRenderTargetData.
+  if (o->handle == 0u && o->parent_tex == nullptr) {
+    if (d9_surf_cpu* m = d9_mirror_of(o, true)) {
+      d9_fill_pixels(m->pixels.data(), m->pixels.size(), m->pitch, o->fmt,
+                     (int)m->w, (int)m->h, rx, ry, rw, rh, color);
+      return true;
+    }
+  }
+  return false;
+}
+
+void copy_cpu_surface_data(d9_obj* dst, d9_obj* src) {
+  if (!dst || !src) return;
+  const gpu_obj* sg = gpu_at(src->handle);
+  gpu_obj* dg = gpu_at(dst->handle);
+  if (sg && dg && !sg->cpu_copy.empty()) {
+    dg->cpu_copy = sg->cpu_copy;
+    return;
+  }
+  const d9_surf_cpu* sc = nullptr;
+  if (src->extra && (src->kind == 4 || src->kind == 9)) {
+    sc = (const d9_surf_cpu*)src->extra;
+  } else if (src->mirror) {
+    sc = (const d9_surf_cpu*)src->mirror;
+  }
+  if (sc && !sc->pixels.empty()) {
+    if (dg) {
+      dg->cpu_copy = sc->pixels;
+    } else if (dst->extra && (dst->kind == 4 || dst->kind == 9)) {
+      ((d9_surf_cpu*)dst->extra)->pixels = sc->pixels;
+    }
+    return;
+  }
+  if (sg && !sg->cpu_copy.empty() && dst->extra && dst->kind == 4) {
+    ((d9_surf_cpu*)dst->extra)->pixels = sg->cpu_copy;
+  }
+}
+
 bool d9_get_px_view(d9_obj* o, d9_px_view* v) {
   if (!o) return false;
   v->w = o->w; v->h = o->h; v->fmt = o->fmt;
@@ -2243,35 +2582,65 @@ bool d9_get_px_view(d9_obj* o, d9_px_view* v) {
     v->pitch = c->pitch;
     return true;
   }
+  // A texture-level surface mirrors only level 0 (and face 0) in the
+  // parent's cpu_copy; a plain texture object (kind 1) is always level 0 even
+  // though its sub_level field holds the level COUNT.
+  if (o->kind == 4 && o->parent_tex &&
+      (o->sub_level != 0u || o->sub_face != 0u))
+    return false;
   if (o->kind == 4 || o->kind == 1) {
     gpu_obj* g = gpu_at(o->handle);
-    if (!g || g->cpu_copy.empty() || o->sub_level != 0u) return false;
-    // only level 0 is mirrored in cpu_copy
-    v->w = g->w; v->h = g->h;
-    v->pitch = (u32)trt_d3d9_row_pitch(g->w, o->fmt);
-    v->bits = g->cpu_copy.data();
-    return (size_t)v->pitch * v->h <= g->cpu_copy.size();
+    if (g && !g->cpu_copy.empty()) {
+      // only level 0 is mirrored in cpu_copy
+      v->w = g->w; v->h = g->h;
+      v->pitch = (u32)trt_d3d9_row_pitch(g->w, o->fmt);
+      v->bits = g->cpu_copy.data();
+      return (size_t)v->pitch * v->h <= g->cpu_copy.size();
+    }
+    if (o->kind == 4) {
+      if (d9_surf_cpu* m = d9_mirror_of(o, false)) {
+        if (!m->pixels.empty()) {
+          v->bits = m->pixels.data();
+          v->pitch = m->pitch;
+          v->w = m->w; v->h = m->h;
+          return true;
+        }
+      }
+    }
   }
   return false;
 }
-// Copies a rectangle; when both views exist and are uncompressed.
+// Copies a rectangle; when both views exist and are uncompressed. Matching
+// formats take a raw row copy; different (uncompressed) formats are converted
+// through D3DCOLOR so byte order / channel layout / alpha are never ignored.
 void d9_copy_rect_cpu(d9_obj* dst, int dx, int dy, d9_obj* src, int sx, int sy,
                       int w, int h) {
   d9_px_view s, d;
   if (!d9_get_px_view(src, &s) || !d9_get_px_view(dst, &d)) return;
   if (d9_fmt_compressed(s.fmt) || d9_fmt_compressed(d.fmt)) return;
-  if (s.bpp != d.bpp || w <= 0 || h <= 0) return;
+  if (w <= 0 || h <= 0) return;
   if (sx < 0 || sy < 0 || dx < 0 || dy < 0) return;
   if ((u32)(sx + w) > s.w || (u32)(sy + h) > s.h) return;
   if ((u32)(dx + w) > d.w || (u32)(dy + h) > d.h) return;
-  const size_t row = (size_t)w * s.bpp;
-  std::vector<u8> tmp(row * (size_t)h);
-  for (int y = 0; y < h; ++y)
-    memcpy(tmp.data() + (size_t)y * row,
-           s.bits + (size_t)(sy + y) * s.pitch + (size_t)sx * s.bpp, row);
-  for (int y = 0; y < h; ++y)
-    memcpy(d.bits + (size_t)(dy + y) * d.pitch + (size_t)dx * d.bpp,
-           tmp.data() + (size_t)y * row, row);
+  if (s.fmt == d.fmt) {
+    const size_t row = (size_t)w * s.bpp;
+    std::vector<u8> tmp(row * (size_t)h);
+    for (int y = 0; y < h; ++y)
+      memcpy(tmp.data() + (size_t)y * row,
+             s.bits + (size_t)(sy + y) * s.pitch + (size_t)sx * s.bpp, row);
+    for (int y = 0; y < h; ++y)
+      memcpy(d.bits + (size_t)(dy + y) * d.pitch + (size_t)dx * d.bpp,
+             tmp.data() + (size_t)y * row, row);
+    return;
+  }
+  for (int y = 0; y < h; ++y) {
+    const u8* srow = s.bits + (size_t)(sy + y) * s.pitch;
+    u8* drow = d.bits + (size_t)(dy + y) * d.pitch;
+    for (int x = 0; x < w; ++x) {
+      const u32 c = d9_load_px(srow, sx + x, s.fmt);
+      d9_store_px(drow, dx + x, d.fmt, c);
+    }
+  }
 }
 // Nearest/linear resample between CPU views (32-bit formats only for linear;
 // other formats fall back to nearest).
@@ -2381,17 +2750,69 @@ int TRT_GUEST_ABI dev_GetRenderTargetData(void*, void* src_v, void* dst_v) {
   if (!src_v || !dst_v) return D3DERR_INVALIDCALL_;
   d9_obj* src = (d9_obj*)src_v;
   d9_obj* dst = (d9_obj*)dst_v;
-  if (src == dst) return D3DERR_INVALIDCALL_;
-  if (src->kind != 4u || dst->kind != 4u) return D3DERR_INVALIDCALL_;
+  if (src == dst) return d9_named_invalidcall("GetRenderTargetData: src == dst");
+  if (src->kind != 4u || dst->kind != 4u)
+    return d9_named_invalidcall("GetRenderTargetData: non-surface argument");
   if (src->w && dst->w && (src->w != dst->w || src->h != dst->h))
-    return D3DERR_INVALIDCALL_;
-  if (src->fmt && dst->fmt && src->fmt != dst->fmt) return D3DERR_INVALIDCALL_;
-  copy_cpu_surface_data(dst, src);
+    return d9_named_invalidcall("GetRenderTargetData: size mismatch");
+  const bool convert = src->fmt && dst->fmt && src->fmt != dst->fmt;
+  if (convert) {
+    // D3D9 lets the readback convert between colour formats the device
+    // reports (CheckDeviceFormatConversion: A8R8G8B8<->X8R8G8B8, R5G6B5...).
+    // Compressed and depth blocks are not colour conversions: refuse named.
+    if (d9_fmt_compressed(src->fmt) || d9_fmt_compressed(dst->fmt) ||
+        d9_is_depth_format(src->fmt) || d9_is_depth_format(dst->fmt))
+      return d9_named_invalidcall(
+          "GetRenderTargetData: unsupported format conversion");
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d9: GetRenderTargetData fmt %u -> %u (pixel convert)", src->fmt,
+             dst->fmt);
+    trt_core_log(line);
+  }
+  if (convert) {
+    d9_copy_rect_cpu(dst, 0, 0, src, 0, 0, (int)src->w, (int)src->h);
+  } else {
+    copy_cpu_surface_data(dst, src);
+  }
   if (g_hooks.copy_rect) {
     g_hooks.copy_rect(dst->handle, dst->sub_level, 0, 0, src->handle,
                       src->sub_level, 0, 0, (int)src->w, (int)src->h,
                       g_hooks.user);
   }
+  return D3D_OK_;
+}
+// GetFrontBufferData(swapchain, pDestSurface): copy-through of the swapchain
+// backbuffer into a caller surface. On the host the copy is handed to the
+// D3D11 backend's copy_rect hook (source handle 0 = the swapchain backbuffer);
+// the CPU mirror path keeps the offline readback honest after Clear/ColorFill.
+int TRT_GUEST_ABI dev_GetFrontBufferData(void*, u32 swapchain, void* dst_v) {
+  if (!dst_v)
+    return d9_named_invalidcall("GetFrontBufferData: null destination");
+  if (swapchain != 0u)
+    return d9_named_invalidcall("GetFrontBufferData: swapchain != 0");
+  d9_obj* dst = (d9_obj*)dst_v;
+  if (dst->kind != 4u)
+    return d9_named_invalidcall("GetFrontBufferData: destination not a surface");
+  d9_obj* src = g_backbuffer;
+  if (!src) return d9_named_invalidcall("GetFrontBufferData: no backbuffer");
+  const int sw = (int)src->w, sh = (int)src->h;
+  const int dw = (int)dst->w, dh = (int)dst->h;
+  if (dst->extra && sw > 0 && sh > 0 && dw > 0 && dh > 0) {
+    if (sw == dw && sh == dh)
+      d9_copy_rect_cpu(dst, 0, 0, src, 0, 0, sw, sh);
+    else
+      d9_stretch_cpu(dst, 0, 0, dw, dh, src, 0, 0, sw, sh, 1u /*POINT*/);
+  }
+  if (g_hooks.copy_rect) {
+    g_hooks.copy_rect(dst->handle, dst->sub_level, 0, 0, src->handle,
+                      src->sub_level, 0, 0, sw, sh, g_hooks.user);
+  }
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: GetFrontBufferData -> D3D_OK (copy-through %dx%d -> %dx%d)",
+           sw, sh, dw, dh);
+  trt_core_log(line);
   return D3D_OK_;
 }
 int TRT_GUEST_ABI dev_StretchRect(void*, void* src_v, const void* srect_v,
@@ -2440,37 +2861,11 @@ int TRT_GUEST_ABI dev_ColorFill(void*, void* surf_v, const void* rect_v,
   const int ry = r ? r[1] : 0;
   const int rw = r ? (r[2] - r[0]) : (int)s->w;
   const int rh = r ? (r[3] - r[1]) : (int)s->h;
-  if (s->extra && s->kind == 4) {
-    auto* cpu = (d9_surf_cpu*)s->extra;
-    if (!cpu->pixels.empty() && cpu->pitch >= 4u) {
-      for (int y = ry; y < ry + rh && y < (int)cpu->h; ++y) {
-        if (y < 0) continue;
-        u32* row = (u32*)(cpu->pixels.data() + (size_t)y * cpu->pitch);
-        for (int x = rx; x < rx + rw && x < (int)cpu->w; ++x) {
-          if (x >= 0) row[x] = color;
-        }
-      }
-    }
-  }
-  if (!s->extra && s->kind == 4 && s->sub_level == 0u && d9_fmt_bpp(s->fmt) == 4u &&
-      !d9_fmt_compressed(s->fmt)) {
-    // Render-target / depth surfaces: keep a CPU mirror so GetRenderTargetData
-    // and StretchRect can read back what ColorFill wrote when no backend
-    // readback hook exists.
-    if (gpu_obj* g = gpu_at(s->handle)) {
-      const u32 pitch = (u32)trt_d3d9_row_pitch(g->w, s->fmt);
-      const size_t need = (size_t)pitch * g->h;
-      if (g->w && g->h && need <= (64u << 20)) {
-        if (g->cpu_copy.size() < need) g->cpu_copy.resize(need, 0);
-        for (int y = ry; y < ry + rh && y < (int)g->h; ++y) {
-          if (y < 0) continue;
-          u32* row = (u32*)(g->cpu_copy.data() + (size_t)y * pitch);
-          for (int x = rx; x < rx + rw && x < (int)g->w; ++x)
-            if (x >= 0) row[x] = color;
-        }
-      }
-    }
-  }
+  // CPU mirror write, encoded in the surface's real pixel format: offscreen
+  // plain surfaces own pixels, render targets keep gpu_obj::cpu_copy, and the
+  // handle-less backbuffer gets a mirror. Writing a raw D3DCOLOR into 16/24/8
+  // bit formats overran rows (and inverted channels); see d9_pack_px.
+  if (s->kind == 4) d9_fill_surface_cpu(s, rx, ry, rw, rh, color);
   if (g_hooks.fill_rect) {
     g_hooks.fill_rect(s->handle, s->sub_level, rx, ry, rw, rh, color,
                       g_hooks.user);
@@ -2555,13 +2950,110 @@ int TRT_GUEST_ABI res_GetDevice(void*, void** out) {
   *out = dev;
   return D3D_OK_;
 }
-int TRT_GUEST_ABI res_SetPrivateData(void*, const void*, const void*, u32, u32) {
+int TRT_GUEST_ABI res_SetPrivateData(void* self, const void* guid,
+                                     const void* data, u32 size, u32 flags) {
+  if (!guid || (!data && size))
+    return d9_named_invalidcall("SetPrivateData: bad argument");
+  d9_obj* o = (d9_obj*)self;
+  if ((flags & 1u /*D3DSPD_IUNKNOWN*/) && !data)
+    return d9_named_invalidcall("SetPrivateData: D3DSPD_IUNKNOWN with null data");
+  d9_priv* p = nullptr;
+  for (d9_priv* it = o->priv; it; it = it->next) {
+    if (memcmp(it->guid, guid, 16) == 0) { p = it; break; }
+  }
+  if (!p) {
+    p = (d9_priv*)calloc(1, sizeof(d9_priv));
+    if (!p) return d9_named_notimpl("SetPrivateData: alloc failed");
+    memcpy(p->guid, guid, 16);
+    p->next = o->priv;
+    o->priv = p;
+  }
+  free(p->data);
+  p->data = nullptr;
+  p->size = size;
+  p->flags = flags;
+  if (flags & 1u) {
+    // D3DSPD_IUNKNOWN: data is an IUnknown pointer; hold a reference.
+    void* unk = nullptr;
+    memcpy(&unk, data, sizeof(void*));
+    p->data = (u8*)malloc(sizeof(void*));
+    if (!p->data) return d9_named_notimpl("SetPrivateData: alloc failed");
+    memcpy(p->data, &unk, sizeof(void*));
+    p->size = sizeof(void*);
+    if (unk) {
+      typedef u32(TRT_GUEST_ABI * ar_fn)(void*);
+      ((ar_fn)(*(void***)unk)[1])(unk);
+    }
+  } else if (size) {
+    p->data = (u8*)malloc(size);
+    if (!p->data) return d9_named_notimpl("SetPrivateData: alloc failed");
+    memcpy(p->data, data, size);
+  }
   return D3D_OK_;
 }
-int TRT_GUEST_ABI res_GetPrivateData(void*, const void*, void*, u32*) {
-  return D3DERR_NOTIMPL_;
+int TRT_GUEST_ABI res_GetPrivateData(void* self, const void* guid, void* data,
+                                     u32* size) {
+  if (!guid || !size) return D3DERR_INVALIDCALL_;
+  d9_obj* o = (d9_obj*)self;
+  d9_priv* p = nullptr;
+  for (d9_priv* it = o->priv; it; it = it->next) {
+    if (memcmp(it->guid, guid, 16) == 0) { p = it; break; }
+  }
+  if (!p) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d9: GetPrivateData -> D3DERR_NOTFOUND (no entry for guid)");
+    trt_core_log(line);
+    return D3DERR_NOTFOUND_;
+  }
+  if (!data) {
+    *size = p->size;
+    return D3D_OK_;
+  }
+  if (*size < p->size) {
+    *size = p->size;
+    return D3DERR_MOREDATA_;
+  }
+  if (p->size && p->data) memcpy(data, p->data, p->size);
+  *size = p->size;
+  if ((p->flags & 1u) && p->data) {
+    void* unk = nullptr;
+    memcpy(&unk, p->data, sizeof(void*));
+    if (unk) {
+      typedef u32(TRT_GUEST_ABI * ar_fn)(void*);
+      ((ar_fn)(*(void***)unk)[1])(unk);
+    }
+  }
+  return D3D_OK_;
 }
-int TRT_GUEST_ABI res_FreePrivateData(void*, const void*) { return D3D_OK_; }
+int TRT_GUEST_ABI res_FreePrivateData(void* self, const void* guid) {
+  if (!guid) return D3DERR_INVALIDCALL_;
+  d9_obj* o = (d9_obj*)self;
+  d9_priv** link = &o->priv;
+  while (*link) {
+    d9_priv* p = *link;
+    if (memcmp(p->guid, guid, 16) == 0) {
+      *link = p->next;
+      if ((p->flags & 1u) && p->data) {
+        void* unk = nullptr;
+        memcpy(&unk, p->data, sizeof(void*));
+        if (unk) {
+          typedef u32(TRT_GUEST_ABI * rel_fn)(void*);
+          ((rel_fn)(*(void***)unk)[2])(unk);
+        }
+      }
+      free(p->data);
+      free(p);
+      return D3D_OK_;
+    }
+    link = &p->next;
+  }
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: FreePrivateData -> D3DERR_NOTFOUND (no entry for guid)");
+  trt_core_log(line);
+  return D3DERR_NOTFOUND_;
+}
 u32 TRT_GUEST_ABI res_SetPriority(void* self, u32 p) {
   // D3D9 spec: returns the PREVIOUS priority; default 0. MSDN scopes the
   // value to managed resources (Set/Get report 0 on non-managed; D3D9Ex
@@ -2670,7 +3162,7 @@ int TRT_GUEST_ABI tex_GetSurfaceLevel(void* self, u32 level, void** out) {
   if (!parent->w) mw = 0;
   if (!parent->h) mh = 0;
   d9_obj* sub = obj_alloc(g_surf9_vtbl, parent->handle, 4, mw, mh, parent->fmt);
-  if (!sub) return D3DERR_NOTIMPL_;
+  if (!sub) return d9_named_notimpl("GetSurfaceLevel: sub-surface alloc failed");
   ++parent->refcount;
   sub->parent_tex = parent;
   sub->sub_level = level;
@@ -2682,14 +3174,18 @@ int TRT_GUEST_ABI tex_AddDirtyRect(void*, const void*) { return D3D_OK_; }
 // Cube texture methods
 int TRT_GUEST_ABI cube_GetCubeMapSurface(void* self, u32 face, u32 level,
                                          void** out) {
-  if (!out || face >= 6u) return D3DERR_INVALIDCALL_;
+  if (!out || face >= 6u)
+    return d9_named_invalidcall("GetCubeMapSurface: bad face/output");
   d9_obj* parent = (d9_obj*)self;
   const u32 lv_cnt = tex_GetLevelCount(self);
-  if (level >= lv_cnt) { *out = nullptr; return D3DERR_INVALIDCALL_; }
+  if (level >= lv_cnt) {
+    *out = nullptr;
+    return d9_named_invalidcall("GetCubeMapSurface: level out of range");
+  }
   u32 mw = (parent->w >> level) ? (parent->w >> level) : 1u;
   u32 mh = (parent->h >> level) ? (parent->h >> level) : 1u;
   d9_obj* sub = obj_alloc(g_surf9_vtbl, parent->handle, 4, mw, mh, parent->fmt);
-  if (!sub) return D3DERR_NOTIMPL_;
+  if (!sub) return d9_named_notimpl("GetCubeMapSurface: sub-surface alloc failed");
   ++parent->refcount;
   sub->parent_tex = parent;
   sub->sub_face = face;
@@ -2729,7 +3225,7 @@ int TRT_GUEST_ABI voltex_GetLevelDesc(void* self, u32 level, void* desc) {
 int TRT_GUEST_ABI vol_GetDesc(void* self, void* desc) {
   d9_obj* o = (d9_obj*)self;
   return o->parent_tex ? voltex_GetLevelDesc(o->parent_tex, o->sub_level, desc)
-                       : D3DERR_INVALIDCALL_;
+                       : d9_named_invalidcall("Volume GetDesc: no container");
 }
 int TRT_GUEST_ABI voltex_LockBox(void* self, u32 level, void* lb, const void*,
                                  u32) {
@@ -2785,7 +3281,7 @@ int TRT_GUEST_ABI voltex_GetVolumeLevel(void* self, u32 level, void** out) {
   d9_obj* parent = (d9_obj*)self;
   if (level >= tex_GetLevelCount(self)) { *out = nullptr; return D3DERR_INVALIDCALL_; }
   d9_obj* sub = obj_alloc(g_vol9_vtbl, parent->handle, 10, parent->w, parent->h, parent->fmt);
-  if (!sub) return D3DERR_NOTIMPL_;
+  if (!sub) return d9_named_notimpl("GetVolumeLevel: volume alloc failed");
   ++parent->refcount;
   sub->parent_tex = parent;
   sub->sub_level = level;
@@ -2797,7 +3293,7 @@ int TRT_GUEST_ABI shader_GetFunction(void* self, void* data, u32* size_out) {
   if (!size_out) return D3DERR_INVALIDCALL_;
   const d9_obj* o = (const d9_obj*)self;
   const d9_shader_blob* sb = (const d9_shader_blob*)o->extra;
-  if (!sb) return D3DERR_NOTIMPL_;
+  if (!sb) return d9_named_notimpl("Shader GetFunction: no bytecode blob");
   const u32 sz = (u32)(sb->bytecode.size() * 4u);
   if (!data) {
     *size_out = sz;
@@ -2816,7 +3312,7 @@ int TRT_GUEST_ABI decl_GetDeclaration(void* self, void* elems_out,
   if (!count_out) return D3DERR_INVALIDCALL_;
   const d9_obj* o = (const d9_obj*)self;
   const d9_decl_blob* db = (const d9_decl_blob*)o->extra;
-  if (!db) return D3DERR_NOTIMPL_;
+  if (!db) return d9_named_notimpl("VertexDeclaration GetDeclaration: no blob");
   const u32 cnt = (u32)db->elems.size();
   *count_out = cnt;
   if (elems_out && cnt > 0) {
@@ -2836,14 +3332,31 @@ int TRT_GUEST_ABI decl_GetDeclaration(void* self, void* elems_out,
     return D3DERR_NOTIMPL_;                                               \
   }
 
-DEV_STUB_FN(13, "CreateAdditionalSwapChain")
 DEV_STUB_FN(14, "GetSwapChain")
-DEV_STUB_FN(33, "GetFrontBufferData")
-DEV_STUB_FN(72, "GetPaletteEntries")
 DEV_STUB_FN(85, "ProcessVertices")
 DEV_STUB_FN(115, "DrawRectPatch")
 DEV_STUB_FN(116, "DrawTriPatch")
 DEV_STUB_FN(117, "DeletePatch")
+
+// CreateAdditionalSwapChain(pp, out): the console presents through ONE
+// swapchain (the CoreWindow one); a second swapchain cannot be composed, so
+// the call fails NAMED instead of handing back a dead object.
+int TRT_GUEST_ABI dev_CreateAdditionalSwapChain(void*, void* pp, void** out) {
+  if (out) *out = nullptr;
+  u32 w = 0, h = 0;
+  if (pp) {
+    const u32* p = (const u32*)pp;
+    w = p[0];
+    h = p[1];
+  }
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: CreateAdditionalSwapChain(%ux%u) -> D3DERR_NOTIMPL "
+           "(single console swapchain)",
+           w, h);
+  trt_core_log(line);
+  return D3DERR_NOTIMPL_;
+}
 
 // GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS*): AdapterOrdinal,
 // DeviceType, hFocusWindow, BehaviorFlags (x64: HWND at +8, flags at +16).
@@ -3036,7 +3549,18 @@ int TRT_GUEST_ABI dev_ValidateDevice(void*, u32* num_passes) {
   if (num_passes) *num_passes = 1u;
   return D3D_OK_;
 }
-int TRT_GUEST_ABI dev_SetPaletteEntries(void*, u32, const void*) { return D3D_OK_; }
+int TRT_GUEST_ABI dev_SetPaletteEntries(void*, u32 pal, const void* entries) {
+  if (!entries || pal >= 256u)
+    return d9_named_invalidcall("SetPaletteEntries: bad palette/entries");
+  memcpy(g_d9_palettes[pal], entries, 256 * 4);
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI dev_GetPaletteEntries(void*, u32 pal, void* out) {
+  if (!out || pal >= 256u)
+    return d9_named_invalidcall("GetPaletteEntries: bad palette/output");
+  memcpy(out, g_d9_palettes[pal], 256 * 4);
+  return D3D_OK_;
+}
 int TRT_GUEST_ABI dev_SetCurrentTexturePalette(void*, u32 pal) {
   g_d9_cur_palette = pal;
   return D3D_OK_;
@@ -3268,8 +3792,8 @@ const void* g_dev9_vtbl[119] = {
     (const void*)&dev_SetCursorProperties,            // 10
     (const void*)&dev_SetCursorPosition,              // 11
     (const void*)&dev_ShowCursor,                     // 12
-    (const void*)&dev_stub_13,      // 13
-    (const void*)&dev_stub_14,                   // 14
+    (const void*)&dev_CreateAdditionalSwapChain,      // 13
+    (const void*)&dev_stub_14,                        // 14
     (const void*)&dev_GetNumberOfSwapChains,          // 15
     (const void*)&dev_Reset,                          // 16
     (const void*)&dev_Present,                        // 17
@@ -3288,7 +3812,7 @@ const void* g_dev9_vtbl[119] = {
     (const void*)&dev_UpdateSurface,                  // 30
     (const void*)&dev_UpdateTexture,                  // 31
     (const void*)&dev_GetRenderTargetData,            // 32
-    (const void*)&dev_stub_33,             // 33
+    (const void*)&dev_GetFrontBufferData,             // 33
     (const void*)&dev_StretchRect,                    // 34
     (const void*)&dev_ColorFill,                      // 35
     (const void*)&dev_CreateOffscreenPlainSurface,    // 36
@@ -3327,7 +3851,7 @@ const void* g_dev9_vtbl[119] = {
     (const void*)&dev_SetSamplerState,                // 69
     (const void*)&dev_ValidateDevice,                 // 70
     (const void*)&dev_SetPaletteEntries,              // 71
-    (const void*)&dev_stub_72,              // 72
+    (const void*)&dev_GetPaletteEntries,              // 72
     (const void*)&dev_SetCurrentTexturePalette,       // 73
     (const void*)&dev_GetCurrentTexturePalette,       // 74
     (const void*)&dev_SetScissorRect,                 // 75
@@ -3444,7 +3968,22 @@ int TRT_GUEST_ABI surf_GetContainer(void* self, const void*, void** out) {
     *out = parent;
     return D3D_OK_;
   }
+  // Standalone surfaces (render targets, depth-stencils, offscreen plain
+  // surfaces and the backbuffer) are owned by the device: D3D9's GetContainer
+  // hands back the IDirect3DDevice9. Returning E_NOINTERFACE here broke the
+  // common "ascertain my owner" probe at line-up.
+  d9_obj* dev = g_devex ? g_devex : g_dev;
+  if (dev) {
+    ++dev->refcount;
+    *out = dev;
+    return D3D_OK_;
+  }
   *out = nullptr;
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d9: Surface GetContainer -> E_NOINTERFACE (no device; "
+           "standalone surface has no container)");
+  trt_core_log(line);
   return (int)0x80004002;  // E_NOINTERFACE
 }
 // D3DSURFACE_DESC: Format, Type, Usage, Pool, MSType, MSQuality, Width, Height
@@ -3485,7 +4024,8 @@ int TRT_GUEST_ABI surf_LockRect(void* self, void* lr, const void* r, u32 flags) 
     }
   }
   if (lr) memset(lr, 0, 16);
-  return D3DERR_INVALIDCALL_;
+  return d9_named_invalidcall(
+      "Surface LockRect on non-lockable render target/backbuffer");
 }
 int TRT_GUEST_ABI surf_UnlockRect(void* self) {
   d9_obj* o = (d9_obj*)self;
@@ -3497,14 +4037,16 @@ int TRT_GUEST_ABI surf_UnlockRect(void* self) {
       return tex_UnlockRect(p, o->sub_level);
     }
   }
-  return D3DERR_INVALIDCALL_;
+  return d9_named_invalidcall(
+      "Surface UnlockRect on non-lockable render target/backbuffer");
 }
 int TRT_GUEST_ABI off_LockRect(void* self, void* lr, const void*, u32) {
   if (!lr) return D3DERR_INVALIDCALL_;
   memset(lr, 0, 16);
   d9_obj* o = (d9_obj*)self;
   d9_surf_cpu* cpu = (d9_surf_cpu*)o->extra;
-  if (!cpu) return D3DERR_INVALIDCALL_;
+  if (!cpu)
+    return d9_named_invalidcall("OffscreenSurface LockRect: no CPU store");
   if (cpu->pixels.empty()) {
     const u32 p = cpu->pitch ? cpu->pitch : (u32)trt_d3d9_row_pitch(o->w, o->fmt);
     cpu->pitch = p;
@@ -3518,9 +4060,12 @@ int TRT_GUEST_ABI off_LockRect(void* self, void* lr, const void*, u32) {
 int TRT_GUEST_ABI off_UnlockRect(void*) { return D3D_OK_; }
 int TRT_GUEST_ABI surf_GetDC(void*, void** hdc) {
   if (hdc) *hdc = nullptr;
-  return D3DERR_INVALIDCALL_;
+  return d9_named_invalidcall(
+      "Surface GetDC -> no GDI device context on the console");
 }
-int TRT_GUEST_ABI surf_ReleaseDC(void*, void*) { return D3DERR_INVALIDCALL_; }
+int TRT_GUEST_ABI surf_ReleaseDC(void*, void*) {
+  return d9_named_invalidcall("Surface ReleaseDC: no GDI device context");
+}
 
 const void* g_surf9_vtbl[17] = {
     (const void*)&d9_QI, (const void*)&d9_AR, (const void*)&d9_Rel,

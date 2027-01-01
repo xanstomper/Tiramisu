@@ -767,6 +767,9 @@ int main() {
           "CreateWindowEx sends WM_CREATE synchronously even without creation data");
     CHECK(!trt_PeekMessageW(&queued, nullptr, 1, 1, 1),
           "registered windows receive no duplicate queued WM_CREATE");
+    // Framed or visible top-level windows are sized at creation; a hidden
+    // style-0 helper stays silent (Windows only bursts a window that has a
+    // frame or is being shown), then SetWindowPos appends the resize last.
     CHECK(trt_SetWindowPos(first, nullptr, 0, 0, 1280, 720, 0x0002u) &&
               window_size_count == 2 &&
               window_size_events[0] == (640 | (480 << 16)) &&

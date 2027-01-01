@@ -883,6 +883,8 @@ int main() {
           "wrote the Unreal user settings file");
     CHECK(strstr(ini_path, "GameUserSettings.ini") != nullptr,
           "settings path names GameUserSettings.ini");
+    CHECK(strstr(ini_path, "WindowsNoEditor") != nullptr,
+          "settings path uses the packaged WindowsNoEditor config dir");
     std::ifstream uf(ini_path);
     std::string body((std::istreambuf_iterator<char>(uf)),
                      std::istreambuf_iterator<char>());
@@ -891,6 +893,10 @@ int main() {
           "settings file carries the synthesized resolution");
     CHECK(body.find("FullscreenMode=2") != std::string::npos,
           "settings file asks for windowed mode");
+    CHECK(body.find("sg.ResolutionQuality=75") != std::string::npos &&
+              body.find("sg.ViewDistanceQuality=0") != std::string::npos &&
+              body.find("sg.PostProcessQuality=1") != std::string::npos,
+          "settings file pins scalability Low/Medium and 75% resolution quality");
 
     constexpr const char* saved = "[CustomSettings]\nSavedPreference=42\n";
     {
@@ -1425,9 +1431,9 @@ int main() {
     int wrote = trt_engine_write_user_settings(&prof_ue, ue_c.c_str(), out_path, sizeof(out_path));
     CHECK(wrote > 0, "trt_engine_write_user_settings writes platform user settings");
 
-    const std::string ue_ini_path = ue_c + "/Users/Player/AppData/Local/TestUEGame/Saved/Config/Windows/Engine.ini";
+    const std::string ue_ini_path = ue_c + "/Users/Player/AppData/Local/TestUEGame/Saved/Config/WindowsNoEditor/Engine.ini";
     FILE* fe = fopen(ue_ini_path.c_str(), "rb");
-    CHECK(fe != nullptr, "Engine.ini synthesized under Saved/Config/Windows");
+    CHECK(fe != nullptr, "Engine.ini synthesized under Saved/Config/WindowsNoEditor");
     if (fe) {
       char buf[1024] = {};
       fread(buf, 1, sizeof(buf) - 1, fe);
@@ -2040,6 +2046,161 @@ int main() {
     const int nmods = trt_pe_scan_import_modules(va_path.c_str(), csv, sizeof(csv));
     CHECK(nmods == 1 && strcmp(csv, "xinput1_3.dll") == 0,
           "w2-hardening: legacy VA-based delay-load descriptor module scanned");
+  }
+
+  printf("\n== 23. Unreal launch gaps: shipping exe, pak-only payload, settings ==\n");
+  {
+    auto args_has = [](const std::vector<std::string>& args,
+                       const std::string& want) {
+      return std::find(args.begin(), args.end(), want) != args.end();
+    };
+
+    // 1. UE5 layout: root launcher next to a real Binaries/Win64 shipping exe,
+    // .utoc/.ucas payload, and a D3D12 import that must be forced back to D3D11.
+    const std::string ue5_root = "tests/out/fixture_ue5_shipping";
+    std::filesystem::remove_all(ue5_root);
+    std::filesystem::create_directories(ue5_root + "/Binaries/Win64");
+    std::filesystem::create_directories(ue5_root + "/Content/Paks");
+    make_pe_with_imports(ue5_root + "/MyUE5Launcher.exe", 0x20b,
+                         {"kernel32.dll", "d3d12.dll"});
+    make_pe_with_imports(ue5_root + "/Binaries/Win64/MyUE5-Win64-Shipping.exe",
+                         0x20b, {"kernel32.dll", "d3d12.dll", "dxgi.dll"});
+    make_fake_file(ue5_root + "/Content/Paks/pakchunk0-WindowsNoEditor.utoc",
+                   "toc");
+    make_fake_file(ue5_root + "/Content/Paks/pakchunk0-WindowsNoEditor.ucas",
+                   "cas");
+    trt_engine_profile ue5{};
+    CHECK(trt_synthesize_engine(ue5_root.c_str(), nullptr, &ue5) &&
+              ue5.engine_type == TRT_ENGINE_UNREAL,
+          "UE5 fixture classifies as Unreal");
+    CHECK(ue5.main_exe_rel == "Binaries/Win64/MyUE5-Win64-Shipping.exe" ||
+              ue5.main_exe_rel == "Binaries\\Win64\\MyUE5-Win64-Shipping.exe",
+          "UE5 shipping exe in Binaries/Win64 beats the root launcher");
+    CHECK(ue5.payload_complete,
+          "UE5 .utoc/.ucas under Content/Paks close the engine payload");
+    CHECK(ue5.preferred_gfx == TRT_GFX_D3D11,
+          "UE5 D3D12 import is overridden by the D3D11 RHI");
+    CHECK(args_has(ue5.cmdline_args, "-dx11") &&
+              !args_has(ue5.cmdline_args, "-d3d12"),
+          "UE5 launch args force -dx11 rather than -d3d12");
+    CHECK(args_has(ue5.cmdline_args, "-windowed") &&
+              args_has(ue5.cmdline_args, "-nohmd") &&
+              args_has(ue5.cmdline_args, "-novsync") &&
+              args_has(ue5.cmdline_args, "-NoVerifyGC") &&
+              args_has(ue5.cmdline_args, "-ResX=1280") &&
+              args_has(ue5.cmdline_args, "-ResY=720"),
+          "UE5 launch args carry screen, no-HMD and no-vsync switches");
+
+    std::ifstream pj(ue5_root + "/.tiramisu/profile.json");
+    const std::string json((std::istreambuf_iterator<char>(pj)),
+                           std::istreambuf_iterator<char>());
+    CHECK(json.find("\"unreal\": {") != std::string::npos &&
+              json.find("\"shipping_exe\": true") != std::string::npos &&
+              json.find("\"d3d11_forced\": true") != std::string::npos &&
+              json.find("\"no_hmd\": true") != std::string::npos &&
+              json.find("\"no_vsync\": true") != std::string::npos,
+          "profile.json records the UE5 shipping/D3D11/no-HMD/no-vsync decisions");
+    CHECK(json.find("pakchunk0-WindowsNoEditor.utoc") != std::string::npos &&
+              json.find("pakchunk0-WindowsNoEditor.ucas") != std::string::npos &&
+              json.find("\"mount_order\": [") != std::string::npos,
+          "profile.json records the Unreal pak mount order");
+    CHECK(json.find("\"config_dir\": \"Saved/Config/WindowsNoEditor\"") !=
+              std::string::npos &&
+              json.find("Saved/Config/WindowsNoEditor/GameUserSettings.ini") !=
+                  std::string::npos &&
+              json.find("\"sg.ResolutionQuality=75\"") != std::string::npos &&
+              json.find("\"sg.ViewDistanceQuality=0\"") != std::string::npos &&
+              json.find("\"sg.PostProcessQuality=1\"") != std::string::npos,
+          "profile.json records every synthesized GameUserSettings.ini key");
+
+    // 2. Pak-only payload with no Content directory (top-level .pak drop).
+    const std::string c4_root = "tests/out/container4";
+    std::filesystem::remove_all(c4_root);
+    std::filesystem::create_directories(c4_root + "/Binaries/Win64");
+    make_pe_with_imports(c4_root + "/Binaries/Win64/Container4-Win64-Shipping.exe",
+                         0x20b, {"kernel32.dll", "d3d11.dll"});
+    make_fake_file(c4_root + "/container4.pak",
+                   "top-level pak without a Content directory");
+    trt_engine_profile c4{};
+    CHECK(trt_synthesize_engine(c4_root.c_str(), nullptr, &c4) &&
+              c4.engine_type == TRT_ENGINE_UNREAL && c4.payload_complete,
+          "pak-only Unreal drop with no Content dir closes on the top-level .pak");
+    CHECK(std::filesystem::is_directory(c4_root + "/.tiramisu"),
+          "dry-run is off here: profile.json directory was created");
+    std::ifstream c4_json(c4_root + "/.tiramisu/profile.json");
+    const std::string c4_body((std::istreambuf_iterator<char>(c4_json)),
+                              std::istreambuf_iterator<char>());
+    CHECK(c4_body.find("\"content_paks\": false") != std::string::npos &&
+              c4_body.find("\"mount_order\": [\"container4.pak\"]") !=
+                  std::string::npos,
+          "profile.json records the top-level pak as the mount source");
+
+    // 3. Existing GameUserSettings.ini must not be clobbered.
+    char drive_template[] = "tests/out/fixture_ue_ini_drive_XXXXXX";
+    const char* drive = mkdtemp(drive_template);
+    CHECK(drive != nullptr, "created isolated guest drive for existing-ini test");
+    const std::string saved_dir =
+        std::string(drive) +
+        "/Users/Player/AppData/Local/container4/Saved/Config/WindowsNoEditor";
+    std::filesystem::create_directories(saved_dir);
+    const std::string saved_file = saved_dir + "/GameUserSettings.ini";
+    const std::string sentinel =
+        "[/Script/Engine.GameUserSettings]\nResolutionSizeX=3440\n"
+        "ResolutionSizeY=1440\n";
+    make_fake_file(saved_file, sentinel);
+    trt_engine_profile ini_prof{};
+    ini_prof.engine_type = TRT_ENGINE_UNREAL;
+    ini_prof.game_name = "container4";
+    ini_prof.screen_width = 1280;
+    ini_prof.screen_height = 720;
+    char ini_out[1200] = {};
+    CHECK(trt_engine_write_user_settings(&ini_prof, drive, ini_out,
+                                         sizeof(ini_out)) == 0,
+          "an existing GameUserSettings.ini is preserved, not rewritten");
+    std::ifstream existing(saved_file);
+    const std::string existing_body((std::istreambuf_iterator<char>(existing)),
+                                    std::istreambuf_iterator<char>());
+    CHECK(existing_body == sentinel,
+          "existing GameUserSettings.ini bytes are unchanged");
+    CHECK(ini_out[0] == '\0',
+          "no new settings file is reported when the existing one is kept");
+
+    // 4. D3D12-only Unreal project keeps -d3d12 and notes the recorded-only path.
+    const std::string d12_root = "tests/out/fixture_ue5_d3d12_only";
+    std::filesystem::remove_all(d12_root);
+    std::filesystem::create_directories(d12_root + "/Binaries/Win64");
+    std::filesystem::create_directories(d12_root + "/Config");
+    std::filesystem::create_directories(d12_root + "/Content/Paks");
+    make_pe_with_imports(
+        d12_root + "/Binaries/Win64/RayGame-Win64-Shipping.exe", 0x20b,
+        {"kernel32.dll", "d3d12.dll"});
+    make_fake_file(d12_root + "/Config/DefaultEngine.ini",
+                   "[/Script/Engine.RendererSettings]\n"
+                   "r.DefaultFeature.RayTracing=1\n");
+    make_fake_file(d12_root + "/Content/Paks/pakchunk0-WindowsNoEditor.pak",
+                   "pak");
+    trt_engine_profile d12{};
+    CHECK(trt_synthesize_engine(d12_root.c_str(), nullptr, &d12) &&
+              d12.engine_type == TRT_ENGINE_UNREAL &&
+              d12.preferred_gfx == TRT_GFX_D3D12,
+          "a D3D12-only Unreal project is left on D3D12");
+    CHECK(args_has(d12.cmdline_args, "-d3d12") &&
+              !args_has(d12.cmdline_args, "-dx11"),
+          "D3D12-only project receives -d3d12, not -dx11");
+    trt_host_caps caps{};
+    caps.d3d11_device = 1;
+    caps.d3d12_device = 0;
+    caps.compositor = 1;
+    trt_preflight_report rep{};
+    CHECK(trt_engine_launch_preflight(&d12, &caps, &rep) > 0,
+          "D3D12-only preflight reports the recorded-only blocker");
+    bool only_d3d12_note = false;
+    for (const auto& line : rep.notes) {
+      if (line.find("only the D3D12 RHI") != std::string::npos)
+        only_d3d12_note = true;
+    }
+    CHECK(only_d3d12_note,
+          "preflight notes that only D3D12 remains for a D3D12-only project");
   }
 
   printf("ALL ENGINE SYNTHESIZER CHECKS PASSED CLEANLY.\n");

@@ -8,8 +8,10 @@
 #include "acm_codec.h"
 #include "bridge_fmod_studio.h"
 #include "fsb_vorbis_setups.h"
+#include "thunk.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -384,6 +386,121 @@ int decode_fsb_vorbis(const u8* data, size_t data_len, u32 rate, u32 channels,
 
 extern "C" {
 
+const char* trt_fsb5_mode_name(u32 mode) {
+  switch (mode) {
+    case TRT_FSB5_PCM8: return "PCM8";
+    case TRT_FSB5_PCM16: return "PCM16";
+    case TRT_FSB5_PCM24: return "PCM24";
+    case TRT_FSB5_PCM32: return "PCM32";
+    case TRT_FSB5_PCMFLOAT: return "PCMFLOAT";
+    case TRT_FSB5_GCADPCM: return "GCADPCM";
+    case TRT_FSB5_IMAADPCM: return "IMA-ADPCM";
+    case TRT_FSB5_VAG: return "VAG";
+    case TRT_FSB5_HEVAG: return "HEVAG";
+    case TRT_FSB5_XMA: return "XMA";
+    case TRT_FSB5_MPEG: return "MPEG";
+    case TRT_FSB5_CELT: return "CELT";
+    case TRT_FSB5_AT9: return "AT9";
+    case TRT_FSB5_XWMA: return "XWMA";
+    case TRT_FSB5_VORBIS: return "Vorbis";
+    case TRT_FSB5_FADPCM: return "FADPCM";
+    case TRT_FSB5_OPUS: return "Opus";
+    default: return "unknown";
+  }
+}
+
+int trt_fsb5_mode_decoded(u32 mode) {
+  switch (mode) {
+    case TRT_FSB5_PCM8:
+    case TRT_FSB5_PCM16:
+    case TRT_FSB5_PCM24:
+    case TRT_FSB5_PCM32:
+    case TRT_FSB5_PCMFLOAT:
+    case TRT_FSB5_IMAADPCM:
+    case TRT_FSB5_MPEG:
+    case TRT_FSB5_VORBIS:
+    case TRT_FSB5_FADPCM:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+void trt_audio_log_unsupported(const char* bank, const char* stream,
+                               const char* reason) {
+  char line[448];
+  snprintf(line, sizeof(line), "audio: %s %s unsupported (%s)",
+           (bank && bank[0]) ? bank : "(bank)",
+           (stream && stream[0]) ? stream : "(stream)",
+           (reason && reason[0]) ? reason : "unknown");
+  trt_core_log(line);
+}
+
+// Nominal samples carried by one compressed block, per mode. MPEG/Vorbis are
+// variable-rate: no declaration can be checked without decoding, so they pass.
+int trt_fsb5_payload_sane(u32 mode, u32 payload_bytes, u32 frames,
+                          u32 channels, const char** why) {
+  const char* ignored = "";
+  if (!why) why = &ignored;
+  *why = "";
+  if (channels == 0 || channels > 8) {
+    *why = "channel count out of range";
+    return 0;
+  }
+  if (frames == 0) {
+    *why = "sample declares zero frames";
+    return 0;
+  }
+  u64 need_bytes = 0;
+  switch (mode) {
+    case TRT_FSB5_PCM8:
+      need_bytes = u64(frames) * channels;
+      break;
+    case TRT_FSB5_PCM16:
+      need_bytes = u64(frames) * channels * 2u;
+      break;
+    case TRT_FSB5_PCM24:
+      need_bytes = u64(frames) * channels * 3u;
+      break;
+    case TRT_FSB5_PCM32:
+    case TRT_FSB5_PCMFLOAT:
+      need_bytes = u64(frames) * channels * 4u;
+      break;
+    case TRT_FSB5_FADPCM: {
+      // 0x8C bytes per channel per 256-frame block.
+      const u64 blocks = (u64(frames) + 255u) / 256u;
+      need_bytes = blocks * 0x8Cu * channels;
+      break;
+    }
+    case TRT_FSB5_IMAADPCM: {
+      // 36 bytes per channel per 65-sample block (4-byte header + 32 nibbles).
+      const u64 blocks = (u64(frames) + 64u) / 65u;
+      need_bytes = blocks * 36u * channels;
+      break;
+    }
+    case TRT_FSB5_MPEG:
+    case TRT_FSB5_VORBIS:
+      return 1;  // variable-rate: the payload length is the frame count
+    default: {
+      static thread_local char buf[96];
+      snprintf(buf, sizeof(buf), "FSB5 codec mode %u (%s) has no decoder", mode,
+               trt_fsb5_mode_name(mode));
+      *why = buf;
+      return 0;
+    }
+  }
+  if (u64(payload_bytes) < need_bytes) {
+    static thread_local char buf[128];
+    snprintf(buf, sizeof(buf),
+             "%s payload of %u bytes cannot hold %u frames (%u channels, needs %llu)",
+             trt_fsb5_mode_name(mode), payload_bytes, frames, channels,
+             (unsigned long long)need_bytes);
+    *why = buf;
+    return 0;
+  }
+  return 1;
+}
+
 int trt_decode_fadpcm(const u8* data, size_t data_len, u32 channels,
                       u32 num_frames, int16_t** out_pcm, u32* out_frames) {
   if (!data || !out_pcm || !out_frames) return -1;
@@ -423,18 +540,23 @@ int trt_decode_fadpcm(const u8* data, size_t data_len, u32 channels,
       for (int i = 0; i < 8 && local_sample < frames_this_blk; ++i) {
         const int idx = static_cast<int>(((coefs >> (i * 4)) & 0x0Fu) % 7u);
         const int raw_shift = static_cast<int>((shifts >> (i * 4)) & 0x0Fu);
-        const int shift = 22 - raw_shift;
+        const int shift = 22 - raw_shift;  // 7..22
         const int32_t coef1 = k_fadpcm_coefs[idx][0];
         const int32_t coef2 = k_fadpcm_coefs[idx][1];
 
         for (int j = 0; j < 4 && local_sample < frames_this_blk; ++j) {
           const u32 nibbles = rd32(fr + 0x0C + i * 16 + j * 4);
           for (int k = 0; k < 8 && local_sample < frames_this_blk; ++k) {
-            int32_t sample = static_cast<int32_t>((nibbles >> (k * 4)) & 0x0Fu);
-            // Sign-extend 4-bit nibble in top 4 bits of 32-bit int, then arithmetic shift.
-            const int32_t signed_nib = static_cast<int32_t>(static_cast<u32>(sample) << 28);
-            sample = (shift >= 0 && shift < 32) ? (signed_nib >> shift) : 0;
-            sample = (sample - hist2 * coef2 + hist1 * coef1) >> 6;
+            const int32_t nibble = static_cast<int32_t>((nibbles >> (k * 4)) & 0x0Fu);
+            // The reference decoder computes int32(nibble << 28) >> shift,
+            // i.e. a sign-extended 4-bit residual scaled by 2^(28 - shift).
+            // Written as a multiply so there is no negative left shift (UB)
+            // and no implementation-defined signed cast: shift is 7..22, so
+            // 28 - shift is 6..21 and |signed_nib| <= 8 (max 2^24).
+            const int32_t signed_nib = (nibble & 8) ? (nibble - 16) : nibble;
+            const int32_t residual = signed_nib * (1 << (28 - shift));
+            const int32_t sample =
+                (residual - hist2 * coef2 + hist1 * coef1) >> 6;
             const int16_t clamped = clamp_s16(sample);
 
             pcm[(static_cast<size_t>(produced_frames) + local_sample) * channels + ch] = clamped;
@@ -448,6 +570,10 @@ int trt_decode_fadpcm(const u8* data, size_t data_len, u32 channels,
     produced_frames += frames_this_blk;
   }
 
+  if (produced_frames == 0) {
+    free(pcm);
+    return -1;
+  }
   *out_pcm = pcm;
   *out_frames = produced_frames;
   return 0;
@@ -605,25 +731,45 @@ int trt_fsb5_decode_payload(u32 fsb_mode, const u8* payload, size_t payload_len,
   return 0;
 }
 
-int trt_fsb5_decode_first_sample(const u8* fsb_data, size_t fsb_len,
-                                 trt_decoded_pcm* out) {
-  if (!fsb_data || fsb_len < 60u || !out) return -1;
-  if (memcmp(fsb_data, "FSB5", 4) != 0) return -1;
+int trt_fsb5_decode_first_sample_ex(const u8* fsb_data, size_t fsb_len,
+                                    trt_decoded_pcm* out, const char** why) {
+  const char* ignored = "";
+  if (!why) why = &ignored;
+  *why = "";
+  if (!out) {
+    *why = "null output";
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  if (!fsb_data) {
+    *why = "null buffer";
+    return -1;
+  }
+  if (fsb_len < 60u) {
+    *why = "file shorter than the 60-byte FSB5 header";
+    return -1;
+  }
+  if (memcmp(fsb_data, "FSB5", 4) != 0) {
+    *why = "not an FSB5 bank (bad magic)";
+    return -1;
+  }
   const u32 num_samples = rd32(fsb_data + 8);
   const u32 shdr_size = rd32(fsb_data + 12);
   const u32 name_size = rd32(fsb_data + 16);
   const u32 data_size = rd32(fsb_data + 20);
   const u32 mode = rd32(fsb_data + 24);
-  const char* why = nullptr;
   if (!trt_fsb5_header_sane(num_samples, shdr_size, name_size, data_size,
-                            static_cast<u64>(fsb_len), &why))
+                            static_cast<u64>(fsb_len), why))
     return -1;
 
   static constexpr u32 k_freq_table[10] = {
       0, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000};
   const u8* sh = fsb_data + 60u;
   size_t pos = 0;
-  if (pos + 8u > shdr_size) return -1;
+  if (pos + 8u > shdr_size) {
+    *why = "sample-header table shorter than one sample header";
+    return -1;
+  }
   const u64 raw0 = rd64(sh + pos);
   pos += 8u;
   int next_chunk = static_cast<int>(raw0 & 1ull);
@@ -635,13 +781,19 @@ int trt_fsb5_decode_first_sample(const u8* fsb_data, size_t fsb_len,
   u32 loop_start = 0, loop_end = 0, has_loop = 0;
   u32 vorbis_crc = 0;
   while (next_chunk) {
-    if (pos + 4u > shdr_size) return -1;
+    if (pos + 4u > shdr_size) {
+      *why = "sample-header chunk chain runs past the header table";
+      return -1;
+    }
     const u32 craw = rd32(sh + pos);
     pos += 4u;
     next_chunk = static_cast<int>(craw & 1u);
     const u32 csz = (craw >> 1) & 0xFFFFFFu;
     const u32 ctype = (craw >> 25) & 0x7Fu;
-    if (pos + csz > shdr_size) return -1;
+    if (pos + csz > shdr_size) {
+      *why = "sample-header chunk size runs past the header table";
+      return -1;
+    }
     if (ctype == 1 && csz >= 1) channels = sh[pos];
     else if (ctype == 2 && csz >= 4) rate = rd32(sh + pos);
     else if (ctype == 3 && csz >= 8) {
@@ -659,17 +811,42 @@ int trt_fsb5_decode_first_sample(const u8* fsb_data, size_t fsb_len,
     const u32 off1 = static_cast<u32>(((raw1 >> 6) & 0xFFFFFFFull) * 16u);
     if (off1 > data_off0 && off1 <= data_size) data_end = off1;
   }
-  if (!trt_fsb5_sample_sane(samples0, channels ? channels : 1u, &why)) return -1;
+  if (!trt_fsb5_sample_sane(samples0, channels ? channels : 1u, why)) return -1;
   const size_t data_base = 60u + shdr_size + name_size;
-  if (data_base + data_end > fsb_len || data_end <= data_off0) return -1;
-
-  if (mode == TRT_FSB5_VORBIS) {
-    if (decode_fsb_vorbis(fsb_data + data_base + data_off0, data_end - data_off0,
-                          rate, channels, samples0, vorbis_crc, out) != 0)
-      return -1;
-  } else if (trt_fsb5_decode_payload(mode, fsb_data + data_base + data_off0,
-                                     data_end - data_off0, rate, channels, samples0, out) != 0) {
+  if (data_end <= data_off0) {
+    *why = "sample data offset lies outside the declared data chunk";
     return -1;
+  }
+  if (data_base + data_end > fsb_len) {
+    *why = "declared sample data extends past the end of the file";
+    return -1;
+  }
+  // Envelope before a byte is allocated: the payload must be able to hold the
+  // declared frames at the declared channel count for this codec.
+  if (!trt_fsb5_payload_sane(mode, data_end - data_off0, samples0, channels, why))
+    return -1;
+
+  const u8* payload = fsb_data + data_base + data_off0;
+  const size_t payload_len = data_end - data_off0;
+  if (mode == TRT_FSB5_VORBIS) {
+    if (decode_fsb_vorbis(payload, payload_len, rate, channels, samples0,
+                          vorbis_crc, out) != 0) {
+      static thread_local char buf[96];
+      if (vorbis_crc) {
+        snprintf(buf, sizeof(buf), "Vorbis payload did not decode (setup crc 0x%08x)",
+                 vorbis_crc);
+      } else {
+        snprintf(buf, sizeof(buf), "Vorbis payload did not decode (no setup crc)");
+      }
+      *why = buf;
+      return -1;
+    }
+  } else {
+    if (trt_fsb5_decode_payload(mode, payload, payload_len, rate, channels,
+                                samples0, out) != 0) {
+      *why = "payload decode failed";
+      return -1;
+    }
   }
   out->loop = has_loop;
   out->loop_start = loop_start;
@@ -677,21 +854,49 @@ int trt_fsb5_decode_first_sample(const u8* fsb_data, size_t fsb_len,
   return 0;
 }
 
-int trt_decode_audio_buffer(const u8* data, size_t len, trt_decoded_pcm* out) {
-  if (!data || len < 12u || !out) return -1;
+int trt_fsb5_decode_first_sample(const u8* fsb_data, size_t fsb_len,
+                                 trt_decoded_pcm* out) {
+  return trt_fsb5_decode_first_sample_ex(fsb_data, fsb_len, out, nullptr);
+}
+
+int trt_decode_audio_buffer_ex(const u8* data, size_t len,
+                               trt_decoded_pcm* out, const char** why) {
+  const char* ignored = "";
+  if (!why) why = &ignored;
+  *why = "";
+  if (!out) {
+    *why = "null output";
+    return -1;
+  }
   memset(out, 0, sizeof(*out));
+  if (!data) {
+    *why = "null buffer";
+    return -1;
+  }
+  if (len < 12u) {
+    *why = "buffer shorter than a 12-byte container header";
+    return -1;
+  }
 
   // Ogg Vorbis
   if (memcmp(data, "OggS", 4) == 0) {
-    return decode_ogg_to_s16(data, len, out);
+    if (decode_ogg_to_s16(data, len, out) != 0) {
+      *why = "Ogg Vorbis: stb_vorbis could not decode the stream";
+      return -1;
+    }
+    return 0;
   }
   // FSB5
   if (memcmp(data, "FSB5", 4) == 0) {
-    return trt_fsb5_decode_first_sample(data, len, out);
+    return trt_fsb5_decode_first_sample_ex(data, len, out, why);
   }
   // MP3 (ID3 or MPEG frame sync)
   if (memcmp(data, "ID3", 3) == 0 || (data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)) {
-    return decode_mp3_to_s16(data, len, out);
+    if (decode_mp3_to_s16(data, len, out) != 0) {
+      *why = "MP3: dr_mp3 could not decode the stream";
+      return -1;
+    }
+    return 0;
   }
   // RIFF / WAVE (standard WAV and Wwise .wem)
   if (memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WAVE", 4) == 0) {
@@ -726,19 +931,37 @@ int trt_decode_audio_buffer(const u8* data, size_t len, trt_decoded_pcm* out) {
       }
       pos += clen + (clen & 1u);
     }
-    if (!payload || !payload_len || !channels || channels > 8 || !rate) return -1;
+    if (!fmt || !payload || !payload_len) {
+      *why = "WAV: no fmt or data chunk";
+      return -1;
+    }
+    if (!channels || channels > 8 || !rate) {
+      *why = "WAV: invalid channel count or sample rate";
+      return -1;
+    }
     if (fmt_tag == 1u) {
       u32 mode = 0;
       if (bits == 8) mode = TRT_FSB5_PCM8;
       else if (bits == 16) mode = TRT_FSB5_PCM16;
       else if (bits == 24) mode = TRT_FSB5_PCM24;
       else if (bits == 32) mode = TRT_FSB5_PCM32;
-      else return -1;
-      return trt_fsb5_decode_payload(mode, payload, payload_len, rate, channels, 0, out);
+      else {
+        *why = "WAV: PCM sample width not 8/16/24/32 bits";
+        return -1;
+      }
+      if (trt_fsb5_decode_payload(mode, payload, payload_len, rate, channels, 0, out) != 0) {
+        *why = "WAV: PCM payload too short for its header";
+        return -1;
+      }
+      return 0;
     }
     if (fmt_tag == 3u && bits == 32) {
-      return trt_fsb5_decode_payload(TRT_FSB5_PCMFLOAT, payload, payload_len,
-                                     rate, channels, 0, out);
+      if (trt_fsb5_decode_payload(TRT_FSB5_PCMFLOAT, payload, payload_len,
+                                  rate, channels, 0, out) != 0) {
+        *why = "WAV: float payload too short for its header";
+        return -1;
+      }
+      return 0;
     }
     if (fmt_tag == 0x0002u && bits == 4u) {
       // Wwise reuses this tag with its own per-channel IMA block format.
@@ -749,7 +972,11 @@ int trt_decode_audio_buffer(const u8* data, size_t len, trt_decoded_pcm* out) {
           ? decode_wwise_ima(payload, payload_len, channels, fact_frames, out)
           : decode_ms_adpcm(fmt, fmt_len, payload, payload_len, channels,
                              block_align, fact_frames, out);
-      if (rc != 0) return -1;
+      if (rc != 0) {
+        *why = wwise_ima ? "Wwise ADPCM: block layout or frame count invalid"
+                         : "MS ADPCM: block layout or frame count invalid";
+        return -1;
+      }
       out->rate = rate;
       out->channels = channels;
       return 0;
@@ -759,8 +986,10 @@ int trt_decode_audio_buffer(const u8* data, size_t len, trt_decoded_pcm* out) {
       const u32 ba = block_align ? block_align : (36u * channels);
       int16_t* pcm = nullptr;
       u32 got = 0;
-      if (trt_decode_ima_adpcm(payload, payload_len, channels, ba, 0, &pcm, &got) != 0)
+      if (trt_decode_ima_adpcm(payload, payload_len, channels, ba, 0, &pcm, &got) != 0) {
+        *why = "IMA-ADPCM: block layout or frame count invalid";
         return -1;
+      }
       out->samples = pcm;
       out->frames = got;
       out->rate = rate;
@@ -796,10 +1025,28 @@ int trt_decode_audio_buffer(const u8* data, size_t len, trt_decoded_pcm* out) {
         if (!out->channels) out->channels = channels;
         return 0;
       }
+      *why = "Wwise Vorbis: stripped codebooks have no setup table here";
       return -1;
     }
+    static thread_local char buf[96];
+    snprintf(buf, sizeof(buf), "WAV: format tag 0x%04x has no decoder", fmt_tag);
+    *why = buf;
+    return -1;
   }
+  static thread_local char buf[96];
+  if (len >= 4u) {
+    snprintf(buf, sizeof(buf),
+             "unsupported container (magic '%.4s', no OggS/FSB5/MP3/RIFF decoder)",
+             reinterpret_cast<const char*>(data));
+  } else {
+    snprintf(buf, sizeof(buf), "unsupported container (no decoder)");
+  }
+  *why = buf;
   return -1;
+}
+
+int trt_decode_audio_buffer(const u8* data, size_t len, trt_decoded_pcm* out) {
+  return trt_decode_audio_buffer_ex(data, len, out, nullptr);
 }
 
 }  // extern "C"

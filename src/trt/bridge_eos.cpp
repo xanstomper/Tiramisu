@@ -110,6 +110,10 @@ void* get_iface(void* h, eos_iface_kind kind) {
 
 extern "C" {
 
+// A name for every EOS call that answers offline (defined below; the
+// shared helpers need it, so it is declared here).
+void eos_offline_named(const char* call, const char* answer);
+
 // ---- EOS Core Lifecycle ----
 int TRT_GUEST_ABI eos_Initialize(const void* options) {
   (void)options;
@@ -280,6 +284,7 @@ struct eos_generic_cb_info {
 };
 
 void TRT_GUEST_ABI eos_Auth_Login(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Auth_Login", "EOS_NoConnection");
   (void)h; (void)opts;
   eos_generic_cb_info info{};
   info.result_code = EOS_NoConnection;
@@ -297,6 +302,7 @@ u64 TRT_GUEST_ABI eos_Auth_AddNotifyLoginStatusChanged(void* h, const void* opts
 void TRT_GUEST_ABI eos_Auth_RemoveNotifyLoginStatusChanged(void* h, u64 id) { (void)h; (void)id; }
 
 void TRT_GUEST_ABI eos_Connect_Login(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_Login", "EOS_NoConnection");
   (void)h; (void)opts;
   eos_generic_cb_info info{};
   info.result_code = EOS_NoConnection;
@@ -318,6 +324,7 @@ u64 TRT_GUEST_ABI eos_Connect_AddNotifyLoginStatusChanged(void* h, const void* o
 void TRT_GUEST_ABI eos_Connect_RemoveNotifyLoginStatusChanged(void* h, u64 id) { (void)h; (void)id; }
 
 void TRT_GUEST_ABI eos_Ecom_QueryOwnership(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_QueryOwnership", "EOS_NoConnection");
   (void)h; (void)opts;
   eos_generic_cb_info info{};
   info.result_code = EOS_NoConnection;
@@ -326,6 +333,7 @@ void TRT_GUEST_ABI eos_Ecom_QueryOwnership(void* h, const void* opts, void* clie
 }
 
 void TRT_GUEST_ABI eos_Achievements_QueryDefinitions(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Achievements_QueryDefinitions", "EOS_NoConnection");
   (void)h; (void)opts;
   eos_generic_cb_info info{};
   info.result_code = EOS_NoConnection;
@@ -439,6 +447,881 @@ void TRT_GUEST_ABI eos_release_noop1(void* p) {
   (void)p;
 }
 
+
+// A name for every EOS call that has no backend: the export, the answer it
+// got, and why. Nothing here claims a signed-in user.
+void eos_offline_named(const char* call, const char* answer) {
+  char line[192];
+  snprintf(line, sizeof(line), "eos: %s offline (no user) -> %s", call,
+           answer);
+  trt_core_log(line);
+}
+
+// The shared failure helpers, declared here because the named wrappers
+// below are defined before eos_sync_fail2's definition.
+void TRT_GUEST_ABI eos_async_fail(void* h, const void* opts, void* client_data,
+                                  void* cb);
+int TRT_GUEST_ABI eos_sync_fail2(void* h, const void* opts);
+int TRT_GUEST_ABI eos_copy_fail3(void* h, const void* opts, void** out);
+u32 TRT_GUEST_ABI eos_count2(void* h, const void* opts);
+void* TRT_GUEST_ABI eos_null2(void* h, const void* opts);
+int TRT_GUEST_ABI eos_bool2(void* h, const void* opts);
+
+static void TRT_GUEST_ABI eos_named_EOS_Auth_Logout(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Auth_Logout", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Auth_CopyUserAuthToken(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Auth_CopyUserAuthToken", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Auth_VerifyUserAuth(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Auth_VerifyUserAuth", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Auth_QueryIdToken(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Auth_QueryIdToken", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Auth_CopyIdToken(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Auth_CopyIdToken", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Auth_DeletePersistentAuth(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Auth_DeletePersistentAuth", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Auth_LinkAccount(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Auth_LinkAccount", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_CreateUser(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_CreateUser", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_LinkAccount(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_LinkAccount", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_UnlinkAccount(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_UnlinkAccount", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_CreateDeviceId(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_CreateDeviceId", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_DeleteDeviceId(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_DeleteDeviceId", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_QueryExternalAccountMappings(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_QueryExternalAccountMappings", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void* TRT_GUEST_ABI eos_named_EOS_Connect_GetExternalAccountMappings(void* h, const void* opts) {
+  eos_offline_named("EOS_Connect_GetExternalAccountMappings", "NULL");
+  return eos_null2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Connect_QueryProductUserIdMappings(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Connect_QueryProductUserIdMappings", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Connect_GetProductUserExternalAccountCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Connect_GetProductUserExternalAccountCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Connect_CopyProductUserExternalAccountByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Connect_CopyProductUserExternalAccountByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Connect_CopyProductUserInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Connect_CopyProductUserInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Ecom_QueryEntitlements(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_QueryEntitlements", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Ecom_GetEntitlementsCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Ecom_GetEntitlementsCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_CopyEntitlementByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_CopyEntitlementByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_CopyEntitlementById(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_CopyEntitlementById", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Ecom_QueryEntitlementToken(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_QueryEntitlementToken", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Ecom_RedeemEntitlements(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_RedeemEntitlements", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Ecom_QueryOffers(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_QueryOffers", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Ecom_GetOfferCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Ecom_GetOfferCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_CopyOfferByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_CopyOfferByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_CopyOfferById(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_CopyOfferById", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Ecom_GetOfferItemCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Ecom_GetOfferItemCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_CopyOfferItemByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_CopyOfferItemByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Ecom_Checkout(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_Checkout", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_CopyTransactionById(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_CopyTransactionById", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Ecom_Transaction_GetEntitlementsCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Ecom_Transaction_GetEntitlementsCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Ecom_Transaction_CopyEntitlementByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Ecom_Transaction_CopyEntitlementByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Ecom_QueryOwnershipToken(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Ecom_QueryOwnershipToken", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Achievements_QueryPlayerAchievements(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Achievements_QueryPlayerAchievements", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Achievements_UnlockAchievements(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Achievements_UnlockAchievements", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Achievements_CopyAchievementDefinitionV2ByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Achievements_CopyAchievementDefinitionV2ByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Achievements_CopyAchievementDefinitionV2ByAchievementId(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Achievements_CopyAchievementDefinitionV2ByAchievementId", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Achievements_GetPlayerAchievementCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Achievements_GetPlayerAchievementCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Achievements_CopyPlayerAchievementByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Achievements_CopyPlayerAchievementByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Stats_IngestStat(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Stats_IngestStat", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Stats_QueryStats(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Stats_QueryStats", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Stats_GetStatsCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Stats_GetStatsCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Stats_CopyStatByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Stats_CopyStatByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Stats_CopyStatByName(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Stats_CopyStatByName", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Leaderboards_QueryLeaderboardDefinitions(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Leaderboards_QueryLeaderboardDefinitions", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Leaderboards_GetLeaderboardDefinitionCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Leaderboards_GetLeaderboardDefinitionCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Leaderboards_CopyLeaderboardDefinitionByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Leaderboards_CopyLeaderboardDefinitionByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Leaderboards_QueryLeaderboardRanks(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Leaderboards_QueryLeaderboardRanks", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Leaderboards_GetLeaderboardRecordCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Leaderboards_GetLeaderboardRecordCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Leaderboards_CopyLeaderboardRecordByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Leaderboards_CopyLeaderboardRecordByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Leaderboards_CopyLeaderboardRecordByUserId(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Leaderboards_CopyLeaderboardRecordByUserId", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Leaderboards_QueryLeaderboardUserScores(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Leaderboards_QueryLeaderboardUserScores", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Leaderboards_GetLeaderboardUserScoreCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Leaderboards_GetLeaderboardUserScoreCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Leaderboards_CopyLeaderboardUserScoreByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Leaderboards_CopyLeaderboardUserScoreByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Friends_QueryFriends(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Friends_QueryFriends", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Friends_GetFriendsCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Friends_GetFriendsCount", "0");
+  return eos_count2(h, opts);
+}
+
+static void* TRT_GUEST_ABI eos_named_EOS_Friends_GetFriendAtIndex(void* h, const void* opts) {
+  eos_offline_named("EOS_Friends_GetFriendAtIndex", "NULL");
+  return eos_null2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Friends_GetStatus(void* h, const void* opts) {
+  eos_offline_named("EOS_Friends_GetStatus", "0");
+  return eos_bool2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Friends_SendInvite(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Friends_SendInvite", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Friends_AcceptInvite(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Friends_AcceptInvite", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Friends_RejectInvite(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Friends_RejectInvite", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_UserInfo_QueryUserInfo(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_UserInfo_QueryUserInfo", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_UserInfo_CopyUserInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_UserInfo_CopyUserInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_UserInfo_QueryUserInfoByDisplayName(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_UserInfo_QueryUserInfoByDisplayName", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_UserInfo_GetUserInfoCount(void* h, const void* opts) {
+  eos_offline_named("EOS_UserInfo_GetUserInfoCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_UserInfo_CopyUserInfoByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_UserInfo_CopyUserInfoByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_UserInfo_CopyBestDisplayName(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_UserInfo_CopyBestDisplayName", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Presence_QueryPresence(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Presence_QueryPresence", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Presence_HasPresence(void* h, const void* opts) {
+  eos_offline_named("EOS_Presence_HasPresence", "0");
+  return eos_bool2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Presence_CopyPresence(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Presence_CopyPresence", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Presence_SetPresence(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Presence_SetPresence", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_QueryFileList(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_PlayerDataStorage_QueryFileList", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_GetFileMetadataCount(void* h, const void* opts) {
+  eos_offline_named("EOS_PlayerDataStorage_GetFileMetadataCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_CopyFileMetadataAtIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_PlayerDataStorage_CopyFileMetadataAtIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_CopyFileMetadataByFilename(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_PlayerDataStorage_CopyFileMetadataByFilename", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_ReadFile(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_PlayerDataStorage_ReadFile", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_WriteFile(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_PlayerDataStorage_WriteFile", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_DuplicateFile(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_PlayerDataStorage_DuplicateFile", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_PlayerDataStorage_DeleteFile(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_PlayerDataStorage_DeleteFile", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_TitleStorage_QueryFileList(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_TitleStorage_QueryFileList", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_TitleStorage_GetFileMetadataCount(void* h, const void* opts) {
+  eos_offline_named("EOS_TitleStorage_GetFileMetadataCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_TitleStorage_CopyFileMetadataAtIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_TitleStorage_CopyFileMetadataAtIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_TitleStorage_CopyFileMetadataByFilename(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_TitleStorage_CopyFileMetadataByFilename", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_TitleStorage_ReadFile(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_TitleStorage_ReadFile", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_TitleStorage_DeleteCache(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_TitleStorage_DeleteCache", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_CreateLobby(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_CreateLobby", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_DestroyLobby(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_DestroyLobby", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_JoinLobby(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_JoinLobby", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_LeaveLobby(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_LeaveLobby", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_UpdateLobby(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_UpdateLobby", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_PromoteMember(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_PromoteMember", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_KickMember(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_KickMember", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Lobby_HardMuteMember(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Lobby_HardMuteMember", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Lobby_CopyLobbyDetailsHandle(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Lobby_CopyLobbyDetailsHandle", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Lobby_IsRTCRoomConnected(void* h, const void* opts) {
+  eos_offline_named("EOS_Lobby_IsRTCRoomConnected", "0");
+  return eos_bool2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_LobbySearch_Find(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_LobbySearch_Find", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_LobbySearch_GetSearchResultCount(void* h, const void* opts) {
+  eos_offline_named("EOS_LobbySearch_GetSearchResultCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbySearch_CopySearchResultByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbySearch_CopySearchResultByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbyDetails_CopyInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbyDetails_CopyInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_LobbyDetails_GetMemberCount(void* h, const void* opts) {
+  eos_offline_named("EOS_LobbyDetails_GetMemberCount", "0");
+  return eos_count2(h, opts);
+}
+
+static void* TRT_GUEST_ABI eos_named_EOS_LobbyDetails_GetMemberByIndex(void* h, const void* opts) {
+  eos_offline_named("EOS_LobbyDetails_GetMemberByIndex", "NULL");
+  return eos_null2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbyDetails_CopyMemberInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbyDetails_CopyMemberInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void* TRT_GUEST_ABI eos_named_EOS_LobbyDetails_GetLobbyOwner(void* h, const void* opts) {
+  eos_offline_named("EOS_LobbyDetails_GetLobbyOwner", "NULL");
+  return eos_null2(h, opts);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_LobbyDetails_GetAttributeCount(void* h, const void* opts) {
+  eos_offline_named("EOS_LobbyDetails_GetAttributeCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbyDetails_CopyAttributeByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbyDetails_CopyAttributeByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbyDetails_CopyAttributeByKey(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbyDetails_CopyAttributeByKey", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_LobbyDetails_GetMemberAttributeCount(void* h, const void* opts) {
+  eos_offline_named("EOS_LobbyDetails_GetMemberAttributeCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbyDetails_CopyMemberAttributeByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbyDetails_CopyMemberAttributeByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_LobbyDetails_CopyMemberAttributeByKey(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_LobbyDetails_CopyMemberAttributeByKey", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_UpdateSession(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_UpdateSession", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_DestroySession(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_DestroySession", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_JoinSession(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_JoinSession", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_StartSession(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_StartSession", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_EndSession(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_EndSession", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_RegisterPlayers(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_RegisterPlayers", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sessions_UnregisterPlayers(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sessions_UnregisterPlayers", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Sessions_CopyActiveSessionHandle(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Sessions_CopyActiveSessionHandle", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Sessions_DumpSessionState(void* h, const void* opts) {
+  eos_offline_named("EOS_Sessions_DumpSessionState", "EOS_NoConnection");
+  return eos_sync_fail2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_SessionSearch_Find(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_SessionSearch_Find", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_SessionSearch_GetSearchResultCount(void* h, const void* opts) {
+  eos_offline_named("EOS_SessionSearch_GetSearchResultCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_SessionSearch_CopySearchResultByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_SessionSearch_CopySearchResultByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_SessionDetails_CopyInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_SessionDetails_CopyInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_SessionDetails_GetSessionAttributeCount(void* h, const void* opts) {
+  eos_offline_named("EOS_SessionDetails_GetSessionAttributeCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_SessionDetails_CopySessionAttributeByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_SessionDetails_CopySessionAttributeByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_SessionDetails_CopySessionAttributeByKey(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_SessionDetails_CopySessionAttributeByKey", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_ActiveSession_CopyInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_ActiveSession_CopyInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_ActiveSession_GetRegisteredPlayerCount(void* h, const void* opts) {
+  eos_offline_named("EOS_ActiveSession_GetRegisteredPlayerCount", "0");
+  return eos_count2(h, opts);
+}
+
+static void* TRT_GUEST_ABI eos_named_EOS_ActiveSession_GetRegisteredPlayerByIndex(void* h, const void* opts) {
+  eos_offline_named("EOS_ActiveSession_GetRegisteredPlayerByIndex", "NULL");
+  return eos_null2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_P2P_SendPacket(void* h, const void* opts) {
+  eos_offline_named("EOS_P2P_SendPacket", "EOS_NoConnection");
+  return eos_sync_fail2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_P2P_AcceptConnection(void* h, const void* opts) {
+  eos_offline_named("EOS_P2P_AcceptConnection", "EOS_NoConnection");
+  return eos_sync_fail2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_P2P_QueryNATType(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_P2P_QueryNATType", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTC_JoinRoom(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTC_JoinRoom", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTC_LeaveRoom(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTC_LeaveRoom", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTC_BlockParticipant(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTC_BlockParticipant", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTCAudio_UpdateReceiving(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTCAudio_UpdateReceiving", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTCAudio_UpdateSending(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTCAudio_UpdateSending", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTCAudio_QueryInputDevicesInfo(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTCAudio_QueryInputDevicesInfo", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_RTCAudio_GetInputDevicesCount(void* h, const void* opts) {
+  eos_offline_named("EOS_RTCAudio_GetInputDevicesCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_RTCAudio_CopyInputDeviceInformationByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_RTCAudio_CopyInputDeviceInformationByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTCAudio_QueryOutputDevicesInfo(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTCAudio_QueryOutputDevicesInfo", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_RTCAudio_GetOutputDevicesCount(void* h, const void* opts) {
+  eos_offline_named("EOS_RTCAudio_GetOutputDevicesCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_RTCAudio_CopyOutputDeviceInformationByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_RTCAudio_CopyOutputDeviceInformationByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_RTCData_SendData(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_RTCData_SendData", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sanctions_QueryActivePlayerSanctions(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sanctions_QueryActivePlayerSanctions", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_Sanctions_GetPlayerSanctionCount(void* h, const void* opts) {
+  eos_offline_named("EOS_Sanctions_GetPlayerSanctionCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Sanctions_CopyPlayerSanctionByIndex(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Sanctions_CopyPlayerSanctionByIndex", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Sanctions_CreatePlayerSanctionAppeal(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Sanctions_CreatePlayerSanctionAppeal", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Reports_SendPlayerBehaviorReport(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Reports_SendPlayerBehaviorReport", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Mods_EnumerateMods(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Mods_EnumerateMods", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_Mods_CopyModInfo(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_Mods_CopyModInfo", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Mods_InstallMod(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Mods_InstallMod", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Mods_UninstallMod(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Mods_UninstallMod", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_Mods_UpdateMod(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_Mods_UpdateMod", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_CustomInvites_SendCustomInvite(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_CustomInvites_SendCustomInvite", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_CustomInvites_FinalizeInvite(void* h, const void* opts) {
+  eos_offline_named("EOS_CustomInvites_FinalizeInvite", "EOS_NoConnection");
+  return eos_sync_fail2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_CustomInvites_RejectInvite(void* h, const void* opts) {
+  eos_offline_named("EOS_CustomInvites_RejectInvite", "EOS_NoConnection");
+  return eos_sync_fail2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_ProgressionSnapshot_BeginSnapshot(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_ProgressionSnapshot_BeginSnapshot", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_ProgressionSnapshot_AddProgression(void* h, const void* opts) {
+  eos_offline_named("EOS_ProgressionSnapshot_AddProgression", "EOS_NoConnection");
+  return eos_sync_fail2(h, opts);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_ProgressionSnapshot_SubmitSnapshot(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_ProgressionSnapshot_SubmitSnapshot", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_ProgressionSnapshot_DeleteSnapshot(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_ProgressionSnapshot_DeleteSnapshot", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_KWS_QueryAgeGate(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_KWS_QueryAgeGate", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_KWS_RequestPermissions(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_KWS_RequestPermissions", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static u32 TRT_GUEST_ABI eos_named_EOS_KWS_GetPermissionsCount(void* h, const void* opts) {
+  eos_offline_named("EOS_KWS_GetPermissionsCount", "0");
+  return eos_count2(h, opts);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_KWS_CopyPermissionByKey(void* h, const void* opts, void** out) {
+  eos_offline_named("EOS_KWS_CopyPermissionByKey", "EOS_NotFound");
+  return eos_copy_fail3(h, opts, out);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_KWS_CreateUser(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_KWS_CreateUser", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_KWS_UpdateParentEmail(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_KWS_UpdateParentEmail", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_UI_ShowFriends(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_UI_ShowFriends", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static void TRT_GUEST_ABI eos_named_EOS_UI_HideFriends(void* h, const void* opts, void* client_data, void* cb) {
+  eos_offline_named("EOS_UI_HideFriends", "EOS_NoConnection");
+  eos_async_fail(h, opts, client_data, cb);
+}
+
+static int TRT_GUEST_ABI eos_named_EOS_UI_IsFriendsVisible(void* h, const void* opts) {
+  eos_offline_named("EOS_UI_IsFriendsVisible", "0");
+  return eos_bool2(h, opts);
+}
+
 struct eos_local_obj {
   u32 magic;
   u32 reserved;
@@ -537,9 +1420,46 @@ void TRT_GUEST_ABI galaxy_Init(const void* opts) {
 }
 void TRT_GUEST_ABI galaxy_Shutdown(void) { g_galaxy_initialized.store(false); }
 void TRT_GUEST_ABI galaxy_ProcessData(void) {}
-int TRT_GUEST_ABI galaxy_IsSignedIn(void) { return 0; }
-int TRT_GUEST_ABI galaxy_IsLoggedOn(void) { return 0; }
+int TRT_GUEST_ABI galaxy_IsSignedIn(void) {
+  trt_core_log("galaxy: Galaxy::IsSignedIn offline (no user) -> 0 (not signed in)");
+  return 0;
+}
+int TRT_GUEST_ABI galaxy_IsLoggedOn(void) {
+  trt_core_log("galaxy: Galaxy::IsLoggedOn offline (no user) -> 0 (not logged on)");
+  return 0;
+}
 void* TRT_GUEST_ABI galaxy_NullIface(void) { return nullptr; }
+
+static void* TRT_GUEST_ABI galaxy_named_User(void) {
+  trt_core_log("galaxy: api::User() offline (no user) -> NULL (not signed in)");
+  return nullptr;
+}
+
+static void* TRT_GUEST_ABI galaxy_named_Friends(void) {
+  trt_core_log("galaxy: api::Friends() offline (no user) -> NULL (not signed in)");
+  return nullptr;
+}
+
+static void* TRT_GUEST_ABI galaxy_named_Stats(void) {
+  trt_core_log("galaxy: api::Stats() offline (no user) -> NULL (not signed in)");
+  return nullptr;
+}
+
+static void* TRT_GUEST_ABI galaxy_named_Utils(void) {
+  trt_core_log("galaxy: api::Utils() offline (no user) -> NULL (not signed in)");
+  return nullptr;
+}
+
+static void* TRT_GUEST_ABI galaxy_named_Apps(void) {
+  trt_core_log("galaxy: api::Apps() offline (no user) -> NULL (not signed in)");
+  return nullptr;
+}
+
+static void* TRT_GUEST_ABI galaxy_named_Storage(void) {
+  trt_core_log("galaxy: api::Storage() offline (no user) -> NULL (not signed in)");
+  return nullptr;
+}
+
 
 static const trt_named_fn k_eos_fns[] = {
   {"EOS_Initialize", (void*)&eos_Initialize},
@@ -616,106 +1536,106 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_ProductUserId_FromString", (void*)&eos_Id_FromString},
   {"EOS_ByteArray_ToString", (void*)&eos_ByteArray_ToString},
   // Auth (remainder) (honest offline)
-  {"EOS_Auth_Logout", (void*)&eos_async_fail},
-  {"EOS_Auth_CopyUserAuthToken", (void*)&eos_copy_fail3},
+  {"EOS_Auth_Logout", (void*)&eos_named_EOS_Auth_Logout},
+  {"EOS_Auth_CopyUserAuthToken", (void*)&eos_named_EOS_Auth_CopyUserAuthToken},
   {"EOS_Auth_Token_Release", (void*)&eos_release_noop1},
-  {"EOS_Auth_VerifyUserAuth", (void*)&eos_async_fail},
-  {"EOS_Auth_QueryIdToken", (void*)&eos_async_fail},
-  {"EOS_Auth_CopyIdToken", (void*)&eos_copy_fail3},
+  {"EOS_Auth_VerifyUserAuth", (void*)&eos_named_EOS_Auth_VerifyUserAuth},
+  {"EOS_Auth_QueryIdToken", (void*)&eos_named_EOS_Auth_QueryIdToken},
+  {"EOS_Auth_CopyIdToken", (void*)&eos_named_EOS_Auth_CopyIdToken},
   {"EOS_Auth_IdToken_Release", (void*)&eos_release_noop1},
-  {"EOS_Auth_DeletePersistentAuth", (void*)&eos_async_fail},
-  {"EOS_Auth_LinkAccount", (void*)&eos_async_fail},
+  {"EOS_Auth_DeletePersistentAuth", (void*)&eos_named_EOS_Auth_DeletePersistentAuth},
+  {"EOS_Auth_LinkAccount", (void*)&eos_named_EOS_Auth_LinkAccount},
   // Connect (remainder) (honest offline)
-  {"EOS_Connect_CreateUser", (void*)&eos_async_fail},
-  {"EOS_Connect_LinkAccount", (void*)&eos_async_fail},
-  {"EOS_Connect_UnlinkAccount", (void*)&eos_async_fail},
-  {"EOS_Connect_CreateDeviceId", (void*)&eos_async_fail},
-  {"EOS_Connect_DeleteDeviceId", (void*)&eos_async_fail},
-  {"EOS_Connect_QueryExternalAccountMappings", (void*)&eos_async_fail},
-  {"EOS_Connect_GetExternalAccountMappings", (void*)&eos_null2},
-  {"EOS_Connect_QueryProductUserIdMappings", (void*)&eos_async_fail},
-  {"EOS_Connect_GetProductUserExternalAccountCount", (void*)&eos_count2},
-  {"EOS_Connect_CopyProductUserExternalAccountByIndex", (void*)&eos_copy_fail3},
+  {"EOS_Connect_CreateUser", (void*)&eos_named_EOS_Connect_CreateUser},
+  {"EOS_Connect_LinkAccount", (void*)&eos_named_EOS_Connect_LinkAccount},
+  {"EOS_Connect_UnlinkAccount", (void*)&eos_named_EOS_Connect_UnlinkAccount},
+  {"EOS_Connect_CreateDeviceId", (void*)&eos_named_EOS_Connect_CreateDeviceId},
+  {"EOS_Connect_DeleteDeviceId", (void*)&eos_named_EOS_Connect_DeleteDeviceId},
+  {"EOS_Connect_QueryExternalAccountMappings", (void*)&eos_named_EOS_Connect_QueryExternalAccountMappings},
+  {"EOS_Connect_GetExternalAccountMappings", (void*)&eos_named_EOS_Connect_GetExternalAccountMappings},
+  {"EOS_Connect_QueryProductUserIdMappings", (void*)&eos_named_EOS_Connect_QueryProductUserIdMappings},
+  {"EOS_Connect_GetProductUserExternalAccountCount", (void*)&eos_named_EOS_Connect_GetProductUserExternalAccountCount},
+  {"EOS_Connect_CopyProductUserExternalAccountByIndex", (void*)&eos_named_EOS_Connect_CopyProductUserExternalAccountByIndex},
   {"EOS_Connect_ExternalAccountInfo_Release", (void*)&eos_release_noop1},
-  {"EOS_Connect_CopyProductUserInfo", (void*)&eos_copy_fail3},
+  {"EOS_Connect_CopyProductUserInfo", (void*)&eos_named_EOS_Connect_CopyProductUserInfo},
   {"EOS_Connect_ProductUserInfo_Release", (void*)&eos_release_noop1},
   // Ecom (remainder) (honest offline)
-  {"EOS_Ecom_QueryEntitlements", (void*)&eos_async_fail},
-  {"EOS_Ecom_GetEntitlementsCount", (void*)&eos_count2},
-  {"EOS_Ecom_CopyEntitlementByIndex", (void*)&eos_copy_fail3},
-  {"EOS_Ecom_CopyEntitlementById", (void*)&eos_copy_fail3},
+  {"EOS_Ecom_QueryEntitlements", (void*)&eos_named_EOS_Ecom_QueryEntitlements},
+  {"EOS_Ecom_GetEntitlementsCount", (void*)&eos_named_EOS_Ecom_GetEntitlementsCount},
+  {"EOS_Ecom_CopyEntitlementByIndex", (void*)&eos_named_EOS_Ecom_CopyEntitlementByIndex},
+  {"EOS_Ecom_CopyEntitlementById", (void*)&eos_named_EOS_Ecom_CopyEntitlementById},
   {"EOS_Ecom_Entitlement_Release", (void*)&eos_release_noop1},
-  {"EOS_Ecom_QueryEntitlementToken", (void*)&eos_async_fail},
-  {"EOS_Ecom_RedeemEntitlements", (void*)&eos_async_fail},
-  {"EOS_Ecom_QueryOffers", (void*)&eos_async_fail},
-  {"EOS_Ecom_GetOfferCount", (void*)&eos_count2},
-  {"EOS_Ecom_CopyOfferByIndex", (void*)&eos_copy_fail3},
-  {"EOS_Ecom_CopyOfferById", (void*)&eos_copy_fail3},
+  {"EOS_Ecom_QueryEntitlementToken", (void*)&eos_named_EOS_Ecom_QueryEntitlementToken},
+  {"EOS_Ecom_RedeemEntitlements", (void*)&eos_named_EOS_Ecom_RedeemEntitlements},
+  {"EOS_Ecom_QueryOffers", (void*)&eos_named_EOS_Ecom_QueryOffers},
+  {"EOS_Ecom_GetOfferCount", (void*)&eos_named_EOS_Ecom_GetOfferCount},
+  {"EOS_Ecom_CopyOfferByIndex", (void*)&eos_named_EOS_Ecom_CopyOfferByIndex},
+  {"EOS_Ecom_CopyOfferById", (void*)&eos_named_EOS_Ecom_CopyOfferById},
   {"EOS_Ecom_CatalogOffer_Release", (void*)&eos_release_noop1},
-  {"EOS_Ecom_GetOfferItemCount", (void*)&eos_count2},
-  {"EOS_Ecom_CopyOfferItemByIndex", (void*)&eos_copy_fail3},
+  {"EOS_Ecom_GetOfferItemCount", (void*)&eos_named_EOS_Ecom_GetOfferItemCount},
+  {"EOS_Ecom_CopyOfferItemByIndex", (void*)&eos_named_EOS_Ecom_CopyOfferItemByIndex},
   {"EOS_Ecom_CatalogItem_Release", (void*)&eos_release_noop1},
-  {"EOS_Ecom_Checkout", (void*)&eos_async_fail},
-  {"EOS_Ecom_CopyTransactionById", (void*)&eos_copy_fail3},
+  {"EOS_Ecom_Checkout", (void*)&eos_named_EOS_Ecom_Checkout},
+  {"EOS_Ecom_CopyTransactionById", (void*)&eos_named_EOS_Ecom_CopyTransactionById},
   {"EOS_Ecom_Transaction_Release", (void*)&eos_release_noop1},
-  {"EOS_Ecom_Transaction_GetEntitlementsCount", (void*)&eos_count2},
-  {"EOS_Ecom_Transaction_CopyEntitlementByIndex", (void*)&eos_copy_fail3},
-  {"EOS_Ecom_QueryOwnershipToken", (void*)&eos_async_fail},
+  {"EOS_Ecom_Transaction_GetEntitlementsCount", (void*)&eos_named_EOS_Ecom_Transaction_GetEntitlementsCount},
+  {"EOS_Ecom_Transaction_CopyEntitlementByIndex", (void*)&eos_named_EOS_Ecom_Transaction_CopyEntitlementByIndex},
+  {"EOS_Ecom_QueryOwnershipToken", (void*)&eos_named_EOS_Ecom_QueryOwnershipToken},
   // Achievements (remainder) (honest offline)
-  {"EOS_Achievements_QueryPlayerAchievements", (void*)&eos_async_fail},
-  {"EOS_Achievements_UnlockAchievements", (void*)&eos_async_fail},
-  {"EOS_Achievements_CopyAchievementDefinitionV2ByIndex", (void*)&eos_copy_fail3},
-  {"EOS_Achievements_CopyAchievementDefinitionV2ByAchievementId", (void*)&eos_copy_fail3},
+  {"EOS_Achievements_QueryPlayerAchievements", (void*)&eos_named_EOS_Achievements_QueryPlayerAchievements},
+  {"EOS_Achievements_UnlockAchievements", (void*)&eos_named_EOS_Achievements_UnlockAchievements},
+  {"EOS_Achievements_CopyAchievementDefinitionV2ByIndex", (void*)&eos_named_EOS_Achievements_CopyAchievementDefinitionV2ByIndex},
+  {"EOS_Achievements_CopyAchievementDefinitionV2ByAchievementId", (void*)&eos_named_EOS_Achievements_CopyAchievementDefinitionV2ByAchievementId},
   {"EOS_Achievements_DefinitionV2_Release", (void*)&eos_release_noop1},
-  {"EOS_Achievements_GetPlayerAchievementCount", (void*)&eos_count2},
-  {"EOS_Achievements_CopyPlayerAchievementByIndex", (void*)&eos_copy_fail3},
+  {"EOS_Achievements_GetPlayerAchievementCount", (void*)&eos_named_EOS_Achievements_GetPlayerAchievementCount},
+  {"EOS_Achievements_CopyPlayerAchievementByIndex", (void*)&eos_named_EOS_Achievements_CopyPlayerAchievementByIndex},
   {"EOS_Achievements_PlayerAchievement_Release", (void*)&eos_release_noop1},
   {"EOS_Achievements_AddNotifyAchievementsUnlockedV2", (void*)&eos_notify_add},
   {"EOS_Achievements_RemoveNotifyAchievementsUnlockedV2", (void*)&eos_notify_remove},
   // Stats (honest offline)
-  {"EOS_Stats_IngestStat", (void*)&eos_async_fail},
-  {"EOS_Stats_QueryStats", (void*)&eos_async_fail},
-  {"EOS_Stats_GetStatsCount", (void*)&eos_count2},
-  {"EOS_Stats_CopyStatByIndex", (void*)&eos_copy_fail3},
-  {"EOS_Stats_CopyStatByName", (void*)&eos_copy_fail3},
+  {"EOS_Stats_IngestStat", (void*)&eos_named_EOS_Stats_IngestStat},
+  {"EOS_Stats_QueryStats", (void*)&eos_named_EOS_Stats_QueryStats},
+  {"EOS_Stats_GetStatsCount", (void*)&eos_named_EOS_Stats_GetStatsCount},
+  {"EOS_Stats_CopyStatByIndex", (void*)&eos_named_EOS_Stats_CopyStatByIndex},
+  {"EOS_Stats_CopyStatByName", (void*)&eos_named_EOS_Stats_CopyStatByName},
   {"EOS_Stats_Stat_Release", (void*)&eos_release_noop1},
   // Leaderboards (honest offline)
-  {"EOS_Leaderboards_QueryLeaderboardDefinitions", (void*)&eos_async_fail},
-  {"EOS_Leaderboards_GetLeaderboardDefinitionCount", (void*)&eos_count2},
-  {"EOS_Leaderboards_CopyLeaderboardDefinitionByIndex", (void*)&eos_copy_fail3},
+  {"EOS_Leaderboards_QueryLeaderboardDefinitions", (void*)&eos_named_EOS_Leaderboards_QueryLeaderboardDefinitions},
+  {"EOS_Leaderboards_GetLeaderboardDefinitionCount", (void*)&eos_named_EOS_Leaderboards_GetLeaderboardDefinitionCount},
+  {"EOS_Leaderboards_CopyLeaderboardDefinitionByIndex", (void*)&eos_named_EOS_Leaderboards_CopyLeaderboardDefinitionByIndex},
   {"EOS_Leaderboards_Definition_Release", (void*)&eos_release_noop1},
-  {"EOS_Leaderboards_QueryLeaderboardRanks", (void*)&eos_async_fail},
-  {"EOS_Leaderboards_GetLeaderboardRecordCount", (void*)&eos_count2},
-  {"EOS_Leaderboards_CopyLeaderboardRecordByIndex", (void*)&eos_copy_fail3},
-  {"EOS_Leaderboards_CopyLeaderboardRecordByUserId", (void*)&eos_copy_fail3},
+  {"EOS_Leaderboards_QueryLeaderboardRanks", (void*)&eos_named_EOS_Leaderboards_QueryLeaderboardRanks},
+  {"EOS_Leaderboards_GetLeaderboardRecordCount", (void*)&eos_named_EOS_Leaderboards_GetLeaderboardRecordCount},
+  {"EOS_Leaderboards_CopyLeaderboardRecordByIndex", (void*)&eos_named_EOS_Leaderboards_CopyLeaderboardRecordByIndex},
+  {"EOS_Leaderboards_CopyLeaderboardRecordByUserId", (void*)&eos_named_EOS_Leaderboards_CopyLeaderboardRecordByUserId},
   {"EOS_Leaderboards_LeaderboardRecord_Release", (void*)&eos_release_noop1},
-  {"EOS_Leaderboards_QueryLeaderboardUserScores", (void*)&eos_async_fail},
-  {"EOS_Leaderboards_GetLeaderboardUserScoreCount", (void*)&eos_count2},
-  {"EOS_Leaderboards_CopyLeaderboardUserScoreByIndex", (void*)&eos_copy_fail3},
+  {"EOS_Leaderboards_QueryLeaderboardUserScores", (void*)&eos_named_EOS_Leaderboards_QueryLeaderboardUserScores},
+  {"EOS_Leaderboards_GetLeaderboardUserScoreCount", (void*)&eos_named_EOS_Leaderboards_GetLeaderboardUserScoreCount},
+  {"EOS_Leaderboards_CopyLeaderboardUserScoreByIndex", (void*)&eos_named_EOS_Leaderboards_CopyLeaderboardUserScoreByIndex},
   {"EOS_Leaderboards_LeaderboardUserScore_Release", (void*)&eos_release_noop1},
   // Friends (honest offline)
-  {"EOS_Friends_QueryFriends", (void*)&eos_async_fail},
-  {"EOS_Friends_GetFriendsCount", (void*)&eos_count2},
-  {"EOS_Friends_GetFriendAtIndex", (void*)&eos_null2},
-  {"EOS_Friends_GetStatus", (void*)&eos_bool2},
-  {"EOS_Friends_SendInvite", (void*)&eos_async_fail},
-  {"EOS_Friends_AcceptInvite", (void*)&eos_async_fail},
-  {"EOS_Friends_RejectInvite", (void*)&eos_async_fail},
+  {"EOS_Friends_QueryFriends", (void*)&eos_named_EOS_Friends_QueryFriends},
+  {"EOS_Friends_GetFriendsCount", (void*)&eos_named_EOS_Friends_GetFriendsCount},
+  {"EOS_Friends_GetFriendAtIndex", (void*)&eos_named_EOS_Friends_GetFriendAtIndex},
+  {"EOS_Friends_GetStatus", (void*)&eos_named_EOS_Friends_GetStatus},
+  {"EOS_Friends_SendInvite", (void*)&eos_named_EOS_Friends_SendInvite},
+  {"EOS_Friends_AcceptInvite", (void*)&eos_named_EOS_Friends_AcceptInvite},
+  {"EOS_Friends_RejectInvite", (void*)&eos_named_EOS_Friends_RejectInvite},
   {"EOS_Friends_AddNotifyFriendsUpdate", (void*)&eos_notify_add},
   {"EOS_Friends_RemoveNotifyFriendsUpdate", (void*)&eos_notify_remove},
   // UserInfo (honest offline)
-  {"EOS_UserInfo_QueryUserInfo", (void*)&eos_async_fail},
-  {"EOS_UserInfo_CopyUserInfo", (void*)&eos_copy_fail3},
+  {"EOS_UserInfo_QueryUserInfo", (void*)&eos_named_EOS_UserInfo_QueryUserInfo},
+  {"EOS_UserInfo_CopyUserInfo", (void*)&eos_named_EOS_UserInfo_CopyUserInfo},
   {"EOS_UserInfo_Release", (void*)&eos_release_noop1},
-  {"EOS_UserInfo_QueryUserInfoByDisplayName", (void*)&eos_async_fail},
-  {"EOS_UserInfo_GetUserInfoCount", (void*)&eos_count2},
-  {"EOS_UserInfo_CopyUserInfoByIndex", (void*)&eos_copy_fail3},
-  {"EOS_UserInfo_CopyBestDisplayName", (void*)&eos_copy_fail3},
+  {"EOS_UserInfo_QueryUserInfoByDisplayName", (void*)&eos_named_EOS_UserInfo_QueryUserInfoByDisplayName},
+  {"EOS_UserInfo_GetUserInfoCount", (void*)&eos_named_EOS_UserInfo_GetUserInfoCount},
+  {"EOS_UserInfo_CopyUserInfoByIndex", (void*)&eos_named_EOS_UserInfo_CopyUserInfoByIndex},
+  {"EOS_UserInfo_CopyBestDisplayName", (void*)&eos_named_EOS_UserInfo_CopyBestDisplayName},
   {"EOS_UserInfo_BestDisplayName_Release", (void*)&eos_release_noop1},
   // Presence (honest offline)
-  {"EOS_Presence_QueryPresence", (void*)&eos_async_fail},
-  {"EOS_Presence_HasPresence", (void*)&eos_bool2},
-  {"EOS_Presence_CopyPresence", (void*)&eos_copy_fail3},
+  {"EOS_Presence_QueryPresence", (void*)&eos_named_EOS_Presence_QueryPresence},
+  {"EOS_Presence_HasPresence", (void*)&eos_named_EOS_Presence_HasPresence},
+  {"EOS_Presence_CopyPresence", (void*)&eos_named_EOS_Presence_CopyPresence},
   {"EOS_Presence_Info_Release", (void*)&eos_release_noop1},
   {"EOS_Presence_CreatePresenceModification", (void*)&eos_create_local3},
   {"EOS_PresenceModification_SetStatus", (void*)&eos_local_config2},
@@ -724,40 +1644,40 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_PresenceModification_DeleteData", (void*)&eos_local_config2},
   {"EOS_PresenceModification_SetJoinInfo", (void*)&eos_local_config2},
   {"EOS_PresenceModification_Release", (void*)&eos_local_release1},
-  {"EOS_Presence_SetPresence", (void*)&eos_async_fail},
+  {"EOS_Presence_SetPresence", (void*)&eos_named_EOS_Presence_SetPresence},
   {"EOS_Presence_AddNotifyOnPresenceChanged", (void*)&eos_notify_add},
   {"EOS_Presence_RemoveNotifyOnPresenceChanged", (void*)&eos_notify_remove},
   // PlayerDataStorage (honest offline)
-  {"EOS_PlayerDataStorage_QueryFileList", (void*)&eos_async_fail},
-  {"EOS_PlayerDataStorage_GetFileMetadataCount", (void*)&eos_count2},
-  {"EOS_PlayerDataStorage_CopyFileMetadataAtIndex", (void*)&eos_copy_fail3},
-  {"EOS_PlayerDataStorage_CopyFileMetadataByFilename", (void*)&eos_copy_fail3},
+  {"EOS_PlayerDataStorage_QueryFileList", (void*)&eos_named_EOS_PlayerDataStorage_QueryFileList},
+  {"EOS_PlayerDataStorage_GetFileMetadataCount", (void*)&eos_named_EOS_PlayerDataStorage_GetFileMetadataCount},
+  {"EOS_PlayerDataStorage_CopyFileMetadataAtIndex", (void*)&eos_named_EOS_PlayerDataStorage_CopyFileMetadataAtIndex},
+  {"EOS_PlayerDataStorage_CopyFileMetadataByFilename", (void*)&eos_named_EOS_PlayerDataStorage_CopyFileMetadataByFilename},
   {"EOS_PlayerDataStorage_FileMetadata_Release", (void*)&eos_release_noop1},
-  {"EOS_PlayerDataStorage_ReadFile", (void*)&eos_async_fail},
-  {"EOS_PlayerDataStorage_WriteFile", (void*)&eos_async_fail},
-  {"EOS_PlayerDataStorage_DuplicateFile", (void*)&eos_async_fail},
-  {"EOS_PlayerDataStorage_DeleteFile", (void*)&eos_async_fail},
+  {"EOS_PlayerDataStorage_ReadFile", (void*)&eos_named_EOS_PlayerDataStorage_ReadFile},
+  {"EOS_PlayerDataStorage_WriteFile", (void*)&eos_named_EOS_PlayerDataStorage_WriteFile},
+  {"EOS_PlayerDataStorage_DuplicateFile", (void*)&eos_named_EOS_PlayerDataStorage_DuplicateFile},
+  {"EOS_PlayerDataStorage_DeleteFile", (void*)&eos_named_EOS_PlayerDataStorage_DeleteFile},
   // TitleStorage (honest offline)
-  {"EOS_TitleStorage_QueryFileList", (void*)&eos_async_fail},
-  {"EOS_TitleStorage_GetFileMetadataCount", (void*)&eos_count2},
-  {"EOS_TitleStorage_CopyFileMetadataAtIndex", (void*)&eos_copy_fail3},
-  {"EOS_TitleStorage_CopyFileMetadataByFilename", (void*)&eos_copy_fail3},
+  {"EOS_TitleStorage_QueryFileList", (void*)&eos_named_EOS_TitleStorage_QueryFileList},
+  {"EOS_TitleStorage_GetFileMetadataCount", (void*)&eos_named_EOS_TitleStorage_GetFileMetadataCount},
+  {"EOS_TitleStorage_CopyFileMetadataAtIndex", (void*)&eos_named_EOS_TitleStorage_CopyFileMetadataAtIndex},
+  {"EOS_TitleStorage_CopyFileMetadataByFilename", (void*)&eos_named_EOS_TitleStorage_CopyFileMetadataByFilename},
   {"EOS_TitleStorage_FileMetadata_Release", (void*)&eos_release_noop1},
-  {"EOS_TitleStorage_ReadFile", (void*)&eos_async_fail},
-  {"EOS_TitleStorage_DeleteCache", (void*)&eos_async_fail},
+  {"EOS_TitleStorage_ReadFile", (void*)&eos_named_EOS_TitleStorage_ReadFile},
+  {"EOS_TitleStorage_DeleteCache", (void*)&eos_named_EOS_TitleStorage_DeleteCache},
   // Lobby (honest offline)
-  {"EOS_Lobby_CreateLobby", (void*)&eos_async_fail},
-  {"EOS_Lobby_DestroyLobby", (void*)&eos_async_fail},
-  {"EOS_Lobby_JoinLobby", (void*)&eos_async_fail},
-  {"EOS_Lobby_LeaveLobby", (void*)&eos_async_fail},
-  {"EOS_Lobby_UpdateLobby", (void*)&eos_async_fail},
-  {"EOS_Lobby_PromoteMember", (void*)&eos_async_fail},
-  {"EOS_Lobby_KickMember", (void*)&eos_async_fail},
-  {"EOS_Lobby_HardMuteMember", (void*)&eos_async_fail},
+  {"EOS_Lobby_CreateLobby", (void*)&eos_named_EOS_Lobby_CreateLobby},
+  {"EOS_Lobby_DestroyLobby", (void*)&eos_named_EOS_Lobby_DestroyLobby},
+  {"EOS_Lobby_JoinLobby", (void*)&eos_named_EOS_Lobby_JoinLobby},
+  {"EOS_Lobby_LeaveLobby", (void*)&eos_named_EOS_Lobby_LeaveLobby},
+  {"EOS_Lobby_UpdateLobby", (void*)&eos_named_EOS_Lobby_UpdateLobby},
+  {"EOS_Lobby_PromoteMember", (void*)&eos_named_EOS_Lobby_PromoteMember},
+  {"EOS_Lobby_KickMember", (void*)&eos_named_EOS_Lobby_KickMember},
+  {"EOS_Lobby_HardMuteMember", (void*)&eos_named_EOS_Lobby_HardMuteMember},
   {"EOS_Lobby_CreateLobbyModification", (void*)&eos_create_local3},
   {"EOS_Lobby_CreateLobbySearch", (void*)&eos_create_local3},
-  {"EOS_Lobby_CopyLobbyDetailsHandle", (void*)&eos_copy_fail3},
-  {"EOS_Lobby_IsRTCRoomConnected", (void*)&eos_bool2},
+  {"EOS_Lobby_CopyLobbyDetailsHandle", (void*)&eos_named_EOS_Lobby_CopyLobbyDetailsHandle},
+  {"EOS_Lobby_IsRTCRoomConnected", (void*)&eos_named_EOS_Lobby_IsRTCRoomConnected},
   {"EOS_LobbyModification_SetBucketId", (void*)&eos_local_config2},
   {"EOS_LobbyModification_SetMaxMembers", (void*)&eos_local_config2},
   {"EOS_LobbyModification_SetPermissionLevel", (void*)&eos_local_config2},
@@ -772,24 +1692,24 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_LobbySearch_SetMaxResults", (void*)&eos_local_config2},
   {"EOS_LobbySearch_SetParameter", (void*)&eos_local_config2},
   {"EOS_LobbySearch_SetTargetUserId", (void*)&eos_local_config2},
-  {"EOS_LobbySearch_Find", (void*)&eos_async_fail},
-  {"EOS_LobbySearch_GetSearchResultCount", (void*)&eos_count2},
-  {"EOS_LobbySearch_CopySearchResultByIndex", (void*)&eos_copy_fail3},
+  {"EOS_LobbySearch_Find", (void*)&eos_named_EOS_LobbySearch_Find},
+  {"EOS_LobbySearch_GetSearchResultCount", (void*)&eos_named_EOS_LobbySearch_GetSearchResultCount},
+  {"EOS_LobbySearch_CopySearchResultByIndex", (void*)&eos_named_EOS_LobbySearch_CopySearchResultByIndex},
   {"EOS_LobbySearch_Release", (void*)&eos_local_release1},
-  {"EOS_LobbyDetails_CopyInfo", (void*)&eos_copy_fail3},
+  {"EOS_LobbyDetails_CopyInfo", (void*)&eos_named_EOS_LobbyDetails_CopyInfo},
   {"EOS_LobbyDetails_Info_Release", (void*)&eos_release_noop1},
-  {"EOS_LobbyDetails_GetMemberCount", (void*)&eos_count2},
-  {"EOS_LobbyDetails_GetMemberByIndex", (void*)&eos_null2},
-  {"EOS_LobbyDetails_CopyMemberInfo", (void*)&eos_copy_fail3},
+  {"EOS_LobbyDetails_GetMemberCount", (void*)&eos_named_EOS_LobbyDetails_GetMemberCount},
+  {"EOS_LobbyDetails_GetMemberByIndex", (void*)&eos_named_EOS_LobbyDetails_GetMemberByIndex},
+  {"EOS_LobbyDetails_CopyMemberInfo", (void*)&eos_named_EOS_LobbyDetails_CopyMemberInfo},
   {"EOS_LobbyDetails_MemberInfo_Release", (void*)&eos_release_noop1},
-  {"EOS_LobbyDetails_GetLobbyOwner", (void*)&eos_null2},
-  {"EOS_LobbyDetails_GetAttributeCount", (void*)&eos_count2},
-  {"EOS_LobbyDetails_CopyAttributeByIndex", (void*)&eos_copy_fail3},
-  {"EOS_LobbyDetails_CopyAttributeByKey", (void*)&eos_copy_fail3},
+  {"EOS_LobbyDetails_GetLobbyOwner", (void*)&eos_named_EOS_LobbyDetails_GetLobbyOwner},
+  {"EOS_LobbyDetails_GetAttributeCount", (void*)&eos_named_EOS_LobbyDetails_GetAttributeCount},
+  {"EOS_LobbyDetails_CopyAttributeByIndex", (void*)&eos_named_EOS_LobbyDetails_CopyAttributeByIndex},
+  {"EOS_LobbyDetails_CopyAttributeByKey", (void*)&eos_named_EOS_LobbyDetails_CopyAttributeByKey},
   {"EOS_LobbyDetails_Attribute_Release", (void*)&eos_release_noop1},
-  {"EOS_LobbyDetails_GetMemberAttributeCount", (void*)&eos_count2},
-  {"EOS_LobbyDetails_CopyMemberAttributeByIndex", (void*)&eos_copy_fail3},
-  {"EOS_LobbyDetails_CopyMemberAttributeByKey", (void*)&eos_copy_fail3},
+  {"EOS_LobbyDetails_GetMemberAttributeCount", (void*)&eos_named_EOS_LobbyDetails_GetMemberAttributeCount},
+  {"EOS_LobbyDetails_CopyMemberAttributeByIndex", (void*)&eos_named_EOS_LobbyDetails_CopyMemberAttributeByIndex},
+  {"EOS_LobbyDetails_CopyMemberAttributeByKey", (void*)&eos_named_EOS_LobbyDetails_CopyMemberAttributeByKey},
   {"EOS_LobbyDetails_Release", (void*)&eos_release_noop1},
   {"EOS_Lobby_AddNotifyLobbyUpdate", (void*)&eos_notify_add},
   {"EOS_Lobby_RemoveNotifyLobbyUpdate", (void*)&eos_notify_remove},
@@ -807,16 +1727,16 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_Lobby_RemoveNotifyLeaveLobbyRequested", (void*)&eos_notify_remove},
   // Sessions (honest offline)
   {"EOS_Sessions_CreateSessionModification", (void*)&eos_create_local3},
-  {"EOS_Sessions_UpdateSession", (void*)&eos_async_fail},
-  {"EOS_Sessions_DestroySession", (void*)&eos_async_fail},
-  {"EOS_Sessions_JoinSession", (void*)&eos_async_fail},
-  {"EOS_Sessions_StartSession", (void*)&eos_async_fail},
-  {"EOS_Sessions_EndSession", (void*)&eos_async_fail},
-  {"EOS_Sessions_RegisterPlayers", (void*)&eos_async_fail},
-  {"EOS_Sessions_UnregisterPlayers", (void*)&eos_async_fail},
+  {"EOS_Sessions_UpdateSession", (void*)&eos_named_EOS_Sessions_UpdateSession},
+  {"EOS_Sessions_DestroySession", (void*)&eos_named_EOS_Sessions_DestroySession},
+  {"EOS_Sessions_JoinSession", (void*)&eos_named_EOS_Sessions_JoinSession},
+  {"EOS_Sessions_StartSession", (void*)&eos_named_EOS_Sessions_StartSession},
+  {"EOS_Sessions_EndSession", (void*)&eos_named_EOS_Sessions_EndSession},
+  {"EOS_Sessions_RegisterPlayers", (void*)&eos_named_EOS_Sessions_RegisterPlayers},
+  {"EOS_Sessions_UnregisterPlayers", (void*)&eos_named_EOS_Sessions_UnregisterPlayers},
   {"EOS_Sessions_CreateSessionSearch", (void*)&eos_create_local3},
-  {"EOS_Sessions_CopyActiveSessionHandle", (void*)&eos_copy_fail3},
-  {"EOS_Sessions_DumpSessionState", (void*)&eos_sync_fail2},
+  {"EOS_Sessions_CopyActiveSessionHandle", (void*)&eos_named_EOS_Sessions_CopyActiveSessionHandle},
+  {"EOS_Sessions_DumpSessionState", (void*)&eos_named_EOS_Sessions_DumpSessionState},
   {"EOS_SessionModification_SetSessionId", (void*)&eos_local_config2},
   {"EOS_SessionModification_SetHostAddress", (void*)&eos_local_config2},
   {"EOS_SessionModification_SetPermissionLevel", (void*)&eos_local_config2},
@@ -830,21 +1750,21 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_SessionSearch_SetMaxResults", (void*)&eos_local_config2},
   {"EOS_SessionSearch_SetParameter", (void*)&eos_local_config2},
   {"EOS_SessionSearch_SetTargetUserId", (void*)&eos_local_config2},
-  {"EOS_SessionSearch_Find", (void*)&eos_async_fail},
-  {"EOS_SessionSearch_GetSearchResultCount", (void*)&eos_count2},
-  {"EOS_SessionSearch_CopySearchResultByIndex", (void*)&eos_copy_fail3},
+  {"EOS_SessionSearch_Find", (void*)&eos_named_EOS_SessionSearch_Find},
+  {"EOS_SessionSearch_GetSearchResultCount", (void*)&eos_named_EOS_SessionSearch_GetSearchResultCount},
+  {"EOS_SessionSearch_CopySearchResultByIndex", (void*)&eos_named_EOS_SessionSearch_CopySearchResultByIndex},
   {"EOS_SessionSearch_Release", (void*)&eos_local_release1},
-  {"EOS_SessionDetails_CopyInfo", (void*)&eos_copy_fail3},
+  {"EOS_SessionDetails_CopyInfo", (void*)&eos_named_EOS_SessionDetails_CopyInfo},
   {"EOS_SessionDetails_Info_Release", (void*)&eos_release_noop1},
-  {"EOS_SessionDetails_GetSessionAttributeCount", (void*)&eos_count2},
-  {"EOS_SessionDetails_CopySessionAttributeByIndex", (void*)&eos_copy_fail3},
-  {"EOS_SessionDetails_CopySessionAttributeByKey", (void*)&eos_copy_fail3},
+  {"EOS_SessionDetails_GetSessionAttributeCount", (void*)&eos_named_EOS_SessionDetails_GetSessionAttributeCount},
+  {"EOS_SessionDetails_CopySessionAttributeByIndex", (void*)&eos_named_EOS_SessionDetails_CopySessionAttributeByIndex},
+  {"EOS_SessionDetails_CopySessionAttributeByKey", (void*)&eos_named_EOS_SessionDetails_CopySessionAttributeByKey},
   {"EOS_SessionDetails_Attribute_Release", (void*)&eos_release_noop1},
   {"EOS_SessionDetails_Release", (void*)&eos_release_noop1},
-  {"EOS_ActiveSession_CopyInfo", (void*)&eos_copy_fail3},
+  {"EOS_ActiveSession_CopyInfo", (void*)&eos_named_EOS_ActiveSession_CopyInfo},
   {"EOS_ActiveSession_Info_Release", (void*)&eos_release_noop1},
-  {"EOS_ActiveSession_GetRegisteredPlayerCount", (void*)&eos_count2},
-  {"EOS_ActiveSession_GetRegisteredPlayerByIndex", (void*)&eos_null2},
+  {"EOS_ActiveSession_GetRegisteredPlayerCount", (void*)&eos_named_EOS_ActiveSession_GetRegisteredPlayerCount},
+  {"EOS_ActiveSession_GetRegisteredPlayerByIndex", (void*)&eos_named_EOS_ActiveSession_GetRegisteredPlayerByIndex},
   {"EOS_ActiveSession_Release", (void*)&eos_release_noop1},
   {"EOS_Sessions_AddNotifySessionInviteReceived", (void*)&eos_notify_add},
   {"EOS_Sessions_RemoveNotifySessionInviteReceived", (void*)&eos_notify_remove},
@@ -853,14 +1773,14 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_Sessions_AddNotifyJoinSessionAccepted", (void*)&eos_notify_add},
   {"EOS_Sessions_RemoveNotifyJoinSessionAccepted", (void*)&eos_notify_remove},
   // P2P (honest offline)
-  {"EOS_P2P_SendPacket", (void*)&eos_sync_fail2},
-  {"EOS_P2P_AcceptConnection", (void*)&eos_sync_fail2},
+  {"EOS_P2P_SendPacket", (void*)&eos_named_EOS_P2P_SendPacket},
+  {"EOS_P2P_AcceptConnection", (void*)&eos_named_EOS_P2P_AcceptConnection},
   {"EOS_P2P_CloseConnection", (void*)&eos_local_config2},
   {"EOS_P2P_CloseConnections", (void*)&eos_local_config2},
   {"EOS_P2P_ClearPacketQueue", (void*)&eos_local_config2},
   {"EOS_P2P_SetRelayControl", (void*)&eos_local_config2},
   {"EOS_P2P_SetPortRange", (void*)&eos_local_config2},
-  {"EOS_P2P_QueryNATType", (void*)&eos_async_fail},
+  {"EOS_P2P_QueryNATType", (void*)&eos_named_EOS_P2P_QueryNATType},
   {"EOS_P2P_AddNotifyIncomingPacketQueueFull", (void*)&eos_notify_add},
   {"EOS_P2P_RemoveNotifyIncomingPacketQueueFull", (void*)&eos_notify_remove},
   {"EOS_P2P_AddNotifyPeerConnectionRequest", (void*)&eos_notify_add},
@@ -872,9 +1792,9 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_P2P_AddNotifyPeerConnectionClosed", (void*)&eos_notify_add},
   {"EOS_P2P_RemoveNotifyPeerConnectionClosed", (void*)&eos_notify_remove},
   // RTC (honest offline)
-  {"EOS_RTC_JoinRoom", (void*)&eos_async_fail},
-  {"EOS_RTC_LeaveRoom", (void*)&eos_async_fail},
-  {"EOS_RTC_BlockParticipant", (void*)&eos_async_fail},
+  {"EOS_RTC_JoinRoom", (void*)&eos_named_EOS_RTC_JoinRoom},
+  {"EOS_RTC_LeaveRoom", (void*)&eos_named_EOS_RTC_LeaveRoom},
+  {"EOS_RTC_BlockParticipant", (void*)&eos_named_EOS_RTC_BlockParticipant},
   {"EOS_RTC_SetSetting", (void*)&eos_local_config2},
   {"EOS_RTC_AddNotifyDisconnected", (void*)&eos_notify_add},
   {"EOS_RTC_RemoveNotifyDisconnected", (void*)&eos_notify_remove},
@@ -888,39 +1808,39 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_RTCAudio_RemoveNotifyAudioBeforeSend", (void*)&eos_notify_remove},
   {"EOS_RTCAudio_AddNotifyAudioDevicesChanged", (void*)&eos_notify_add},
   {"EOS_RTCAudio_RemoveNotifyAudioDevicesChanged", (void*)&eos_notify_remove},
-  {"EOS_RTCAudio_UpdateReceiving", (void*)&eos_async_fail},
-  {"EOS_RTCAudio_UpdateSending", (void*)&eos_async_fail},
-  {"EOS_RTCAudio_QueryInputDevicesInfo", (void*)&eos_async_fail},
-  {"EOS_RTCAudio_GetInputDevicesCount", (void*)&eos_count2},
-  {"EOS_RTCAudio_CopyInputDeviceInformationByIndex", (void*)&eos_copy_fail3},
+  {"EOS_RTCAudio_UpdateReceiving", (void*)&eos_named_EOS_RTCAudio_UpdateReceiving},
+  {"EOS_RTCAudio_UpdateSending", (void*)&eos_named_EOS_RTCAudio_UpdateSending},
+  {"EOS_RTCAudio_QueryInputDevicesInfo", (void*)&eos_named_EOS_RTCAudio_QueryInputDevicesInfo},
+  {"EOS_RTCAudio_GetInputDevicesCount", (void*)&eos_named_EOS_RTCAudio_GetInputDevicesCount},
+  {"EOS_RTCAudio_CopyInputDeviceInformationByIndex", (void*)&eos_named_EOS_RTCAudio_CopyInputDeviceInformationByIndex},
   {"EOS_RTCAudio_InputDeviceInformation_Release", (void*)&eos_release_noop1},
-  {"EOS_RTCAudio_QueryOutputDevicesInfo", (void*)&eos_async_fail},
-  {"EOS_RTCAudio_GetOutputDevicesCount", (void*)&eos_count2},
-  {"EOS_RTCAudio_CopyOutputDeviceInformationByIndex", (void*)&eos_copy_fail3},
+  {"EOS_RTCAudio_QueryOutputDevicesInfo", (void*)&eos_named_EOS_RTCAudio_QueryOutputDevicesInfo},
+  {"EOS_RTCAudio_GetOutputDevicesCount", (void*)&eos_named_EOS_RTCAudio_GetOutputDevicesCount},
+  {"EOS_RTCAudio_CopyOutputDeviceInformationByIndex", (void*)&eos_named_EOS_RTCAudio_CopyOutputDeviceInformationByIndex},
   {"EOS_RTCAudio_OutputDeviceInformation_Release", (void*)&eos_release_noop1},
   {"EOS_RTCData_AddNotifyDataReceived", (void*)&eos_notify_add},
   {"EOS_RTCData_RemoveNotifyDataReceived", (void*)&eos_notify_remove},
-  {"EOS_RTCData_SendData", (void*)&eos_async_fail},
+  {"EOS_RTCData_SendData", (void*)&eos_named_EOS_RTCData_SendData},
   // Sanctions (honest offline)
-  {"EOS_Sanctions_QueryActivePlayerSanctions", (void*)&eos_async_fail},
-  {"EOS_Sanctions_GetPlayerSanctionCount", (void*)&eos_count2},
-  {"EOS_Sanctions_CopyPlayerSanctionByIndex", (void*)&eos_copy_fail3},
+  {"EOS_Sanctions_QueryActivePlayerSanctions", (void*)&eos_named_EOS_Sanctions_QueryActivePlayerSanctions},
+  {"EOS_Sanctions_GetPlayerSanctionCount", (void*)&eos_named_EOS_Sanctions_GetPlayerSanctionCount},
+  {"EOS_Sanctions_CopyPlayerSanctionByIndex", (void*)&eos_named_EOS_Sanctions_CopyPlayerSanctionByIndex},
   {"EOS_Sanctions_PlayerSanction_Release", (void*)&eos_release_noop1},
-  {"EOS_Sanctions_CreatePlayerSanctionAppeal", (void*)&eos_async_fail},
+  {"EOS_Sanctions_CreatePlayerSanctionAppeal", (void*)&eos_named_EOS_Sanctions_CreatePlayerSanctionAppeal},
   // Reports (honest offline)
-  {"EOS_Reports_SendPlayerBehaviorReport", (void*)&eos_async_fail},
+  {"EOS_Reports_SendPlayerBehaviorReport", (void*)&eos_named_EOS_Reports_SendPlayerBehaviorReport},
   // Mods (honest offline)
-  {"EOS_Mods_EnumerateMods", (void*)&eos_async_fail},
-  {"EOS_Mods_CopyModInfo", (void*)&eos_copy_fail3},
+  {"EOS_Mods_EnumerateMods", (void*)&eos_named_EOS_Mods_EnumerateMods},
+  {"EOS_Mods_CopyModInfo", (void*)&eos_named_EOS_Mods_CopyModInfo},
   {"EOS_Mods_ModInfo_Release", (void*)&eos_release_noop1},
-  {"EOS_Mods_InstallMod", (void*)&eos_async_fail},
-  {"EOS_Mods_UninstallMod", (void*)&eos_async_fail},
-  {"EOS_Mods_UpdateMod", (void*)&eos_async_fail},
+  {"EOS_Mods_InstallMod", (void*)&eos_named_EOS_Mods_InstallMod},
+  {"EOS_Mods_UninstallMod", (void*)&eos_named_EOS_Mods_UninstallMod},
+  {"EOS_Mods_UpdateMod", (void*)&eos_named_EOS_Mods_UpdateMod},
   // CustomInvites (honest offline)
-  {"EOS_CustomInvites_SendCustomInvite", (void*)&eos_async_fail},
+  {"EOS_CustomInvites_SendCustomInvite", (void*)&eos_named_EOS_CustomInvites_SendCustomInvite},
   {"EOS_CustomInvites_SetCustomInvite", (void*)&eos_local_config2},
-  {"EOS_CustomInvites_FinalizeInvite", (void*)&eos_sync_fail2},
-  {"EOS_CustomInvites_RejectInvite", (void*)&eos_sync_fail2},
+  {"EOS_CustomInvites_FinalizeInvite", (void*)&eos_named_EOS_CustomInvites_FinalizeInvite},
+  {"EOS_CustomInvites_RejectInvite", (void*)&eos_named_EOS_CustomInvites_RejectInvite},
   {"EOS_CustomInvites_AddNotifyCustomInviteReceived", (void*)&eos_notify_add},
   {"EOS_CustomInvites_RemoveNotifyCustomInviteReceived", (void*)&eos_notify_remove},
   {"EOS_CustomInvites_AddNotifyCustomInviteAccepted", (void*)&eos_notify_add},
@@ -928,22 +1848,22 @@ static const trt_named_fn k_eos_fns[] = {
   {"EOS_CustomInvites_AddNotifyRequestToJoinReceived", (void*)&eos_notify_add},
   {"EOS_CustomInvites_RemoveNotifyRequestToJoinReceived", (void*)&eos_notify_remove},
   // ProgressionSnapshot (honest offline)
-  {"EOS_ProgressionSnapshot_BeginSnapshot", (void*)&eos_async_fail},
-  {"EOS_ProgressionSnapshot_AddProgression", (void*)&eos_sync_fail2},
-  {"EOS_ProgressionSnapshot_SubmitSnapshot", (void*)&eos_async_fail},
-  {"EOS_ProgressionSnapshot_DeleteSnapshot", (void*)&eos_async_fail},
+  {"EOS_ProgressionSnapshot_BeginSnapshot", (void*)&eos_named_EOS_ProgressionSnapshot_BeginSnapshot},
+  {"EOS_ProgressionSnapshot_AddProgression", (void*)&eos_named_EOS_ProgressionSnapshot_AddProgression},
+  {"EOS_ProgressionSnapshot_SubmitSnapshot", (void*)&eos_named_EOS_ProgressionSnapshot_SubmitSnapshot},
+  {"EOS_ProgressionSnapshot_DeleteSnapshot", (void*)&eos_named_EOS_ProgressionSnapshot_DeleteSnapshot},
   // KWS (honest offline)
-  {"EOS_KWS_QueryAgeGate", (void*)&eos_async_fail},
-  {"EOS_KWS_RequestPermissions", (void*)&eos_async_fail},
-  {"EOS_KWS_GetPermissionsCount", (void*)&eos_count2},
-  {"EOS_KWS_CopyPermissionByKey", (void*)&eos_copy_fail3},
+  {"EOS_KWS_QueryAgeGate", (void*)&eos_named_EOS_KWS_QueryAgeGate},
+  {"EOS_KWS_RequestPermissions", (void*)&eos_named_EOS_KWS_RequestPermissions},
+  {"EOS_KWS_GetPermissionsCount", (void*)&eos_named_EOS_KWS_GetPermissionsCount},
+  {"EOS_KWS_CopyPermissionByKey", (void*)&eos_named_EOS_KWS_CopyPermissionByKey},
   {"EOS_KWS_PermissionStatus_Release", (void*)&eos_release_noop1},
-  {"EOS_KWS_CreateUser", (void*)&eos_async_fail},
-  {"EOS_KWS_UpdateParentEmail", (void*)&eos_async_fail},
+  {"EOS_KWS_CreateUser", (void*)&eos_named_EOS_KWS_CreateUser},
+  {"EOS_KWS_UpdateParentEmail", (void*)&eos_named_EOS_KWS_UpdateParentEmail},
   // UI (remainder) (honest offline)
-  {"EOS_UI_ShowFriends", (void*)&eos_async_fail},
-  {"EOS_UI_HideFriends", (void*)&eos_async_fail},
-  {"EOS_UI_IsFriendsVisible", (void*)&eos_bool2},
+  {"EOS_UI_ShowFriends", (void*)&eos_named_EOS_UI_ShowFriends},
+  {"EOS_UI_HideFriends", (void*)&eos_named_EOS_UI_HideFriends},
+  {"EOS_UI_IsFriendsVisible", (void*)&eos_named_EOS_UI_IsFriendsVisible},
   // Special signatures (honest offline)
   {"EOS_P2P_ReceivePacket", (void*)&eos_P2P_ReceivePacket},
   {"EOS_P2P_GetNextReceivedPacketSize", (void*)&eos_P2P_GetNextReceivedPacketSize},
@@ -965,12 +1885,12 @@ static const trt_named_fn k_galaxy_fns[] = {
   {"?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z", (void*)&galaxy_Init},
   {"?Shutdown@api@galaxy@@YAXXZ", (void*)&galaxy_Shutdown},
   {"?ProcessData@api@galaxy@@YAXXZ", (void*)&galaxy_ProcessData},
-  {"?User@api@galaxy@@YAPEAVIUser@12@XZ", (void*)&galaxy_NullIface},
-  {"?Friends@api@galaxy@@YAPEAVIFriends@12@XZ", (void*)&galaxy_NullIface},
-  {"?Stats@api@galaxy@@YAPEAVIStats@12@XZ", (void*)&galaxy_NullIface},
-  {"?Utils@api@galaxy@@YAPEAVIUtils@12@XZ", (void*)&galaxy_NullIface},
-  {"?Apps@api@galaxy@@YAPEAVIApps@12@XZ", (void*)&galaxy_NullIface},
-  {"?Storage@api@galaxy@@YAPEAVIStorage@12@XZ", (void*)&galaxy_NullIface},
+  {"?User@api@galaxy@@YAPEAVIUser@12@XZ", (void*)&galaxy_named_User},
+  {"?Friends@api@galaxy@@YAPEAVIFriends@12@XZ", (void*)&galaxy_named_Friends},
+  {"?Stats@api@galaxy@@YAPEAVIStats@12@XZ", (void*)&galaxy_named_Stats},
+  {"?Utils@api@galaxy@@YAPEAVIUtils@12@XZ", (void*)&galaxy_named_Utils},
+  {"?Apps@api@galaxy@@YAPEAVIApps@12@XZ", (void*)&galaxy_named_Apps},
+  {"?Storage@api@galaxy@@YAPEAVIStorage@12@XZ", (void*)&galaxy_named_Storage},
 };
 
 int trt_bridge_register_eos(void) {

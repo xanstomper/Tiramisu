@@ -1806,11 +1806,110 @@ bool drain_apcs_locked(std::unique_lock<std::mutex>& lk, u32 tid) {
   return true;
 }
 
-// Uncapped generation-safe Win32 TlsAlloc/TlsGetValue/TlsSetValue
-[[maybe_unused]] std::mutex g_tls_mu;
+// ---------------------------------------------------------------------------
+// Win32 dynamic TLS slots (TlsAlloc/TlsGetValue/TlsSetValue) — issue #26
+//
+// HotSpot allocates its per-thread keys during os::init with TlsAlloc and only
+// then creates the worker threads that use them, so a key exists *before* the
+// thread that reads it. A per-thread store sized from whatever the worker
+// happens to touch first (or from a process-start snapshot) leaves that key
+// unbacked: the first slot read returns stale memory, and on Windows the
+// matching write lands past the TEB TLS array in the heap (measured
+// 0xC0000374 heap corruption).
+//
+// Contract:
+//   * g_tls_high_water is the process-live count of slots ever allocated.
+//     Like the Windows TlsAlloc bitmap it only grows, and every thread sizes
+//     its store from it at attach (tls_thread_attach), not at first use.
+//   * k_tls_max_slots is the documented Windows ceiling: 64 inline TEB
+//     TlsSlots plus the 1024-slot TlsExpansionSlots array. Both the per-thread
+//     store and the TEB mirror below reserve exactly that range.
+//   * a write at or above the live high-water (or above the documented
+//     ceiling) is refused and named — "tls: guest write beyond slot N (max M)
+//     tid=..." — instead of growing a store past its backing allocation.
+// ---------------------------------------------------------------------------
+constexpr u32 k_tls_slot_floor = 64;   // TLS_MINIMUM_AVAILABLE (inline TEB)
+constexpr u32 k_tls_max_slots = 1088;  // 64 inline + 1024 expansion slots
+
+// Defined lower in this file; declared here because the slot helpers below
+// report a named error before that point.
+extern "C" void TRT_STDCALL trt_SetLastError(u32 err);
+
+std::mutex g_tls_mu;  // bitmap + generations + high-water
 std::vector<bool> g_tls_used;
 std::vector<u32> g_tls_gen;
+u32 g_tls_high_water = k_tls_slot_floor;
 thread_local std::vector<std::pair<u32, void*>> t_tls_vals;
+thread_local bool t_tls_attached = false;
+thread_local bool t_tls_attach_logged = false;
+
+// Must own g_tls_mu. The watermark is monotonic, like the TlsAlloc bitmap.
+void tls_raise_high_water_locked(u32 slots) {
+  if (slots > g_tls_high_water) g_tls_high_water = slots;
+}
+
+u32 tls_high_water() {
+  std::lock_guard<std::mutex> lk(g_tls_mu);
+  return g_tls_high_water;
+}
+
+// A guest slot the process never allocated, or one above the Windows ceiling:
+// name it and refuse. Never let the store index past its allocation. Writes
+// and frees are always named (they are the corruption path); reads are capped
+// so a guest polling a stale key cannot flood a live console log.
+int tls_refuse_beyond(u32 index, u32 max_slots, const char* op) {
+  static std::atomic<u32> s_read_named{0};
+  const bool quiet = op && op[0] == 'r' && s_read_named.fetch_add(1) >= 32;
+  if (!quiet) {
+    char line[160];
+    snprintf(line, sizeof(line), "tls: guest %s beyond slot %u (max %u) tid=%u",
+             op, index, max_slots, current_tid());
+    trt_core_log(line);
+  }
+  trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+  return 0;
+}
+
+// Attach this OS thread's dynamic TLS store to the live process range, and
+// materialize the guest .tls template array (pe_loader) on the same thread.
+// Called from every engine-created thread entry — the win_thread_trampoline /
+// thread_trampoline paths, fibers, and pool callbacks — before guest code
+// runs. Idempotent, so nested guest entries are free.
+void tls_thread_attach(const char* who) {
+  const u32 high = tls_high_water();
+#if !defined(_WIN32)
+  // Size to the live high-water, not to the first index this thread touches:
+  // keys the engine allocated before this thread existed must be backed when
+  // the thread reads or writes them.
+  if (t_tls_vals.size() < high) {
+    t_tls_vals.resize(high, std::make_pair(0u, nullptr));
+  }
+#endif
+  // The guest static-TLS template array follows the same rule in pe_loader:
+  // sized from the live guest high-water on every epoch change, and the
+  // Windows build's array floors at 2048 entries (>= k_tls_max_slots).
+  trt_guest_tls_sync_thread();
+  t_tls_attached = true;
+  if (!t_tls_attach_logged) {
+    t_tls_attach_logged = true;
+    char line[192];
+    snprintf(line, sizeof(line), "tls: thread attach tid=%u who=%s slots=0..%u limit=%u",
+             current_tid(), who ? who : "engine", high, k_tls_max_slots);
+    trt_core_log(line);
+  }
+}
+
+// Drop this thread's slot values. Runs after DLL_THREAD_DETACH callbacks
+// (which may still read their TLS), before the OS thread dies.
+void tls_thread_detach() {
+  if (!t_tls_attached) return;
+  t_tls_attached = false;
+  t_tls_attach_logged = false;
+#if !defined(_WIN32)
+  t_tls_vals.clear();
+  t_tls_vals.shrink_to_fit();
+#endif
+}
 
 // Unaligned-safe UTF-16 code-unit load: guest strings are not guaranteed
 // to be 2-byte aligned.
@@ -2346,7 +2445,7 @@ DWORD WINAPI win_thread_trampoline(LPVOID raw) {
       trt_core_log(tl);
     }
   }
-  trt_guest_tls_sync_thread();
+  tls_thread_attach("win_thread");
   {
     // .203 diagnostic: entry into protected guest startup. (First 32.)
     static unsigned s_enter_logged = 0;
@@ -2373,6 +2472,9 @@ DWORD WINAPI win_thread_trampoline(LPVOID raw) {
     trt_core_log(xl);
   }
   notify_thread_exit_once();
+  // Guest DLL_THREAD_DETACH above may still have read its TLS; the store is
+  // released only after that (issue #26).
+  tls_thread_detach();
 
   {
     std::lock_guard<std::mutex> lk(g_obj_mu);
@@ -2433,7 +2535,7 @@ void* thread_trampoline(void* raw) {
   }
 #endif
 
-  trt_guest_tls_sync_thread();
+  tls_thread_attach("engine_thread");
   trt_images_notify_thread(2 /*DLL_THREAD_ATTACH*/);
   u64 ret = 0;
   if (routine) ret = trt_call_guest(routine, arg, 0, 0, 0);
@@ -2448,6 +2550,8 @@ void* thread_trampoline(void* raw) {
     trt_core_log(xl);
   }
   notify_thread_exit_once();
+  // after DLL_THREAD_DETACH callbacks, before the pthread dies (issue #26)
+  tls_thread_detach();
 
   {
     std::lock_guard<std::mutex> lk(g_obj_mu);
@@ -5406,16 +5510,41 @@ u32 TRT_STDCALL trt_TlsAlloc(void) {
     trt_SetLastError((u32)::GetLastError());
     return 0xFFFFFFFFu;
   }
+  // Record the process-live high-water mark so the next engine-created thread
+  // is sized for this key (issue #26). Read-back is outside the lock: the log
+  // path must not run with g_tls_mu held.
+  u32 high = k_tls_slot_floor;
+  {
+    std::lock_guard<std::mutex> lk(g_tls_mu);
+    tls_raise_high_water_locked((u32)index + 1u);
+    high = g_tls_high_water;
+  }
+  char line[128];
+  // Sample the range rather than logging every allocation: the first eight,
+  // the 64-slot inline/expansion boundary, then every 128th slot.
+  if (index < 8 || index == k_tls_slot_floor || (index % 128u) == 0) {
+    snprintf(line, sizeof(line), "tls: TlsAlloc index=%u high-water=%u limit=%u",
+             (u32)index, high, k_tls_max_slots);
+    trt_core_log(line);
+  }
   return (u32)index;
 }
 
 void* TRT_STDCALL trt_TlsGetValue(u32 index) {
+  const u32 high = tls_high_water();
+  if (index >= high || index >= k_tls_max_slots) {
+    tls_refuse_beyond(index, high, "read");
+    return nullptr;
+  }
   void* value = ::TlsGetValue((DWORD)index);
   trt_SetLastError((u32)::GetLastError());
   return value;
 }
 
 int TRT_STDCALL trt_TlsSetValue(u32 index, void* value) {
+  const u32 high = tls_high_water();
+  if (index >= high || index >= k_tls_max_slots)
+    return tls_refuse_beyond(index, high, "write");
   if (!::TlsSetValue((DWORD)index, value)) {
     trt_SetLastError((u32)::GetLastError());
     return 0;
@@ -5424,6 +5553,7 @@ int TRT_STDCALL trt_TlsSetValue(u32 index, void* value) {
 }
 
 int TRT_STDCALL trt_TlsFree(u32 index) {
+  if (index >= k_tls_max_slots) return tls_refuse_beyond(index, k_tls_max_slots, "free");
   if (!::TlsFree((DWORD)index)) {
     trt_SetLastError((u32)::GetLastError());
     return 0;
@@ -5431,48 +5561,87 @@ int TRT_STDCALL trt_TlsFree(u32 index) {
   return 1;
 }
 #else
+// Real Windows TEB x64 offsets: TlsSlots[64] at 0xE10 and the
+// TlsExpansionSlots pointer at 0x1780. pe_loader's per-thread TEB mirrors that
+// layout, so the bridge's own slot access and a guest's direct read of
+// gs:[0xE10+index*8] see the same value (issue #26).
+constexpr size_t k_teb_tls_slots_off = 0xE10;
+constexpr size_t k_teb_tls_expansion_off = 0x1780;
+
 u32 TRT_STDCALL trt_TlsAlloc(void) {
-  std::lock_guard<std::mutex> lk(g_tls_mu);
-  for (u32 i = 0; i < g_tls_used.size(); ++i) {
-    if (!g_tls_used[i]) {
-      g_tls_used[i] = true;
-      ++g_tls_gen[i];
-      if (g_tls_gen[i] == 0) g_tls_gen[i] = 1;
-      return i;
+  u32 idx = 0xFFFFFFFFu;
+  u32 high = k_tls_slot_floor;
+  bool full = false;
+  {
+    std::lock_guard<std::mutex> lk(g_tls_mu);
+    for (u32 i = 0; i < (u32)g_tls_used.size(); ++i) {
+      if (!g_tls_used[i]) {
+        g_tls_used[i] = true;
+        ++g_tls_gen[i];
+        if (g_tls_gen[i] == 0) g_tls_gen[i] = 1;
+        idx = i;
+        break;
+      }
     }
+    if (idx == 0xFFFFFFFFu) {
+      // The documented Windows ceiling: 64 inline TEB slots + the 1024-slot
+      // TlsExpansionSlots array. Refuse instead of growing past the range the
+      // per-thread mirror reserves.
+      if (g_tls_used.size() >= k_tls_max_slots) {
+        full = true;
+      } else {
+        idx = (u32)g_tls_used.size();
+        g_tls_used.push_back(true);
+        g_tls_gen.push_back(1u);
+      }
+    }
+    if (idx != 0xFFFFFFFFu) tls_raise_high_water_locked(idx + 1u);
+    high = g_tls_high_water;
   }
-  if (g_tls_used.size() >= 65536u) {
-    trt_SetLastError(8);
+  if (full) {
+    trt_SetLastError(8);  // ERROR_NOT_ENOUGH_MEMORY, as Windows
     return 0xFFFFFFFFu;
   }
-  const u32 idx = (u32)g_tls_used.size();
-  g_tls_used.push_back(true);
-  g_tls_gen.push_back(1u);
+  // Same sampled range log as the Windows path (see trt_TlsAlloc there).
+  if (idx < 8 || idx == k_tls_slot_floor || (idx % 128u) == 0) {
+    char line[128];
+    snprintf(line, sizeof(line), "tls: TlsAlloc index=%u high-water=%u limit=%u",
+             idx, high, k_tls_max_slots);
+    trt_core_log(line);
+  }
   return idx;
 }
 
 void* TRT_STDCALL trt_TlsGetValue(u32 index) {
   u32 gen = 0;
+  u32 high = k_tls_slot_floor;
+  bool live = false;
   {
     std::lock_guard<std::mutex> lk(g_tls_mu);
-    if (index >= g_tls_used.size() || !g_tls_used[index]) {
-      trt_SetLastError(87);
-      return nullptr;
-    }
-    gen = g_tls_gen[index];
+    high = g_tls_high_water;
+    live = index < g_tls_used.size() && g_tls_used[index] &&
+           index < k_tls_max_slots;
+    if (live) gen = g_tls_gen[index];
+  }
+  if (!live) {
+    tls_refuse_beyond(index, high, "read");
+    return nullptr;
   }
   trt_SetLastError(0);
-  if (index < 64) {
+  // The TEB mirror is authoritative when set: it keeps the real Windows layout,
+  // so guest code reading gs:[0xE10+index*8] directly agrees with us.
+  if (index < k_tls_slot_floor) {
     u8* teb = (u8*)trt_guest_teb_acquire(nullptr);
     if (teb) {
-      void* val = *(void**)(teb + 0x1480 + (size_t)index * 8);
+      void* val = *(void**)(teb + k_teb_tls_slots_off + (size_t)index * 8);
       if (val) return val;
     }
-  } else if (index < 1088) {
+  } else if (index < k_tls_max_slots) {
     u8* teb = (u8*)trt_guest_teb_acquire(nullptr);
     if (teb) {
-      void** exp = *(void***)(teb + 0x1780);
-      if (exp && exp[index - 64]) return exp[index - 64];
+      void** exp = *(void***)(teb + k_teb_tls_expansion_off);
+      const size_t slot = (size_t)index - k_tls_slot_floor;
+      if (exp && exp[slot]) return exp[slot];
     }
   }
   if (index >= t_tls_vals.size()) return nullptr;
@@ -5482,54 +5651,74 @@ void* TRT_STDCALL trt_TlsGetValue(u32 index) {
 
 int TRT_STDCALL trt_TlsSetValue(u32 index, void* value) {
   u32 gen = 0;
+  u32 high = k_tls_slot_floor;
+  bool live = false;
   {
     std::lock_guard<std::mutex> lk(g_tls_mu);
-    if (index >= g_tls_used.size() || !g_tls_used[index]) {
-      trt_SetLastError(87);
-      return 0;
-    }
-    gen = g_tls_gen[index];
+    high = g_tls_high_water;
+    live = index < g_tls_used.size() && g_tls_used[index];
+    if (live) gen = g_tls_gen[index];
   }
-  if (index >= t_tls_vals.size()) {
-    t_tls_vals.resize((size_t)index + 1u, std::make_pair(0u, nullptr));
+  if (!live) return tls_refuse_beyond(index, high, "write");
+  // Size this thread's store from the live high-water mark, which always
+  // covers a live index (it is monotonic and never shrinks). Before #26 the
+  // store only grew to the first index this thread touched, so a key the
+  // engine allocated earlier was unbacked on a worker thread.
+  if (t_tls_vals.size() < (size_t)high) {
+    const size_t want =
+        (size_t)(high < k_tls_max_slots ? high : k_tls_max_slots);
+    if (index >= want) return tls_refuse_beyond(index, (u32)want, "write");
+    t_tls_vals.resize(want, std::make_pair(0u, nullptr));
   }
+  if (index >= t_tls_vals.size())
+    return tls_refuse_beyond(index, (u32)t_tls_vals.size(), "write");
   t_tls_vals[index] = std::make_pair(gen, value);
-  if (index < 64) {
+  if (index < k_tls_slot_floor) {
     u8* teb = (u8*)trt_guest_teb_acquire(nullptr);
     if (teb) {
-      *(void**)(teb + 0x1480 + (size_t)index * 8) = value;
+      *(void**)(teb + k_teb_tls_slots_off + (size_t)index * 8) = value;
     }
-  } else if (index < 1088) {
+  } else if (index < k_tls_max_slots) {
+    const size_t slot = (size_t)index - k_tls_slot_floor;
     u8* teb = (u8*)trt_guest_teb_acquire(nullptr);
     if (teb) {
-      void** exp = *(void***)(teb + 0x1780);
+      void** exp = *(void***)(teb + k_teb_tls_expansion_off);
       if (!exp) {
-        exp = (void**)calloc(1024, sizeof(void*));
-        *(void***)(teb + 0x1780) = exp;
+        exp = (void**)calloc(k_tls_max_slots - k_tls_slot_floor,
+                             sizeof(void*));
+        *(void***)(teb + k_teb_tls_expansion_off) = exp;
       }
-      if (exp) exp[index - 64] = value;
+      if (exp && slot < (size_t)(k_tls_max_slots - k_tls_slot_floor))
+        exp[slot] = value;
     }
   }
   return 1;
 }
 
 int TRT_STDCALL trt_TlsFree(u32 index) {
-  std::lock_guard<std::mutex> lk(g_tls_mu);
-  if (index >= g_tls_used.size() || !g_tls_used[index]) {
-    trt_SetLastError(87);
-    return 0;
+  u32 high = k_tls_slot_floor;
+  bool live = false;
+  {
+    std::lock_guard<std::mutex> lk(g_tls_mu);
+    high = g_tls_high_water;
+    live = index < g_tls_used.size() && g_tls_used[index];
+    if (live) {
+      g_tls_used[index] = false;
+      ++g_tls_gen[index];
+      if (g_tls_gen[index] == 0) g_tls_gen[index] = 1;
+    }
   }
-  g_tls_used[index] = false;
-  ++g_tls_gen[index];
-  if (g_tls_gen[index] == 0) g_tls_gen[index] = 1;
-  if (index < 64) {
+  if (!live) return tls_refuse_beyond(index, high, "free");
+  if (index < k_tls_slot_floor) {
     u8* teb = (u8*)trt_guest_teb_acquire(nullptr);
-    if (teb) *(void**)(teb + 0x1480 + (size_t)index * 8) = nullptr;
-  } else if (index < 1088) {
+    if (teb) *(void**)(teb + k_teb_tls_slots_off + (size_t)index * 8) = nullptr;
+  } else if (index < k_tls_max_slots) {
     u8* teb = (u8*)trt_guest_teb_acquire(nullptr);
     if (teb) {
-      void** exp = *(void***)(teb + 0x1780);
-      if (exp) exp[index - 64] = nullptr;
+      void** exp = *(void***)(teb + k_teb_tls_expansion_off);
+      const size_t slot = (size_t)index - k_tls_slot_floor;
+      if (exp && slot < (size_t)(k_tls_max_slots - k_tls_slot_floor))
+        exp[slot] = nullptr;
     }
   }
   return 1;
@@ -5610,10 +5799,11 @@ void init_host_fiber_procs() {
 void WINAPI win_fiber_entry(LPVOID raw) {
   guest_fiber* gf = (guest_fiber*)raw;
   t_current_fiber = gf;
-  trt_guest_tls_sync_thread();
+  tls_thread_attach("fiber");
   if (gf && gf->start) {
     win_call_guest_seh(gf->start, (u64)(uintptr_t)gf->param);
   }
+  tls_thread_detach();
   trt_restore_native_tls();
   ::ExitThread(0);
 }
@@ -5622,10 +5812,11 @@ void linux_fiber_entry(u32 lo, u32 hi) {
   const uintptr_t p = (uintptr_t)(((u64)hi << 32) | (u64)lo);
   guest_fiber* gf = (guest_fiber*)p;
   t_current_fiber = gf;
-  trt_guest_tls_sync_thread();
+  tls_thread_attach("fiber");
   if (gf && gf->start) {
     trt_call_guest(gf->start, (u64)(uintptr_t)gf->param, 0, 0, 0);
   }
+  tls_thread_detach();
   trt_ExitThread(0);
 }
 #endif
@@ -5792,7 +5983,8 @@ struct tp_callback_inst {
 
 static void tp_run_guest_cb(void* fn, u64 a, u64 b, u64 c, u64 d,
                             tp_callback_inst* inst) {
-  trt_guest_tls_sync_thread();
+  // pool threads are host-owned and long-lived: attach once, keep the store
+  tls_thread_attach("pool_callback");
 #if defined(_WIN32)
   __try {
     trt_call_guest(fn, a, b, c, d);

@@ -136,6 +136,10 @@ static inline i32 trt_d3d9_row_pitch(u32 w, u32 fmt) {
     case 28:  // A8
     case 50:  // L8
       return (i32)w;
+    case 41:  // P8 (D3D8 palettized 8-bit index)
+      return (i32)w;
+    case 40:  // A8P8 (D3D8 palettized 8-bit index + alpha)
+      return (i32)(w * 2);
     case 23:  // R5G6B5
     case 24:  // X1R5G5B5
     case 25:  // A1R5G5B5

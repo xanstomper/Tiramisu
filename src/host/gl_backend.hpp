@@ -519,7 +519,7 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
       }
     }
   }
-  if (data && bytes > 0 && tr.tex2d) {
+  if (data && bytes > 0 && (tr.tex2d || tr.tex3d)) {
     const uint32_t bb = trt_gl_tex_fmt_block_bytes(desc->fmt);
     const bool sub_rect = desc->upload_w && desc->upload_h;
     const UINT uw = sub_rect ? desc->upload_w
@@ -529,6 +529,23 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
     const UINT pitch = bb ? trt_texfmt_bc_row_pitch(bb, uw)
                           : uw * dxgi_bpp(desc->fmt);
     const UINT rows = bb ? (uh + 3u) / 4u : uh;
+    // A 3D texture is uploaded one slice per call: `layer` is the z slice
+    // (the bridge walks the slices itself), so the box carries depth 1.
+    // Before this, tex3d was created and never written — a Godot 3
+    // glTexImage3D left the volume black.
+    if (tr.tex3d) {
+      const UINT slice_pitch = pitch * rows;
+      if ((uint64_t)slice_pitch <= bytes) {
+        const UINT z = layer;
+        const D3D11_BOX box{sub_rect ? desc->upload_x : 0u,
+                            sub_rect ? desc->upload_y : 0u, z,
+                            (sub_rect ? desc->upload_x : 0u) + uw,
+                            (sub_rect ? desc->upload_y : 0u) + uh, z + 1u};
+        g_glrt.ctx->UpdateSubresource(tr.tex3d, 0, &box, data, pitch,
+                                      slice_pitch);
+      }
+      return 1;
+    }
     // Never let the driver read past what the bridge handed us.
     if ((uint64_t)pitch * rows <= bytes) {
       const UINT sub =

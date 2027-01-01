@@ -240,7 +240,8 @@ int main(void) {
     static u8 fsb[60 + 8 + 140];
     memset(fsb, 0, sizeof(fsb));
     memcpy(fsb, "FSB5", 4);
-    u32 ver = 1, num_s = 1, shdr_sz = 8, name_sz = 0, data_sz = 140, mode_fadpcm = 14;
+    // FMOD FSB5 codec mode: 16 = FADPCM (14 is XWMA, a different codec).
+    u32 ver = 1, num_s = 1, shdr_sz = 8, name_sz = 0, data_sz = 140, mode_fadpcm = 16;
     memcpy(fsb + 4, &ver, 4);
     memcpy(fsb + 8, &num_s, 4);
     memcpy(fsb + 12, &shdr_sz, 4);

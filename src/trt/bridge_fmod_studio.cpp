@@ -468,6 +468,20 @@ bool fsb_parse(FILE* f, u64 fsb_off, u64 file_bytes, fsb_bank* out) {
       }
     }
   }
+  // Envelope on the parsed table, before any sample data is read: every
+  // sample must have a data range inside the declared data chunk and the
+  // offsets must advance (a corrupt table desyncs the rest of the bank).
+  for (u32 i = 0; i < num_samples; ++i) {
+    const u32 off = data_offsets[i];
+    const u32 end = (i + 1 < num_samples) ? data_offsets[i + 1] : data_size;
+    if (off > data_size || end < off) {
+      logf("fmod-studio: FSB5 at 0x%llx rejected: sample %u data offset %u is "
+           "outside the %u-byte data chunk (next=%u)",
+           (unsigned long long)fsb_off, i, off, data_size, end);
+      out->samples.clear();
+      return false;
+    }
+  }
   // Absolute file offsets: data starts after header + sample headers +
   // name table. Each sample spans to the next sample's offset (or the
   // data size for the last).
@@ -525,6 +539,10 @@ int trt_fsb5_header_sane(u32 num_samples, u32 shdr_size, u32 name_size,
   }
   if (name_size != 0 && (u64)name_size < (u64)num_samples * 4ull) {
     *why = "name table shorter than its own index";
+    return 0;
+  }
+  if (data_size == 0) {
+    *why = "header declares no sample data";
     return 0;
   }
   const u64 declared = 60ull + (u64)shdr_size + (u64)name_size +
@@ -1324,10 +1342,15 @@ bool fsb_vorbis_to_ogg(const fsb_sample& s, const u8* data, u32 data_len,
 }
 
 // Decode one FSB sample to PCM. Returns false for unsupported codecs or
-// decode failure (the caller logs the named reason).
+// decode failure (every refusal is named via `audio: ... unsupported (...)`).
 bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
                        decoded_sample* out) {
-  if (s.data_len == 0) return false;
+  if (s.data_len == 0) {
+    trt_audio_log_unsupported(bank ? bank->path.c_str() : nullptr,
+                              s.name.empty() ? "subsound" : s.name.c_str(),
+                              "sample has no data");
+    return false;
+  }
 #ifdef _WIN32
   // Console: the unhardened decode corrupted the heap here (AV in
   // get_decoded), which is why Celeste is silent on an Xbox. The envelope
@@ -1348,6 +1371,13 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
     return false;
   }
 #endif
+  // One named refusal line for this stream, same shape as every other bridge.
+  auto unsupported = [&](const char* reason) -> bool {
+    trt_audio_log_unsupported(bank ? bank->path.c_str() : nullptr,
+                              s.name.empty() ? "subsound" : s.name.c_str(),
+                              (reason && reason[0]) ? reason : "unknown");
+    return false;
+  };
   // Guard against corrupt parsed offsets/sizes: a bogus data_len made
   // stb_vorbis (and the vector heap) corrupt on console. Fail visible.
   if (!bank || s.data_len > (1u << 28) ||
@@ -1357,7 +1387,7 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
          "filesize=%llu)", s.name.c_str(),
          (unsigned long long)s.file_offset, (unsigned)s.data_len,
          (unsigned long long)bank->file_size);
-    return false;
+    return unsupported("sample range lies outside the bank file");
   }
   // The frame count comes straight from a bitfield in the bank; it is what
   // reserve() used to trust. Refuse the absurd ones by name.
@@ -1366,13 +1396,39 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
     if (!trt_fsb5_sample_sane(s.samples, s.channels ? s.channels : 1, &why)) {
       logf("fmod-studio: sample '%s' rejected: %s (frames=%u channels=%u)",
            s.name.c_str(), why ? why : "unspecified", s.samples, s.channels);
-      return false;
+      return unsupported(why);
     }
   }
   try {
     std::vector<u8> compressed(s.data_len);
     if (!file_read_at(bank->f, s.file_offset, compressed.data(), s.data_len))
-      return false;
+      return unsupported("sample data could not be read from the bank file");
+    // A Vorbis sample may carry a complete Ogg stream (some FMOD exporters
+    // write one) rather than length-prefixed packets + a VORBISDATA setup
+    // crc; decode it straight through the shared Vorbis path.
+    if (fsb_mode == TRT_FSB5_VORBIS && s.data_len >= 4 &&
+        memcmp(compressed.data(), "OggS", 4) == 0) {
+      trt_decoded_pcm ogg_pcm{};
+      if (trt_fsb5_decode_payload(TRT_FSB5_VORBIS, compressed.data(), s.data_len,
+                                  s.frequency ? s.frequency : 44100u,
+                                  s.channels ? s.channels : 1u, s.samples,
+                                  &ogg_pcm) == 0 &&
+          ogg_pcm.samples && ogg_pcm.frames > 0) {
+        const size_t n_samps = static_cast<size_t>(ogg_pcm.frames) * ogg_pcm.channels;
+        out->pcm.assign(ogg_pcm.samples, ogg_pcm.samples + n_samps);
+        free(ogg_pcm.samples);
+        out->rate = ogg_pcm.rate;
+        out->channels = ogg_pcm.channels;
+        out->frames = ogg_pcm.frames;
+        out->loop = s.has_loop;
+        out->loop_start_frame = s.loop_start;
+        out->loop_end_frame = s.loop_end && s.loop_end <= out->frames
+                                  ? s.loop_end
+                                  : out->frames;
+        return true;
+      }
+      return unsupported("Vorbis Ogg payload did not decode");
+    }
     if (s.vorbis_crc == 0 && fsb_mode != TRT_FSB5_VORBIS) {
       trt_decoded_pcm dec_pcm{};
       if (trt_fsb5_decode_payload(fsb_mode, compressed.data(), s.data_len,
@@ -1393,19 +1449,17 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
                                   : out->frames;
         return true;
       }
-      logf("fmod-studio: sample '%s' codec mode=%u could not be decoded — "
-           "silent",
-           s.name.c_str(), fsb_mode);
-      return false;
+      char whybuf[96];
+      snprintf(whybuf, sizeof(whybuf), "FSB5 codec mode %u (%s) could not be decoded",
+               fsb_mode, trt_fsb5_mode_name(fsb_mode));
+      return unsupported(whybuf);
     }
     if (s.vorbis_crc == 0) {
-      logf("fmod-studio: sample '%s' is missing VORBISDATA chunk — silent",
-           s.name.c_str());
-      return false;
+      return unsupported("Vorbis sample has no VORBISDATA setup crc");
     }
     std::vector<u8> ogg;
     if (!fsb_vorbis_to_ogg(s, compressed.data(), s.data_len, &ogg))
-      return false;
+      return unsupported("no Vorbis setup packet for the sample's crc32");
     int err = 0;
     stb_vorbis* v = stb_vorbis_open_memory(ogg.data(), (int)ogg.size(), &err,
                                            nullptr);
@@ -1413,12 +1467,12 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
       logf("fmod-studio: stb_vorbis failed to open rebuilt Ogg for '%s' "
            "(err=%d)",
            s.name.c_str(), err);
-      return false;
+      return unsupported("rebuilt Ogg stream rejected by stb_vorbis");
     }
     stb_vorbis_info info = stb_vorbis_get_info(v);
     if (!info.channels || !info.sample_rate) {
       stb_vorbis_close(v);
-      return false;
+      return unsupported("Vorbis stream declares no channels or sample rate");
     }
     std::vector<short> pcm;
     pcm.reserve((size_t)s.samples * info.channels);
@@ -1432,7 +1486,7 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
     if (pcm.empty()) {
       logf("fmod-studio: stb_vorbis decoded 0 frames for '%s'",
            s.name.c_str());
-      return false;
+      return unsupported("Vorbis decode produced zero frames");
     }
     out->pcm = std::move(pcm);
     out->rate = info.sample_rate;
@@ -1450,7 +1504,7 @@ bool decode_fsb_sample(bank_data* bank, u32 fsb_mode, const fsb_sample& s,
     logf("fmod-studio: sample '%s' exceeds the decode memory budget "
          "(%u frames x %u ch) — silent",
          s.name.c_str(), s.samples, s.channels);
-    return false;
+    return unsupported("decode exceeds the memory budget");
   }
 }
 
@@ -4058,6 +4112,37 @@ int trt_fmod_studio_bank_sample_count(void* h) {
   int total = 0;
   for (auto& fb : bank->data->fsbs) total += (int)fb.samples.size();
   return total;
+}
+
+// Test/diagnostic: decode one FSB5 sample of a loaded bank through the same
+// path a playing voice takes (envelope checks + codec decode) and submit the
+// PCM to the mixer voice hook. Returns the frames decoded; 0 when the sample
+// was refused (the named `audio: <bank> <stream> unsupported (<reason>)` line
+// says why). This is what makes an offline FSB5 test prove the real decode
+// path without a game: same function, same mixer.
+u32 trt_fmod_studio_bank_submit_sample(void* h, int fsb_index, int subsound) {
+  studio_bank* bank = check_bank(h);
+  if (!bank || !bank->data) return 0;
+  if (fsb_index < 0 || fsb_index >= (int)bank->data->fsbs.size()) return 0;
+  const fsb_bank& fb = bank->data->fsbs[(size_t)fsb_index];
+  if (subsound < 0 || subsound >= (int)fb.samples.size()) return 0;
+  std::shared_ptr<decoded_sample> dec;
+  try {
+    dec = std::make_shared<decoded_sample>();
+  } catch (const std::bad_alloc&) {
+    return 0;
+  }
+  if (!decode_fsb_sample(bank->data, fb.mode, fb.samples[(size_t)subsound],
+                         dec.get()))
+    return 0;
+  if (dec->pcm.empty()) return 0;
+  static std::atomic<u64> g_test_voice_seq{0x53424D50ull << 32};  // 'SBMP'
+  const u64 voice = g_test_voice_seq.fetch_add(1);
+  const u32 bytes = (u32)(dec->pcm.size() * sizeof(short));
+  trt_audio_submit_voice(voice, dec->pcm.data(), bytes,
+                         dec->rate ? dec->rate : 44100u,
+                         dec->channels ? dec->channels : 1u, 2u, 0u, 1.0f);
+  return dec->frames;
 }
 
 }  // extern "C"

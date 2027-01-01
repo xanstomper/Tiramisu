@@ -11,6 +11,18 @@
 - **Docs:** added the 2026-12-30 entry to `docs/work-log.md` and
   corrected the README/known-issues claims that still described Celeste as
   playable on 0.2.71.0.
+- **Boot coverage (12-stream swarm):** D3D12 recording → D3D11 submission for the
+  graphics sequence (topology/VB/IB/PSO/viewports/RTs/draws; barriers named);
+  58 new Godot GL exports incl. 3D textures and DSA; FSB5 FADPCM was silently
+  mis-mapped to mode 14 (XWMA) and is now decoded at the correct mode 16; XInput
+  ordinal map corrected (`#108` overflowed the caller's struct); TLS/TEB slots now
+  backed to the live watermark with a named refusal past the limit; every Steam/
+  EOS/Galaxy offline call and vtable tail is named instead of jumping to NULL;
+  D3D8/9 private data, front-buffer and palette/byte-order fixes; engine-created
+  Unreal payloads and settings synthesis; Mono framework-assembly fallback
+  (profile → GAC → app dir); bounded/cancellable Steam cover-art cache; seven-root
+  registry namespace (HKCC was mis-keyed, killing GMod); window/dialog message
+  delivery and named cancel paths.
 
 ## [0.2.5.12] — Cuphead rendering and input
 

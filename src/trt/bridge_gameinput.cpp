@@ -98,8 +98,18 @@ extern const void* g_gi_device_vtbl[18];
 extern const void* g_gi_reading_vtbl[29];
 extern const void* g_gi_engine_vtbl[21];
 
-gi_device_obj g_pad0_device = {g_gi_device_vtbl, {1}, 0,
-                               k_kind_gamepad | k_kind_controller};
+gi_device_obj g_pad_devices[4] = {
+    {g_gi_device_vtbl, {1}, 0, k_kind_gamepad | k_kind_controller},
+    {g_gi_device_vtbl, {1}, 1, k_kind_gamepad | k_kind_controller},
+    {g_gi_device_vtbl, {1}, 2, k_kind_gamepad | k_kind_controller},
+    {g_gi_device_vtbl, {1}, 3, k_kind_gamepad | k_kind_controller},
+};
+// The host keyboard and mouse are GameInput devices too: a title that
+// enumerates GameInputKindKeyboard / GameInputKindMouse and finds zero
+// devices takes the "no input hardware" path and never starts its input
+// thread. pad_index 0xFF marks "not a pad".
+gi_device_obj g_keyboard_device = {g_gi_device_vtbl, {1}, 0xFF, k_kind_keyboard};
+gi_device_obj g_mouse_device = {g_gi_device_vtbl, {1}, 0xFF, k_kind_mouse};
 
 // Map XInput button mask -> GameInputGamepadButtons
 u32 xinput_to_gi_buttons(u32 idx) {
@@ -183,9 +193,40 @@ static gi_device_info_min g_pad0_info = []() {
   return info;
 }();
 
-const void* TRT_GUEST_ABI gid_GetDeviceInfo(void*) { return &g_pad0_info; }
+static gi_device_info_min g_keyboard_info = []() {
+  gi_device_info_min info{};
+  info.infoSize = sizeof(gi_device_info_min);
+  info.vendorId = 0x045Eu;
+  info.productId = 0x02FFu;
+  info.usagePage = 0x0001u;
+  info.usage = 0x0006u;  // Generic Desktop / Keyboard
+  info.deviceFamily = 1u;  // virtual host device
+  info.supportedInput = k_kind_keyboard;
+  info.keyboardSize = 256u;
+  return info;
+}();
+static gi_device_info_min g_mouse_info = []() {
+  gi_device_info_min info{};
+  info.infoSize = sizeof(gi_device_info_min);
+  info.vendorId = 0x045Eu;
+  info.productId = 0x02FFu;
+  info.usagePage = 0x0001u;
+  info.usage = 0x0002u;  // Generic Desktop / Mouse
+  info.deviceFamily = 1u;
+  info.supportedInput = k_kind_mouse;
+  info.mouseButtonCount = 5u;
+  return info;
+}();
+
+const void* TRT_GUEST_ABI gid_GetDeviceInfo(void* s) {
+  const auto* d = (const gi_device_obj*)s;
+  if (d && (d->supported_kinds & k_kind_keyboard) != 0) return &g_keyboard_info;
+  if (d && (d->supported_kinds & k_kind_mouse) != 0) return &g_mouse_info;
+  return &g_pad0_info;
+}
 u32 TRT_GUEST_ABI gid_GetDeviceStatus(void* s) {
   auto* d = (gi_device_obj*)s;
+  if (d->pad_index > 3) return 0x00000003u;  // keyboard/mouse: always attached
   return trt_pad_connected(d->pad_index) ? 0x00000003u /*Connected|AnyInput*/ : 0u;
 }
 void TRT_GUEST_ABI gid_GetBatteryState(void*, void* state) {
@@ -454,7 +495,7 @@ i32 TRT_GUEST_ABI gi_GetCurrentReading(void*, u32 kind, void* dev, void** out) {
   r->kind = got_kind ? got_kind : kind;
   r->seq = g_gi_seq.fetch_add(1, std::memory_order_relaxed);
   r->ts = monotonic_us();
-  r->dev = dev ? (gi_device_obj*)dev : &g_pad0_device;
+  r->dev = dev ? (gi_device_obj*)dev : &g_pad_devices[0];
   *out = r;
   return S_OK_;
 }
@@ -475,17 +516,36 @@ i32 TRT_GUEST_ABI gi_RegisterReadingCallback(void*, void*, u32, float, void*,
   if (token) *token = g_gi_tok.fetch_add(1, std::memory_order_relaxed);
   return S_OK_;
 }
-i32 TRT_GUEST_ABI gi_RegisterDeviceCallback(void*, void*, u32, u32, u32 flags,
+i32 TRT_GUEST_ABI gi_RegisterDeviceCallback(void*, void*, u32 kind,
+                                             u32 status_filter, u32 enum_kind,
                                              void* ctx, void* cb, u64* token) {
+  (void)status_filter;
+  (void)enum_kind;
   const u64 tok = g_gi_tok.fetch_add(1, std::memory_order_relaxed);
   if (token) *token = tok;
-  // GameInputBlockingEnumeration (0x1): synchronously enumerate connected pad 0
-  if (cb && ((flags & 0x1u) || trt_pad_connected(0))) {
-    using dev_cb_t = void(TRT_GUEST_ABI*)(u64, void*, void*, u64, u32, u32);
-    if (trt_pad_connected(0)) {
-      ((dev_cb_t)cb)(tok, ctx, &g_pad0_device, monotonic_us(), 0x3u, 0x3u);
+  if (!cb) return S_OK_;
+  // The device-changed stream: GameInput reports every connected device of
+  // the requested kind synchronously at registration (blocking or not — the
+  // host has no hotplug source, so "now" is the whole truth). The kind mask
+  // is honoured: a title asking for keyboards must not be handed a gamepad
+  // and conclude its keyboard is missing.
+  using dev_cb_t = void(TRT_GUEST_ABI*)(u64, void*, void*, u64, u32, u32);
+  const bool want_any = kind == k_kind_unknown || (kind & k_kind_any) == k_kind_any;
+  const bool want_pads =
+      want_any || (kind & (k_kind_gamepad | k_kind_controller)) != 0;
+  const bool want_kb = want_any || (kind & k_kind_keyboard) != 0;
+  const bool want_mouse = want_any || (kind & k_kind_mouse) != 0;
+  if (want_pads) {
+    for (u32 i = 0; i < 4; ++i) {
+      if (!trt_pad_connected(i)) continue;
+      ((dev_cb_t)cb)(tok, ctx, &g_pad_devices[i], monotonic_us(),
+                     0x3u /*Connected|AnyInput*/, 0x3u);
     }
   }
+  if (want_kb)
+    ((dev_cb_t)cb)(tok, ctx, &g_keyboard_device, monotonic_us(), 0x3u, 0x3u);
+  if (want_mouse)
+    ((dev_cb_t)cb)(tok, ctx, &g_mouse_device, monotonic_us(), 0x3u, 0x3u);
   return S_OK_;
 }
 i32 TRT_GUEST_ABI gi_RegisterSystemButtonCallback(void*, void*, u32, void*,
@@ -506,8 +566,8 @@ i32 TRT_GUEST_ABI gi_CreateAggregateDevice(void*, u32, void** out) {
 }
 i32 TRT_GUEST_ABI gi_FindDeviceFromId(void*, const void*, void** out) {
   if (!out) return E_POINTER_;
-  gid_AddRef(&g_pad0_device);
-  *out = &g_pad0_device;
+  gid_AddRef(&g_pad_devices[0]);
+  *out = &g_pad_devices[0];
   return S_OK_;
 }
 i32 TRT_GUEST_ABI gi_FindDeviceFromObject(void*, void*, void** out) {

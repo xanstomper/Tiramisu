@@ -4078,6 +4078,10 @@ struct tiramisu_host
       m_visibility = window.VisibilityChanged(
           [this](CoreWindow const&, VisibilityChangedEventArgs const& args) {
             m_window_visible = args.Visible();
+            // Cover-art prefetch is bounded and cancellable: dropping to the
+            // background must stop the queue and free in-flight bitmaps, or a
+            // large Steam library will be decoded for nobody (issue #29).
+            cover_art_set_foreground(args.Visible());
           });
       m_window_visible = window.Visible();
     } catch (...) {

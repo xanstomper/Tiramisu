@@ -1008,6 +1008,14 @@ u32 cdlg_validate(const char* name, const void* p, const u32* sizes,
 // telemetry shows what the game tried to open without trusting the
 // pointer beyond a fixed scan.
 void cdlg_log_str16(const u16* s, char* out, int cap) {
+  // IS_INTRESOURCE: a pointer below 0x10000 is a resource id, not a string.
+  // Dereferencing it is what crashed GetOpenFileNameW on a MAKEINTRESOURCE
+  // filter (the guest's `#42` show up as an address of 42).
+  const uintptr_t v = (uintptr_t)s;
+  if (v && v < 0x10000u) {
+    snprintf(out, (size_t)cap, "#%llu", (unsigned long long)v);
+    return;
+  }
   int o = 0;
   if (s) {
     for (int i = 0; i < 64 && s[i] && o + 1 < cap; ++i) {
@@ -1018,6 +1026,11 @@ void cdlg_log_str16(const u16* s, char* out, int cap) {
   out[o] = 0;
 }
 void cdlg_log_str8(const char* s, char* out, int cap) {
+  const uintptr_t v = (uintptr_t)s;
+  if (v && v < 0x10000u) {
+    snprintf(out, (size_t)cap, "#%llu", (unsigned long long)v);
+    return;
+  }
   int o = 0;
   if (s) {
     for (int i = 0; i < 64 && s[i] && o + 1 < cap; ++i) {

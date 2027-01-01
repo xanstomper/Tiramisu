@@ -72,7 +72,25 @@ void linux_release(void* base, size_t) {
       return;
     }
 }
-void linux_log(const char* line) { printf("  [trt] %s\n", line); }
+// Log capture: the backend log callback receives every trt_core_log line, so
+// the tests can assert the bridge's named log lines actually fired.
+char g_logbuf[1 << 18];
+size_t g_loglen = 0;
+void linux_log(const char* line) {
+  printf("  [trt] %s\n", line);
+  if (!line) return;
+  const size_t n = strlen(line);
+  if (g_loglen + n + 2 < sizeof(g_logbuf)) {
+    memcpy(g_logbuf + g_loglen, line, n);
+    g_loglen += n;
+    g_logbuf[g_loglen++] = '\n';
+    g_logbuf[g_loglen] = '\0';
+  }
+}
+bool log_has(const char* needle) {
+  return needle && strstr(g_logbuf, needle) != nullptr;
+}
+void log_clear() { g_loglen = 0; g_logbuf[0] = '\0'; }
 
 u8* read_file(const char* path, size_t* size) {
   FILE* f = fopen(path, "rb");
@@ -955,6 +973,234 @@ int main(int argc, char** argv) {
           ((rellod_fn)(*(void***)t2)[2])(t2);
         }
       }
+
+      // ---- Legacy D3D9 surface/texture/palette/readback hardening ----
+      // GetContainer / GetLevelDesc / GetSurfaceLevel / GetPrivateData /
+      // GetRenderTargetData / GetFrontBufferData / palette round-trips, plus
+      // the format-aware pixel copy (2x2 ARGB pattern, byte order preserved).
+      {
+        typedef int(TRT_GUEST_ABI * ctex_fn)(void*, u32, u32, u32, u32, u32, u32, void**, void*);
+        typedef int(TRT_GUEST_ABI * cro_fn)(void*, u32, u32, u32, u32, void**, void*);
+        typedef int(TRT_GUEST_ABI * crt_fn)(void*, u32, u32, u32, u32, u32, int, void**, void**);
+        typedef u32(TRT_GUEST_ABI * lvlcnt_fn)(void*);
+        typedef int(TRT_GUEST_ABI * gld_fn)(void*, u32, void*);
+        typedef int(TRT_GUEST_ABI * gsl_fn)(void*, u32, void**);
+        typedef int(TRT_GUEST_ABI * cont_fn)(void*, const void*, void**);
+        typedef int(TRT_GUEST_ABI * sdesc_fn)(void*, void*);
+        typedef int(TRT_GUEST_ABI * lock_fn)(void*, void*, const void*, u32);
+        typedef int(TRT_GUEST_ABI * unlock_fn)(void*);
+        typedef int(TRT_GUEST_ABI * fill_fn)(void*, void*, const void*, u32);
+        typedef int(TRT_GUEST_ABI * grtd_fn)(void*, void*, void*);
+        typedef int(TRT_GUEST_ABI * gfb_fn)(void*, u32, void*);
+        typedef int(TRT_GUEST_ABI * clear_fn)(void*, u32, const void*, u32, u32, float, u32);
+        typedef int(TRT_GUEST_ABI * srt_fn)(void*, u32, void*);
+        typedef int(TRT_GUEST_ABI * setpd_fn)(void*, const void*, const void*, u32, u32);
+        typedef int(TRT_GUEST_ABI * getpd_fn)(void*, const void*, void*, u32*);
+        typedef int(TRT_GUEST_ABI * freepd_fn)(void*, const void*);
+        typedef u32(TRT_GUEST_ABI * rel_fn)(void*);
+        typedef int(TRT_GUEST_ABI * setpal_fn)(void*, u32, const void*);
+        typedef int(TRT_GUEST_ABI * getpal_fn)(void*, u32, void*);
+        struct lr { i32 pitch; i32 pad; u8* bits; };
+
+        // Named failures: RegisterSoftwareDevice + CreateAdditionalSwapChain
+        typedef int(TRT_GUEST_ABI * rswd_fn)(void*, void*);
+        log_clear();
+        CHECK(((rswd_fn)(*(void***)d3d)[3])(d3d, nullptr) == IC &&
+                  log_has("d3d9: RegisterSoftwareDevice"),
+              "Legacy: RegisterSoftwareDevice answers INVALIDCALL with a named log");
+        typedef int(TRT_GUEST_ABI * casc_fn)(void*, void*, void**);
+        void* swapc = (void*)0x1;
+        u32 spp[14] = {};
+        spp[0] = 320; spp[1] = 240;
+        log_clear();
+        CHECK(((casc_fn)dvt[13])(dev, spp, &swapc) == NA && swapc == nullptr &&
+                  log_has("d3d9: CreateAdditionalSwapChain"),
+              "Legacy: CreateAdditionalSwapChain -> named D3DERR_NOTIMPL");
+        log_clear();
+        CHECK(((casc_fn)dvt[13])(dev, spp, &swapc) == NA &&
+                  log_has("single console swapchain"),
+              "Legacy: CreateAdditionalSwapChain log names the reason");
+
+        // Texture GetLevelDesc / GetSurfaceLevel / GetContainer round-trip
+        void* tex = nullptr;
+        ((ctex_fn)dvt[23])(dev, 8, 4, 0, 0, 21, 1, &tex, nullptr);
+        CHECK(tex != nullptr, "Legacy: 8x4 full-chain texture created");
+        if (tex) {
+          void** tv = *(void***)tex;
+          CHECK(((lvlcnt_fn)tv[13])(tex) == 4,
+                "Legacy: GetLevelCount == 4 on an 8x4 full chain");
+          u32 d0[8] = {}, d1[8] = {};
+          CHECK(((gld_fn)tv[17])(tex, 0, d0) == 0 && d0[0] == 21u &&
+                    d0[6] == 8u && d0[7] == 4u,
+                "Legacy: GetLevelDesc(0) reports fmt 21 8x4");
+          CHECK(((gld_fn)tv[17])(tex, 1, d1) == 0 && d1[6] == 4u && d1[7] == 2u,
+                "Legacy: GetLevelDesc(1) halves to 4x2");
+          CHECK(((gld_fn)tv[17])(tex, 9, d1) == IC,
+                "Legacy: GetLevelDesc rejects out-of-range level");
+          void* s1 = nullptr;
+          CHECK(((gsl_fn)tv[18])(tex, 1, &s1) == 0 && s1,
+                "Legacy: GetSurfaceLevel(1) returns a surface");
+          if (s1) {
+            void** sv = *(void***)s1;
+            u32 sd[8] = {};
+            CHECK(((sdesc_fn)sv[12])(s1, sd) == 0 && sd[0] == 21u &&
+                      sd[6] == 4u && sd[7] == 2u,
+                  "Legacy: level-1 surface GetDesc matches the mip size");
+            void* cont = nullptr;
+            CHECK(((cont_fn)sv[11])(s1, nullptr, &cont) == 0 && cont == tex,
+                  "Legacy: texture surface GetContainer returns its texture");
+            if (cont) {
+              // GetContainer took a reference on the texture; drop ours + it.
+              ((rel_fn)(*(void***)cont)[2])(cont);
+            }
+            ((rel_fn)sv[2])(s1);
+          }
+          CHECK(((gsl_fn)tv[18])(tex, 9, &s1) == IC,
+                "Legacy: GetSurfaceLevel rejects out-of-range level");
+          CHECK(((rel_fn)tv[2])(tex) == 0,
+                "Legacy: texture released (surface reference held it first)");
+        }
+
+        // Standalone surface GetContainer -> device; private data round-trip
+        void* surf = nullptr;
+        ((cro_fn)dvt[36])(dev, 4, 4, 21, 3, &surf, nullptr);
+        CHECK(surf != nullptr, "Legacy: offscreen surface created");
+        if (surf) {
+          void** sv = *(void***)surf;
+          void* cont = nullptr;
+          const int crc = ((cont_fn)sv[11])(surf, nullptr, &cont);
+          // The container is the device (the Ex singleton when one exists,
+          // since its vtable is a superset): probe a device-only slot.
+          bool dev_ok = crc == 0 && cont && cont != surf;
+          if (dev_ok) {
+            typedef u32(TRT_GUEST_ABI * nsc_fn)(void*);
+            dev_ok = ((nsc_fn)(*(void***)cont)[15])(cont) == 1u;
+          }
+          CHECK(dev_ok,
+                "Legacy: standalone surface GetContainer returns the device");
+          if (cont) ((rel_fn)(*(void***)cont)[2])(cont);
+
+          u8 guid[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                         0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01};
+          u8 blob[4] = {0xDE, 0xAD, 0xBE, 0xEF};
+          u32 sz = 0;
+          log_clear();
+          CHECK(((getpd_fn)sv[5])(surf, guid, nullptr, &sz) == (int)0x88760866 &&
+                    log_has("d3d9: GetPrivateData -> D3DERR_NOTFOUND"),
+                "Legacy: GetPrivateData on an unset guid -> named NOTFOUND");
+          CHECK(((setpd_fn)sv[4])(surf, guid, blob, 4, 0) == 0,
+                "Legacy: surface SetPrivateData OK");
+          sz = 0;
+          CHECK(((getpd_fn)sv[5])(surf, guid, nullptr, &sz) == 0 && sz == 4,
+                "Legacy: GetPrivateData(NULL) reports the blob size");
+          u8 small[2] = {};
+          sz = sizeof(small);
+          CHECK(((getpd_fn)sv[5])(surf, guid, small, &sz) == (int)0x88760867 &&
+                    sz == 4,
+                "Legacy: GetPrivateData undersized buffer -> named MOREDATA");
+          u8 out[4] = {};
+          sz = sizeof(out);
+          CHECK(((getpd_fn)sv[5])(surf, guid, out, &sz) == 0 && sz == 4 &&
+                    memcmp(out, blob, 4) == 0,
+                "Legacy: surface GetPrivateData round-trips the blob");
+          CHECK(((freepd_fn)sv[6])(surf, guid) == 0 &&
+                    ((freepd_fn)sv[6])(surf, guid) == (int)0x88760866,
+                "Legacy: FreePrivateData drops the entry, second free NOTFOUND");
+          ((rel_fn)sv[2])(surf);
+        }
+
+        // Palette entries round-trip (slot 71/72)
+        u8 pal_in[256 * 4], pal_out[256 * 4];
+        for (u32 i = 0; i < sizeof(pal_in); ++i) pal_in[i] = (u8)(i * 7u);
+        memset(pal_out, 0, sizeof(pal_out));
+        CHECK(((setpal_fn)dvt[71])(dev, 3, pal_in) == 0 &&
+                  ((getpal_fn)dvt[72])(dev, 3, pal_out) == 0 &&
+                  memcmp(pal_in, pal_out, sizeof(pal_in)) == 0,
+              "Legacy: SetPaletteEntries/GetPaletteEntries round-trip");
+        CHECK(((getpal_fn)dvt[72])(dev, 256, pal_out) == IC,
+              "Legacy: GetPaletteEntries rejects palette number 256");
+
+        // 2x2 ARGB pattern: ColorFill with rects, read back via
+        // GetRenderTargetData; every pixel keeps alpha + BGRA byte order.
+        void* rt = nullptr, *sys = nullptr;
+        ((crt_fn)dvt[28])(dev, 2, 2, 21, 0, 0, 0, &rt, nullptr);
+        ((cro_fn)dvt[36])(dev, 2, 2, 21, 3, &sys, nullptr);
+        CHECK(rt && sys, "Legacy: 2x2 RT + 2x2 offscreen created");
+        if (rt && sys) {
+          const u32 c00 = 0x11223344u, c10 = 0x55667788u;
+          const u32 c01 = 0x99AABBCCu, c11 = 0xDDEEFF00u;
+          i32 r00[4] = {0, 0, 1, 1}, r10[4] = {1, 0, 2, 1};
+          i32 r01[4] = {0, 1, 1, 2}, r11[4] = {1, 1, 2, 2};
+          ((fill_fn)dvt[35])(dev, rt, r00, c00);
+          ((fill_fn)dvt[35])(dev, rt, r10, c10);
+          ((fill_fn)dvt[35])(dev, rt, r01, c01);
+          ((fill_fn)dvt[35])(dev, rt, r11, c11);
+          CHECK(((grtd_fn)dvt[32])(dev, rt, sys) == 0,
+                "Legacy: GetRenderTargetData 2x2 pattern copy OK");
+          lr l{};
+          ((lock_fn)(*(void***)sys)[13])(sys, &l, nullptr, 0);
+          const u8* b = l.bits;
+          const u32 p00 = b ? *(const u32*)b : 0;
+          const u32 p10 = b ? *(const u32*)(b + 4) : 0;
+          const u32 p01 = b ? *(const u32*)(b + l.pitch) : 0;
+          const u32 p11 = b ? *(const u32*)(b + l.pitch + 4) : 0;
+          CHECK(p00 == c00 && p10 == c10 && p01 == c01 && p11 == c11,
+                "Legacy: 2x2 GetRenderTargetData preserves all 4 ARGB pixels");
+          CHECK(b && b[0] == 0x44 && b[1] == 0x33 && b[2] == 0x22 && b[3] == 0x11 &&
+                    b[4] == 0x88 && b[7] == 0x55,
+                "Legacy: A8R8G8B8 pixels are B,G,R,A in memory (no byte swap)");
+          ((unlock_fn)(*(void***)sys)[14])(sys);
+        }
+        if (rt) ((rel_fn)(*(void***)rt)[2])(rt);
+        if (sys) ((rel_fn)(*(void***)sys)[2])(sys);
+
+        // Format-converting readback: X8R8G8B8 RT -> A8R8G8B8 surface forces
+        // opaque alpha and keeps colour channels.
+        void* rt22 = nullptr, *sys21 = nullptr;
+        ((crt_fn)dvt[28])(dev, 2, 2, 22, 0, 0, 0, &rt22, nullptr);
+        ((cro_fn)dvt[36])(dev, 2, 2, 21, 3, &sys21, nullptr);
+        if (rt22 && sys21) {
+          ((fill_fn)dvt[35])(dev, rt22, nullptr, 0x12345678u);
+          CHECK(((grtd_fn)dvt[32])(dev, rt22, sys21) == 0,
+                "Legacy: GetRenderTargetData X8 -> A8 conversion OK");
+          lr l{};
+          ((lock_fn)(*(void***)sys21)[13])(sys21, &l, nullptr, 0);
+          u32 px = l.bits ? *(const u32*)l.bits : 0;
+          ((unlock_fn)(*(void***)sys21)[14])(sys21);
+          // 0x12345678 is A=0x12 R=0x34 G=0x56 B=0x78; X8 has no alpha, so
+          // the A8 destination gets A=0xFF with R/G/B untouched.
+          CHECK(px == 0xFF345678u,
+                "Legacy: X8->A8 readback sets opaque alpha, keeps RGB order");
+        }
+        if (rt22) ((rel_fn)(*(void***)rt22)[2])(rt22);
+        if (sys21) ((rel_fn)(*(void***)sys21)[2])(sys21);
+
+        // GetFrontBufferData: Clear(target) then copy-through to a display-
+        // sized offscreen surface; both the cleared colour and the named log.
+        void* fb = nullptr;
+        ((cro_fn)dvt[36])(dev, 640, 480, 21, 3, &fb, nullptr);
+        if (fb) {
+          ((srt_fn)dvt[37])(dev, 0, nullptr);  // render target = backbuffer
+          log_clear();
+          CHECK(((clear_fn)dvt[43])(dev, 0, nullptr, 1u, 0xA1B2C3D4u, 1.0f, 0) == 0,
+                "Legacy: Clear(TARGET) on the backbuffer OK");
+          CHECK(((gfb_fn)dvt[33])(dev, 0, fb) == 0 &&
+                    log_has("d3d9: GetFrontBufferData -> D3D_OK"),
+                "Legacy: GetFrontBufferData copy-through returns D3D_OK + log");
+          lr l{};
+          ((lock_fn)(*(void***)fb)[13])(fb, &l, nullptr, 0);
+          const u32 p0 = l.bits ? *(const u32*)l.bits : 0;
+          const u32 p1 = l.bits ? *(const u32*)(l.bits + 479 * l.pitch + 639 * 4) : 0;
+          ((unlock_fn)(*(void***)fb)[14])(fb);
+          CHECK(p0 == 0xA1B2C3D4u && p1 == 0xA1B2C3D4u,
+                "Legacy: GetFrontBufferData reflects the cleared backbuffer");
+          log_clear();
+          CHECK(((gfb_fn)dvt[33])(dev, 1, fb) == IC &&
+                    log_has("GetFrontBufferData: swapchain != 0"),
+                "Legacy: GetFrontBufferData rejects swapchain 1 (named)");
+          ((rel_fn)(*(void***)fb)[2])(fb);
+        }
+      }
     }
     if (dev) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)dev)[2])(dev);
 
@@ -1003,6 +1249,25 @@ int main(int argc, char** argv) {
       const int before = g_presented;
       CHECK(((presentex_fn)xvt[121])(devex, 0, 0, 0, 0, 0) == 0 && g_presented == before + 1,
             "LaneB: PresentEx reaches the host present hook");
+      // Legacy D3D9Ex hardening: residency answers OK truthfully, and the
+      // unsupported convolution/compose paths fail with a named log.
+      typedef int(TRT_GUEST_ABI * crr_fn)(void*, void**, u32);
+      log_clear();
+      CHECK(((crr_fn)xvt[125])(devex, nullptr, 0) == 0 &&
+                log_has("d3d9: CheckResourceResidency(0 resources) -> D3D_OK"),
+            "Legacy: CheckResourceResidency(0) -> D3D_OK with named log");
+      CHECK(((crr_fn)xvt[125])(devex, nullptr, 2) == (int)0x8876086C,
+            "Legacy: CheckResourceResidency rejects null array with count");
+      typedef int(TRT_GUEST_ABI * kern_fn)(void*, u32, u32, const float*, const float*);
+      log_clear();
+      CHECK(((kern_fn)xvt[119])(devex, 4, 4, nullptr, nullptr) == NA &&
+                log_has("d3d9: SetConvolutionMonoKernel"),
+            "Legacy: SetConvolutionMonoKernel -> named D3DERR_NOTIMPL");
+      typedef int(TRT_GUEST_ABI * comp_fn)(void*, void*, void*, void*, u32, void*, u32, i32, i32);
+      log_clear();
+      CHECK(((comp_fn)xvt[120])(devex, nullptr, nullptr, nullptr, 0, nullptr, 0, 0, 0) == NA &&
+                log_has("d3d9: ComposeRects"),
+            "Legacy: ComposeRects -> named D3DERR_NOTIMPL");
     }
   }
 

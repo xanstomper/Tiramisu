@@ -337,6 +337,11 @@ int trt_fmod_studio_total_event_count(void* sys);
 int trt_fmod_studio_total_sample_count(void* sys);
 u64 trt_fmod_studio_total_pcm_bytes_submitted(void* sys);
 int trt_fmod_studio_bank_sample_count(void* bank);
+// Test/diagnostic: decode one FSB5 sample of a loaded bank through the voice
+// path (envelope checks + codec decode) and submit the PCM to the mixer voice
+// hook. Returns frames decoded; 0 when the sample was refused and the named
+// `audio: <bank> <stream> unsupported (<reason>)` line was logged.
+u32 trt_fmod_studio_bank_submit_sample(void* bank, int fsb_index, int subsound);
 // Handle-free: parsed events across ALL live Studio systems. The
 // harness test uses this — the game's system handle lives inside
 // managed code and the test cannot know it.

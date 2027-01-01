@@ -38,6 +38,10 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+
+// bridge_ole.cpp: CoTaskMemAlloc's plain-C twin, for paths the guest frees
+// with CoTaskMemFree (see SHGetKnownFolderPath below).
+extern "C" void* trt_cotask_alloc(u32 bytes);
 #include <string.h>
 #include <string>
 #include <utility>
@@ -459,7 +463,12 @@ int TRT_GUEST_ABI shell_SHGetKnownFolderPath(const u8* rfid, u32 flags,
                            (flags & 0x0400u) != 0))
     ensure_dir(p8);
   const u32 len = (u32)strlen(p8);
-  u16* buf = (u16*)malloc(((size_t)len + 1) * sizeof(u16));
+  // The guest frees this pointer with CoTaskMemFree (documented contract), so
+  // it must come from the CoTaskMem heap. A plain malloc here aborted the
+  // process inside CoTaskMemFree ("munmap_chunk(): invalid pointer") the moment
+  // a game released the path — RACCOIN hit exactly that on its second
+  // SHGetKnownFolderPath call.
+  u16* buf = (u16*)trt_cotask_alloc((u32)(((size_t)len + 1) * sizeof(u16)));
   if (!buf) return (int)0x8007000Eu;  // E_OUTOFMEMORY
   utf8_to_utf16(p8, buf, len + 1);
   *path_out = buf;

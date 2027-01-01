@@ -143,18 +143,16 @@ fi
   || { echo "FATAL: guest exe missing from package" >&2; exit 4; }
 # Mono facade check: v0.2.71.0 shipped without mono/4.5/System.dll because the
 # Debian symlink farm was copied as links and makemsix dropped them; Celeste and
-# every FNA title then died with BadImageFormatException. Assert the real bytes.
-for mono_asm in mscorlib System System.Core System.Xml; do
-  m="/tmp/msix-rt.$$/mono/4.5/$mono_asm.dll"
-  if [[ ! -f "$m" ]]; then
-    echo "FATAL: mono/4.5/$mono_asm.dll absent from the packed MSIX (cp -rL in build-host.sh)" >&2
-    exit 4
-  fi
-  msize=$(stat -c %s "$m")
-  [[ "$msize" -gt 65536 ]] \
-    || { echo "FATAL: mono/4.5/$mono_asm.dll is $msize bytes in the packed MSIX" >&2; exit 4; }
-done
-echo "Mono framework facades present in the packed MSIX (mscorlib/System/System.Core/System.Xml)"
+# every FNA title then died with BadImageFormatException. Same checker as
+# build-host.sh, run against the unpacked MSIX round-trip so the packaged bytes
+# are what gets judged (proven by tools/test_mono_facade_gate.sh).
+if [[ -d "/tmp/msix-rt.$$/mono" ]]; then
+  bash "$here/tools/check_mono_layout.sh" "/tmp/msix-rt.$$/mono" \
+    || { echo "FATAL: packed MSIX has an unusable mono/4.5 (cp -rL in build-host.sh)" >&2; exit 4; }
+else
+  echo "FATAL: packed MSIX has no mono/ tree (build-host.sh must package the framework)" >&2
+  exit 4
+fi
 rm -rf "/tmp/msix-rt.$$"
 
 echo "---- done ($cert_label) ----"

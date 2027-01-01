@@ -17,6 +17,13 @@ int trt_bridge_register_gdi(void);
 }
 
 extern "C" {
+void trt_core_set_backend(const trt_backend* be);
+const trt_backend* trt_core_backend(void);
+void* TRT_STDCALL trt_DialogBoxIndirectParamW(void*, const void*, void*, void*,
+                                              i64);
+}
+
+extern "C" {
 u16 TRT_STDCALL trt_RegisterClassExW(const void*);
 void* TRT_STDCALL trt_CreateWindowExW(u32, const u16*, const u16*, u32,
                                       i32, i32, i32, i32, void*, void*, void*,
@@ -138,6 +145,28 @@ i64 TRT_STDCALL test_proc(u64 window, u32 message, u64 wp, i64 lp) {
   if (message == 0x0081) return 1;          // WM_NCCREATE
   if (message == 0x0002) ++g_destroy_count; // WM_DESTROY
   if (message == 0x8001) { ++g_custom_count; return 42; }
+  return 0;
+}
+
+// Log capture for the fail-visible checks (caption/atom in the log).
+char g_cap[256][512];
+int g_cap_n = 0;
+void cap_log(const char* line) {
+  if (g_cap_n < 256) snprintf(g_cap[g_cap_n++], sizeof(g_cap[0]), "%s", line);
+}
+bool cap_has(const char* needle) {
+  for (int i = 0; i < g_cap_n; ++i)
+    if (strstr(g_cap[i], needle)) return true;
+  return false;
+}
+
+// Message-order recorder for a registered window class.
+int g_seq[128];
+int g_seq_n = 0;
+i64 TRT_STDCALL seq_proc(u64 window, u32 message, u64 wp, i64 lp) {
+  (void)window; (void)wp; (void)lp;
+  if (g_seq_n < 128) g_seq[g_seq_n++] = (int)message;
+  if (message == 0x0081) return 1;  // WM_NCCREATE
   return 0;
 }
 
@@ -265,6 +294,12 @@ int main() {
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
   trt_bridge_register_gdi();
+  {
+    const trt_backend* old_be = trt_core_backend();
+    trt_backend cap_be = old_be ? *old_be : trt_backend{};
+    cap_be.log = &cap_log;
+    trt_core_set_backend(&cap_be);
+  }
 
   struct wcxw {
     u32 cbSize; u32 style; void* proc; i32 cls_x; i32 win_x;
@@ -703,6 +738,103 @@ int main() {
   CHECK(trt_ShowWindow(parent, 5) == 0, "ShowWindow destroyed fails");
   trt_DestroyWindow(other);
   drain();
+
+  // ---- Fail-visible window burst + dialogs (no message silently dropped) ----
+  {
+    g_seq_n = 0;
+    struct wcxw seq_wc{};
+    seq_wc.cbSize = sizeof(seq_wc);
+    seq_wc.proc = (void*)&seq_proc;
+    seq_wc.name = W(u"R17SeqClass");
+    CHECK(trt_RegisterClassExW(&seq_wc) != 0, "RegisterClassExW R17SeqClass");
+    void* seq = trt_CreateWindowExW(
+        0, W(u"R17SeqClass"), W(u"seq"), 0x00CF0000u | 0x10000000u,
+        10, 20, 320, 240, nullptr, nullptr, nullptr, nullptr);
+    CHECK(seq != nullptr, "CreateWindowExW registered class");
+    if (seq) {
+      for (int i = 0; i < 64; ++i) {
+        guest_msg m{};
+        if (!trt_PeekMessageW(&m, nullptr, 0, 0, 1)) break;
+        trt_DispatchMessageW(&m);
+      }
+      int create_i = -1, size_i = -1;
+      bool saw_dpi = false, saw_lang = false, saw_activate = false,
+           saw_setfocus = false;
+      for (int i = 0; i < g_seq_n; ++i) {
+        if (g_seq[i] == 0x0001 && create_i < 0) create_i = i;
+        if (g_seq[i] == 0x0005 && size_i < 0) size_i = i;
+        if (g_seq[i] == 0x02E0) saw_dpi = true;
+        if (g_seq[i] == 0x0051) saw_lang = true;
+        if (g_seq[i] == 0x0006) saw_activate = true;
+        if (g_seq[i] == 0x0007) saw_setfocus = true;
+      }
+      CHECK(create_i >= 0 && size_i > create_i,
+            "WM_CREATE arrives before WM_SIZE");
+      CHECK(saw_activate, "WM_ACTIVATE delivered to created window");
+      CHECK(saw_setfocus, "WM_SETFOCUS delivered to created window");
+      trt_DestroyWindow(seq);
+    }
+
+    // GetOpenFileName: user-cancel with named caption and atom (#id).
+    typedef int(TRT_GUEST_ABI * fn_bool1)(void*);
+    auto open_fn = (fn_bool1)trt_resolve_module(
+        nullptr, "comdlg32.dll", "GetOpenFileNameW", 0);
+    alignas(8) u8 ofn[160] = {};
+    *(u32*)ofn = 152;  // sizeof(OPENFILENAMEW) on x64
+    *(void**)(ofn + 24) = (void*)(uintptr_t)42;  // MAKEINTRESOURCE(42)
+    *(const u16**)(ofn + 88) = W(u"Fatal Launcher: no renderer");
+    CHECK(open_fn && open_fn(ofn) == 0,
+          "GetOpenFileNameW returns FALSE (user-cancel)");
+    CHECK(cap_has("GetOpenFileNameW -> user-cancel"),
+          "cancel line names GetOpenFileNameW");
+    CHECK(cap_has("title='Fatal Launcher: no renderer'"),
+          "cancel line carries the caller's caption");
+    CHECK(cap_has("filter='#42'"), "MAKEINTRESOURCE filter logged as #42");
+
+    // DialogBoxIndirectParamW: template caption logged before the missing
+    // class fails creation with -1 (never a hang, never a fake IDOK).
+    u8 tmpl[256] = {};
+    size_t off = 0;
+    auto put16 = [&](u16 v) {
+      tmpl[off++] = (u8)(v & 0xFF);
+      tmpl[off++] = (u8)(v >> 8);
+    };
+    auto put32 = [&](u32 v) { put16((u16)(v & 0xFFFF)); put16((u16)(v >> 16)); };
+    auto putstr = [&](const char* s) {
+      if (!s) { put16(0); return; }
+      for (; *s; ++s) put16((u16)(unsigned char)*s);
+      put16(0);
+    };
+    put32(0x80000000u);  // WS_POPUP
+    put32(0);            // exstyle
+    put16(0);            // cdit
+    put16(0); put16(0); put16(200); put16(100);
+    putstr(nullptr);     // menu
+    putstr("R17MissingDialogClass");
+    putstr("Fatal Launcher: no renderer");
+    const void* dlg = trt_DialogBoxIndirectParamW(nullptr, tmpl, nullptr,
+                                                  nullptr, 0);
+    CHECK((i64)(intptr_t)dlg == -1,
+          "DialogBoxIndirectParamW missing class -> -1 (non-blocking)");
+    CHECK(cap_has("DialogBoxIndirectParamW [Fatal Launcher: no renderer]"),
+          "dialog failure logs the template caption");
+    CHECK(cap_has("dialog class 'R17MissingDialogClass' not registered"),
+          "dialog failure names the missing class");
+    CHECK(cap_has("CreateWindowExW cls='R17MissingDialogClass' -> NULL "
+                  "ERROR_CLASS_DOES_NOT_EXIST"),
+          "CreateWindowExW names the class that could not be created");
+
+    // MessageBoxExW is a named entry point too (caption + text in the log).
+    typedef int(TRT_GUEST_ABI * fn_msgbox_ex)(void*, const u16*, const u16*,
+                                              u32, u16);
+    auto mbx = (fn_msgbox_ex)trt_resolve_module(
+        nullptr, "user32.dll", "MessageBoxExW", 0);
+    CHECK(mbx && mbx(nullptr, W(u"Missing data.unity3d"),
+                     W(u"Fatal Launcher"), 0x10u, 0) == 1,
+          "MessageBoxExW returns ID_OK (no hang)");
+    CHECK(cap_has("MessageBoxExW [Fatal Launcher] Missing data.unity3d"),
+          "MessageBoxExW logs caption and text");
+  }
 
   printf("  %d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;

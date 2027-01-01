@@ -130,6 +130,9 @@ struct gl_obs {
   u32 last_tex_bytes = 0;
   u32 last_upload_x = 0, last_upload_y = 0;
   u32 last_upload_w = 0, last_upload_h = 0;
+  u32 last_tex_depth = 0;
+  u32 last_tex_layer = 0;
+  u32 tex_layers[8] = {};
   int fbo_syncs = 0;
   int read_px_calls = 0;
   u32 last_read_fbo = 0;
@@ -141,13 +144,24 @@ struct gl_obs {
   std::vector<u8> last_ps_cb0;
   int computes = 0;
   u32 last_gx = 0, last_gy = 0, last_gz = 0;
+  // Clear-buffer value capture (glClearBufferfv/fi).
+  float last_clear_rgba[4] = {};
+  float last_clear_depth = 0.0f;
+  int last_clear_stencil = 0;
+  // DSA draw capture: the attrib records the draw hook actually received.
+  u32 last_attrib_count = 0;
+  u32 last_ibo = 0;
+  struct { u32 location, vbo, offset, stride, components; } last_attribs[4] = {};
 };
 
 gl_obs g_obs;
 
-void ob_clear(u32 mask, const float*, float, int, void*) {
+void ob_clear(u32 mask, const float* rgba, float depth, int stencil, void*) {
   g_obs.clears++;
   g_obs.last_clear_mask = mask;
+  if (rgba) memcpy(g_obs.last_clear_rgba, rgba, sizeof(g_obs.last_clear_rgba));
+  g_obs.last_clear_depth = depth;
+  g_obs.last_clear_stencil = stencil;
 }
 void ob_swap(u64, void*) { g_obs.swaps++; }
 u32 ob_compile(u32, const char* vs, u32 vsl, const char* ps, u32 psl,
@@ -164,13 +178,16 @@ u32 ob_sync_buf(u32, u32, const void*, u32 bytes, u32, void*) {
   return 1;
 }
 u32 ob_sync_tex(u32, const trt_gl_tex_desc* d, const void* data, u32 bytes,
-                u32, u32, u32, void*) {
+                u32, u32 layer, u32, void*) {
   g_obs.tex_syncs++;
   if (d) {
     g_obs.last_tex_w = d->w;
     g_obs.last_tex_h = d->h;
     g_obs.last_tex_fmt = d->fmt;
     g_obs.last_tex_bytes = bytes;
+    g_obs.last_tex_depth = d->depth;
+    g_obs.last_tex_layer = layer;
+    if (layer < 8) g_obs.tex_layers[layer] = bytes;
     g_obs.last_upload_x = d->upload_x;
     g_obs.last_upload_y = d->upload_y;
     g_obs.last_upload_w = d->upload_w;
@@ -196,6 +213,16 @@ void ob_draw(const trt_gl_draw_cmd* cmd, void*) {
   g_obs.last_count = cmd->count;
   g_obs.last_inst = cmd->instance_count;
   g_obs.last_indexed = cmd->indexed;
+  g_obs.last_attrib_count = cmd->attrib_count;
+  g_obs.last_ibo = cmd->ibo_gl;
+  for (u32 i = 0; i < cmd->attrib_count && i < 4; ++i) {
+    if (!cmd->attribs) break;
+    g_obs.last_attribs[i] = {cmd->attribs[i].location,
+                             cmd->attribs[i].vbo_gl,
+                             cmd->attribs[i].offset,
+                             cmd->attribs[i].stride,
+                             cmd->attribs[i].components};
+  }
   if (cmd->ps_cb0 && cmd->ps_cb0_bytes) {
     g_obs.last_ps_cb0.assign((const u8*)cmd->ps_cb0,
                              (const u8*)cmd->ps_cb0 + cmd->ps_cb0_bytes);
@@ -510,6 +537,419 @@ int main(int argc, char** argv) {
           get_int(0x84FF, &max_aniso);  // MAX_TEXTURE_MAX_ANISOTROPY_EXT
           CHECK(max_aniso == 16, "MAX_TEXTURE_MAX_ANISOTROPY_EXT=16");
           delete_tex(1, &tname);
+        }
+      }
+    }
+
+    // glTexImage3D (issue #31): Godot 3 looked the name up through
+    // wglGetProcAddress, got NULL and called it -> pc=0. The name must
+    // resolve to a real implementation, allocate a volume, and upload each
+    // slice at its own z. Core names the bridge lacks resolve to a named
+    // stub; vendor extensions still answer NULL so probing stays honest.
+    {
+      auto get_error = (u32(TRT_GUEST_ABI*)())resolve_gl("opengl32.dll", "glGetError");
+      auto gen_tex = (void(TRT_GUEST_ABI*)(int, u32*))gpa("glGenTextures");
+      auto bind_tex = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glBindTexture");
+      auto del_tex = (void(TRT_GUEST_ABI*)(int, const u32*))gpa("glDeleteTextures");
+      using p_img3 = void(TRT_GUEST_ABI*)(u32, int, int, int, int, int, int,
+                                         u32, u32, const void*);
+      auto img3 = (p_img3)gpa("glTexImage3D");
+      CHECK(img3 != nullptr,
+            "glTexImage3D resolves (Godot 3 called NULL at pc=0, issue #31)");
+      CHECK(resolve_gl("opengl32.dll", "glTexImage3D") != nullptr,
+            "glTexImage3D is a static opengl32 import too");
+      constexpr u32 texture_3d = 0x806F;
+      constexpr u32 rgba8 = 0x1908, ubyte = 0x1401;
+      u32 name = 0;
+      gen_tex(1, &name);
+      bind_tex(texture_3d, name);
+      u8 volume[2 * 2 * 2 * 4];
+      for (int z = 0; z < 2; ++z)
+        for (int i = 0; i < 4; ++i) {
+          volume[(z * 4 + i) * 4 + 0] = (u8)(z ? 10 : 200);
+          volume[(z * 4 + i) * 4 + 1] = (u8)(z ? 20 : 100);
+          volume[(z * 4 + i) * 4 + 2] = (u8)(z ? 30 : 50);
+          volume[(z * 4 + i) * 4 + 3] = 255;
+        }
+      g_obs.tex_layers[0] = g_obs.tex_layers[1] = 0;
+      img3(texture_3d, 0, (int)rgba8, 2, 2, 2, 0, rgba8, ubyte, volume);
+      CHECK(g_obs.last_tex_depth == 2,
+            "glTexImage3D allocates the volume with its real depth");
+      CHECK(g_obs.tex_layers[0] == 16 && g_obs.tex_layers[1] == 16,
+            "glTexImage3D uploads every slice (z=0 and z=1)");
+      CHECK(get_error() == 0, "glTexImage3D leaves no GL error");
+      del_tex(1, &name);
+
+      // Named stubs: a core name the bridge does not implement must resolve
+      // and report, not return NULL into the guest's call site.
+      void* stub = gpa("glBeginQueryIndexed");
+      CHECK(stub != nullptr,
+            "an unimplemented GL core entry point resolves to a named stub");
+      CHECK(gpa("glBindMultiTextureEXT") == nullptr,
+            "a vendor extension still answers NULL (honest absence)");
+      if (stub) {
+        ((u64(TRT_GUEST_ABI*)())stub)();
+        CHECK(get_error() == 0x0502,
+              "the stub sets GL_INVALID_OPERATION instead of jumping to 0");
+      }
+    }
+
+    // Godot 3.5 / Godot 4 GL-compat: the rest of the startup export surface
+    // (3D textures, DSA vertex arrays, UBO block queries, clear/copy buffer,
+    // primitive state, sync fences, limits) resolves and does real work.
+    {
+      auto get_error = (u32(TRT_GUEST_ABI*)())gpa("glGetError");
+      if (!get_error) return 2;
+      static const char* kGodotGlNames[] = {
+          "glTexImage3D", "glTexSubImage3D", "glCopyTexSubImage3D",
+          "glCompressedTexImage3D", "glCompressedTexSubImage3D",
+          "glTexStorage1D", "glTexStorage3D", "glGetCompressedTexImage",
+          "glDrawRangeElements", "glDrawElementsBaseVertex",
+          "glPrimitiveRestartIndex", "glProvokingVertex",
+          "glGenVertexArrays", "glBindVertexArray", "glDeleteVertexArrays",
+          "glVertexArrayVertexBuffer", "glVertexArrayElementBuffer",
+          "glVertexArrayAttribFormat", "glVertexArrayAttribIFormat",
+          "glVertexArrayAttribLFormat", "glVertexArrayAttribBinding",
+          "glVertexArrayBindingDivisor",
+          "glVertexArrayEnableVertexAttribArray",
+          "glVertexArrayDisableVertexAttribArray",
+          "glVertexArrayVertexAttribOffset", "glVertexArrayVertexAttribIOffset",
+          "glGetUniformBlockIndex", "glUniformBlockBinding",
+          "glGetActiveUniformBlockiv", "glGetActiveUniformBlockName",
+          "glBindBufferBase", "glBindBufferRange",
+          "glMapBufferRange", "glUnmapBuffer",
+          "glFenceSync", "glClientWaitSync", "glDeleteSync",
+          "glDebugMessageCallback", "glDebugMessageControl", "glGetStringi",
+          "glInvalidateFramebuffer", "glRenderbufferStorageMultisample",
+          "glClearBufferfv", "glCopyBufferSubData", "glGetShaderSource",
+          "glTransformFeedbackVaryings",
+      };
+      int missing_exports = 0;
+      for (const char* n : kGodotGlNames) {
+        if (gpa(n) == nullptr) {
+          ++missing_exports;
+          fprintf(stderr, "FAIL: export %s is NULL\n", n);
+        }
+      }
+      CHECK(missing_exports == 0,
+            "Godot 3.5/4 GL-compat export surface has no NULL names");
+
+      auto gen_i = (void(TRT_GUEST_ABI*)(int, u32*))gpa("glGenTextures");
+      auto bind_t = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glBindTexture");
+      auto gen_b = (void(TRT_GUEST_ABI*)(int, u32*))gpa("glGenBuffers");
+      auto bind_b = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glBindBuffer");
+      auto buf_data = (void(TRT_GUEST_ABI*)(u32, i64, const void*, u32))gpa("glBufferData");
+      auto gen_va = (void(TRT_GUEST_ABI*)(int, u32*))gpa("glGenVertexArrays");
+      auto bind_va = (void(TRT_GUEST_ABI*)(u32))gpa("glBindVertexArray");
+      auto va_fmt = (void(TRT_GUEST_ABI*)(u32, u32, int, u32, u8, u32))gpa("glVertexArrayAttribFormat");
+      auto va_bind = (void(TRT_GUEST_ABI*)(u32, u32, u32))gpa("glVertexArrayAttribBinding");
+      auto va_vbuf = (void(TRT_GUEST_ABI*)(u32, u32, u32, i64, int))gpa("glVertexArrayVertexBuffer");
+      auto va_div = (void(TRT_GUEST_ABI*)(u32, u32, u32))gpa("glVertexArrayBindingDivisor");
+      auto va_ebo = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glVertexArrayElementBuffer");
+      auto va_en = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glVertexArrayEnableVertexAttribArray");
+      auto va_off = (void(TRT_GUEST_ABI*)(u32, u32, u32, int, u32, u8, int, i64))gpa("glVertexArrayVertexAttribOffset");
+      auto draw_el = (void(TRT_GUEST_ABI*)(u32, int, u32, const void*))gpa("glDrawElements");
+      auto mk_sh = (u32(TRT_GUEST_ABI*)(u32))gpa("glCreateShader");
+      auto sh_src = (void(TRT_GUEST_ABI*)(u32, int, const char* const*, const int*))gpa("glShaderSource");
+      auto cmp_sh = (void(TRT_GUEST_ABI*)(u32))gpa("glCompileShader");
+      auto mk_pr = (u32(TRT_GUEST_ABI*)())gpa("glCreateProgram");
+      auto att_sh = (void(TRT_GUEST_ABI*)(u32, u32))gpa("glAttachShader");
+      auto lnk_pr = (void(TRT_GUEST_ABI*)(u32))gpa("glLinkProgram");
+      auto use_pr = (void(TRT_GUEST_ABI*)(u32))gpa("glUseProgram");
+      auto get_pr = (void(TRT_GUEST_ABI*)(u32, u32, int*))gpa("glGetProgramiv");
+      auto attr_loc = (int(TRT_GUEST_ABI*)(u32, const char*))gpa("glGetAttribLocation");
+      auto sh_source = (void(TRT_GUEST_ABI*)(u32, int, int*, char*))gpa("glGetShaderSource");
+      CHECK(gen_i && bind_t && gen_b && bind_b && buf_data && gen_va && bind_va &&
+                va_fmt && va_bind && va_vbuf && va_div && va_ebo && va_en && va_off &&
+                draw_el && mk_sh && sh_src && cmp_sh && mk_pr && att_sh && lnk_pr &&
+                use_pr && get_pr && attr_loc && sh_source,
+            "Godot DSA/shader test entry points resolve");
+      if (!gen_i || !bind_t || !gen_b || !bind_b || !buf_data || !gen_va || !bind_va ||
+          !va_fmt || !va_bind || !va_vbuf || !va_div || !va_ebo || !va_en || !va_off ||
+          !draw_el || !mk_sh || !sh_src || !cmp_sh || !mk_pr || !att_sh || !lnk_pr ||
+          !use_pr || !get_pr || !attr_loc || !sh_source) {
+        // Nothing below is meaningful without these; fall through.
+      } else {
+        auto make_prog = [&](const char* vs_src, const char* fs_src) -> u32 {
+          u32 vs = mk_sh(0x8B31u);
+          const char* vs_arr[1] = {vs_src};
+          sh_src(vs, 1, vs_arr, nullptr);
+          cmp_sh(vs);
+          u32 fs = mk_sh(0x8B30u);
+          const char* fs_arr[1] = {fs_src};
+          sh_src(fs, 1, fs_arr, nullptr);
+          cmp_sh(fs);
+          u32 p = mk_pr();
+          att_sh(p, vs);
+          att_sh(p, fs);
+          lnk_pr(p);
+          int linked = 0;
+          get_pr(p, 0x8B82u, &linked);
+          return linked == 1 ? p : 0;
+        };
+
+        // ---- DSA vertex arrays -----------------------------------------
+        {
+          (void)get_error();
+          const char* vs_src =
+              "#version 120\n"
+              "attribute vec4 a_pos;\n"
+              "void main() { gl_Position = a_pos; }\n";
+          const char* fs_src =
+              "#version 120\n"
+              "void main() { gl_FragColor = vec4(1.0); }\n";
+          u32 prog = make_prog(vs_src, fs_src);
+          CHECK(prog != 0, "DSA test program links");
+          if (prog) {
+            const int loc = attr_loc(prog, "a_pos");
+            CHECK(loc >= 0 && loc < 16, "DSA test program exposes a_pos");
+            // 4 vertices of (x, y) floats; attribute 0 starts at byte 4 with
+            // stride 8, so DSA + legacy offsets must be composed.
+            const float verts[8] = {0, 0, 1, 0, 1, 1, 0, 1};
+            const u16 idx[3] = {0, 1, 2};
+            u32 vbo = 0, ebo = 0, va = 0;
+            gen_b(1, &vbo);
+            bind_b(0x8892u, vbo);
+            buf_data(0x8892u, 32, verts, 0x88E4u);
+            gen_b(1, &ebo);
+            bind_b(0x8893u, ebo);
+            buf_data(0x8893u, 6, idx, 0x88E4u);
+            gen_va(1, &va);
+            va_fmt(va, (u32)loc, 2, 0x1406u, 0, 0);   // FLOAT, 2 comps
+            va_bind(va, (u32)loc, 0);                 // binding 0
+            va_vbuf(va, 0, vbo, 4, 8);                // +4 bytes, stride 8
+            va_div(va, 0, 0);
+            va_ebo(va, ebo);
+            va_en(va, (u32)loc);
+            CHECK(get_error() == 0, "glVertexArray* DSA calls accepted");
+            use_pr(prog);
+            bind_va(va);
+            g_obs.draws = 0;
+            draw_el(0x0004u, 3, 0x1403u, nullptr);
+            CHECK(g_obs.draws == 1 && g_obs.last_ibo == ebo,
+                  "DSA element buffer reaches the indexed draw");
+            CHECK(g_obs.last_attrib_count >= 1 &&
+                      g_obs.last_attribs[0].vbo == vbo &&
+                      g_obs.last_attribs[0].offset == 4 &&
+                      g_obs.last_attribs[0].stride == 8 &&
+                      g_obs.last_attribs[0].components == 2,
+                  "DSA binding+format+offset fold into the draw attrib");
+            // Validation: bad binding index / size / unbound VAO name.
+            va_vbuf(va, 16, vbo, 0, 0);
+            CHECK(get_error() == 0x501,
+                  "glVertexArrayVertexBuffer rejects binding index 16");
+            va_fmt(va, 0, 5, 0x1406u, 0, 0);
+            CHECK(get_error() == 0x501,
+                  "glVertexArrayAttribFormat rejects size 5");
+            va_bind(0, 0, 0);
+            CHECK(get_error() == 0x501,
+                  "glVertexArrayAttribBinding rejects VAO 0");
+            // Legacy EXT DSA offset variant: binding index == attrib index.
+            u32 va2 = 0;
+            gen_va(1, &va2);
+            va_off(va2, vbo, (u32)loc, 2, 0x1406u, 0, 8, 12);
+            va_en(va2, (u32)loc);
+            CHECK(get_error() == 0, "glVertexArrayVertexAttribOffset accepted");
+            bind_va(va2);
+            g_obs.draws = 0;
+            draw_el(0x0004u, 3, 0x1403u, nullptr);
+            CHECK(g_obs.draws == 1 && g_obs.last_attribs[0].vbo == vbo &&
+                      g_obs.last_attribs[0].offset == 12 &&
+                      g_obs.last_attribs[0].stride == 8,
+                  "EXT DSA vertex-attrib offset lands in the draw attrib");
+            bind_va(0);
+          }
+        }
+
+        // ---- glGetShaderSource ----------------------------------------
+        {
+          (void)get_error();
+          u32 sh = mk_sh(0x8B31u);
+          const char* src = "#version 120\nvoid main(){ gl_Position = vec4(1.0); }\n";
+          const char* arr[1] = {src};
+          sh_src(sh, 1, arr, nullptr);
+          int len = 0;
+          char buf[128] = {};
+          sh_source(sh, (int)sizeof(buf), &len, buf);
+          CHECK(len > 0 && strncmp(buf, "#version 120", 12) == 0,
+                "glGetShaderSource returns the stored source");
+        }
+
+        // ---- UBO block queries ----------------------------------------
+        {
+          (void)get_error();
+          const char* vs_src =
+              "#version 330\n"
+              "uniform Mat { mat4 u_mvp; };\n"
+              "in vec4 a_pos;\n"
+              "void main() { gl_Position = u_mvp * a_pos; }\n";
+          const char* fs_src =
+              "#version 330\n"
+              "out vec4 f_col;\n"
+              "void main() { f_col = vec4(1.0); }\n";
+          u32 prog = make_prog(vs_src, fs_src);
+          CHECK(prog != 0, "UBO block program links");
+          if (prog) {
+            auto gbi = (u32(TRT_GUEST_ABI*)(u32, const char*))gpa("glGetUniformBlockIndex");
+            auto ubind = (void(TRT_GUEST_ABI*)(u32, u32, u32))gpa("glUniformBlockBinding");
+            auto gbi_iv = (void(TRT_GUEST_ABI*)(u32, u32, u32, int*))gpa("glGetActiveUniformBlockiv");
+            auto gbi_name = (void(TRT_GUEST_ABI*)(u32, u32, int, int*, char*))gpa("glGetActiveUniformBlockName");
+            CHECK(gbi && ubind && gbi_iv && gbi_name, "UBO block query procs resolve");
+            if (gbi && ubind && gbi_iv && gbi_name) {
+              (void)get_error();
+              u32 idx = gbi(prog, "Mat");
+              CHECK(idx != 0xFFFFFFFFu, "glGetUniformBlockIndex finds the Mat block");
+              ubind(prog, idx, 3);
+              int v = -1;
+              gbi_iv(prog, idx, 0x8A3Fu, &v);  // UNIFORM_BLOCK_BINDING
+              CHECK(get_error() == 0 && v == 3,
+                    "glGetActiveUniformBlockiv reports UNIFORM_BLOCK_BINDING");
+              gbi_iv(prog, idx, 0x8A40u, &v);  // UNIFORM_BLOCK_DATA_SIZE
+              CHECK(v >= 64, "glGetActiveUniformBlockiv reports DATA_SIZE >= 64");
+              gbi_iv(prog, idx, 0x8A44u, &v);  // REFERENCED_BY_VERTEX_SHADER
+              CHECK(v == 1, "glGetActiveUniformBlockiv reports VS reference");
+              gbi_iv(prog, idx, 0x8A46u, &v);  // REFERENCED_BY_FRAGMENT_SHADER
+              CHECK(v == 0, "glGetActiveUniformBlockiv clears FS reference");
+              gbi_iv(prog, idx, 0x1234u, &v);
+              CHECK(get_error() == 0x500,
+                    "glGetActiveUniformBlockiv rejects unknown pname");
+              int nlen = 0;
+              char nb[32] = {};
+              gbi_name(prog, idx, (int)sizeof(nb), &nlen, nb);
+              CHECK(get_error() == 0 && strcmp(nb, "Mat") == 0 && nlen == 3,
+                    "glGetActiveUniformBlockName returns the block name");
+            }
+          }
+        }
+
+        // ---- glClearBuffer{fv,fi} --------------------------------------
+        {
+          auto clr_fv = (void(TRT_GUEST_ABI*)(u32, int, const float*))gpa("glClearBufferfv");
+          auto clr_fi = (void(TRT_GUEST_ABI*)(u32, int, float, int))gpa("glClearBufferfi");
+          CHECK(clr_fv && clr_fi, "glClearBufferfv/fi resolve");
+          if (clr_fv && clr_fi) {
+            (void)get_error();
+            const int clears0 = g_obs.clears;
+            const float col[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+            clr_fv(0x1800u, 0, col);
+            CHECK(get_error() == 0 && g_obs.clears == clears0 + 1 &&
+                      g_obs.last_clear_mask == 1u && g_obs.last_clear_rgba[0] == 0.25f &&
+                      g_obs.last_clear_rgba[1] == 0.5f && g_obs.last_clear_rgba[2] == 0.75f,
+                  "glClearBufferfv clears COLOR with the given value");
+            clr_fi(0x84F9u, 0, 0.5f, 7);
+            CHECK(get_error() == 0 && g_obs.clears == clears0 + 2 &&
+                      g_obs.last_clear_mask == 6u && g_obs.last_clear_depth == 0.5f &&
+                      g_obs.last_clear_stencil == 7,
+                  "glClearBufferfi clears DEPTH+STENCIL with the given values");
+            clr_fv(0x1800u, 1, col);
+            CHECK(g_obs.clears == clears0 + 2,
+                  "glClearBufferfv drawbuffer > 0 does not clear the wrong buffer");
+            clr_fv(0x9999u, 0, col);
+            CHECK(get_error() == 0x500, "glClearBufferfv rejects unknown buffer");
+          }
+        }
+
+        // ---- glCopyBufferSubData --------------------------------------
+        {
+          auto copybuf = (void(TRT_GUEST_ABI*)(u32, u32, i64, i64, i64))gpa("glCopyBufferSubData");
+          auto getbuf = (void(TRT_GUEST_ABI*)(u32, i64, i64, void*))gpa("glGetBufferSubData");
+          CHECK(copybuf && getbuf, "glCopyBufferSubData/GetBufferSubData resolve");
+          if (copybuf && getbuf) {
+            (void)get_error();
+            u32 rb = 0, wb = 0;
+            gen_b(1, &rb);
+            gen_b(1, &wb);
+            bind_b(0x8F36u, rb);  // GL_COPY_READ_BUFFER
+            bind_b(0x8F37u, wb);  // GL_COPY_WRITE_BUFFER
+            const u8 src[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+            buf_data(0x8F36u, 8, src, 0x88E8u);
+            buf_data(0x8F37u, 8, nullptr, 0x88E8u);
+            copybuf(0x8F36u, 0x8F37u, 0, 0, 8);
+            u8 out[8] = {};
+            getbuf(0x8F37u, 0, 8, out);
+            CHECK(get_error() == 0 && memcmp(src, out, 8) == 0,
+                  "glCopyBufferSubData copies bytes between COPY buffers");
+            copybuf(0x8F36u, 0x8F37u, 4, 0, 8);
+            CHECK(get_error() == 0x501,
+                  "glCopyBufferSubData rejects an out-of-range range");
+          }
+        }
+
+        // ---- glInvalidateFramebuffer ----------------------------------
+        {
+          auto inval = (void(TRT_GUEST_ABI*)(u32, int, const u32*))gpa("glInvalidateFramebuffer");
+          CHECK(inval != nullptr, "glInvalidateFramebuffer resolves");
+          if (inval) {
+            (void)get_error();
+            const u32 att = 0x8CE0u;  // GL_COLOR_ATTACHMENT0
+            inval(0x8D40u, 1, &att);
+            CHECK(get_error() == 0, "glInvalidateFramebuffer accepts COLOR_ATTACHMENT0");
+            inval(0x8D40u, -1, nullptr);
+            CHECK(get_error() == 0x501, "glInvalidateFramebuffer rejects negative count");
+            inval(0x9999u, 0, nullptr);
+            CHECK(get_error() == 0x500, "glInvalidateFramebuffer rejects bad target");
+          }
+        }
+
+        // ---- primitive restart / provoking vertex state ---------------
+        {
+          auto pri = (void(TRT_GUEST_ABI*)(u32))gpa("glPrimitiveRestartIndex");
+          auto pvi = (void(TRT_GUEST_ABI*)(u32))gpa("glProvokingVertex");
+          auto geti = (void(TRT_GUEST_ABI*)(u32, int*))gpa("glGetIntegerv");
+          CHECK(pri && pvi && geti, "glPrimitiveRestartIndex/glProvokingVertex resolve");
+          if (pri && pvi && geti) {
+            (void)get_error();
+            pri(0xFFFFu);
+            int v = 0;
+            geti(0x8F9Eu, &v);  // GL_PRIMITIVE_RESTART_INDEX
+            CHECK(get_error() == 0 && v == 0xFFFF,
+                  "glPrimitiveRestartIndex stored and queryable");
+            pvi(0x8E4Du);  // GL_FIRST_VERTEX_CONVENTION
+            geti(0x8E3Eu, &v);  // GL_PROVOKING_VERTEX
+            CHECK(get_error() == 0 && v == 0x8E4D,
+                  "glProvokingVertex FIRST convention stored and queryable");
+            pvi(0x1234u);
+            CHECK(get_error() == 0x500, "glProvokingVertex rejects unknown mode");
+          }
+        }
+
+        // ---- sync fences ----------------------------------------------
+        {
+          auto fence = (void*(TRT_GUEST_ABI*)(u32, u32))gpa("glFenceSync");
+          auto wait = (u32(TRT_GUEST_ABI*)(void*, u32, u64))gpa("glClientWaitSync");
+          auto getsync = (void(TRT_GUEST_ABI*)(void*, u32, int, int*, int*))gpa("glGetSynciv");
+          auto del = (void(TRT_GUEST_ABI*)(void*))gpa("glDeleteSync");
+          CHECK(fence && wait && getsync && del, "sync entry points resolve");
+          if (fence && wait && getsync && del) {
+            (void)get_error();
+            void* f = fence(0x9117u, 0);
+            CHECK(f != nullptr, "glFenceSync returns a non-NULL handle");
+            int len = 0, status = 0;
+            getsync(f, 0x9114u, 1, &len, &status);  // GL_SYNC_STATUS
+            CHECK(get_error() == 0 && status == 0x9119,  // GL_SIGNALED
+                  "glGetSynciv reports GL_SIGNALED for the emulated fence");
+            CHECK(wait(f, 0, 0) == 0x911Au,  // GL_ALREADY_SIGNALED
+                  "glClientWaitSync returns GL_ALREADY_SIGNALED");
+            del(f);
+            CHECK(get_error() == 0, "glDeleteSync accepted");
+          }
+        }
+
+        // ---- startup state limits Godot reads -------------------------
+        {
+          auto geti = (void(TRT_GUEST_ABI*)(u32, int*))gpa("glGetIntegerv");
+          if (geti) {
+            (void)get_error();
+            int v = 0, vp[2] = {0, 0};
+            geti(0x8073u, &v);  // GL_MAX_3D_TEXTURE_SIZE
+            CHECK(get_error() == 0 && v == 2048,
+                  "GL_MAX_3D_TEXTURE_SIZE reports the D3D11 limit (2048)");
+            geti(0x851Cu, &v);  // GL_MAX_CUBE_MAP_TEXTURE_SIZE
+            CHECK(v == 16384, "GL_MAX_CUBE_MAP_TEXTURE_SIZE reports 16384");
+            geti(0x0D3Au, vp);  // GL_MAX_VIEWPORT_DIMS (vec2)
+            CHECK(vp[0] == 16384 && vp[1] == 16384,
+                  "GL_MAX_VIEWPORT_DIMS reports a vec2");
+          }
         }
       }
     }

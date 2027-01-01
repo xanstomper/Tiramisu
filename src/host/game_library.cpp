@@ -556,6 +556,9 @@ void scan_game_entry(
       g_synth_cache_dirty = true;
     }
     trt_iso_close(iso);
+    // Issue #29: registers a deferred art request only. Cover art is fetched
+    // when this row is drawn (visible window + lookahead), never eagerly for
+    // the entire library during the startup scan.
     cover_art_request(ge.name, ge.dir, 0);
     games.push_back(std::move(ge));
     return;
@@ -797,6 +800,8 @@ void scan_game_entry(
       unsigned long v = 0;
       if (sf >> v) appid = static_cast<uint32_t>(v);
     }
+    // Issue #29: deferred registration only — no disk/network work here; the
+    // cover is fetched when the row enters the visible window.
     cover_art_request(ge.name, ge.dir, appid);
   }
   games.push_back(std::move(ge));

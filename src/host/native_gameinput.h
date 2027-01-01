@@ -65,6 +65,16 @@ class native_gameinput {
         log_line(line);
       }
 
+      // Raw Input honesty: the guest's WM_INPUT path carries only what the
+      // host really has. GameInput's blocking enumeration above already
+      // reported every device of each kind, so a missing usage is known now
+      // — say so once instead of letting the guest enumerate a keyboard or
+      // mouse that will never produce a report.
+      if (!keyboard_connected_.load())
+        log_line("rawinput: keyboard unavailable on this host");
+      if (!mouse_connected_.load())
+        log_line("rawinput: mouse unavailable on this host");
+
       const HRESULT mouse_callback_hr = input_->RegisterReadingCallback(
           nullptr, GameInputKindMouse, 0.0f, this, &native_gameinput::mouse_reading_callback,
           &mouse_callback_token_);
@@ -218,19 +228,35 @@ class native_gameinput {
         (info->usage.page == 0x0001u && info->usage.id == 0x0006u) ||
         info->keyboardInfo != nullptr;
     const bool connected = (currentStatus & GameInputDeviceConnected) != 0;
-    std::lock_guard<std::mutex> lock(self->dev_mu_);
-    const auto update_devices = [&](auto& devices, bool matches) {
-      const auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& ref) {
-        return ref.get() == device;
-      });
-      if (connected && matches && it == devices.end() && devices.size() < 8)
-        devices.emplace_back().copy_from(device);
-      else if ((!connected || !matches) && it != devices.end())
-        devices.erase(it);
-      return !devices.empty();
-    };
-    self->mouse_connected_.store(update_devices(self->mouse_devices_, is_mouse));
-    self->keyboard_connected_.store(update_devices(self->keyboard_devices_, is_keyboard));
+    bool mouse_now = false, keyboard_now = false;
+    {
+      std::lock_guard<std::mutex> lock(self->dev_mu_);
+      const auto update_devices = [&](auto& devices, bool matches) {
+        const auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& ref) {
+          return ref.get() == device;
+        });
+        if (connected && matches && it == devices.end() && devices.size() < 8)
+          devices.emplace_back().copy_from(device);
+        else if ((!connected || !matches) && it != devices.end())
+          devices.erase(it);
+        return !devices.empty();
+      };
+      mouse_now = update_devices(self->mouse_devices_, is_mouse);
+      keyboard_now = update_devices(self->keyboard_devices_, is_keyboard);
+    }
+    // Hotplug honesty for the Raw Input path: keyboard (usage 0x06) and
+    // mouse (usage 0x02) availability flips are logged once per change so a
+    // guest that enumerated a device with no reports has a named cause.
+    const bool mouse_was = self->mouse_connected_.exchange(mouse_now);
+    const bool keyboard_was = self->keyboard_connected_.exchange(keyboard_now);
+    if (mouse_now != mouse_was) {
+      log_line(mouse_now ? "rawinput: mouse available on this host"
+                         : "rawinput: mouse unavailable on this host");
+    }
+    if (keyboard_now != keyboard_was) {
+      log_line(keyboard_now ? "rawinput: keyboard available on this host"
+                            : "rawinput: keyboard unavailable on this host");
+    }
   }
 
   void probe_raw_report(IGameInputReading& reading, const char* tag) {

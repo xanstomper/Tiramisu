@@ -722,6 +722,10 @@ int TRT_GUEST_ABI fmod_System_CreateSound(void* sys, const void* name_or_data,
       // we own it) feeds the decoder, then the decoded PCM replaces it.
       u8* old_base = s->alloc_base;
       const char* kind = "ogg";
+      // Refusal reason + stream label for the named `audio: ... unsupported`
+      // line: a bank that cannot be decoded says why once and stays silent.
+      const char* why = nullptr;
+      const char* stream_label = "stream";
       int decoded = ogg_decode(data, size, s);
       if (decoded != 0 && is_mp3(data, size)) {
         decoded = mp3_decode(data, size, s);
@@ -729,7 +733,9 @@ int TRT_GUEST_ABI fmod_System_CreateSound(void* sys, const void* name_or_data,
       }
       if (decoded != 0 && size >= 60u && !memcmp(data, "FSB5", 4)) {
         trt_decoded_pcm fsb_pcm{};
-        if (trt_fsb5_decode_first_sample(data, size, &fsb_pcm) == 0 && fsb_pcm.samples) {
+        stream_label = "subsound 0";
+        if (trt_fsb5_decode_first_sample_ex(data, size, &fsb_pcm, &why) == 0 &&
+            fsb_pcm.samples) {
           s->alloc_base = reinterpret_cast<u8*>(fsb_pcm.samples);
           s->pcm = s->alloc_base;
           s->pcm_bytes = fsb_pcm.frames * fsb_pcm.channels * 2u;
@@ -745,7 +751,8 @@ int TRT_GUEST_ABI fmod_System_CreateSound(void* sys, const void* name_or_data,
       if (decoded != 0 && size >= 44u && !memcmp(data, "RIFF", 4)) {
         // WAV variants wav_decode doesn't pass through directly (e.g. IMA-ADPCM 0x0011)
         trt_decoded_pcm wav_pcm{};
-        if (trt_decode_audio_buffer(data, size, &wav_pcm) == 0 && wav_pcm.samples) {
+        if (trt_decode_audio_buffer_ex(data, size, &wav_pcm, &why) == 0 &&
+            wav_pcm.samples) {
           s->alloc_base = reinterpret_cast<u8*>(wav_pcm.samples);
           s->pcm = s->alloc_base;
           s->pcm_bytes = wav_pcm.frames * wav_pcm.channels * 2u;
@@ -783,6 +790,9 @@ int TRT_GUEST_ABI fmod_System_CreateSound(void* sys, const void* name_or_data,
                  "fmod: CreateSound(%s) -> %s: channel control real, audio "
                  "SILENT (named)", label, fmt);
         log_line(line);
+        // The one line every bridge emits for a stream it cannot decode.
+        trt_audio_log_unsupported(label, stream_label,
+                                  (why && why[0]) ? why : fmt);
       }
       if (old_base) free(old_base);  // data pointed inside it: free AFTER reading header/fmt
     } else {

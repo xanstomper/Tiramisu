@@ -225,14 +225,38 @@ static bool window_can_activate(u32 style, u32 exstyle) {
   return !(style & disabled_or_child) && !(exstyle & no_activate);
 }
 
+// Bounded ASCII copy for named log lines (never reads past 63 code units).
+static void wide_to_ascii(const u16* s, char* out, size_t cap) {
+  size_t i = 0;
+  if (s) {
+    for (; s[i] && i + 1 < cap && i < 63; ++i) {
+      const u16 c = s[i];
+      out[i] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+    }
+  }
+  out[i] = 0;
+}
+
 // ---- class/window records ----
 u16 TRT_STDCALL trt_RegisterClassExW(const void* wcx) {
-  if (!wcx) return 0;
+  extern void TRT_STDCALL trt_SetLastError(u32);
+  if (!wcx) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    log_line("user32: RegisterClassExW(NULL) -> 0 ERROR_INVALID_PARAMETER");
+    return 0;
+  }
   struct wcxw { u32 cbSize; u32 style; void* proc; i32 cls_x; i32 win_x;
                 void* inst; void* icon; void* cursor; void* brush;
                 const u16* menu; const u16* name; };
   const wcxw* c = (const wcxw*)wcx;
-  if (!c->name) return 0;
+  if (!c->name) {
+    trt_SetLastError(87);
+    log_line("user32: RegisterClassExW(lpszClassName=NULL) -> 0 "
+             "ERROR_INVALID_PARAMETER");
+    return 0;
+  }
+  char cname[64];
+  wide_to_ascii(c->name, cname, sizeof(cname));
   u64 h = 0x84222325;
   for (const u16* p = c->name; *p; ++p) h = (h ^ (*p & 0xFF)) * 0x01000193;
   const u16 atom = (u16)((h & 0x3FFF) | 0xC000);
@@ -244,6 +268,11 @@ u16 TRT_STDCALL trt_RegisterClassExW(const void* wcx) {
       size_t i = 0;
       for (; c->name[i] && i < 63; ++i) gw.class_name[i] = c->name[i];
       gw.class_name[i] = 0;
+      char line[192];
+      snprintf(line, sizeof(line),
+               "user32: RegisterClassExW '%s' -> atom 0x%04x "
+               "(re-registered, wndproc replaced)", cname, atom);
+      log_line(line);
       return atom;
     }
   }
@@ -256,6 +285,12 @@ u16 TRT_STDCALL trt_RegisterClassExW(const void* wcx) {
     w.class_name[i] = 0;
   }
   g_wins.push_back(w);
+  {
+    char line[192];
+    snprintf(line, sizeof(line),
+             "user32: RegisterClassExW '%s' -> atom 0x%04x", cname, atom);
+    log_line(line);
+  }
   return atom;
 }
 
@@ -294,7 +329,11 @@ static bool is_builtin_class(const u16* cls) {
       "tooltips_class32", "syslink", "toolbarwindow32",
       "sysdatetimepick32", "sysmonthcal32", "msctls_hotkey32",
       "syslistview32", "systreeview32", "comboboxex32", "rebarwindow32",
-      "sysipaddress32"};
+      "sysipaddress32",
+      // ICC_ANIMATE_CLASS / ICC_PAGESCROLLER_CLASS / ICC_NATIVEFNTCTL_CLASS
+      // record windows: InitCommonControlsEx reports them as record-only at
+      // init, so CreateWindowEx does not fail 1407 for these.
+      "sysanimate32", "syspager", "syspager32", "nativefontctl"};
   for (const char* b : kBuiltin)
     if (strcmp(name, b) == 0) return true;
   return false;
@@ -350,6 +389,18 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls,
         // No class record matches the requested name/atom: Windows fails
         // with ERROR_CLASS_DOES_NOT_EXIST (1407). The old fallback to ANY
         // registered class ran the wrong WndProc.
+        char cname[64];
+        if (cls && ((uintptr_t)cls >> 16) != 0)
+          wide_to_ascii(cls, cname, sizeof(cname));
+        else if (cls)
+          snprintf(cname, sizeof(cname), "#%u", (unsigned)(uintptr_t)cls);
+        else
+          snprintf(cname, sizeof(cname), "(null)");
+        char line[192];
+        snprintf(line, sizeof(line),
+                 "user32: CreateWindowExW cls='%s' -> NULL "
+                 "ERROR_CLASS_DOES_NOT_EXIST (1407)", cname);
+        log_line(line);
         extern void TRT_STDCALL trt_SetLastError(u32);
         trt_SetLastError(1407);
         return nullptr;
@@ -442,6 +493,16 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls,
     if (!nonclient_created || dispatch(hwnd, 0x0001u /*WM_CREATE*/, 0, creation, true) == -1) {
       if (nonclient_created) dispatch(hwnd, 0x0002u /*WM_DESTROY*/, 0, 0, true);
       dispatch(hwnd, 0x0082u /*WM_NCDESTROY*/, 0, 0, true);
+      {
+        char cname[64] = "(null)";
+        if (cls && ((uintptr_t)cls >> 16) != 0)
+          wide_to_ascii(cls, cname, sizeof(cname));
+        char line[192];
+        snprintf(line, sizeof(line),
+                 "user32: CreateWindowExW -> NULL cls='%s' "
+                 "(WndProc rejected WM_NCCREATE/WM_CREATE)", cname);
+        log_line(line);
+      }
       std::lock_guard<std::mutex> lock(g_win_mu);
       if (auto* rejected = find_win_locked(hwnd)) {
         rejected->handle = 0;
@@ -464,7 +525,10 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls,
   }
   if (!is_message_only && initially_visible)
     trt_msg_post_to(hwnd, 0x0018, 1, 0);  // WM_SHOWWINDOW
-  if (!is_message_only && style != 0 && !parent && !(style & 0x40000000u /*WS_CHILD*/)) {
+  // Any top-level, non-message-only window gets the create geometry burst.
+  // The old `style != 0` guard silently dropped WM_SIZE for style-0 windows.
+  if (!is_message_only && !parent && !(style & 0x40000000u /*WS_CHILD*/) &&
+      (style != 0 || initially_visible)) {
     // The paint cycle every desktop window receives after being shown:
     // WM_MOVE, WM_SIZE, WM_NCPAINT, WM_ERASEBKGND, WM_PAINT. Without these a
     // desktop app never runs its own WM_PAINT handler, so it draws nothing
@@ -490,6 +554,20 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls,
       trt_msg_post_to(hwnd, 0x0003u /*WM_MOVE*/, 0, pos);
       trt_msg_post_to(hwnd, 0x0005u /*WM_SIZE*/, 0 /*SIZE_RESTORED*/, size);
     }
+    // No WM_DPICHANGED / WM_INPUTLANGCHANGE here: Windows sends those only
+    // when the DPI or the input language actually changes, never at creation.
+    // Posting them anyway flooded the message ring (each CreateWindowExW added
+    // two messages a game never asked for) and buried the messages the game
+    // did ask for - TranslateAccelerator's WM_COMMAND fell off a 16-deep
+    // PeekMessage loop in run105. A launcher that wants the DPI queries it.
+    // The console view already owns input focus. Deliver the activation
+    // messages a desktop game receives for its foreground top-level window,
+    // before the queued paint (Windows order: activate/focus then paint).
+    if (activate) {
+      trt_msg_post_to(hwnd, 0x001Cu /*WM_ACTIVATEAPP*/, 1, 0);
+      trt_msg_post_to(hwnd, 0x0006u /*WM_ACTIVATE*/, 1 /*WA_ACTIVE*/, 0);
+      trt_msg_post_to(hwnd, 0x0007u /*WM_SETFOCUS*/, 0, 0);
+    }
     trt_msg_post_to(hwnd, 0x0085u /*WM_NCPAINT*/, 1, 0);
     // WM_ERASEBKGND: wParam is the window DC, lParam is 0 (was swapped).
     // GetDC returns the window's persistent DC; it is not released here
@@ -499,13 +577,6 @@ void* TRT_STDCALL trt_CreateWindowExW(u32 exstyle, const u16* cls,
     trt_user32_invalidate((void*)(uintptr_t)hwnd,
                           nullptr);  // WM_PAINT owes the whole client
     trt_msg_post_to(hwnd, 0x000Fu /*WM_PAINT*/, 0, 0);
-    // The console view already owns input focus. Deliver the activation
-    // messages a desktop game receives for its foreground top-level window.
-    if (activate) {
-      trt_msg_post_to(hwnd, 0x001Cu /*WM_ACTIVATEAPP*/, 1, 0);
-      trt_msg_post_to(hwnd, 0x0006u /*WM_ACTIVATE*/, 1 /*WA_ACTIVE*/, 0);
-      trt_msg_post_to(hwnd, 0x0007u /*WM_SETFOCUS*/, 0, 0);
-    }
   }
   // Funnel window stage: first successfully created top-level guest
   // window (not message-only, not a child control, not host UI -- this
@@ -620,11 +691,23 @@ int TRT_STDCALL trt_ShowWindow(void* hwnd, int cmd) {
   if (now_visible != was_visible)
     dispatch(hv, 0x0018u /*WM_SHOWWINDOW*/, (u64)now_visible, 0, true);
   if (cmd == 0 /*SW_HIDE*/) {
-    if (trt_GetFocus() == hwnd) trt_SetFocus(nullptr);
+    if (trt_GetFocus() == hwnd) {
+      // Hiding the focused window deactivates it (WA_INACTIVE) before the
+      // focus moves away.
+      dispatch(hv, 0x0006u /*WM_ACTIVATE*/, 0 /*WA_INACTIVE*/, 0, true);
+      trt_SetFocus(nullptr);
+    }
   } else if (cmd != 4 /*SW_SHOWNOACTIVATE*/ && cmd != 7 /*SW_SHOWMINNOACTIVE*/ &&
              cmd != 8 /*SW_SHOWNA*/ &&
              window_can_activate(new_style, (u32)trt_GetWindowLongPtrW(hv, -20 /*GWL_EXSTYLE*/))) {
-    trt_SetFocus(hwnd);
+    if (trt_GetFocus() != hwnd) {
+      // Showing previously hidden windows activates them in order
+      // WM_ACTIVATEAPP -> WM_ACTIVATE -> WM_SETFOCUS. SetFocus alone used
+      // to deliver only WM_SETFOCUS, so games waiting on WM_ACTIVATE spun.
+      dispatch(hv, 0x001Cu /*WM_ACTIVATEAPP*/, 1, 0, true);
+      dispatch(hv, 0x0006u /*WM_ACTIVATE*/, 1 /*WA_ACTIVE*/, 0, true);
+      trt_SetFocus(hwnd);
+    }
   }
   return was_visible;
 }
@@ -1574,10 +1657,15 @@ int TRT_STDCALL trt_SetWindowPos(void* hwnd, void* after, i32 x, i32 y,
       }
     }
   }
+  bool now_visible = false;
+  bool show_transition = false;
   if (flags & (show | hide)) {
     u32 style = static_cast<u32>(trt_GetWindowLongPtrW(id, -16));
+    const bool was_visible = (style & 0x10000000u) != 0;
     if (flags & show) style |= 0x10000000u;
     if (flags & hide) style &= ~0x10000000u;
+    now_visible = (style & 0x10000000u) != 0;
+    show_transition = now_visible != was_visible;
     trt_SetWindowLongPtrW(id, -16, static_cast<i32>(style));
   }
   auto pack_dims = [](i32 low, i32 high) {
@@ -1586,6 +1674,18 @@ int TRT_STDCALL trt_SetWindowPos(void* hwnd, void* after, i32 x, i32 y,
   };
   if (moved) dispatch(id, 0x0003u /*WM_MOVE*/, 0, pack_dims(x, y), true);
   if (resized) dispatch(id, 0x0005u /*WM_SIZE*/, 0, pack_dims(cx, cy), true);
+  if (show_transition) {
+    dispatch(id, 0x0018u /*WM_SHOWWINDOW*/, now_visible ? 1u : 0u, 0, true);
+    // SWP_SHOWWINDOW activates the window unless SWP_NOACTIVATE (0x0010).
+    if (now_visible && !(flags & 0x0010u) &&
+        window_can_activate(static_cast<u32>(trt_GetWindowLongPtrW(id, -16)),
+                            static_cast<u32>(trt_GetWindowLongPtrW(id, -20))) &&
+        trt_GetFocus() != hwnd) {
+      dispatch(id, 0x001Cu /*WM_ACTIVATEAPP*/, 1, 0, true);
+      dispatch(id, 0x0006u /*WM_ACTIVATE*/, 1 /*WA_ACTIVE*/, 0, true);
+      trt_SetFocus(hwnd);
+    }
+  }
   return 1;
 }
 
@@ -2299,8 +2399,30 @@ void* TRT_STDCALL trt_LoadImageA(void* inst, const char* name, u32 type, int cx,
 }
 
 void* TRT_STDCALL trt_SetForegroundWindow(void* hwnd) {
-  (void)hwnd;
-  return (void*)(uintptr_t)1;  // TRUE: the record window is always foreground
+  extern void TRT_STDCALL trt_SetLastError(u32);
+  const u64 hv = (u64)(uintptr_t)hwnd;
+  if (!hv) {
+    trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
+    return nullptr;
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_win_mu);
+    if (!find_win_locked(hv)) {
+      trt_SetLastError(1400);  // ERROR_INVALID_WINDOW_HANDLE
+      return nullptr;
+    }
+  }
+  void* previous = trt_GetFocus();
+  if (previous != hwnd) {
+    const u32 style = static_cast<u32>(trt_GetWindowLongPtrW(hv, -16));
+    const u32 exstyle = static_cast<u32>(trt_GetWindowLongPtrW(hv, -20));
+    if (window_can_activate(style, exstyle)) {
+      dispatch(hv, 0x001Cu /*WM_ACTIVATEAPP*/, 1, 0, true);
+      dispatch(hv, 0x0006u /*WM_ACTIVATE*/, 1 /*WA_ACTIVE*/, 0, true);
+      trt_SetFocus(hwnd);
+    }
+  }
+  return (void*)(uintptr_t)1;  // nonzero: foreground switched
 }
 
 int TRT_STDCALL trt_LookupIconIdFromDirectoryEx(const u8* bits, int icon,
@@ -2488,6 +2610,17 @@ int trt_bridge_register_user32(void) {
   {
     extern void trt_u32_gap_register(void);
     trt_u32_gap_register();
+  }
+  // Late fail-visible layers. The host registers user32 AFTER
+  // trt_bridge_boot, so these override the earlier sys_extras/comctl32
+  // entries (same-module registration replaces by name). Weak so a build
+  // that does not link bridge_comctl32.cpp/bridge_comdlg32.cpp still
+  // links (the boot-time layers remain).
+  {
+    extern int trt_bridge_register_comctl32(void) __attribute__((weak));
+    extern int trt_bridge_register_comdlg32(void) __attribute__((weak));
+    if (trt_bridge_register_comctl32) trt_bridge_register_comctl32();
+    if (trt_bridge_register_comdlg32) trt_bridge_register_comdlg32();
   }
   return 0;
 }

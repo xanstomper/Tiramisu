@@ -118,15 +118,34 @@ miles_handle* find_handle_locked(void* p) {
   return (h && g_miles_handles.find(h) != g_miles_handles.end()) ? h : nullptr;
 }
 
-bool decode_into_handle_locked(miles_handle* h, const u8* data, size_t len) {
+// Container-shaped payloads (a header announces a format) that do not decode
+// get a named refusal; bare PCM buffers are not containers and stay quiet.
+bool miles_container_shaped(const u8* d, size_t n) {
+  if (!d || n < 4) return false;
+  if (memcmp(d, "RIFF", 4) == 0 || memcmp(d, "OggS", 4) == 0) return true;
+  if (memcmp(d, "ID3", 3) == 0 || memcmp(d, "FSB", 3) == 0) return true;
+  if (memcmp(d, "MSS", 3) == 0) return true;
+  return d[0] == 0xFF && (d[1] & 0xE0) == 0xE0;  // MPEG frame sync
+}
+
+bool decode_into_handle_locked(miles_handle* h, const u8* data, size_t len,
+                               const char* label) {
   if (!h || !data || len == 0) return false;
   trt_decoded_pcm dec{};
-  if (trt_decode_audio_buffer(data, len, &dec) == 0 && dec.samples && dec.frames > 0) {
+  const char* why = nullptr;
+  if (trt_decode_audio_buffer_ex(data, len, &dec, &why) == 0 && dec.samples &&
+      dec.frames > 0) {
     h->rate = dec.rate ? dec.rate : 44100u;
     h->channels = dec.channels ? dec.channels : 2u;
     h->pcm.assign(dec.samples, dec.samples + static_cast<size_t>(dec.frames) * h->channels);
     free(dec.samples);
     return true;
+  }
+  // Named and silent: the handle still exists and reports a length, but a
+  // container we cannot decode must say so instead of vanishing.
+  if (miles_container_shaped(data, len)) {
+    trt_audio_log_unsupported(label, "sample",
+                              (why && why[0]) ? why : "decode failed");
   }
   return false;
 }
@@ -179,7 +198,8 @@ unsigned miles_position_locked(const miles_handle* h) {
 // PCM in the handle's format (the AIL_load_sample_buffer fallback).
 void miles_ingest_locked(miles_handle* h, const void* data, unsigned len) {
   if (!h || !data || len == 0) return;
-  if (decode_into_handle_locked(h, static_cast<const u8*>(data), len)) return;
+  if (decode_into_handle_locked(h, static_cast<const u8*>(data), len, "(buffer)"))
+    return;
   if ((h->format & 1u) == 0) {
     const auto* raw = static_cast<const u8*>(data);
     h->pcm.resize(len);
@@ -330,7 +350,7 @@ int TRT_GUEST_ABI miles_AIL_set_sample_file(void* sam, const void* file_image, i
   }
   std::lock_guard<std::mutex> lk(g_miles_mu);
   if (auto* h = find_handle_locked(sam)) {
-    if (len > 0) decode_into_handle_locked(h, b, len);
+    if (len > 0) decode_into_handle_locked(h, b, len, "AIL_set_sample_file");
     h->status = SMP_STOPPED;
   }
   return MILES_SUCCESS;
@@ -899,7 +919,7 @@ void* TRT_GUEST_ABI miles_AIL_open_stream(void* dig, const char* filename, int s
   std::vector<u8> raw;
   if (load_file_bytes(filename, &raw) && !raw.empty()) {
     std::lock_guard<std::mutex> lk(g_miles_mu);
-    decode_into_handle_locked(h, raw.data(), raw.size());
+    decode_into_handle_locked(h, raw.data(), raw.size(), filename);
   }
   return h;
 }

@@ -21,6 +21,7 @@
 #include "fna_platform.h"
 #include "trt_trace.h"
 #include "bridge_fmod_studio.h"  // trt_fmod_studio_pcm_cache_bytes (watchdog memory line)
+#include "mono_resolve.h"  // framework-assembly probe (profile -> GAC -> game dir)
 
 #include <cstdint>
 #include <cstdlib>  // malloc/free for the heap probe
@@ -121,6 +122,152 @@ void build_mono_mod_search_dirs(const trt_mono_config* cfg,
         g_mono_mod_search_dirs.push_back(std::move(d));
       }
     }
+  }
+}
+
+// ---- framework-assembly fallback ---------------------------------------
+// mono_set_dirs(<install>) makes Mono look for the framework profile in
+// <install>/mono/4.5. When that profile is missing (v0.2.71.0: the MSIX
+// shipped no System.dll at all), the runtime dies with a
+// BadImageFormatException naming only "System, Version=4.0.0.0" and no log
+// line said where Mono looked. Everything below turns that into one named
+// line per assembly, and — through the assembly preload hook in the
+// per-platform branch — binds the load to a real file in the profile dir,
+// the GAC, or the game's own directory.
+std::string g_fw_framework_dir;  // <install>: what mono_set_dirs was given
+std::string g_fw_profile_dir;    // <install>/mono/4.5
+std::string g_fw_app_dir;        // the game's directory
+bool g_fw_probe_enabled = false;
+
+struct UnresolvedAssembly {
+  std::string name;
+  std::string version;  // "" when the reference named no version
+  std::string probed;   // every candidate path tried
+  bool app_dir_hit = false;
+};
+
+std::vector<UnresolvedAssembly> g_fw_unresolved;
+bool g_fw_mscorlib_missing = false;
+
+void fw_init(const char* framework_dir, const char* app_dir) {
+  g_fw_framework_dir = framework_dir ? framework_dir : "";
+  g_fw_app_dir = app_dir ? app_dir : "";
+  g_fw_profile_dir =
+      trt::mono_resolve::join3(g_fw_framework_dir, "mono", "4.5");
+  g_fw_probe_enabled = !g_fw_framework_dir.empty();
+}
+
+void fw_reset(void) {
+  g_fw_unresolved.clear();
+  g_fw_mscorlib_missing = false;
+}
+
+std::string fw_miss_line(const std::string& name, const std::string& version,
+                         const trt::mono_resolve::Probe& probe) {
+  return trt::mono_resolve::format_miss(name, version, probe.probed,
+                                        probe.app_dir_hit);
+}
+
+// Records a name that no probed location answered for. Returns false when
+// that (name, version) was already recorded, so a repeated lazy load logs
+// once instead of once per binder call.
+bool fw_record_unresolved(const std::string& name, const std::string& version,
+                          const trt::mono_resolve::Probe& probe) {
+  for (const auto& u : g_fw_unresolved) {
+    if (u.name == name && u.version == version) return false;
+  }
+  UnresolvedAssembly u;
+  u.name = name;
+  u.version = version;
+  u.probed = probe.probed;
+  u.app_dir_hit = probe.app_dir_hit;
+  g_fw_unresolved.push_back(std::move(u));
+  return true;
+}
+
+// One line per framework assembly every managed title needs, printed before
+// the runtime starts: the path that answers, or every place it was looked
+// for. Six lines at startup is the price of never having to guess later.
+// Returns false when mscorlib resolved nowhere — the caller must refuse the
+// run instead of letting mono_jit_init abort on it (see fw_mscorlib_detail).
+bool fw_preflight(void) {
+  if (!g_fw_probe_enabled) return true;
+  if (!trt::mono_resolve::is_dir(g_fw_profile_dir)) {
+    std::string line = "mono resolve: framework profile MISSING (" +
+                       g_fw_profile_dir +
+                       ") - probing the GAC and the game dir instead "
+                       "(no mono/4.5/System.dll shipped is the v0.2.71.0 "
+                       "packaging bug)";
+    mono_log(line.c_str());
+  }
+  std::string app_dir_line = "mono resolve: game dir is " + g_fw_app_dir;
+  mono_log(app_dir_line.c_str());
+  std::size_t count = 0;
+  const char* const* names = trt::mono_resolve::framework_assembly_names(&count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const std::string name = names[i];
+    const trt::mono_resolve::Probe probe =
+        trt::mono_resolve::probe_framework_assembly(name, g_fw_framework_dir,
+                                                    g_fw_app_dir);
+    if (probe.found()) {
+      mono_log(trt::mono_resolve::format_hit(name, probe.path).c_str());
+      continue;
+    }
+    fw_record_unresolved(name, std::string(), probe);
+    mono_log(fw_miss_line(name, std::string(), probe).c_str());
+    if (name == "mscorlib") g_fw_mscorlib_missing = true;
+  }
+  if (g_fw_mscorlib_missing) {
+    std::string line =
+        "mono resolve: FATAL: mscorlib resolves nowhere (profile " +
+        g_fw_profile_dir + ", GAC, game dir " + g_fw_app_dir +
+        ") - mono_jit_init aborts (SIGABRT) when it cannot load mscorlib, "
+        "so the run is refused here with the probe log above";
+    mono_log(line.c_str());
+    return false;
+  }
+  return true;
+}
+
+// The one-line answer when startup dies: every framework assembly no probed
+// location answered for, with its requested version and the candidates
+// tried. "None" is itself evidence: the failure is elsewhere.
+std::string fw_unresolved_summary(void) {
+  if (g_fw_unresolved.empty())
+    return "none (every framework assembly resolved to a path)";
+  std::string s;
+  for (std::size_t i = 0; i < g_fw_unresolved.size(); ++i) {
+    const UnresolvedAssembly& u = g_fw_unresolved[i];
+    if (i) s += "; ";
+    s += u.name;
+    if (!u.version.empty()) s += " v" + u.version;
+    s += " (probed: " + u.probed + ")";
+  }
+  return s;
+}
+
+// The refusal detail: what mscorlib was probed against, so the one line a
+// launcher shows is actionable.
+std::string fw_mscorlib_detail(void) {
+  std::string s =
+      "mono runtime: mscorlib not found on any probed path (framework dir ";
+  s += g_fw_framework_dir + ", game dir " + g_fw_app_dir + "): ";
+  s += fw_unresolved_summary();
+  return s;
+}
+
+void fw_log_startup_failure(const char* where) {
+  std::string line = "mono startup failure (";
+  line += (where && where[0]) ? where : "?";
+  line += "): unresolved framework assemblies: " + fw_unresolved_summary();
+  mono_log(line.c_str());
+  if (g_fw_probe_enabled) {
+    std::string dirs =
+        "mono startup failure: framework dir " + g_fw_framework_dir;
+    if (!trt::mono_resolve::is_dir(g_fw_profile_dir))
+      dirs += " (profile " + g_fw_profile_dir + " MISSING)";
+    dirs += ", game dir " + g_fw_app_dir;
+    mono_log(dirs.c_str());
   }
 }
 
@@ -423,17 +570,68 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   }
 }
 
-MonoAssembly* mod_assembly_preload_uwp(MonoAssemblyName* aname,
-                                       char** assemblies_path,
-                                       void* user_data) {
-  (void)assemblies_path;
-  (void)user_data;
-  static thread_local bool s_in_hook = false;
-  if (s_in_hook || !aname || g_mono_mod_search_dirs.empty()) return nullptr;
+// ---- framework-assembly fallback: the preload-hook side ----------------
+// Same contract as the Linux hook: the preflight (below) logged where each
+// framework assembly comes from; here the same probe answers the load, so a
+// package with no mono/4.5/System.dll still boots (and if nothing answers,
+// the exact candidates are named instead of a bare BadImageFormatException).
+MonoAssembly* fw_preload_uwp(MonoAssemblyName* aname) {
+  if (!g_fw_probe_enabled || !aname) return nullptr;
   const char* nm = mono_assembly_name_get_name(aname);
   if (!nm || !nm[0]) return nullptr;
-  s_in_hook = true;
-  MonoAssembly* res = nullptr;
+  const std::string name = trt::mono_resolve::strip_assembly_ext(nm);
+  if (!trt::mono_resolve::is_framework_assembly_name(name)) return nullptr;
+
+  std::string version;
+  {
+    unsigned short major = 0;
+    unsigned short minor = 0;
+    unsigned short build = 0;
+    unsigned short rev = 0;
+    major = mono_assembly_name_get_version(aname, &minor, &build, &rev);
+    if ((major | minor | build | rev) != 0) {
+      char ver[40];
+      std::snprintf(ver, sizeof(ver), "%u.%u.%u.%u", (unsigned)major,
+                    (unsigned)minor, (unsigned)build, (unsigned)rev);
+      version = ver;
+    }
+  }
+
+  const trt::mono_resolve::Probe probe =
+      trt::mono_resolve::probe_framework_assembly(name, g_fw_framework_dir,
+                                                  g_fw_app_dir);
+  if (!probe.found()) {
+    if (fw_record_unresolved(name, version, probe))
+      mono_log(fw_miss_line(name, version, probe).c_str());
+    return nullptr;
+  }
+  MonoImageOpenStatus st = MONO_IMAGE_OK;
+  MonoAssembly* res = mono_assembly_open(probe.path.c_str(), &st);
+  if (!res) {
+    std::string line = "mono resolve: " + name + " -> " + probe.path +
+                       " FAILED to open (MonoImageOpenStatus " +
+                       std::to_string((int)st) + ")";
+    mono_log(line.c_str());
+    return nullptr;
+  }
+  std::string line = trt::mono_resolve::format_hit(name, probe.path);
+  // Only a real GAC hit has a version in its path; the profile's "4.5"
+  // folder is a profile name, not an assembly version.
+  const std::string gac_version =
+      trt::mono_resolve::is_gac_path(probe.path)
+          ? trt::mono_resolve::version_from_gac_path(probe.path)
+          : std::string();
+  if (!gac_version.empty() && !version.empty())
+    line += " (GAC folder " + gac_version + ", requested " + version + ")";
+  mono_log(line.c_str());
+  return res;
+}
+
+// Enabled mod roots shadow everything else (unchanged behaviour).
+MonoAssembly* mod_override_uwp(MonoAssemblyName* aname) {
+  if (!aname || g_mono_mod_search_dirs.empty()) return nullptr;
+  const char* nm = mono_assembly_name_get_name(aname);
+  if (!nm || !nm[0]) return nullptr;
   const bool has_ext = mono_has_module_ext(nm);
   for (const auto& dir : g_mono_mod_search_dirs) {
     for (int ei = 0; ei < (has_ext ? 1 : 2); ++ei) {
@@ -441,20 +639,32 @@ MonoAssembly* mod_assembly_preload_uwp(MonoAssemblyName* aname,
       std::string cand = dir + "\\" + nm + ext;
       if (mono_file_readable(cand)) {
         MonoImageOpenStatus st = MONO_IMAGE_OK;
-        res = mono_assembly_open(cand.c_str(), &st);
+        MonoAssembly* res = mono_assembly_open(cand.c_str(), &st);
         if (res) {
           char line[512];
           std::snprintf(line, sizeof(line), "mono mod override: %s -> %s",
                         nm, cand.c_str());
           mono_log(line);
-          s_in_hook = false;
           return res;
         }
       }
     }
   }
-  s_in_hook = false;
   return nullptr;
+}
+
+MonoAssembly* mod_assembly_preload_uwp(MonoAssemblyName* aname,
+                                       char** assemblies_path,
+                                       void* user_data) {
+  (void)assemblies_path;
+  (void)user_data;
+  static thread_local bool s_in_hook = false;
+  if (s_in_hook || !aname) return nullptr;
+  s_in_hook = true;
+  MonoAssembly* res = mod_override_uwp(aname);
+  if (!res) res = fw_preload_uwp(aname);
+  s_in_hook = false;
+  return res;
 }
 
 // UTF-16 -> UTF-8 (for the path from GetModuleFileNameW). The buffer is
@@ -632,6 +842,19 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     mono_log(line);
   }
 
+  // Framework-assembly fallback: profile -> GAC -> game dir, one named line
+  // per assembly before the runtime starts. The console has no stderr, so a
+  // missing mono/4.5/System.dll used to surface only as a managed exception
+  // in mono-stderr.log; this is the first place the package can explain
+  // itself. Runs before mono_jit_init so mscorlib can come from the fallback.
+  {
+    const std::string app_dir =
+        trt::mono_resolve::dir_of(std::string(cfg->exe_path));
+    fw_reset();
+    fw_init(framework_dir, app_dir.c_str());
+    if (!fw_preflight()) return fail(fw_mscorlib_detail().c_str());
+  }
+
   // Diagnostic: route Mono GC/thread events into tiramisu.log so a
   // stop-the-world deadlock is visible. .126 adds dll,asm (surfaces
   // DllImport resolution traces, suppressed by default) and a 64 MB
@@ -752,7 +975,13 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     }
     return fail("mono_jit_init raised SEH");
   }
-  if (!domain) return fail("mono_jit_init returned NULL");
+  if (!domain) {
+    // mono_jit_init opens mscorlib, so this is where a package with no
+    // framework profile actually dies. Name what the probe could not find
+    // instead of returning a bare NULL.
+    fw_log_startup_failure("mono_jit_init");
+    return fail("mono_jit_init returned NULL");
+  }
   mono_log("mono_jit_init: domain ok");
 
   // NOTE (.125): mono_aot_only is NOT set here. .123 (pre-init) died in
@@ -835,6 +1064,14 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   trt_trace("TRACE assembly open enter");
   MonoAssembly* assembly = mono_domain_assembly_open(domain, cfg->exe_path);
   if (!assembly) {
+    // The entry assembly must exist on disk; if it does, the image itself is
+    // unreadable. Then name every framework assembly the probe missed.
+    if (!mono_file_readable(cfg->exe_path)) {
+      std::string line = "mono startup failure: entry assembly not found on "
+                         "disk: " + std::string(cfg->exe_path);
+      mono_log(line.c_str());
+    }
+    fw_log_startup_failure("mono_domain_assembly_open");
     char detail[512];
     std::snprintf(detail, sizeof(detail),
                   "mono_domain_assembly_open failed for %s", cfg->exe_path);
@@ -928,9 +1165,15 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   trt_trace("TRACE mono_jit_exec returned");
   wd_stop.store(true);
   if (wd.joinable()) wd.join();
-  if (exec_rc == -1)
+  if (exec_rc == -1) {
+    // -1 = no Main, or an unhandled managed exception. On the console this is
+    // the last stop before the app dies silently, so name what the framework
+    // probe could not find (a missing System.dll is the usual cause of the
+    // managed exception that gets here).
+    fw_log_startup_failure("mono_jit_exec");
     return fail("mono_jit_exec failed: no Main or unhandled managed "
                 "exception (see stderr)");
+  }
   if (exit_code_out) *exit_code_out = exec_rc;
   {
     char line[96];
@@ -983,6 +1226,10 @@ struct MonoApi {
   MONO_FN(mono_install_assembly_preload_hook);
   MONO_FN(mono_assembly_open);
   MONO_FN(mono_assembly_name_get_name);
+  // Requested version of a reference, so a failed load names
+  // "System, Version=4.0.0.0" instead of "System". Optional: an older
+  // libmono without it still runs, just with versionless log lines.
+  MONO_FN(mono_assembly_name_get_version);
   MONO_FN(mono_domain_assembly_open);
   MONO_FN(mono_assembly_get_image);
   MONO_FN(mono_jit_exec);
@@ -993,6 +1240,9 @@ struct MonoApi {
 
 MonoApi g_mono;
 void* g_libmono = nullptr;
+// The path that actually dlopen'd, named in the entry-point failure line: a
+// stale LD_LIBRARY_PATH can load a different libmono than the one shipped.
+std::string g_libmono_path;
 
 // dllmaps for the assembly-load hook (set for the duration of one run;
 // Mono has no hook uninstall, and one run per process is the contract).
@@ -1012,16 +1262,76 @@ void assembly_load_hook(MonoAssembly* assembly, void* user_data) {
   }
 }
 
-MonoAssembly* mod_assembly_preload_linux(MonoAssemblyName* aname,
-                                         char** assemblies_path,
-                                         void* user_data) {
-  (void)assemblies_path;
-  (void)user_data;
-  static thread_local bool s_in_hook = false;
-  if (s_in_hook || !aname || g_mono_mod_search_dirs.empty()) return nullptr;
+// ---- framework-assembly fallback: the preload-hook side ----------------
+// Mono's preload hook runs before its own search. Returning an assembly here
+// is what turns "BadImageFormatException: System, Version=4.0.0.0" into a
+// running game when the shipped profile is absent: the same probe the
+// preflight logs answers the load.
+MonoAssembly* fw_preload(MonoAssemblyName* aname) {
+  if (!g_fw_probe_enabled || !aname) return nullptr;
   const char* nm = g_mono.p_mono_assembly_name_get_name(aname);
   if (!nm || !nm[0]) return nullptr;
-  s_in_hook = true;
+  const std::string name = trt::mono_resolve::strip_assembly_ext(nm);
+  // Only framework assemblies take this path: a game's own assembly belongs
+  // to Mono's app-dir search, and answering it here would shadow a mod
+  // override.
+  if (!trt::mono_resolve::is_framework_assembly_name(name)) return nullptr;
+
+  // Requested version, named in the log when the load fails.
+  std::string version;
+  {
+    unsigned short major = 0;
+    unsigned short minor = 0;
+    unsigned short build = 0;
+    unsigned short rev = 0;
+    if (g_mono.p_mono_assembly_name_get_version) {
+      major = g_mono.p_mono_assembly_name_get_version(aname, &minor, &build,
+                                                      &rev);
+    }
+    if ((major | minor | build | rev) != 0) {
+      char ver[40];
+      std::snprintf(ver, sizeof(ver), "%u.%u.%u.%u", (unsigned)major,
+                    (unsigned)minor, (unsigned)build, (unsigned)rev);
+      version = ver;
+    }
+  }
+
+  const trt::mono_resolve::Probe probe =
+      trt::mono_resolve::probe_framework_assembly(name, g_fw_framework_dir,
+                                                  g_fw_app_dir);
+  if (!probe.found()) {
+    if (fw_record_unresolved(name, version, probe))
+      mono_log(fw_miss_line(name, version, probe).c_str());
+    return nullptr;
+  }
+  MonoImageOpenStatus st = MONO_IMAGE_OK;
+  MonoAssembly* res = g_mono.p_mono_assembly_open(probe.path.c_str(), &st);
+  if (!res) {
+    std::string line = "mono resolve: " + name + " -> " + probe.path +
+                       " FAILED to open (MonoImageOpenStatus " +
+                       std::to_string((int)st) + ")";
+    mono_log(line.c_str());
+    return nullptr;
+  }
+  std::string line = trt::mono_resolve::format_hit(name, probe.path);
+  // Only a real GAC hit has a version in its path; the profile's "4.5"
+  // folder is a profile name, not an assembly version.
+  const std::string gac_version =
+      trt::mono_resolve::is_gac_path(probe.path)
+          ? trt::mono_resolve::version_from_gac_path(probe.path)
+          : std::string();
+  if (!gac_version.empty() && !version.empty())
+    line += " (GAC folder " + gac_version + ", requested " + version + ")";
+  mono_log(line.c_str());
+  return res;
+}
+
+// The old mod-dir override, unchanged: enabled mod roots (BepInEx / Doorstop
+// layout) shadow everything else.
+MonoAssembly* mod_override(MonoAssemblyName* aname) {
+  if (!aname || g_mono_mod_search_dirs.empty()) return nullptr;
+  const char* nm = g_mono.p_mono_assembly_name_get_name(aname);
+  if (!nm || !nm[0]) return nullptr;
   const bool has_ext = mono_has_module_ext(nm);
   for (const auto& dir : g_mono_mod_search_dirs) {
     for (int ei = 0; ei < (has_ext ? 1 : 2); ++ei) {
@@ -1035,14 +1345,26 @@ MonoAssembly* mod_assembly_preload_linux(MonoAssemblyName* aname,
           std::snprintf(line, sizeof(line), "mono mod override: %s -> %s",
                         nm, cand.c_str());
           mono_log(line);
-          s_in_hook = false;
           return res;
         }
       }
     }
   }
-  s_in_hook = false;
   return nullptr;
+}
+
+MonoAssembly* mod_assembly_preload_linux(MonoAssemblyName* aname,
+                                         char** assemblies_path,
+                                         void* user_data) {
+  (void)assemblies_path;
+  (void)user_data;
+  static thread_local bool s_in_hook = false;
+  if (s_in_hook || !aname) return nullptr;
+  s_in_hook = true;
+  MonoAssembly* res = mod_override(aname);
+  if (!res) res = fw_preload(aname);
+  s_in_hook = false;
+  return res;
 }
 
 bool load_libmono(const char* explicit_path, char* detail, size_t detail_cap) {
@@ -1056,6 +1378,7 @@ bool load_libmono(const char* explicit_path, char* detail, size_t detail_cap) {
   for (int i = 0; i < n; ++i) {
     g_libmono = dlopen(candidates[i], RTLD_NOW | RTLD_GLOBAL);
     if (g_libmono) {
+      g_libmono_path = candidates[i];
       char line[512];
       std::snprintf(line, sizeof(line), "libmono loaded: %s", candidates[i]);
       mono_log(line);
@@ -1068,17 +1391,27 @@ bool load_libmono(const char* explicit_path, char* detail, size_t detail_cap) {
   return false;
 }
 
-#define RESOLVE(api, name)                                                    \
-  do {                                                                        \
-    api.p_##name = reinterpret_cast<decltype(&name)>(dlsym(g_libmono, #name)); \
-    if (!api.p_##name) {                                                      \
-      std::snprintf(detail, detail_cap, "libmono lacks symbol %s", #name);    \
-      return false;                                                           \
-    }                                                                         \
+// Resolve every mono_* entry point the host calls at load time. A miss used
+// to abort on the first symbol with the name buried in the failure detail, so
+// a half-linked or wrong-arch libmono produced one cryptic line. Now every
+// missing export is logged by name, and the call fails with all of them.
+#define RESOLVE(api, name)                                                     \
+  do {                                                                         \
+    api.p_##name = reinterpret_cast<decltype(&name)>(dlsym(g_libmono, #name));  \
+    if (!api.p_##name) {                                                       \
+      char line[256];                                                          \
+      std::snprintf(line, sizeof(line), "libmono: MISSING symbol %s", #name);   \
+      mono_log(line);                                                          \
+      if (!missing.empty()) missing += ", ";                                   \
+      missing += #name;                                                        \
+      ++missing_count;                                                         \
+    }                                                                          \
   } while (0)
 
 bool resolve_api(char* detail, size_t detail_cap) {
   MonoApi& api = g_mono;
+  std::string missing;
+  int missing_count = 0;
   RESOLVE(api, mono_config_parse);
   RESOLVE(api, mono_set_dirs);
   RESOLVE(api, mono_set_assemblies_path);
@@ -1090,11 +1423,25 @@ bool resolve_api(char* detail, size_t detail_cap) {
   RESOLVE(api, mono_install_assembly_preload_hook);
   RESOLVE(api, mono_assembly_open);
   RESOLVE(api, mono_assembly_name_get_name);
+  // Optional: versionless log lines are acceptable, a failed dlopen is not.
+  api.p_mono_assembly_name_get_version =
+      reinterpret_cast<decltype(&mono_assembly_name_get_version)>(
+          dlsym(g_libmono, "mono_assembly_name_get_version"));
+  if (!api.p_mono_assembly_name_get_version)
+    mono_log("libmono: optional symbol mono_assembly_name_get_version missing "
+             "(assembly misses will be logged without a version)");
   RESOLVE(api, mono_domain_assembly_open);
   RESOLVE(api, mono_assembly_get_image);
   RESOLVE(api, mono_jit_exec);
   RESOLVE(api, mono_dllmap_insert);
   RESOLVE(api, mono_add_internal_call);
+  if (missing_count > 0) {
+    std::snprintf(detail, detail_cap,
+                  "%d mono entry point(s) missing from libmono (%s): %s",
+                  missing_count, g_libmono_path.empty() ? "?" : 
+                      g_libmono_path.c_str(), missing.c_str());
+    return false;
+  }
   return true;
 }
 #undef RESOLVE
@@ -1139,11 +1486,38 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   if (!resolve_api(detail, sizeof(detail))) return fail(detail);
   MonoApi& api = g_mono;
 
+  // The game's directory, computed once: the framework probe's last resort
+  // AND the AppDomain base directory (set below, after jit_init).
+  std::string game_dir;
+  {
+    const char* slash = std::strrchr(cfg->exe_path, '/');
+    if (!slash) {
+      game_dir = ".";
+    } else if (slash == cfg->exe_path) {
+      game_dir = "/";
+    } else {
+      game_dir.assign(cfg->exe_path, (size_t)(slash - cfg->exe_path));
+    }
+  }
+
   // Machine config first (system dllmaps for the framework assemblies),
   // then dirs, then the assembly search path.
   api.p_mono_config_parse(nullptr);
-  api.p_mono_set_dirs(cfg->framework_dir ? cfg->framework_dir : "/usr/lib",
+  const char* framework_dir =
+      cfg->framework_dir ? cfg->framework_dir : "/usr/lib";
+  api.p_mono_set_dirs(framework_dir,
                       cfg->config_dir ? cfg->config_dir : "/etc");
+  // Framework-assembly fallback: profile -> GAC -> game dir, one log line
+  // per name before the runtime starts. Installed before mono_jit_init so
+  // mscorlib itself can come from the fallback on a broken package.
+  fw_reset();
+  fw_init(framework_dir, game_dir.c_str());
+  if (!fw_preflight()) {
+    // mono_jit_init aborts the process (SIGABRT, no return, no message that
+    // survives the console) when it cannot open mscorlib. Refuse here with
+    // the probe log instead: a broken package reports itself once, plainly.
+    return fail(fw_mscorlib_detail().c_str());
+  }
   // Offline callers (build-test's Celeste gate) pass third_party/fna/out
   // explicitly; the console host goes through the _WIN32 path above.
   {
@@ -1200,38 +1574,25 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   // loads look in the wrong place (TitleContainer is BaseDirectory-
   // relative); the mono CLI does exactly this in its startup path.
   {
-    const char* slash = std::strrchr(cfg->exe_path, '/');
-    char game_dir[1024];
-    if (!slash) {
-      std::snprintf(game_dir, sizeof(game_dir), ".");
-    } else if (slash == cfg->exe_path) {
-      std::snprintf(game_dir, sizeof(game_dir), "/");
-    } else {
-      const size_t len = (size_t)(slash - cfg->exe_path);
-      if (len >= sizeof(game_dir))
-        return fail("exe_path directory too long");
-      std::memcpy(game_dir, cfg->exe_path, len);
-      game_dir[len] = 0;
-    }
-    char config_path[1120];
-    std::snprintf(config_path, sizeof(config_path), "%s.config", cfg->exe_path);
     // Always pass the .config path, like the mono CLI: this Mono
     // build's mono_domain_set_config strlen()s it unconditionally, so
     // NULL segfaults (found by the FNA probe, which ships no .config;
     // Celeste.exe.config exists, so the Celeste path never hit it).
     // Mono ignores a missing file.
+    char config_path[1120];
+    std::snprintf(config_path, sizeof(config_path), "%s.config", cfg->exe_path);
     #ifdef _WIN32
     const bool has_config = (::_access(config_path, 0) == 0);
 #else
     const bool has_config = (::access(config_path, F_OK) == 0);
 #endif
-    api.p_mono_domain_set_config(domain, game_dir, config_path);
+    api.p_mono_domain_set_config(domain, game_dir.c_str(), config_path);
     // Publish the game dir for the dllmap bridges: the Steam door reads
     // steam_appid.txt from $TIRAMISU_GAME_DIR at Init (the way the real
     // Steam client finds the AppID).
-    ::setenv("TIRAMISU_GAME_DIR", game_dir, 1);
+    ::setenv("TIRAMISU_GAME_DIR", game_dir.c_str(), 1);
     char line[1200];
-    std::snprintf(line, sizeof(line), "domain base dir: %s%s", game_dir,
+    std::snprintf(line, sizeof(line), "domain base dir: %s%s", game_dir.c_str(),
                   has_config ? " (exe .config applied)" : "");
     mono_log(line);
   }
@@ -1257,6 +1618,17 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   MonoAssembly* assembly =
       api.p_mono_domain_assembly_open(domain, cfg->exe_path);
   if (!assembly) {
+    // The exe itself must exist on disk; if it does, the failure is inside
+    // the runtime (bad/corrupt image), not a path problem. Say which.
+    std::string where = "mono_domain_assembly_open(";
+    where += cfg->exe_path;
+    where += ")";
+    if (!trt::mono_resolve::is_regular_file(cfg->exe_path)) {
+      std::string line = "mono startup failure: entry assembly not found on "
+                         "disk: " + std::string(cfg->exe_path);
+      mono_log(line.c_str());
+    }
+    fw_log_startup_failure(where.c_str());
     std::snprintf(detail, sizeof(detail),
                   "mono_domain_assembly_open failed for %s", cfg->exe_path);
     return fail(detail);
@@ -1280,9 +1652,14 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     exec_argv.push_back(const_cast<char*>(args[i] ? args[i] : ""));
   const int exec_rc = api.p_mono_jit_exec(
       domain, assembly, (int)exec_argv.size(), exec_argv.data());
-  if (exec_rc == -1)
+  if (exec_rc == -1) {
+    // -1 = no Main, or an unhandled managed exception. On a package with a
+    // missing framework assembly this is the last stop before the process
+    // dies, so name what the probe could not find.
+    fw_log_startup_failure("mono_jit_exec");
     return fail("mono_jit_exec failed: no Main or unhandled managed "
                 "exception (see stderr)");
+  }
   if (exit_code_out) *exit_code_out = exec_rc;
   {
     char line[96];

@@ -2,7 +2,8 @@
 // A virtual registry for the guest (see bridge_reg.h).
 //
 // Shape:
-//   HKEY roots        HKCR / HKCU / HKLM / HKU / HKCC (Windows' fixed values)
+//   HKEY roots        all of Windows' predefined keys, in the winreg.h order:
+//                     HKCR / HKCU / HKLM / HKU / HKPD / HKCC / HKDD
 //   key nodes         name + parent + child list + value list
 //   value nodes       name + type + bytes
 //
@@ -105,18 +106,30 @@ struct reg_key {
 };
 
 
-reg_key g_roots[5];
-const char* g_root_names[5] = {"HKEY_CLASSES_ROOT", "HKEY_CURRENT_USER",
-                                "HKEY_LOCAL_MACHINE", "HKEY_USERS",
-                                "HKEY_CURRENT_CONFIG"};
-// Windows' root handle values
-const u32 g_root_handles[5] = {0x80000000u, 0x80000001u, 0x80000002u,
-                               0x80000003u, 0x80000004u};
+// Windows' predefined-key set, in winreg.h numeric order. Every value must
+// resolve: a guest that calls RegOpenKeyEx(HKEY_CURRENT_CONFIG, ...) with the
+// real constant 0x80000005 must not get ERROR_INVALID_HANDLE just because the
+// bridge only modelled five of the seven keys (issue #24; HKEY_CURRENT_CONFIG
+// is the hardware-profile/display hive games read during startup).
+constexpr int k_root_count = 7;
+reg_key g_roots[k_root_count];
+const char* g_root_names[k_root_count] = {
+    "HKEY_CLASSES_ROOT",      "HKEY_CURRENT_USER",
+    "HKEY_LOCAL_MACHINE",     "HKEY_USERS",
+    "HKEY_PERFORMANCE_DATA",  "HKEY_CURRENT_CONFIG",
+    "HKEY_DYN_DATA"};
+// Windows' predefined key values (winreg.h). Note 0x80000004 is
+// HKEY_PERFORMANCE_DATA and 0x80000005 is HKEY_CURRENT_CONFIG -- the two are
+// easy to swap, and swapping them makes every HKCC consumer fail with 6.
+const u32 g_root_handles[k_root_count] = {
+    0x80000000u, 0x80000001u, 0x80000002u, 0x80000003u,
+    0x80000004u, 0x80000005u, 0x80000006u};
 
 reg_key* g_open_keys[REG_MAX_HANDLES];
 u32 g_handle_count = 0;
-// the root handles are 0x80000000..0x80000004 (Windows' fixed values), so
-// opened keys must start above them or a handle would mean two things
+// the predefined handles occupy 0x80000000..0x80000006 (plus the unused
+// 0x80000007..0x800000FF pseudo-handle space), so opened keys start at
+// 0x80000100 and never alias a predefined key
 constexpr u32 REG_FIRST_HANDLE = 0x80000100u;
 
 u16 g_hive_path[260] = {0};
@@ -242,7 +255,7 @@ reg_key* open_path(reg_key* root, const char* path, bool create) {
 reg_key* root_for_handle(u64 h) {
   // Win64 predefined HKEYs are signed LONG constants widened to pointers.
   // Also accept the zero-extended form used by 32-bit guests.
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < k_root_count; ++i) {
     const u64 root = g_root_handles[i];
     if (h == root || h == (0xffffffff00000000ULL | root))
       return &g_roots[i];
@@ -478,7 +491,7 @@ void write_hive() {
   FILE* f = fopen(tmp.c_str(), "wb");
   if (!f) return;  // keep g_hive_dirty: a later flush retries
   bool ok = fprintf(f, "# tiramisu registry hive v1\n") >= 0;
-  for (int i = 0; ok && i < 5; ++i) {
+  for (int i = 0; ok && i < k_root_count; ++i) {
     // Explicit stack, unbounded: the old 64-entry stack silently dropped
     // subtrees (and their values) once a root grew past it.
     std::vector<reg_key*> stack;
@@ -618,7 +631,7 @@ void seed_registry() {
 void load_hive() {
   if (g_hive_loaded) return;
   g_hive_loaded = true;
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < k_root_count; ++i) {
     memset(&g_roots[i], 0, sizeof(g_roots[i]));
     snprintf(g_roots[i].name, sizeof(g_roots[i].name), "%s", g_root_names[i]);
     g_roots[i].is_root = true;
@@ -656,7 +669,7 @@ void load_hive() {
     const char* data_s = f[5];
     if (!root_name || !path || !vname || !type_s || !data_s) continue;
     int ri = -1;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < k_root_count; ++i)
       if (strcmp(g_root_names[i], root_name) == 0) ri = i;
     if (ri < 0) continue;
     reg_key* key = open_path(&g_roots[ri], path, true);

@@ -15,9 +15,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -35,6 +38,7 @@ struct cover_entry {
   uint64_t version = 0;
   bool attempted_net = false;
   std::string disk_path;
+  uint64_t last_used = 0;  // LRU stamp for the bounded cache (issue #29)
 };
 
 struct fetch_job {
@@ -47,6 +51,7 @@ struct fetch_job {
 };
 
 std::mutex g_mu;
+std::condition_variable g_cv;
 std::string g_covers_dir;
 std::unordered_map<std::string, cover_entry> g_cache;
 std::unordered_map<std::string, cover_entry> g_hero_cache;
@@ -60,6 +65,26 @@ std::set<std::string> g_queued;
 std::set<std::string> g_portrait_queued;
 std::deque<fetch_job> g_jobs;
 std::atomic<bool> g_worker_started{false};
+std::atomic<bool> g_cancelled{false};
+std::atomic<bool> g_foreground{true};
+std::atomic<uint64_t> g_inflight_encoded{0};
+
+// Issue #29: bounded art state. Requests are registered with a library order
+// index and only promoted to the worker when their row is drawn (visible) or
+// is within kPrefetchLookahead of a drawn row. Nothing fetches the whole
+// library at startup and nothing decoded stays resident past the budgets in
+// cover_policy (128 MB decoded / 64 MB encoded / 256 entries).
+constexpr size_t kMaxQueuedJobs = 512;
+constexpr size_t kMaxPending = 8192;
+constexpr size_t kMaxHot = 1024;
+uint64_t g_decoded_total = 0;
+uint64_t g_entry_total = 0;
+uint64_t g_cache_ticks = 0;
+std::map<size_t, fetch_job> g_pending;                  // order -> deferred job
+std::unordered_map<std::string, size_t> g_order;        // key -> library order
+std::unordered_map<std::string, size_t> g_hot_order;    // visible key -> order
+std::set<std::string> g_hot;                            // visible keys
+size_t g_next_order = 0;
 
 std::string lower_key(const std::string& s) {
   std::string out;
@@ -114,22 +139,37 @@ bool read_file_bytes(const std::string& path, std::vector<uint8_t>* out) {
   return n > 16;
 }
 
+// Decode to premultiplied BGRA. `why` (optional) receives a stable reason
+// string on failure so every caller can log
+//   cover_art: <appid> decode failed: <reason>
+// instead of silently dropping a bad image.
 bool decode_to_bgra(const uint8_t* data, size_t len,
                     std::vector<uint8_t>* out_bgra, unsigned* out_w,
-                    unsigned* out_h) {
+                    unsigned* out_h, const char** why = nullptr) {
+  auto fail = [why](const char* reason) {
+    if (why) *why = reason;
+    return false;
+  };
+  if (!data || len < 16) return fail("missing or truncated data");
   int w = 0, h = 0, ch = 0;
-  if (!stbi_info_from_memory(data,int(len),&w,&h,&ch) || w<=0 || h<=0 || w>4096 || h>4096)
-    return false;
-  unsigned char* rgba =
-      stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4);
-  if (!rgba || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
-    if (rgba) stbi_image_free(rgba);
-    return false;
+  if (!stbi_info_from_memory(data, (int)len, &w, &h, &ch) || w <= 0 || h <= 0)
+    return fail("unrecognized image format");
+  const uint64_t px_count = (uint64_t)w * (uint64_t)h;
+  // Budget guard before allocating: one oversized image must never consume
+  // the cache budget or spike host memory (issue #29).
+  if (w > 4096 || h > 4096 ||
+      px_count * 4 > cover_policy::kMaxEntryDecodedBytes)
+    return fail("dimensions exceed decode budget");
+  unsigned char* rgba = stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4);
+  if (!rgba) return fail("decoder allocation failed");
+  if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+    stbi_image_free(rgba);
+    return fail("dimensions out of range");
   }
-  const size_t px_count = (size_t)w * (size_t)h;
-  out_bgra->resize(px_count * 4);
+  const size_t pixels = (size_t)w * (size_t)h;
+  out_bgra->resize(pixels * 4);
   uint8_t* dst = out_bgra->data();
-  for (size_t i = 0; i < px_count; ++i) {
+  for (size_t i = 0; i < pixels; ++i) {
     const uint8_t r = rgba[i * 4 + 0];
     const uint8_t g = rgba[i * 4 + 1];
     const uint8_t b = rgba[i * 4 + 2];
@@ -145,6 +185,13 @@ bool decode_to_bgra(const uint8_t* data, size_t len,
   return true;
 }
 
+void log_decode_failure(const char* label, const char* reason) {
+  if (!label || !reason) return;
+  char msg[256];
+  snprintf(msg, sizeof(msg), "cover_art: %s decode failed: %s", label, reason);
+  log_line(msg);
+}
+
 bool http_get_bytes(const std::string& url, std::vector<uint8_t>* out) {
   try {
     using namespace winrt::Windows::Web::Http;
@@ -153,9 +200,25 @@ bool http_get_bytes(const std::string& url, std::vector<uint8_t>* out) {
     auto resp = http.GetAsync(winrt::Windows::Foundation::Uri(u8to16(url))).get();
     if (!resp.IsSuccessStatusCode()) return false;
     IBuffer buf = resp.Content().ReadAsBufferAsync().get();
-    if (buf.Length() < 128 || buf.Length() > 12 * 1024 * 1024) return false;
+    const uint64_t blen = buf.Length();
+    if (blen < 128 || blen > 12 * 1024 * 1024) return false;
+    // Issue #29 encoded budget: never hold more than kEncodedBudgetBytes of
+    // image data while downloading/decoding across the worker.
+    if (g_inflight_encoded.load() + blen > cover_policy::kEncodedBudgetBytes) {
+      char msg[192];
+      snprintf(msg, sizeof(msg),
+               "cover_art: %s skipped: encoded budget full (%llu bytes in flight)",
+               url.c_str(), (unsigned long long)g_inflight_encoded.load());
+      log_line(msg);
+      return false;
+    }
+    g_inflight_encoded.fetch_add(blen);
+    struct inflight_guard {
+      uint64_t n;
+      ~inflight_guard() { g_inflight_encoded.fetch_sub(n); }
+    } guard{blen};
     DataReader dr = DataReader::FromBuffer(buf);
-    out->resize(buf.Length());
+    out->resize((size_t)blen);
     dr.ReadBytes(*out);
     return true;
   } catch (...) {
@@ -219,37 +282,105 @@ std::string clean_search_name(const std::string& raw) {
   return s;
 }
 
-void store_decoded_entry(std::unordered_map<std::string, cover_entry>& cache,
+// --- Bounded cache accounting (issue #29) ----------------------------------
+void erase_cached(std::unordered_map<std::string, cover_entry>& cache,
+                  const std::string& key) {
+  auto it = cache.find(key);
+  if (it == cache.end()) return;
+  g_decoded_total -= it->second.bgra.size();
+  --g_entry_total;
+  cache.erase(it);
+}
+
+// Caller holds g_mu. Evict the least-recently-used entry across the three
+// main art caches until both the decoded byte budget and the entry cap hold.
+void enforce_cache_budgets_locked() {
+  while ((g_entry_total > cover_policy::kMaxCacheEntries ||
+          g_decoded_total > cover_policy::kDecodedBudgetBytes) &&
+         g_entry_total > 0) {
+    std::unordered_map<std::string, cover_entry>* victim_cache = nullptr;
+    std::string victim_key;
+    uint64_t victim_stamp = ~0ull;
+    for (auto* c : {&g_cache, &g_hero_cache, &g_portrait_cache}) {
+      for (const auto& kv : *c) {
+        if (kv.second.last_used < victim_stamp) {
+          victim_stamp = kv.second.last_used;
+          victim_cache = c;
+          victim_key = kv.first;
+        }
+      }
+    }
+    if (!victim_cache) break;
+    erase_cached(*victim_cache, victim_key);
+  }
+}
+
+// Insert or refresh one decoded entry, then bound the whole cache set.
+void cache_store(std::unordered_map<std::string, cover_entry>& cache,
+                 const std::string& key_name, std::vector<uint8_t> bgra,
+                 unsigned w, unsigned h, const std::string& disk_path) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (bgra.size() > cover_policy::kMaxEntryDecodedBytes) return;
+  const std::string k = lower_key(key_name);
+  auto it = cache.find(k);
+  if (it != cache.end()) {
+    g_decoded_total -= it->second.bgra.size();
+    it->second.bgra = std::move(bgra);
+    it->second.w = w;
+    it->second.h = h;
+    it->second.version++;
+    it->second.last_used = ++g_cache_ticks;
+    if (!disk_path.empty()) it->second.disk_path = disk_path;
+    g_decoded_total += it->second.bgra.size();
+  } else {
+    cover_entry e;
+    e.bgra = std::move(bgra);
+    e.w = w;
+    e.h = h;
+    e.version = 1;
+    e.disk_path = disk_path;
+    e.last_used = ++g_cache_ticks;
+    g_decoded_total += e.bgra.size();
+    ++g_entry_total;
+    cache.emplace(k, std::move(e));
+  }
+  enforce_cache_budgets_locked();
+}
+
+bool store_decoded_entry(std::unordered_map<std::string, cover_entry>& cache,
                          const std::string& key_name, const uint8_t* raw,
-                         size_t raw_len, const std::string& disk_path) {
+                         size_t raw_len, const std::string& disk_path,
+                         const char* label) {
   std::vector<uint8_t> bgra;
   unsigned w = 0, h = 0;
-  if (!decode_to_bgra(raw, raw_len, &bgra, &w, &h)) return;
-  std::lock_guard<std::mutex> lk(g_mu);
-  auto& e = cache[lower_key(key_name)];
-  e.bgra = std::move(bgra);
-  e.w = w;
-  e.h = h;
-  e.version++;
-  if (!disk_path.empty()) e.disk_path = disk_path;
+  const char* why = nullptr;
+  if (!decode_to_bgra(raw, raw_len, &bgra, &w, &h, &why)) {
+    log_decode_failure(label, why ? why : "unknown");
+    return false;
+  }
+  cache_store(cache, key_name, std::move(bgra), w, h, disk_path);
+  return true;
 }
 
 void store_decoded_cover(const std::string& game_name, const uint8_t* raw,
-                         size_t raw_len, const std::string& disk_path) {
-  store_decoded_entry(g_cache, game_name, raw, raw_len, disk_path);
+                         size_t raw_len, const std::string& disk_path,
+                         const char* label) {
+  store_decoded_entry(g_cache, game_name, raw, raw_len, disk_path, label);
 }
 
 void store_decoded_hero(const std::string& game_name, const uint8_t* raw,
-                        size_t raw_len, const std::string& disk_path) {
-  store_decoded_entry(g_hero_cache, game_name, raw, raw_len, disk_path);
+                        size_t raw_len, const std::string& disk_path,
+                        const char* label) {
+  store_decoded_entry(g_hero_cache, game_name, raw, raw_len, disk_path, label);
 }
 
 void store_decoded_portrait(const std::string& key, const uint8_t* raw,
-                            size_t raw_len, const std::string& disk_path) {
-  store_decoded_entry(g_portrait_cache, key, raw, raw_len, disk_path);
+                            size_t raw_len, const std::string& disk_path,
+                            const char* label) {
+  store_decoded_entry(g_portrait_cache, key, raw, raw_len, disk_path, label);
 }
 
-bool try_load_local_portrait(const std::string& key) {
+bool try_load_local_portrait(const std::string& key, const char* label) {
   std::string covers_dir;
   {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -264,7 +395,7 @@ bool try_load_local_portrait(const std::string& key) {
   for (const auto& p : candidates) {
     std::vector<uint8_t> bytes;
     if (read_file_bytes(p, &bytes)) {
-      store_decoded_portrait(key, bytes.data(), bytes.size(), p);
+      store_decoded_portrait(key, bytes.data(), bytes.size(), p, label);
       return true;
     }
   }
@@ -272,7 +403,7 @@ bool try_load_local_portrait(const std::string& key) {
 }
 
 bool try_load_local_cover(const std::string& game_name,
-                          const std::string& game_dir) {
+                          const std::string& game_dir, const char* label) {
   std::string covers_dir;
   {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -294,7 +425,7 @@ bool try_load_local_cover(const std::string& game_name,
   for (const auto& p : candidates) {
     std::vector<uint8_t> bytes;
     if (read_file_bytes(p, &bytes)) {
-      store_decoded_cover(game_name, bytes.data(), bytes.size(), p);
+      store_decoded_cover(game_name, bytes.data(), bytes.size(), p, label);
       return true;
     }
   }
@@ -302,7 +433,7 @@ bool try_load_local_cover(const std::string& game_name,
 }
 
 bool try_load_local_hero(const std::string& game_name,
-                         const std::string& game_dir) {
+                         const std::string& game_dir, const char* label) {
   std::string covers_dir;
   {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -323,7 +454,7 @@ bool try_load_local_hero(const std::string& game_name,
   for (const auto& p : candidates) {
     std::vector<uint8_t> bytes;
     if (read_file_bytes(p, &bytes)) {
-      store_decoded_hero(game_name, bytes.data(), bytes.size(), p);
+      store_decoded_hero(game_name, bytes.data(), bytes.size(), p, label);
       return true;
     }
   }
@@ -339,11 +470,16 @@ void load_wordmark(const fetch_job& job) {
     dir = g_covers_dir;
   }
   const std::string path = dir.empty() ? "" : dir + "\\" + sanitize_key(job.game_name) + "_logo.png";
+  const std::string label = job.appid ? std::to_string(job.appid) : job.game_name;
   std::vector<uint8_t> raw;
   const auto decode = [&](const std::string& source) {
     std::vector<uint8_t> pixels;
     unsigned w = 0, h = 0;
-    if (!decode_to_bgra(raw.data(), raw.size(), &pixels, &w, &h) || !w || !h) return false;
+    const char* why = nullptr;
+    if (!decode_to_bgra(raw.data(), raw.size(), &pixels, &w, &h, &why) || !w || !h) {
+      log_decode_failure(label.c_str(), why ? why : "empty logo");
+      return false;
+    }
     // Box-filter premultiplied pixels so thin logo strokes survive reduction.
     const unsigned stride = std::max({1u, (w + 767) / 768, (h + 383) / 384});
     const unsigned dw = (w + stride - 1) / stride, dh = (h + stride - 1) / stride;
@@ -425,8 +561,14 @@ void load_gallery(uint32_t appid) {
         if (!host.ends_with(".steamstatic.com") && !host.ends_with(".steamcontent.com")) continue;
         std::vector<uint8_t> raw;
         cover_entry shot;
-        if (!http_get_bytes(url,&raw) || !decode_to_bgra(raw.data(),raw.size(),&shot.bgra,&shot.w,&shot.h)
-            || shot.w>1280 || shot.h>800) continue;
+        const char* why = nullptr;
+        if (!http_get_bytes(url, &raw)) continue;
+        if (!decode_to_bgra(raw.data(), raw.size(), &shot.bgra, &shot.w, &shot.h,
+                            &why)) {
+          log_decode_failure(id.c_str(), why ? why : "unknown");
+          continue;
+        }
+        if (shot.w > 1280 || shot.h > 800) continue;
         std::lock_guard<std::mutex> lk(g_mu);
         if (gallery_id != appid) return;
         shot.version = ++gallery_version;
@@ -438,27 +580,83 @@ void load_gallery(uint32_t appid) {
   if (gallery_id == appid) gallery_loading = false;
 }
 
-void cover_worker_loop() {
-  winrt::init_apartment(winrt::apartment_type::multi_threaded);
-  while (true) {
-    fetch_job job;
-    {
-      std::lock_guard<std::mutex> lk(g_mu);
-      if (g_jobs.empty()) {
-        g_worker_started = false;
-        return;
-      }
-      job = std::move(g_jobs.front());
-      g_jobs.pop_front();
-    }
+// --- Worker scheduling (issue #29) ----------------------------------------
+void cover_worker_loop();
 
-    if (job.gallery) { load_gallery(job.appid); continue; }
-    if (job.logo) {
-      load_wordmark(job);
-      continue;
+void ensure_worker() {
+  if (!g_worker_started.exchange(true))
+    std::thread(cover_worker_loop).detach();
+}
+
+bool art_cancelled() { return g_cancelled.load(); }
+
+std::string job_label(const fetch_job& job) {
+  return job.appid ? std::to_string(job.appid) : job.game_name;
+}
+
+// Caller holds g_mu. Mark a row visible and promote it plus its lookahead
+// neighbours from the deferred registry into the worker queue. Rows far from
+// the viewport stay deferred, so a 1,200+ library never floods the queue.
+size_t promote_visible_locked(const std::string& key) {
+  if (key.empty()) return 0;
+  auto oit = g_order.find(key);
+  if (oit == g_order.end()) return 0;
+  const size_t order = oit->second;
+  g_hot.insert(key);
+  g_hot_order[key] = order;
+  if (g_hot_order.size() > kMaxHot) {
+    g_hot.clear();
+    g_hot_order.clear();
+    g_hot.insert(key);
+    g_hot_order[key] = order;
+  }
+  std::vector<size_t> orders;
+  orders.reserve(g_hot_order.size());
+  for (const auto& kv : g_hot_order) orders.push_back(kv.second);
+  std::sort(orders.begin(), orders.end());
+
+  const size_t reach = cover_policy::kPrefetchLookahead;
+  size_t promoted = 0;
+  for (size_t hot : orders) {
+    const size_t lo = hot > reach ? hot - reach : 0;
+    const size_t hi = hot + reach;
+    auto it = g_pending.lower_bound(lo);
+    while (it != g_pending.end() && it->first <= hi) {
+      if (g_jobs.size() >= kMaxQueuedJobs) {
+        char msg[192];
+        snprintf(msg, sizeof(msg),
+                 "cover_art: %s skipped: job queue full (%zu queued)",
+                 it->second.game_name.c_str(), g_jobs.size());
+        log_line(msg);
+      } else {
+        g_jobs.push_back(std::move(it->second));
+        ++promoted;
+      }
+      it = g_pending.erase(it);
     }
-    if (job.portrait) {
-      if (try_load_local_portrait(job.game_name)) continue;
+  }
+  if (promoted) g_cv.notify_all();
+  return promoted;
+}
+
+// Caller holds g_mu. Record an on-screen access: refresh LRU stamps and admit
+// any deferred work for this row and its neighbours.
+size_t note_visible_locked(const std::string& key) {
+  if (key.empty()) return 0;
+  auto c = g_cache.find(key);
+  if (c != g_cache.end()) c->second.last_used = ++g_cache_ticks;
+  auto hc = g_hero_cache.find(key);
+  if (hc != g_hero_cache.end()) hc->second.last_used = ++g_cache_ticks;
+  auto pc = g_portrait_cache.find(key);
+  if (pc != g_portrait_cache.end()) pc->second.last_used = ++g_cache_ticks;
+  return promote_visible_locked(key);
+}
+
+void execute_fetch_job(const fetch_job& job) {
+  if (art_cancelled()) return;
+  if (job.portrait) {
+    const std::string label = job_label(job);
+    if (try_load_local_portrait(job.game_name, label.c_str())) return;
       if (job.appid > 0 && job.appid != 480) {
         const std::string id_s = std::to_string(job.appid);
         const std::string purls[2] = {
@@ -488,7 +686,7 @@ void cover_worker_loop() {
             }
           }
           store_decoded_portrait(job.game_name, img_bytes.data(),
-                                 img_bytes.size(), save_path);
+                                 img_bytes.size(), save_path, label.c_str());
           char msg[192];
           snprintf(msg, sizeof(msg),
                    "cover_art: fetched portrait %s (appid=%u, %zu bytes)",
@@ -496,12 +694,16 @@ void cover_worker_loop() {
           log_line(msg);
         }
       }
-      continue;
+      return;
     }
 
-    const bool have_cover = try_load_local_cover(job.game_name, job.game_dir);
-    const bool have_hero = try_load_local_hero(job.game_name, job.game_dir);
-    if (have_cover && have_hero) continue;
+    if (art_cancelled()) return;
+    const std::string label = job_label(job);
+    const bool have_cover =
+        try_load_local_cover(job.game_name, job.game_dir, label.c_str());
+    const bool have_hero =
+        try_load_local_hero(job.game_name, job.game_dir, label.c_str());
+    if (have_cover && have_hero) return;
 
     // Resolve Steam AppID (ignore 0 and Spacewar 480 placeholder)
     uint32_t resolved_id = (job.appid > 0 && job.appid != 480) ? job.appid : 0;
@@ -654,8 +856,9 @@ void cover_worker_loop() {
             fclose(f);
           }
         }
+        if (art_cancelled()) return;
         store_decoded_cover(job.game_name, img_bytes.data(), img_bytes.size(),
-                            save_path);
+                            save_path, label.c_str());
         char msg[192];
         snprintf(msg, sizeof(msg),
                  "cover_art: fetched card %s (appid=%u, %zu bytes)",
@@ -710,8 +913,9 @@ void cover_worker_loop() {
             fclose(f);
           }
         }
+        if (art_cancelled()) return;
         store_decoded_hero(job.game_name, hero_bytes.data(), hero_bytes.size(),
-                           save_path);
+                           save_path, label.c_str());
         char msg[192];
         snprintf(msg, sizeof(msg),
                  "cover_art: fetched HD hero %s (appid=%u, %zu bytes)",
@@ -719,6 +923,43 @@ void cover_worker_loop() {
         log_line(msg);
       }
     }
+}
+
+void cover_worker_loop() {
+  winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  std::unique_lock<std::mutex> lk(g_mu);
+  for (;;) {
+    if (g_cancelled.load()) {
+      g_cancelled = false;
+      g_worker_started = false;
+      return;
+    }
+    if (g_jobs.empty()) {
+      // No runnable work: wait briefly for a visibility change to promote a
+      // deferred row, then retire so we do not spin on a large library.
+      g_cv.wait_for(lk, std::chrono::milliseconds(250),
+                    [&] { return !g_jobs.empty() || g_cancelled.load(); });
+      if (g_jobs.empty()) {
+        g_worker_started = false;
+        return;
+      }
+    }
+    if (g_cancelled.load()) {
+      g_cancelled = false;
+      g_worker_started = false;
+      return;
+    }
+    fetch_job job = std::move(g_jobs.front());
+    g_jobs.pop_front();
+    lk.unlock();
+    if (job.gallery) {
+      load_gallery(job.appid);
+    } else if (job.logo) {
+      load_wordmark(job);
+    } else {
+      execute_fetch_job(job);
+    }
+    lk.lock();
   }
 }
 
@@ -735,6 +976,43 @@ void cover_art_reset_queue() {
   g_title_sources.clear();
   g_requested_titles.clear();
   g_portrait_cache.clear();
+  // Issue #29: also drop deferred work and the budget accounting.
+  g_jobs.clear();
+  g_pending.clear();
+  g_order.clear();
+  g_hot.clear();
+  g_hot_order.clear();
+  g_next_order = 0;
+  g_decoded_total = 0;
+  g_entry_total = 0;
+  g_cache_ticks = 0;
+  g_cv.notify_all();
+}
+
+// Stop queued/in-flight work and free cached pixels immediately. Deferred
+// metadata (order/pending) stays so the visible window resumes fetching when
+// the app returns to the foreground; only memory-heavy state is released.
+void cover_art_cancel_all() {
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_cancelled = true;
+    g_jobs.clear();
+    g_cache.clear();
+    g_hero_cache.clear();
+    g_portrait_cache.clear();
+    g_wordmarks.clear();
+    gallery_id = 0;
+    gallery_frames.clear();
+    gallery_loading = false;
+    g_decoded_total = 0;
+    g_entry_total = 0;
+  }
+  g_cv.notify_all();
+}
+
+void cover_art_set_foreground(bool foreground) {
+  const bool was = g_foreground.exchange(foreground);
+  if (!foreground && was) cover_art_cancel_all();
 }
 
 void cover_art_init(const std::string& state_dir) {
@@ -747,50 +1025,53 @@ void cover_art_request(const std::string& game_name,
                        const std::string& game_dir, uint32_t steam_appid) {
   if (game_name.empty()) return;
   const std::string key = lower_key(game_name);
-  {
-    std::lock_guard<std::mutex> lk(g_mu);
-    if (!game_dir.empty() && !g_title_sources.count(key))
-      g_title_sources.emplace(key, fetch_job{game_name, game_dir, steam_appid, false, true});
-    auto it = g_cache.find(key);
-    auto hit = g_hero_cache.find(key);
-    if (it != g_cache.end() && !it->second.bgra.empty() &&
-        hit != g_hero_cache.end() && !hit->second.bgra.empty())
-      return;
-    if (g_queued.count(key)) return;
-    g_queued.insert(key);
+  std::lock_guard<std::mutex> lk(g_mu);
+  if (!game_dir.empty() && !g_title_sources.count(key))
+    g_title_sources.emplace(key, fetch_job{game_name, game_dir, steam_appid, false, true});
+  auto it = g_cache.find(key);
+  auto hit = g_hero_cache.find(key);
+  if (it != g_cache.end() && !it->second.bgra.empty() &&
+      hit != g_hero_cache.end() && !hit->second.bgra.empty())
+    return;
+  if (g_queued.count(key)) return;  // registered once per session
+  g_queued.insert(key);
+  if (!g_order.count(key)) g_order[key] = g_next_order++;
+  const size_t order = g_order[key];
+  if (g_pending.count(order)) return;
+  if (g_pending.size() >= kMaxPending) {
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "cover_art: %s skipped: deferred registry full (%zu)",
+             game_name.c_str(), g_pending.size());
+    log_line(msg);
+    return;
   }
-  // Fast synchronous disk check for both card & HD hero
-  const bool local_cov = try_load_local_cover(game_name, game_dir);
-  const bool local_hero = try_load_local_hero(game_name, game_dir);
-  if (local_cov && local_hero) return;
-
-  {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_jobs.push_back({game_name, game_dir, steam_appid, false});
-  }
-  if (!g_worker_started.exchange(true)) {
-    std::thread(cover_worker_loop).detach();
-  }
+  // Deferred, not fetched: the row is promoted to the worker only when it is
+  // drawn (see note_visible_locked) or is within kPrefetchLookahead of a
+  // drawn row. Nothing here touches the disk or network on the caller thread.
+  g_pending.emplace(order, fetch_job{game_name, game_dir, steam_appid, false});
 }
 
 void cover_art_request_portrait(const std::string& key_in, uint32_t steam_appid) {
   if (key_in.empty()) return;
   const std::string key = lower_key(key_in);
-  {
-    std::lock_guard<std::mutex> lk(g_mu);
-    auto it = g_portrait_cache.find(key);
-    if (it != g_portrait_cache.end() && !it->second.bgra.empty()) return;
-    if (g_portrait_queued.count(key)) return;
-    g_portrait_queued.insert(key);
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto it = g_portrait_cache.find(key);
+  if (it != g_portrait_cache.end() && !it->second.bgra.empty()) return;
+  if (g_portrait_queued.count(key)) return;
+  g_portrait_queued.insert(key);
+  if (!g_order.count(key)) g_order[key] = g_next_order++;
+  const size_t order = g_order[key];
+  if (g_pending.count(order)) return;
+  if (g_pending.size() >= kMaxPending) {
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "cover_art: %s skipped: deferred registry full (%zu)",
+             key_in.c_str(), g_pending.size());
+    log_line(msg);
+    return;
   }
-  if (try_load_local_portrait(key_in)) return;
-  {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_jobs.push_back({key_in, {}, steam_appid, true});
-  }
-  if (!g_worker_started.exchange(true)) {
-    std::thread(cover_worker_loop).detach();
-  }
+  g_pending.emplace(order, fetch_job{key_in, {}, steam_appid, true});
 }
 
 bool cover_art_save_bytes(const std::string& game_name, const uint8_t* data,
@@ -798,7 +1079,11 @@ bool cover_art_save_bytes(const std::string& game_name, const uint8_t* data,
   if (game_name.empty() || !data || len < 16) return false;
   std::vector<uint8_t> bgra;
   unsigned w = 0, h = 0;
-  if (!decode_to_bgra(data, len, &bgra, &w, &h)) return false;
+  const char* why = nullptr;
+  if (!decode_to_bgra(data, len, &bgra, &w, &h, &why)) {
+    log_decode_failure(game_name.c_str(), why ? why : "unknown");
+    return false;
+  }
 
   std::string save_path;
   {
@@ -816,43 +1101,54 @@ bool cover_art_save_bytes(const std::string& game_name, const uint8_t* data,
       fclose(f);
     }
   }
-  {
-    std::lock_guard<std::mutex> lk(g_mu);
-    auto& e = g_cache[lower_key(game_name)];
-    e.bgra = std::move(bgra);
-    e.w = w;
-    e.h = h;
-    e.version++;
-    if (!save_path.empty()) e.disk_path = save_path;
-  }
+  cache_store(g_cache, game_name, std::move(bgra), w, h, save_path);
   return true;
 }
 
 bool cover_art_get_bgra(const std::string& game_name,
                         std::vector<uint8_t>* out_bgra, unsigned* out_w,
                         unsigned* out_h, uint64_t* out_version) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  auto it = g_cache.find(lower_key(game_name));
-  if (it == g_cache.end() || it->second.bgra.empty()) return false;
-  if (out_version) *out_version = it->second.version;
-  if (out_w) *out_w = it->second.w;
-  if (out_h) *out_h = it->second.h;
-  if (out_bgra) *out_bgra = it->second.bgra;
-  return true;
+  bool ok = false;
+  size_t promoted = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const std::string key = lower_key(game_name);
+    auto it = g_cache.find(key);
+    if (it != g_cache.end() && !it->second.bgra.empty()) {
+      if (out_version) *out_version = it->second.version;
+      if (out_w) *out_w = it->second.w;
+      if (out_h) *out_h = it->second.h;
+      if (out_bgra) *out_bgra = it->second.bgra;
+      ok = true;
+    }
+    // A miss still marks the row visible, which admits its deferred fetch.
+    promoted = note_visible_locked(key);
+  }
+  if (promoted) ensure_worker();
+  return ok;
 }
 
 bool cover_art_get_portrait_bgra(const std::string& key,
                                  std::vector<uint8_t>* out_bgra,
                                  unsigned* out_w, unsigned* out_h,
                                  uint64_t* out_version) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  auto it = g_portrait_cache.find(lower_key(key));
-  if (it == g_portrait_cache.end() || it->second.bgra.empty()) return false;
-  if (out_version) *out_version = it->second.version;
-  if (out_w) *out_w = it->second.w;
-  if (out_h) *out_h = it->second.h;
-  if (out_bgra) *out_bgra = it->second.bgra;
-  return true;
+  bool ok = false;
+  size_t promoted = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const std::string k = lower_key(key);
+    auto it = g_portrait_cache.find(k);
+    if (it != g_portrait_cache.end() && !it->second.bgra.empty()) {
+      if (out_version) *out_version = it->second.version;
+      if (out_w) *out_w = it->second.w;
+      if (out_h) *out_h = it->second.h;
+      if (out_bgra) *out_bgra = it->second.bgra;
+      ok = true;
+    }
+    promoted = note_visible_locked(k);
+  }
+  if (promoted) ensure_worker();
+  return ok;
 }
 
 void cover_art_request_gallery(uint32_t appid) {
@@ -866,8 +1162,9 @@ void cover_art_request_gallery(uint32_t appid) {
     for (auto it=g_jobs.begin();it!=g_jobs.end();)
       if (it->gallery) it = g_jobs.erase(it); else ++it;
     g_jobs.push_front({{}, {}, appid, false, false, true});
+    g_cv.notify_all();
   }
-  if (!g_worker_started.exchange(true)) std::thread(cover_worker_loop).detach();
+  ensure_worker();
 }
 
 int cover_art_gallery_size(uint32_t appid) {
@@ -906,8 +1203,9 @@ void cover_art_request_wordmark(const std::string& game_name) {
       q = g_jobs.erase(q);
     }
     g_jobs.push_front(it->second);
+    g_cv.notify_all();
   }
-  if (!g_worker_started.exchange(true)) std::thread(cover_worker_loop).detach();
+  ensure_worker();
 }
 
 bool cover_art_get_wordmark_bgra(const std::string& game_name,
@@ -929,23 +1227,32 @@ bool cover_art_get_wordmark_bgra(const std::string& game_name,
 bool cover_art_get_hero_bgra(const std::string& game_name,
                              std::vector<uint8_t>* out_bgra, unsigned* out_w,
                              unsigned* out_h, uint64_t* out_version) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  const std::string key = lower_key(game_name);
-  auto hit = g_hero_cache.find(key);
-  if (hit != g_hero_cache.end() && !hit->second.bgra.empty()) {
-    if (out_version) *out_version = hit->second.version;
-    if (out_w) *out_w = hit->second.w;
-    if (out_h) *out_h = hit->second.h;
-    if (out_bgra) *out_bgra = hit->second.bgra;
-    return true;
+  bool ok = false;
+  size_t promoted = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const std::string key = lower_key(game_name);
+    auto hit = g_hero_cache.find(key);
+    if (hit != g_hero_cache.end() && !hit->second.bgra.empty()) {
+      if (out_version) *out_version = hit->second.version;
+      if (out_w) *out_w = hit->second.w;
+      if (out_h) *out_h = hit->second.h;
+      if (out_bgra) *out_bgra = hit->second.bgra;
+      ok = true;
+    } else {
+      auto it = g_cache.find(key);
+      if (it != g_cache.end() && !it->second.bgra.empty()) {
+        if (out_version) *out_version = it->second.version;
+        if (out_w) *out_w = it->second.w;
+        if (out_h) *out_h = it->second.h;
+        if (out_bgra) *out_bgra = it->second.bgra;
+        ok = true;
+      }
+    }
+    promoted = note_visible_locked(key);
   }
-  auto it = g_cache.find(key);
-  if (it == g_cache.end() || it->second.bgra.empty()) return false;
-  if (out_version) *out_version = it->second.version;
-  if (out_w) *out_w = it->second.w;
-  if (out_h) *out_h = it->second.h;
-  if (out_bgra) *out_bgra = it->second.bgra;
-  return true;
+  if (promoted) ensure_worker();
+  return ok;
 }
 
 std::string cover_art_disk_path(const std::string& game_name) {

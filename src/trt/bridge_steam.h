@@ -56,6 +56,8 @@ extern struct fake_steam_iface g_steam_gsstats_obj;
 extern struct fake_steam_iface g_steam_gamecoord_obj;
 extern struct fake_steam_iface g_steam_friends017_obj;
 extern struct fake_steam_iface g_steam_input_legacy_obj;
+extern struct fake_steam_iface g_steam_tv_obj;
+extern struct fake_steam_iface g_steam_msu_obj;
 
 // Host <-> Bridge Friends & Achievement observation (for in-game overlay & UI)
 struct trt_steam_friend_info {

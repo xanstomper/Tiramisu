@@ -254,6 +254,242 @@ std::string stem_of(const std::string& base_lower) {
   return dot == std::string::npos ? base_lower : base_lower.substr(0, dot);
 }
 
+std::string parent_directory(const std::string& path);
+
+// ---------------------------------------------------------------------------
+// Unreal Engine specifics shared by classification, payload closure, the
+// launch command line, the written profile and the settings writer. One
+// definition of "where a UE payload lives" and "which keys the synthesized
+// GameUserSettings.ini carries" keeps every caller consistent.
+// ---------------------------------------------------------------------------
+
+bool is_unreal_shipping_stem(const std::string& stem_lower) {
+  return ends_with_ci(stem_lower, "-win64-shipping") ||
+         ends_with_ci(stem_lower, "-win32-shipping") ||
+         ends_with_ci(stem_lower, "-shipping");
+}
+
+// Unreal titles ship a bootstrapper beside the real shipping binary
+// (GameLauncher.exe, Launcher.exe, ...). It never owns the engine payload.
+bool is_unreal_launcher_stem(const std::string& stem_lower) {
+  return stem_lower == "launcher" || ends_with_ci(stem_lower, "launcher") ||
+         stem_lower.find("unreallancher") != std::string::npos;
+}
+
+std::string normalized_rel(const std::string& rel) {
+  std::string out = lower_str(rel);
+  std::replace(out.begin(), out.end(), '\\', '/');
+  return out;
+}
+
+std::vector<std::string> path_components_lower(const std::string& rel) {
+  std::vector<std::string> parts;
+  std::string cur;
+  for (size_t i = 0; i <= rel.size(); ++i) {
+    const char c = i < rel.size() ? rel[i] : '/';
+    if (c == '/' || c == '\\') {
+      if (!cur.empty()) {
+        parts.push_back(lower_str(cur));
+        cur.clear();
+      }
+    } else {
+      cur += c;
+    }
+  }
+  return parts;
+}
+
+bool has_adjacent_component(const std::vector<std::string>& parts,
+                            const std::string& a, const std::string& b) {
+  for (size_t i = 0; i + 1 < parts.size(); ++i) {
+    if (parts[i] == a && parts[i + 1] == b) return true;
+  }
+  return false;
+}
+
+bool is_unreal_archive_name(const std::string& name) {
+  return ends_with_ci(name, ".pak") || ends_with_ci(name, ".utoc") ||
+         ends_with_ci(name, ".ucas");
+}
+
+struct unreal_payload_scan {
+  std::vector<std::string> archives;  // install-relative, Unreal mount order
+  bool content_paks_archives = false;
+  bool content_dir = false;
+  bool content_has_file = false;
+};
+
+// Walk at most three directory levels below the install root (the real UE
+// payload tree: Content/Paks, Engine/Content/Paks, <Project>/Content/Paks).
+// Archives deeper in unrelated folders are not engine payload. A .pak/.utoc/
+// .ucas at the top level or beside the exe (a pak-only drop with no Content
+// dir) is still valid payload; a bare top-level .pak alone is not engine
+// evidence (that stays the universal guest's job).
+unreal_payload_scan scan_unreal_payload(const std::string& base_dir,
+                                        const std::string& exe_rel) {
+  unreal_payload_scan result;
+  if (base_dir.empty()) return result;
+  namespace fs = std::filesystem;
+  const std::string exe_dir = normalized_rel(parent_directory(exe_rel));
+  struct walk_entry {
+    std::string full;
+    std::string rel;
+    int depth;
+  };
+  std::vector<walk_entry> stack;
+  stack.push_back({base_dir, {}, 0});
+  while (!stack.empty()) {
+    walk_entry cur = std::move(stack.back());
+    stack.pop_back();
+    if (cur.depth > 3) continue;
+    std::error_code ec;
+    fs::directory_iterator it(cur.full,
+                              fs::directory_options::skip_permission_denied, ec);
+    if (ec) continue;
+    for (const auto& de : it) {
+      const std::string name = de.path().filename().string();
+      if (name.empty() || name == "." || name == ".." || name == "__MACOSX")
+        continue;
+      const std::string rel = cur.rel.empty() ? name : cur.rel + "/" + name;
+      std::error_code type_ec;
+      if (de.is_directory(type_ec)) {
+        if (lower_str(name) == "content") result.content_dir = true;
+        if (cur.depth < 3)
+          stack.push_back({de.path().string(), rel, cur.depth + 1});
+        continue;
+      }
+      std::error_code file_ec;
+      if (!de.is_regular_file(file_ec)) continue;
+      const std::vector<std::string> parts = path_components_lower(rel);
+      for (const auto& part : parts) {
+        if (part == "content") {
+          result.content_has_file = true;
+          break;
+        }
+      }
+      if (!is_unreal_archive_name(name)) continue;
+      const std::vector<std::string> dir_parts(parts.begin(),
+                                               parts.size() > 0 ? parts.end() - 1
+                                                                : parts.end());
+      const bool under_content_paks =
+          has_adjacent_component(dir_parts, "content", "paks");
+      const std::string parent_norm = normalized_rel(parent_directory(rel));
+      const bool top_level =
+          dir_parts.size() <= 1 || parent_norm == exe_dir;
+      if (!under_content_paks && !top_level) continue;
+      if (under_content_paks) result.content_paks_archives = true;
+      result.archives.push_back(rel);
+    }
+  }
+  // Unreal's pak platform file mounts archives in filename order.
+  std::sort(result.archives.begin(), result.archives.end(),
+            [](const std::string& a, const std::string& b) {
+              const std::string ba = base_name_lower(a);
+              const std::string bb = base_name_lower(b);
+              if (ba != bb) return ba < bb;
+              const std::string la = lower_str(a), lb = lower_str(b);
+              if (la != lb) return la < lb;
+              return a < b;
+            });
+  return result;
+}
+
+struct unreal_setting_kv {
+  std::string key;
+  std::string value;
+};
+
+// Every key trt_engine_write_user_settings writes. The scalability block is
+// pinned Low/Medium (0 = Low, 1 = Medium) and sg.ResolutionQuality is scaled
+// to 75% so the 5 GB Dev-Mode budget is not spent on 4K buffers.
+std::vector<unreal_setting_kv> unreal_user_settings_keys(int width, int height,
+                                                         bool fullscreen) {
+  const int mode = fullscreen ? 0 : 2;  // 0 = fullscreen, 2 = windowed
+  const std::string w = std::to_string(width);
+  const std::string h = std::to_string(height);
+  const std::string m = std::to_string(mode);
+  return {
+      {"bUseVSync", "False"},
+      {"ResolutionSizeX", w},
+      {"ResolutionSizeY", h},
+      {"LastUserConfirmedResolutionSizeX", w},
+      {"LastUserConfirmedResolutionSizeY", h},
+      {"WindowPosX", "-1"},
+      {"WindowPosY", "-1"},
+      {"FullscreenMode", m},
+      {"LastConfirmedFullscreenMode", m},
+      {"PreferredFullscreenMode", m},
+      {"Version", "5"},
+      {"sg.ResolutionQuality", "75"},
+      {"sg.ViewDistanceQuality", "0"},
+      {"sg.AntiAliasingQuality", "0"},
+      {"sg.ShadowQuality", "0"},
+      {"sg.GlobalIlluminationQuality", "0"},
+      {"sg.ReflectionQuality", "0"},
+      {"sg.PostProcessQuality", "1"},
+      {"sg.TextureQuality", "1"},
+      {"sg.EffectsQuality", "1"},
+      {"sg.FoliageQuality", "0"},
+      {"sg.ShadingQuality", "0"},
+  };
+}
+
+std::string unreal_user_settings_ini(const std::vector<unreal_setting_kv>& keys) {
+  std::string out = "[/Script/Engine.GameUserSettings]\n";
+  for (const auto& kv : keys) out += kv.key + "=" + kv.value + "\n";
+  return out;
+}
+
+std::string unreal_user_settings_keylog(
+    const std::vector<unreal_setting_kv>& keys) {
+  std::string out;
+  for (const auto& kv : keys) {
+    if (!out.empty()) out += ", ";
+    out += kv.key + "=" + kv.value;
+  }
+  return out;
+}
+
+bool file_contains_d3d12_only_token(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  char buf[65536];
+  in.read(buf, sizeof(buf));
+  const size_t n = static_cast<size_t>(in.gcount());
+  const std::string text = lower_str(std::string(buf, n));
+  std::string compact;
+  compact.reserve(text.size());
+  for (char c : text) {
+    if (c == ' ' || c == '\t' || c == '\r') continue;
+    compact += c;
+  }
+  static const char* const k_tokens[] = {
+      "d3d12only=true", "d3d12only=1",
+      "requiresd3d12=true", "requiresd3d12=1",
+      "r.defaultfeature.raytracing=1", "r.raytracing=1",
+      "r.nanite=1", "r.defaultfeature.nanite=1",
+      "defaultgraphicsapi=d3d12", "preferredgraphicsapi=d3d12",
+  };
+  for (const char* token : k_tokens) {
+    if (compact.find(token) != std::string::npos) return true;
+  }
+  return false;
+}
+
+// A UE project can pin the D3D12 RHI (ray tracing, Nanite, an explicit
+// PreferredGraphicsAPI). Only then is D3D11 not available to force.
+bool unreal_project_requires_d3d12(const std::string& base_dir,
+                                   const std::vector<std::string>& files) {
+  if (base_dir.empty()) return false;
+  for (const auto& rel : files) {
+    const std::string norm = normalized_rel(rel);
+    if (norm.find("engine.ini") == std::string::npos) continue;
+    if (norm.find("config/") == std::string::npos) continue;
+    if (file_contains_d3d12_only_token(path_join(base_dir, rel))) return true;
+  }
+  return false;
+}
+
 // Import-module names (already lower-case). Substring match on the vendor
 // name; VAC is exact-stem only ("vac" as a substring false-positives on
 // unrelated modules, and user-mode VAC alone is not a kernel blocker).
@@ -537,6 +773,52 @@ bool write_profile_json(const std::string& base_dir,
           json_escape(p->default_input_mode.empty() ? "auto" : p->default_input_mode).c_str());
   fprintf(pf, "  \"screen\": { \"width\": %d, \"height\": %d, \"fullscreen\": %s },\n",
           p->screen_width, p->screen_height, p->fullscreen ? "true" : "false");
+  if (p->engine_type == TRT_ENGINE_UNREAL) {
+    // Record every Unreal-specific synthesis decision: the shipping-exe
+    // selection, the D3D11-forcing choice, the payload mount order and the
+    // full key list written into GameUserSettings.ini.
+    const unreal_payload_scan unreal_payload =
+        scan_unreal_payload(p->game_dir, p->main_exe_rel);
+    const std::string exe_stem =
+        stem_of(base_name_lower(p->main_exe_rel));
+    const bool shipping = is_unreal_shipping_stem(exe_stem);
+    const bool dx11_forced =
+        std::find(p->cmdline_args.begin(), p->cmdline_args.end(), "-dx11") !=
+        p->cmdline_args.end();
+    const bool d3d12_only =
+        std::find(p->cmdline_args.begin(), p->cmdline_args.end(), "-d3d12") !=
+        p->cmdline_args.end();
+    const bool no_hmd =
+        std::find(p->cmdline_args.begin(), p->cmdline_args.end(), "-nohmd") !=
+        p->cmdline_args.end();
+    const bool no_vsync =
+        std::find(p->cmdline_args.begin(), p->cmdline_args.end(), "-novsync") !=
+        p->cmdline_args.end();
+    fprintf(pf,
+            "  \"unreal\": { \"shipping_exe\": %s, \"d3d11_forced\": %s, "
+            "\"d3d12_only\": %s, \"no_hmd\": %s, \"no_vsync\": %s, "
+            "\"content_paks\": %s, \"mount_order\": [",
+            shipping ? "true" : "false", dx11_forced ? "true" : "false",
+            d3d12_only ? "true" : "false", no_hmd ? "true" : "false",
+            no_vsync ? "true" : "false",
+            unreal_payload.content_paks_archives ? "true" : "false");
+    for (size_t i = 0; i < unreal_payload.archives.size(); ++i) {
+      fprintf(pf, "%s\"%s\"", i ? ", " : "",
+              json_escape(unreal_payload.archives[i]).c_str());
+    }
+    const std::vector<unreal_setting_kv> keys =
+        unreal_user_settings_keys(p->screen_width, p->screen_height,
+                                  p->fullscreen);
+    fprintf(pf,
+            "], \"user_settings\": { \"config_dir\": \"Saved/Config/WindowsNoEditor\", "
+            "\"path\": \"Saved/Config/WindowsNoEditor/GameUserSettings.ini\", "
+            "\"keys\": [");
+    for (size_t i = 0; i < keys.size(); ++i) {
+      const std::string pair = keys[i].key + "=" + keys[i].value;
+      fprintf(pf, "%s\"%s\"", i ? ", " : "", json_escape(pair).c_str());
+    }
+    fprintf(pf, "] } },\n");
+  }
   fprintf(pf,
           "  \"tfx\": { \"upscale\": %s, \"mode\": \"%s\", "
           "\"internal_width\": %d, \"internal_height\": %d },\n",
@@ -1394,6 +1676,8 @@ static bool select_guest_executable(const std::string& base_dir,
       stem_low = stem_low.substr(0, stem_low.size() - 4);
     }
     std::string rel_low = lower_str(cand.rel_path);
+    std::string rel_norm = rel_low;
+    std::replace(rel_norm.begin(), rel_norm.end(), '\\', '/');
 
     // Exact name match or shipping name match
     if (!g_low.empty()) {
@@ -1401,12 +1685,21 @@ static bool select_guest_executable(const std::string& base_dir,
       if (stem_low == g_low + "-win64-shipping") cand.score += 350;
       if (stem_low.find(g_low) != std::string::npos) cand.score += 150;
     }
-    if (stem_low == "gmod" && (rel_low.find("bin/win64") != std::string::npos ||
-                               rel_low.find("bin\\win64") != std::string::npos)) {
+    // Unreal/UE5 shipping exe detection: Binaries/Win64/<Game>-Win64-Shipping.exe
+    // (or Win32). The real binary lives three levels down and owns the payload;
+    // a root-level bootstrapper must never win by depth alone.
+    if (is_unreal_shipping_stem(stem_low)) {
+      cand.score += 300;
+      if (rel_norm.find("binaries/win64/") != std::string::npos ||
+          rel_norm.find("binaries/win32/") != std::string::npos) {
+        cand.score += 300;
+      }
+    }
+    if (is_unreal_launcher_stem(stem_low)) cand.score -= 600;
+    if (stem_low == "gmod" && (rel_norm.find("bin/win64/") != std::string::npos)) {
       cand.score += 200;
     }
-    if (stem_low == "factorio" && (rel_low.find("bin/x64") != std::string::npos ||
-                                   rel_low.find("bin\\x64") != std::string::npos)) {
+    if (stem_low == "factorio" && (rel_norm.find("bin/x64/") != std::string::npos)) {
       cand.score += 200;
     }
 
@@ -1548,6 +1841,11 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
       scan_dir_recursive(base_dir, launch_dir, 0, 0, &ignored, &all_files);
     }
   }
+  // UE payload closure scans the real Content/Paks tree (three levels down),
+  // not just the executable's folder. Computed once and reused by engine
+  // classification and by the payload check below.
+  const unreal_payload_scan unreal_payload =
+      scan_unreal_payload(base_dir, chosen.rel_path);
   auto imports = collect_launch_imports(base_dir, chosen.rel_path, scan, all_files,
       override_exe ? parent_directory(chosen.full_path) : std::string{},
       mounted && mounted->disc_image, mounted ? mounted->disc_exe_dir : nullptr);
@@ -1647,15 +1945,10 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
   const bool is_fna = imp_fna || imp_monogame || imp_xna || disk_fna ||
                       (have_sig && sig.xna);
 
-  // Other engines also use .pak archives. Look for Unreal's asset layout.
-  const bool unreal_pak_layout = std::any_of(all_files.begin(), all_files.end(),
-      [](const std::string& file) {
-        if (file.size() < 4 || lower_str(file.substr(file.size() - 4)) != ".pak")
-          return false;
-        std::string relative = "/" + lower_str(file);
-        std::replace(relative.begin(), relative.end(), '\\', '/');
-        return relative.find("/content/paks/") != std::string::npos;
-      });
+  // Other engines also use .pak archives. Only the real Unreal payload layout
+  // (Content/Paks under the install root) supplies engine evidence; a bare
+  // top-level .pak on its own does not (see payload closure below).
+  const bool unreal_pak_layout = unreal_payload.content_paks_archives;
   const bool is_adobe_air =
       mod_is("adobe air.dll") || mod_is("flash.ocx") ||
       file_suffix("adobe air.dll") || file_suffix("adobe air") ||
@@ -1665,7 +1958,7 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
 
   const bool is_unreal =
       mod_prefix("ue4game") || mod_prefix("ue5game") || mod_prefix("unrealengine") ||
-      file_suffix("-win64-shipping.exe") || file_suffix("-win32-shipping.exe") ||
+      file_suffix("-shipping.exe") ||
       unreal_pak_layout || file_suffix(".utoc") || file_suffix(".ucas") ||
       aid == 3949040 ||
       (have_sig && sig.unreal);
@@ -1871,20 +2164,30 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
       out_profile->cmdline_args.push_back("-logFile");
       out_profile->cmdline_args.push_back("C:\\Temp\\unity.log");
       break;
-    case TRT_ENGINE_UNREAL:
+    case TRT_ENGINE_UNREAL: {
       out_profile->cmdline_args.push_back("-windowed");
       out_profile->cmdline_args.push_back("-ResX=" + sw);
       out_profile->cmdline_args.push_back("-ResY=" + sh);
       out_profile->cmdline_args.push_back("-NoVerifyGC");
-      if (out_profile->graphics_from_delay_imports) break;
-      if (out_profile->preferred_gfx == TRT_GFX_D3D12) {
+      // -nohmd: no HMD/VR device exists under the compositor.
+      // -novsync: frame pacing is owned by the host, not a guest swapchain.
+      out_profile->cmdline_args.push_back("-nohmd");
+      out_profile->cmdline_args.push_back("-novsync");
+      // UE5 defaults to the D3D12 RHI, which is recorded-only here. Unless the
+      // project itself pins D3D12, force the D3D11 RHI so frames actually
+      // reach the window; this also updates the profile/preflight verdict.
+      const bool d3d12_only = unreal_project_requires_d3d12(base_dir, all_files);
+      if (d3d12_only) {
+        out_profile->preferred_gfx = TRT_GFX_D3D12;
         out_profile->cmdline_args.push_back("-d3d12");
       } else if (out_profile->preferred_gfx == TRT_GFX_VULKAN) {
         out_profile->cmdline_args.push_back("-vulkan");
       } else {
+        out_profile->preferred_gfx = TRT_GFX_D3D11;
         out_profile->cmdline_args.push_back("-dx11");
       }
       break;
+    }
     case TRT_ENGINE_SOURCE: {
       out_profile->default_input_mode = "pad2kbm";
       if (aid == 70 || stem_lower == "hl") {
@@ -2000,9 +2303,28 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
         }
       }
     } else if (out_profile->engine_type == TRT_ENGINE_UNREAL) {
-      if (!file_suffix(".pak") && !file_suffix(".utoc") && !file_suffix(".ucas") &&
-          find_dir(list_child_dirs(base_dir), "Content").empty()) {
-        add_missing("Content/Paks/*.pak (Unreal assets)");
+      // Payload closure: real Content/Paks tree (three levels down), or a
+      // top-level/next-to-exe .pak/.utoc/.ucas drop with no Content dir.
+      if (!unreal_payload.archives.empty()) {
+        std::string order;
+        const size_t shown = std::min<size_t>(unreal_payload.archives.size(), 8);
+        for (size_t i = 0; i < shown; ++i) {
+          order += (i ? ", " : "") + unreal_payload.archives[i];
+        }
+        if (unreal_payload.archives.size() > shown) {
+          order += " (+" + std::to_string(unreal_payload.archives.size() - shown) +
+                   " more)";
+        }
+        trt_core_log(("synthesizer: Unreal pak mount order for " + game_name +
+                      ": " + order)
+                         .c_str());
+      } else if (unreal_payload.content_dir && unreal_payload.content_has_file) {
+        trt_core_log("synthesizer: Unreal payload uses loose Content assets "
+                     "(no .pak/.utoc/.ucas under Content/Paks)");
+      } else {
+        add_missing(
+            "Content/Paks/*.pak|.utoc|.ucas (Unreal engine payload) "
+            "or a top-level *.pak");
       }
     } else if (out_profile->engine_type == TRT_ENGINE_FNA_XNA) {
       if (!file_suffix(".xnb") && find_dir(list_child_dirs(base_dir), "Content").empty()) {
@@ -2349,28 +2671,30 @@ extern "C" int trt_engine_write_user_settings(const trt_engine_profile* prof,
     dir = path_join(dir, "Saved");
     dir = path_join(dir, "Config");
     dir = path_join(dir, plat);
+    // WindowsNoEditor is the path packaged UE4/UE5 builds read; the legacy
+    // Windows config path is only seeded when the project already has one.
+    if (strcmp(plat, "Windows") == 0 && !dir_exists(dir)) continue;
     if (!make_dirs(dir)) continue;
     const std::string file = path_join(dir, "GameUserSettings.ini");
     // Seed defaults on first launch. The game owns the file from then on.
     FILE* f = fopen(file.c_str(), "wx");
     if (!f) continue;
-    const int w = prof->screen_width;
-    const int h = prof->screen_height;
-    const int mode = prof->fullscreen ? 0 : 2;  // 0 = fullscreen, 2 = windowed
-    const int printed = fprintf(f,
-        "[/Script/Engine.GameUserSettings]\n"
-        "bUseVSync=False\n"
-        "ResolutionSizeX=%d\nResolutionSizeY=%d\n"
-        "LastUserConfirmedResolutionSizeX=%d\nLastUserConfirmedResolutionSizeY=%d\n"
-        "WindowPosX=-1\nWindowPosY=-1\n"
-        "FullscreenMode=%d\nLastConfirmedFullscreenMode=%d\n"
-        "PreferredFullscreenMode=%d\nVersion=5\n",
-        w, h, w, h, mode, mode, mode);
-    if (fclose(f) != 0 || printed < 0) {
+    const std::vector<unreal_setting_kv> keys =
+        unreal_user_settings_keys(prof->screen_width, prof->screen_height,
+                                  prof->fullscreen);
+    const std::string body = unreal_user_settings_ini(keys);
+    const bool body_ok = fputs(body.c_str(), f) >= 0 && ferror(f) == 0;
+    const bool close_ok = fclose(f) == 0;
+    if (!body_ok || !close_ok) {
       remove(file.c_str());
       continue;
     }
-    if (out_path && out_path_cap) snprintf(out_path, out_path_cap, "%s", file.c_str());
+    // Every key written is named, with the file that received it.
+    trt_core_log(("synthesizer: GameUserSettings.ini keys for " + name + " [" +
+                  file + "]: " + unreal_user_settings_keylog(keys))
+                     .c_str());
+    if (wrote == 0 && out_path && out_path_cap)
+      snprintf(out_path, out_path_cap, "%s", file.c_str());
     ++wrote;
 
     // Ensure XInput.ForceControllerStateUpdate=1 is set in Engine.ini so
@@ -2559,6 +2883,10 @@ extern "C" int trt_engine_launch_preflight(const trt_engine_profile* prof,
               "Vulkan selected: it is translated onto D3D11, which has no host device");
       break;
     case TRT_GFX_D3D12:
+      if (prof->engine_type == TRT_ENGINE_UNREAL) {
+        note("Unreal did not accept a D3D11 route: only the D3D12 RHI "
+             "remains, which is recorded here rather than submitted");
+      }
       if (!c->d3d12_device)
         graphics_unavailable(TRT_PRE_GFX_NOT_EXECUTED,
               "D3D12 selected: command lists are recorded, not submitted - "

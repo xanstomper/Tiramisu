@@ -4,6 +4,10 @@
 // through the IAT; the VFS verifies the created directory works.
 #include "../src/trt/trt.h"
 
+// bridge_ole.cpp: plain-C CoTaskMem release. SHGetKnownFolderPath returns
+// CoTaskMem memory now, so a plain free() on it is an invalid-pointer abort.
+extern "C" void trt_cotask_free(void* p);
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -781,7 +785,7 @@ int main(int argc, char** argv) {
                  out ? w2a(out).c_str() : "(null)", cs.second);
           ++bad;
         }
-        free(out);
+        trt_cotask_free(out);
       }
       CHECK(bad == 0, "R9: FOLDERID table resolves by full GUID");
       // near-miss: same first 8 bytes, different tail -> E_FAIL

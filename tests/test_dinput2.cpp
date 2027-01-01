@@ -106,6 +106,18 @@ int main() {
   void* mouse = nullptr;
   CHECK(CreateDevice(di8, &GUID_SysMouse, &mouse, nullptr) == 0 && mouse != nullptr,
         "CreateDevice GUID_SysMouse succeeds");
+  // The system keyboard GUID resolves to the keyboard device too.
+  void* keyboard_dev = nullptr;
+  CHECK(CreateDevice(di8, &GUID_SysKeyboard, &keyboard_dev, nullptr) == 0 &&
+            keyboard_dev != nullptr,
+        "CreateDevice GUID_SysKeyboard succeeds");
+  if (keyboard_dev) {
+    u8 kstate[256] = {};
+    auto kbdGetState = (int(TRT_GUEST_ABI*)(void*, u32, void*))(*(void***)keyboard_dev)[9];
+    CHECK(kbdGetState(keyboard_dev, sizeof(kstate), kstate) == 0,
+          "keyboard GetDeviceState returns the 256-byte DIK table");
+    ((u32(TRT_GUEST_ABI*)(void*))(*(void***)keyboard_dev)[2])(keyboard_dev);
+  }
   void** mvt = mouse ? *(void***)mouse : nullptr;
   if (!mouse) { printf("\nRESULT: FAILURES\n"); return 1; }
   auto GetCaps = (int(TRT_GUEST_ABI*)(void*, void*))mvt[3];
@@ -375,6 +387,7 @@ int main() {
   // EnumEffects finds the 7 rumble-mappable types.
   struct eff_ctx { int count; } fctx{0};
   auto eff_cb = +[](const void* info, void* user) TRT_GUEST_ABI -> int {
+    (void)info;
     auto* ctx = (eff_ctx*)user;
     ++ctx->count;
     return 1;
@@ -418,6 +431,102 @@ int main() {
   };
   CHECK(EnumBySem(di8, nullptr, nullptr, (void*)sem_cb, &sctx, 0) == 0 && sctx.count >= 3,
         "EnumDevicesBySemantics walks at least 3 devices");
+
+  // ---- instance vs product GUIDs, one-controller enumeration, unplugged pad
+  {
+    struct guid_enum {
+      int pads;
+      u8 inst[2][16];
+      u8 prod[2][16];
+      int names_ok;
+    } ge{0, {}, {}, 0};
+    auto guid_cb = +[](const void* inst, void* user) TRT_GUEST_ABI -> int {
+      auto* g = (guid_enum*)user;
+      u32 dev_type = 0;
+      memcpy(&dev_type, (const u8*)inst + 36, 4);
+      if ((dev_type & 0xFFu) != 0x15u) return 1;
+      if (g->pads < 2) {
+        memcpy(g->inst[g->pads], (const u8*)inst + 4, 16);
+        memcpy(g->prod[g->pads], (const u8*)inst + 20, 16);
+        // tszProductName at +560 (UTF-16) must start with "Xbox Controller"
+        u16 w0 = 0;
+        memcpy(&w0, (const u8*)inst + 560, 2);
+        if (w0 == (u16)'X') ++g->names_ok;
+      }
+      ++g->pads;
+      return 1;
+    };
+    CHECK(EnumDevices(di8, 4 /*GAMECTRL*/, (void*)guid_cb, &ge, 0) == 0 && ge.pads == 2,
+          "EnumDevices(GAMECTRL) reports both connected pads");
+    CHECK(memcmp(ge.inst[0], ge.inst[1], 16) != 0,
+          "each pad has its own guidInstance");
+    CHECK(memcmp(ge.prod[0], ge.prod[1], 16) == 0,
+          "both pads share one guidProduct (same controller model)");
+    CHECK(memcmp(ge.inst[0], ge.prod[0], 16) != 0,
+          "guidProduct differs from guidInstance for a pad");
+    CHECK(ge.prod[0][0] == 0x5Eu && ge.prod[0][1] == 0x04u &&
+              ge.prod[0][2] == 0xFFu && ge.prod[0][3] == 0x02u,
+          "pad guidProduct carries VID 045E / PID 02FF");
+    CHECK(ge.names_ok == 2, "pad enumeration reports 'Xbox Controller' product names");
+
+    // The device's own GetDeviceInfo must agree with the enumeration entry.
+    u8 dev_info2[1080] = {};
+    *(u32*)dev_info2 = 1080;
+    auto padGetDeviceInfo = (int(TRT_GUEST_ABI*)(void*, void*))pvt[15];
+    CHECK(padGetDeviceInfo(pad, dev_info2) == 0 &&
+              memcmp((const u8*)dev_info2 + 20, ge.prod[0], 16) == 0 &&
+              memcmp((const u8*)dev_info2 + 4, ge.inst[0], 16) == 0,
+          "GetDeviceInfo reports the same instance/product pair as EnumDevices");
+    u16 prod_name0 = 0;
+    memcpy(&prod_name0, dev_info2 + 560, 2);
+    CHECK(prod_name0 == (u16)'X', "GetDeviceInfo product name matches the enum name");
+
+    // DIEDFL_FORCEFEEDBACK (0x100): only rumble-capable devices (gamepads).
+    struct ff_enum { int total, non_pad; } fe{0, 0};
+    auto ff_cb = +[](const void* inst, void* user) TRT_GUEST_ABI -> int {
+      auto* f = (ff_enum*)user;
+      u32 dev_type = 0;
+      memcpy(&dev_type, (const u8*)inst + 36, 4);
+      ++f->total;
+      if ((dev_type & 0xFFu) != 0x15u) ++f->non_pad;
+      return 1;
+    };
+    CHECK(EnumDevices(di8, 0 /*ALL*/, (void*)ff_cb, &fe, 0x100u) == 0 &&
+              fe.total == 2 && fe.non_pad == 0,
+          "EnumDevices with DIEDFL_FORCEFEEDBACK yields only gamepads");
+
+    // Unplug pad 1: it drops out of enumeration and reports disconnected.
+    void* pad1 = nullptr;
+    CHECK(CreateDevice(di8, (const guid*)ge.inst[1], &pad1, nullptr) == 0 && pad1 != nullptr,
+          "CreateDevice for pad 1 succeeds while connected");
+    auto pad1Acquire = (int(TRT_GUEST_ABI*)(void*))(*(void***)pad1)[7];
+    auto pad1State = (int(TRT_GUEST_ABI*)(void*, u32, void*))(*(void***)pad1)[9];
+    CHECK(pad1Acquire(pad1) == 0, "pad 1 acquire succeeds");
+    trt_input_pad_state_n(1, false, 0, 0, 0, 0, 0, 0, 0);
+    int pads_after = 0;
+    auto count_cb = +[](const void* inst, void* user) TRT_GUEST_ABI -> int {
+      u32 dev_type = 0;
+      memcpy(&dev_type, (const u8*)inst + 36, 4);
+      if ((dev_type & 0xFFu) == 0x15u) ++*(int*)user;
+      return 1;
+    };
+    CHECK(EnumDevices(di8, 4 /*GAMECTRL*/, (void*)count_cb, &pads_after, 0) == 0 &&
+              pads_after == 1,
+          "EnumDevices reports exactly one controller once pad 1 is unplugged");
+    CHECK(GetDeviceStatus(di8, (const guid*)ge.inst[1]) != 0,
+          "GetDeviceStatus reports pad 1 disconnected (not DI_OK)");
+    u8 joy[80] = {};
+    CHECK(pad1State(pad1, sizeof(joy), joy) == (int)0x8007006Fu,
+          "GetDeviceState on the unplugged pad returns DIERR_INPUTLOST");
+    // Re-feed pad 1 neutral state so a stale disconnected slot can never
+    // poison anything queued after us.
+    padRelease((void*)pad1);
+    trt_input_pad_state_n(1, true, 0, 0, 0, 0, 0, 0, 0);
+    pads_after = 0;
+    CHECK(EnumDevices(di8, 4 /*GAMECTRL*/, (void*)count_cb, &pads_after, 0) == 0 &&
+              pads_after == 2,
+          "EnumDevices sees both pads again after pad 1 reconnects");
+  }
 
   padRelease(pad);
   ReleaseDev(mouse);

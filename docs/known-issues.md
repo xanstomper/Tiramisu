@@ -109,9 +109,11 @@ not a guess. Rows are removed only when verified fixed on-device or in the gate.
   named — a game's own DLL (unityplayer.dll) is never called a stub.
 - **Payload closure is checked, and an exe without its engine data is named.**
   Unity needs `<stem>_Data` plus `Managed`/`Mono` (Mono) or `il2cpp_data` +
-  `GameAssembly.dll` (IL2CPP); UE needs a `.pak/.utoc/.ucas` or `Content`; XNA needs
-  `Content`/`.xnb`. A missing piece is `payload_complete: false` +
-  `missing_payload[]` in profile.json and a `payload_missing` preflight blocker.
+  `GameAssembly.dll` (IL2CPP); UE needs a `Content/Paks` tree (`.pak/.utoc/.ucas`,
+  scanned up to three levels, plus a top-level or exe-adjacent pak-only drop) or
+  loose `Content`; XNA needs `Content`/`.xnb`. A missing piece is
+  `payload_complete: false` + `missing_payload[]` in profile.json and a
+  `payload_missing` preflight blocker.
   Measured on the corpus: Cuphead and RACCOIN close; `gonext` (Unity exe + DLLs with
   no `*_Data`) is now named instead of dying in "Failed to load mono".
 - **A non-PE exe is refused, not assumed PE64.** The candidate list is walked in
@@ -152,9 +154,19 @@ not a guess. Rows are removed only when verified fixed on-device or in the gate.
   imports) is a console package, not a Win32 desktop game. The LAN dashboard and
   `tools/auto-compat.py` now flag it as unsupported instead of showing a
   misleading D3D11 badge. Tiramisu does not bypass platform or DRM checks.
-- **D3D12 execution beyond the triangle gate.** Device/queue/list/PSO/draw/fence/present
-  gate passes (`test_d3d12_triangle`); real game draw paths (descriptor tables,
-  compute, barriers) and hardware execution remain unverified.
+- **D3D12 submission (2026-12-30).** `ExecuteCommandLists` now translates the
+  recorded graphics sequence onto the host D3D11 device — topology, per-slot
+  vertex streams, R16/R32 index buffers, PSO→VS/PS bind, root signature,
+  viewport/scissor, RTV/DSV, `DrawInstanced`/`DrawIndexedInstanced`, barriers
+  as implicit ordering (named), and `Map`/`Unmap` on DEFAULT-heap **buffers**
+  via a staging shadow uploaded on `Unmap`. Anything D3D11 cannot express is
+  rejected by name with a counter (`d3d12: <op> not executable on D3D11
+  (<reason>)`), and `Map` on a default-heap **texture** is now a named
+  `E_NOTIMPL` instead of a pointer that does not match the row pitch. Still
+  recording-only: compute dispatch, bundle flattening, indirect argument
+  expansion; the per-slot vertex-range check covers slot 0 on non-indexed draws
+  only (the input-slot divisor lives in the PSO input layout). Hardware pixels
+  remain unverified — the gate asserts host counters, not a picture.
 - **Video decode** — unimplemented; built-in Bink/MF paths parse headers cleanly and skip cutscenes without soft-locks, while decoded video frames remain unavailable without a game-shipped native DLL.
 - **VFS case sensitivity** — FIXED: `trt_vfs_resolve_case_insensitive()` walks path components case-insensitively as a fallback when exact path doesn't exist. Fast path (exact match) unchanged for performance.
 - **Universal stub fallback** — NEW: unknown DLLs and missing symbols now auto-register as STUB (fail-visible, returns 0) instead of failing the import table. Games boot instead of crashing on missing exports. Calls are logged as STUB for visibility.

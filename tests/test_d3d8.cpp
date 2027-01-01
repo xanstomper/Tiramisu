@@ -68,7 +68,25 @@ void linux_release(void* base, size_t) {
       return;
     }
 }
-void linux_log(const char* line) { printf("  [trt] %s\n", line); }
+// Log capture: the backend log callback receives every trt_core_log line, so
+// the tests can assert the bridge's named log lines actually fired.
+char g_logbuf[1 << 18];
+size_t g_loglen = 0;
+void linux_log(const char* line) {
+  printf("  [trt] %s\n", line);
+  if (!line) return;
+  const size_t n = strlen(line);
+  if (g_loglen + n + 2 < sizeof(g_logbuf)) {
+    memcpy(g_logbuf + g_loglen, line, n);
+    g_loglen += n;
+    g_logbuf[g_loglen++] = '\n';
+    g_logbuf[g_loglen] = '\0';
+  }
+}
+bool log_has(const char* needle) {
+  return needle && strstr(g_logbuf, needle) != nullptr;
+}
+void log_clear() { g_loglen = 0; g_logbuf[0] = '\0'; }
 
 u8* read_file(const char* path, size_t* size) {
   FILE* f = fopen(path, "rb");
@@ -143,6 +161,7 @@ void hk_set_transform(u32 kind, const float* m, void* user) {
 }
 void hk_set_fvf(u32 fvf, void* user) { (void)fvf; (void)user; g_last_fvf = fvf; }
 void hk_set_rs(u32 state, u32 value, void* user) {
+  (void)state; (void)value;
   (void)user;
   ++g_rs_count;
 }
@@ -158,6 +177,17 @@ void hk_draw(u32 prim, d3d9_handle vb, d3d9_handle ib, u32 base_index,
   g_last_draw_prim = prim;
   g_last_draw_count = prim_count;
   if (ib) g_last_base_index = base_index;
+}
+
+int g_copy_rect_calls = 0;
+int g_last_copy_w = 0, g_last_copy_h = 0;
+void hk_copy_rect(u32 dst_handle, u32 dst_sub, int dx, int dy, u32 src_handle,
+                  u32 src_sub, int sx, int sy, int w, int h, void* user) {
+  (void)dst_handle; (void)dst_sub; (void)dx; (void)dy; (void)src_handle;
+  (void)src_sub; (void)sx; (void)sy; (void)user;
+  ++g_copy_rect_calls;
+  g_last_copy_w = w;
+  g_last_copy_h = h;
 }
 
 int failures = 0;
@@ -204,6 +234,7 @@ int main(int argc, char** argv) {
   hk.set_rs = &hk_set_rs;
   hk.set_sampler = &hk_set_sampler;
   hk.draw = &hk_draw;
+  hk.copy_rect = &hk_copy_rect;
   trt_d3d9_set_hooks(&hk);
 
   printf("tiramisu D3D8 bridge test\n");
@@ -1009,6 +1040,216 @@ int main(int argc, char** argv) {
       const int s4 = ((scene_fn)d[35])(dev);
       CHECK(s1 == 0 && s2 == E_INVALID && s3 == 0 && s4 == E_INVALID,
             "D3D8 BeginScene/EndScene reject mismatched nesting");
+
+      // ---- Legacy D3D8 hardening: named failures, palettized pitch,
+      // format-aware CPU Clear/GetFrontBuffer, and a 2x2 ARGB pattern copy ----
+      {
+        typedef int(TRT_GUEST_ABI * rsw_fn)(void*, void*);
+        log_clear();
+        CHECK(((rsw_fn)vt[3])(d3d, nullptr) == E_INVALID &&
+                  log_has("d3d8: RegisterSoftwareDevice"),
+              "Legacy8: RegisterSoftwareDevice answers INVALIDCALL + named log");
+
+        typedef int(TRT_GUEST_ABI * chk_fmt_fn)(void*, u32, u32, u32, u32, u32, u32);
+        log_clear();
+        CHECK(((chk_fmt_fn)vt[10])(d3d, 0, 1, 21, 0, 3, 0x1234) == (int)0x8876086A &&
+                  log_has("d3d8: CheckDeviceFormat(adapter_fmt=21 fmt=4660)"),
+              "Legacy8: CheckDeviceFormat unknown format logs the refusal");
+        typedef int(TRT_GUEST_ABI * chk_ms_fn)(void*, u32, u32, u32, int, u32);
+        log_clear();
+        CHECK(((chk_ms_fn)vt[11])(d3d, 0, 1, 21, 1, 4) == (int)0x8876086A &&
+                  log_has("d3d8: CheckDeviceMultiSampleType"),
+              "Legacy8: CheckDeviceMultiSampleType 4x logs the refusal");
+
+        // texture/surface view helpers
+        typedef int(TRT_GUEST_ABI * create_tex_fn)(void*, u32, u32, u32, u32, u32, u32, void**);
+        typedef int(TRT_GUEST_ABI * get_surf_fn)(void*, u32, void**);
+        typedef int(TRT_GUEST_ABI * slock_fn)(void*, void*, const void*, u32);
+        typedef int(TRT_GUEST_ABI * sunlock_fn)(void*);
+        typedef int(TRT_GUEST_ABI * img_fn)(void*, u32, u32, u32, void**);
+        typedef int(TRT_GUEST_ABI * copy_fn)(void*, void*, const void*, u32, void*, const void*);
+        typedef int(TRT_GUEST_ABI * lvl_desc_fn)(void*, u32, void*);
+        typedef u32(TRT_GUEST_ABI * rel_fn)(void*);
+
+        // 2x2 ARGB pattern: write into a 2x2 texture level, CopyRects to an
+        // image surface, read it back: all four pixels keep alpha + BGRA order
+        // and the backend copy_rect gets the real extent (not 0x0).
+        void* pt = nullptr;
+        ((create_tex_fn)d[20])(dev, 2, 2, 1, 0, 21, 1, &pt);
+        CHECK(pt != nullptr, "Legacy8: 2x2 texture created");
+        if (pt) {
+          void** tv = *(void***)pt;
+          void* srcsurf = nullptr;
+          CHECK(((get_surf_fn)tv[15])(pt, 0, &srcsurf) == 0 && srcsurf,
+                "Legacy8: GetSurfaceLevel(0) on 2x2 texture");
+          if (srcsurf) {
+            void** sv = *(void***)srcsurf;
+            u8 lr[16] = {};
+            const int lk = ((slock_fn)sv[13])(srcsurf, lr, nullptr, 0);
+            u32 pitch = 0;
+            u8* bits = nullptr;
+            memcpy(&pitch, lr, 4);
+            memcpy(&bits, lr + 8, 8);
+            const u32 c00 = 0x11223344u, c10 = 0x55667788u;
+            const u32 c01 = 0x99AABBCCu, c11 = 0xDDEEFF00u;
+            if (lk == 0 && bits && pitch == 8) {
+              memcpy(bits, &c00, 4);
+              memcpy(bits + 4, &c10, 4);
+              memcpy(bits + pitch, &c01, 4);
+              memcpy(bits + pitch + 4, &c11, 4);
+            }
+            CHECK(lk == 0 && pitch == 8 && bits, "Legacy8: 2x2 surface LockRect pitch 8");
+            ((sunlock_fn)sv[14])(srcsurf);
+
+            void* img = nullptr;
+            ((img_fn)d[27])(dev, 2, 2, 21, &img);
+            if (img) {
+              g_copy_rect_calls = 0;
+              g_last_copy_w = g_last_copy_h = 0;
+              CHECK(((copy_fn)d[28])(dev, srcsurf, nullptr, 0, img, nullptr) == 0,
+                    "Legacy8: CopyRects 2x2 texture->image OK");
+              CHECK(g_copy_rect_calls >= 1 && g_last_copy_w == 2 &&
+                        g_last_copy_h == 2,
+                    "Legacy8: CopyRects hands the backend the real 2x2 extent");
+              void** iv = *(void***)img;
+              u8 dlr[16] = {};
+              ((slock_fn)iv[13])(img, dlr, nullptr, 0);
+              u32 dpitch = 0;
+              u8* dbits = nullptr;
+              memcpy(&dpitch, dlr, 4);
+              memcpy(&dbits, dlr + 8, 8);
+              const u32 p00 = dbits ? *(const u32*)dbits : 0;
+              const u32 p10 = dbits ? *(const u32*)(dbits + 4) : 0;
+              const u32 p01 = dbits ? *(const u32*)(dbits + dpitch) : 0;
+              const u32 p11 = dbits ? *(const u32*)(dbits + dpitch + 4) : 0;
+              CHECK(p00 == c00 && p10 == c10 && p01 == c01 && p11 == c11,
+                    "Legacy8: 2x2 CopyRects preserves all 4 ARGB pixels");
+              CHECK(dbits && dbits[0] == 0x44 && dbits[1] == 0x33 &&
+                        dbits[2] == 0x22 && dbits[3] == 0x11 &&
+                        dbits[4] == 0x88 && dbits[7] == 0x55,
+                    "Legacy8: A8R8G8B8 pixels are B,G,R,A in memory (no byte swap)");
+              ((sunlock_fn)iv[14])(img);
+              ((rel_fn)(*(void***)img)[2])(img);
+            }
+            // CopyRects format mismatch is a named refusal
+            void* img21 = nullptr, *img22 = nullptr;
+            ((img_fn)d[27])(dev, 2, 2, 21, &img21);
+            ((img_fn)d[27])(dev, 2, 2, 22, &img22);
+            if (img21 && img22) {
+              log_clear();
+              CHECK(((copy_fn)d[28])(dev, img21, nullptr, 0, img22, nullptr) == E_INVALID &&
+                        log_has("CopyRects: format mismatch"),
+                    "Legacy8: CopyRects format mismatch -> named INVALIDCALL");
+            }
+            if (img21) ((rel_fn)(*(void***)img21)[2])(img21);
+            if (img22) ((rel_fn)(*(void***)img22)[2])(img22);
+            ((rel_fn)sv[2])(srcsurf);
+          }
+          ((rel_fn)tv[2])(pt);
+        }
+
+        // Palettized P8 (D3DFMT_P8 = 41): 1 byte per texel; level size and
+        // row pitch must be 1 bpp (the old path used 4 bpp and read 4x rows),
+        // and index bytes must survive CopyRects unchanged.
+        void* p8 = nullptr;
+        ((create_tex_fn)d[20])(dev, 4, 2, 1, 0, 41, 1, &p8);
+        CHECK(p8 != nullptr, "Legacy8: P8 palettized texture created");
+        if (p8) {
+          void** tv = *(void***)p8;
+          u32 pd[8] = {};
+          CHECK(((lvl_desc_fn)tv[14])(p8, 0, pd) == 0 && pd[0] == 41u &&
+                    pd[4] == 8u && pd[6] == 4u && pd[7] == 2u,
+                "Legacy8: P8 level desc is 4x2 with 8-byte level (1 bpp)");
+          void* s8 = nullptr;
+          ((get_surf_fn)tv[15])(p8, 0, &s8);
+          if (s8) {
+            void** sv = *(void***)s8;
+            u8 lr[16] = {};
+            ((slock_fn)sv[13])(s8, lr, nullptr, 0);
+            u32 pitch = 0;
+            u8* bits = nullptr;
+            memcpy(&pitch, lr, 4);
+            memcpy(&bits, lr + 8, 8);
+            const u8 idx[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+            if (bits && pitch == 4) memcpy(bits, idx, 8);
+            CHECK(pitch == 4u && bits, "Legacy8: P8 LockRect pitch = 4 (1 bpp)");
+            ((sunlock_fn)sv[14])(s8);
+            void* i8 = nullptr;
+            ((img_fn)d[27])(dev, 4, 2, 41, &i8);
+            if (i8) {
+              CHECK(((copy_fn)d[28])(dev, s8, nullptr, 0, i8, nullptr) == 0,
+                    "Legacy8: P8 CopyRects OK");
+              void** iv = *(void***)i8;
+              u8 dlr[16] = {};
+              ((slock_fn)iv[13])(i8, dlr, nullptr, 0);
+              u32 dpitch = 0;
+              u8* dbits = nullptr;
+              memcpy(&dpitch, dlr, 4);
+              memcpy(&dbits, dlr + 8, 8);
+              CHECK(dbits && dpitch == 4u && memcmp(dbits, idx, 8) == 0,
+                    "Legacy8: P8 palette index bytes survive CopyRects (pitch 4)");
+              ((sunlock_fn)iv[14])(i8);
+              ((rel_fn)(*(void***)i8)[2])(i8);
+            }
+            ((rel_fn)sv[2])(s8);
+          }
+          ((rel_fn)tv[2])(p8);
+        }
+
+        // Clear mirrors into the target CPU store; GetFrontBuffer reads it
+        // back with format conversion (A8 vertex alpha, R5G6B5 packing).
+        typedef int(TRT_GUEST_ABI * clear_fn)(void*, u32, const void*, u32, u32, float, u32);
+        typedef int(TRT_GUEST_ABI * gfb_fn)(void*, void*);
+        typedef int(TRT_GUEST_ABI * reset_fn)(void*, void*);
+        void* fbi = nullptr;
+        ((img_fn)d[27])(dev, 800, 600, 21, &fbi);
+        if (fbi) {
+          ((clear_fn)d[36])(dev, 0, nullptr, 1u, 0xFF112233u, 1.0f, 0);
+          log_clear();
+          CHECK(((gfb_fn)d[30])(dev, fbi) == 0 &&
+                    log_has("d3d8: GetFrontBuffer -> D3D_OK"),
+                "Legacy8: Clear+GetFrontBuffer OK with named log");
+          void** iv = *(void***)fbi;
+          u8 dlr[16] = {};
+          ((slock_fn)iv[13])(fbi, dlr, nullptr, 0);
+          u32 dpitch = 0;
+          u8* dbits = nullptr;
+          memcpy(&dpitch, dlr, 4);
+          memcpy(&dbits, dlr + 8, 8);
+          const u32 p0 = dbits ? *(const u32*)dbits : 0;
+          const u32 p1 = dbits ? *(const u32*)(dbits + 599 * dpitch + 799 * 4) : 0;
+          CHECK(p0 == 0xFF112233u && p1 == 0xFF112233u &&
+                    dbits && dbits[0] == 0x33 && dbits[3] == 0xFF,
+                "Legacy8: GetFrontBuffer reflects the Clear colour (BGRA bytes)");
+          ((sunlock_fn)iv[14])(fbi);
+          ((rel_fn)(*(void***)fbi)[2])(fbi);
+        }
+        // 16-bit R5G6B5 backbuffer: Clear packs the colour into 16 bits and
+        // GetFrontBuffer to a smaller 16-bit image surface keeps the packed
+        // value (0xFF/0x80/0x40 -> R5G6B5 0xFC08) without overrunning rows.
+        u32 rpp16[14] = {};
+        rpp16[0] = 16; rpp16[1] = 16; rpp16[2] = 23;
+        ((reset_fn)d[14])(dev, rpp16);
+        ((clear_fn)d[36])(dev, 0, nullptr, 1u, 0x80FF8040u, 1.0f, 0);
+        void* fb16 = nullptr;
+        ((img_fn)d[27])(dev, 4, 4, 23, &fb16);
+        if (fb16) {
+          CHECK(((gfb_fn)d[30])(dev, fb16) == 0,
+                "Legacy8: GetFrontBuffer 16-bit backbuffer -> smaller R5G6B5 dest");
+          void** iv = *(void***)fb16;
+          u8 dlr[16] = {};
+          ((slock_fn)iv[13])(fb16, dlr, nullptr, 0);
+          u32 dpitch = 0;
+          u8* dbits = nullptr;
+          memcpy(&dpitch, dlr, 4);
+          memcpy(&dbits, dlr + 8, 8);
+          const u16 px = dbits ? *(const u16*)dbits : 0;
+          CHECK(px == 0xFC08u && dpitch == 8u,
+                "Legacy8: 16-bit Clear/GetFrontBuffer packs R5G6B5 0xFC08 (pitch 8)");
+          ((sunlock_fn)iv[14])(fb16);
+          ((rel_fn)(*(void***)fb16)[2])(fb16);
+        }
+      }
     }
   }
 

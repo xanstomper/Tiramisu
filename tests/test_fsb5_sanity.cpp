@@ -4,6 +4,7 @@
 // This runs without a game: the checks are pure numbers. It exists because the
 // console heap-corruption crash that silenced Celeste lived in exactly this
 // path, and a console is not needed to prove the door is now shut.
+#include "../src/trt/audio_codecs.h"
 #include "../src/trt/bridge_fmod_studio.h"
 
 #include <cstdio>
@@ -77,6 +78,60 @@ int main() {
         "absurd channel count refused");
   check(std::strstr(sample_reason(0x3FFFFFFF, 2), "20M") != nullptr,
         "0x3FFFFFFF-frame sample refused (memory bomb)");
+
+  // --- codec mode table: 14 is XWMA, 16 is FADPCM ------------------------
+  check(std::strcmp(trt_fsb5_mode_name(TRT_FSB5_FADPCM), "FADPCM") == 0 &&
+            trt_fsb5_mode_decoded(TRT_FSB5_FADPCM) == 1,
+        "mode 16 is FADPCM and is decoded");
+  check(std::strcmp(trt_fsb5_mode_name(TRT_FSB5_VORBIS), "Vorbis") == 0 &&
+            std::strcmp(trt_fsb5_mode_name(TRT_FSB5_XWMA), "XWMA") == 0,
+        "mode 15 is Vorbis and mode 14 is XWMA");
+  check(trt_fsb5_mode_decoded(TRT_FSB5_XWMA) == 0 &&
+            trt_fsb5_mode_decoded(TRT_FSB5_OPUS) == 0,
+        "XWMA (14) and Opus (17) are named as not decoded");
+  {
+    const char* why = nullptr;
+    check(trt_fsb5_payload_sane(TRT_FSB5_XWMA, 140, 256, 1, &why) == 0 &&
+              why && std::strstr(why, "XWMA") && std::strstr(why, "no decoder"),
+          "mode 14 (XWMA) refused by name instead of decoded as FADPCM");
+  }
+
+  // --- payload envelope: bytes must be able to hold the declared frames ---
+  check(trt_fsb5_payload_sane(TRT_FSB5_FADPCM, 140, 256, 1, nullptr) == 1,
+        "FADPCM: 140 bytes carry 256 mono frames");
+  check(trt_fsb5_payload_sane(TRT_FSB5_FADPCM, 140, 256, 2, nullptr) == 0,
+        "FADPCM: one 140-byte frame cannot carry 256 stereo frames");
+  check(trt_fsb5_payload_sane(TRT_FSB5_FADPCM, 560, 512, 2, nullptr) == 1,
+        "FADPCM: 2 blocks x 2 channels (560 bytes) carry 512 stereo frames");
+  check(trt_fsb5_payload_sane(TRT_FSB5_IMAADPCM, 36, 65, 1, nullptr) == 1 &&
+            trt_fsb5_payload_sane(TRT_FSB5_IMAADPCM, 35, 65, 1, nullptr) == 0,
+        "IMA-ADPCM: 36 bytes carry 65 mono samples, 35 cannot");
+  check(trt_fsb5_payload_sane(TRT_FSB5_PCM16, 400, 100, 2, nullptr) == 1 &&
+            trt_fsb5_payload_sane(TRT_FSB5_PCM16, 399, 100, 2, nullptr) == 0,
+        "PCM16: 400 bytes carry 100 stereo frames, 399 cannot");
+  check(trt_fsb5_payload_sane(TRT_FSB5_VORBIS, 1, 1000000, 2, nullptr) == 1 &&
+            trt_fsb5_payload_sane(TRT_FSB5_MPEG, 1, 1000000, 2, nullptr) == 1,
+        "Vorbis/MPEG are variable-rate: length cannot be rejected blind");
+  {
+    const char* why = nullptr;
+    check(trt_fsb5_payload_sane(TRT_FSB5_FADPCM, 140, 512, 1, &why) == 0 &&
+              why && std::strstr(why, "cannot hold"),
+          "short FADPCM payload refused by name (declared frames win)");
+    check(trt_fsb5_payload_sane(TRT_FSB5_FADPCM, 0, 0, 1, &why) == 0 &&
+              why && std::strstr(why, "zero frames"),
+          "zero-frame FADPCM sample refused by name");
+    check(trt_fsb5_payload_sane(TRT_FSB5_FADPCM, 140, 256, 0, &why) == 0 &&
+              why && std::strstr(why, "channel"),
+          "zero-channel FADPCM sample refused by name");
+  }
+
+  // --- header: a bank that declares no sample data ------------------------
+  {
+    const char* why = nullptr;
+    check(trt_fsb5_header_sane(4, 32, 0, 0, 92, &why) == 0 && why &&
+              std::strstr(why, "no sample data"),
+          "header declaring zero data bytes refused by name");
+  }
 
   std::printf(g_failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n",
               g_failures);

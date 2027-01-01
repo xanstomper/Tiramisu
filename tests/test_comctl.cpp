@@ -14,6 +14,7 @@ extern "C" {
 int trt_bridge_register_kernel32(void);
 int trt_bridge_register_user32(void);
 int trt_bridge_register_comctl(void);
+int trt_bridge_register_comctl32(void);
 }
 
 namespace {
@@ -150,12 +151,31 @@ int main(int argc, char** argv) {
   trt_bridge_register_kernel32();
   trt_bridge_register_user32();
   trt_bridge_register_comctl();
+  // Late ICC layer (also registered from user32 in the real host): accept
+  // ICC_WIN95_CLASSES (0x00FF, includes Animate) and report record-only
+  // classes once at init instead of failing every CreateWindowEx.
+  trt_bridge_register_comctl32();
 
   printf("tiramisu comctl32 bridge test\n");
 
   // the bridge must be registered BUILTIN before the guest maps
   CHECK(trt_module_route("comctl32.dll") == TRT_ROUTE_BUILTIN,
         "comctl32.dll routes BUILTIN");
+
+  {
+    typedef int(TRT_GUEST_ABI * fn_icc)(const void*);
+    struct iccx_test { u32 dwSize; u32 dwICC; };
+    auto icc_fn = (fn_icc)trt_resolve_module(
+        nullptr, "comctl32.dll", "InitCommonControlsEx", 0);
+    iccx_test win95{8, 0x00FFu};  // ICC_WIN95_CLASSES | ICC_BAR_CLASSES
+    iccx_test unknown{8, 0x10000u};
+    CHECK(icc_fn && icc_fn(&win95) != 0,
+          "InitCommonControlsEx(ICC_WIN95_CLASSES=0xFF) -> TRUE");
+    CHECK(log_contains("record-only class(es) SysAnimate32"),
+          "init reports record-only classes once");
+    CHECK(icc_fn && icc_fn(&unknown) == 0,
+          "InitCommonControlsEx unknown ICC bits -> FALSE");
+  }
 
   trt_resolver rs;
   trt_resolver_default(&rs);
@@ -887,12 +907,15 @@ int main(int argc, char** argv) {
     iccx_s good = {8, 0x20 | 0x08 | 0x8000};        // PROGRESS|TAB|LINK
     iccx_s listtree = {8, 0x01 | 0x02};             // LISTVIEW|TREEVIEW
     iccx_s userex = {8, 0x200 | 0x400 | 0x800};     // USEREX|COOL|INTERNET
-    iccx_s bad = {8, 0x1000};                       // PAGESCROLLER absent
+    iccx_s bad = {8, 0x1000};                       // PAGESCROLLER: record-only class
     iccx_s unknown = {8, 0x80000000u};
+    // PAGESCROLLER is a real ICC bit and SysPager is registered as an inert
+    // record-only class, so it answers TRUE (Windows does too); only an ICC bit
+    // the bridge has never heard of is FALSE.
     CHECK(iccx_fn(&good) == 1 && iccx_fn(&listtree) == 1 &&
-          iccx_fn(&userex) == 1 && iccx_fn(&bad) == 0 &&
+          iccx_fn(&userex) == 1 && iccx_fn(&bad) == 1 &&
           iccx_fn(&unknown) == 0,
-          "InitCommonControlsEx truth table (userex/cool/internet TRUE, pagescroller/unknown FALSE)");
+          "InitCommonControlsEx truth table (known ICC TRUE incl. record-only, unknown FALSE)");
 
     // subclass chain: newest first, DefSubclassProc advances, refdata/id
     typedef int (TRT_GUEST_ABI * fn_setsub2)(void*, void*, u64, u64);
@@ -1373,7 +1396,6 @@ int main(int argc, char** argv) {
       auto slot = [](void* obj, int i) -> void* {
         return (*(void***)obj)[i];
       };
-      typedef i32 (TRT_GUEST_ABI * m_hr)(void*);
       typedef i32 (TRT_GUEST_ABI * m_hr_ptr)(void*, void*);
       typedef i32 (TRT_GUEST_ABI * m_hr_u32)(void*, u32);
       typedef i32 (TRT_GUEST_ABI * m_hr_u32p)(void*, u32*);

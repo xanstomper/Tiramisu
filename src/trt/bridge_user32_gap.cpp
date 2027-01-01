@@ -4526,14 +4526,30 @@ int TRT_STDCALL trt_MessageBoxA(void* parent, const char* text, const char* cap,
 int TRT_STDCALL trt_MessageBoxExW(void* hWnd, const u16* lpText,
                                   const u16* lpCaption, u32 uType,
                                   u16 wLanguageId) {
-  (void)wLanguageId;
-  return trt_MessageBoxW(hWnd, lpText, lpCaption, uType);
+  (void)wLanguageId; (void)hWnd; (void)uType;
+  gap_trace_record("MessageBoxExW");
+  char t[128] = {}, c[64] = {};
+  size_t i = 0;
+  for (; lpText && lpText[i] && i < sizeof(t) - 1; ++i) t[i] = (char)lpText[i];
+  for (i = 0; lpCaption && lpCaption[i] && i < sizeof(c) - 1; ++i)
+    c[i] = (char)lpCaption[i];
+  char line[256];
+  snprintf(line, sizeof(line), "user32: MessageBoxExW [%s] %s -> ID_OK "
+           "(no modal UI on console)", c, t);
+  LOG(line);
+  return 1;
 }
 int TRT_STDCALL trt_MessageBoxExA(void* hWnd, const char* lpText,
                                   const char* lpCaption, u32 uType,
                                   u16 wLanguageId) {
-  (void)wLanguageId;
-  return trt_MessageBoxA(hWnd, lpText, lpCaption, uType);
+  (void)wLanguageId; (void)hWnd; (void)uType;
+  gap_trace_record("MessageBoxExA");
+  char line[256];
+  snprintf(line, sizeof(line), "user32: MessageBoxExA [%s] %s -> ID_OK "
+           "(no modal UI on console)",
+           lpCaption ? lpCaption : "", lpText ? lpText : "");
+  LOG(line);
+  return 1;
 }
 int TRT_STDCALL trt_MessageBoxIndirectW(const void* lpmbp) {
   gap_trace_record("MessageBoxIndirectW");

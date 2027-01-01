@@ -375,26 +375,43 @@ u32 resolve_target_to_media_locked(const wwise_bank& bk, u32 target_id, int dept
 
 void queue_media_playback_locked(u32 media_id, u32 game_obj, u32 playing_id) {
   const std::vector<u8>* blob = nullptr;
+  const char* bank_name = nullptr;
   std::vector<u8> external_wem;
   for (const auto& kv : g_banks) {
     auto it = kv.second.media.find(media_id);
     if (it != kv.second.media.end() && !it->second.bytes.empty()) {
       blob = &it->second.bytes;
+      bank_name = kv.second.name.c_str();
       break;
     }
   }
+  char wem_name[64];
+  snprintf(wem_name, sizeof(wem_name), "%u.wem", media_id);
   if (!blob) {
-    char wem_name[64];
-    snprintf(wem_name, sizeof(wem_name), "%u.wem", media_id);
     if (read_file_vfs_or_host(wem_name, &external_wem) && !external_wem.empty()) {
       blob = &external_wem;
+      bank_name = "external";
+    } else {
+      // Not a codec gap: the stream simply is not staged. Say it once, then
+      // stay quiet so a title that posts events for unstaged streams does not
+      // flood the log.
+      static std::atomic<int> once{0};
+      if (once.exchange(1) == 0) {
+        trt_audio_log_unsupported(
+            bank_name, wem_name,
+            "media blob is in no loaded bank and not on disk");
+      }
+      return;
     }
   }
-  if (!blob) return;
 
   trt_decoded_pcm dec{};
-  if (trt_decode_audio_buffer(blob->data(), blob->size(), &dec) != 0 ||
+  const char* why = nullptr;
+  if (trt_decode_audio_buffer_ex(blob->data(), blob->size(), &dec, &why) != 0 ||
       !dec.samples || dec.frames == 0) {
+    // Named and silent: the event/channel state stays real, the PCM is absent.
+    trt_audio_log_unsupported(bank_name, wem_name,
+                              (why && why[0]) ? why : "decode failed");
     return;
   }
   wwise_pending_voice v;

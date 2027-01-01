@@ -479,12 +479,23 @@ int TRT_GUEST_ABI ole_CoGetClassObject(const void* clsid, u32 context,
 // allocator uses), so Size answers the alloc size and Realloc keeps it.
 // All CoTaskMemAlloc results in-tree go to the guest, freed by the
 // guest's CoTaskMemFree — no host code plain-free()s one.
-void* TRT_GUEST_ABI ole_CoTaskMemAlloc(u32 bytes) {
+// Plain-C-linkage twin of CoTaskMemAlloc for host code that must hand the
+// guest a pointer the guest frees with CoTaskMemFree (SHGetKnownFolderPath).
+// Called directly from bridge_shell.cpp, so it must NOT use the guest ABI.
+extern "C" void* trt_cotask_alloc(u32 bytes) {
   if (!bytes) return nullptr;
   u64* raw = (u64*)malloc((size_t)bytes + 8);
   if (!raw) return nullptr;
   raw[0] = bytes;
   return raw + 1;
+}
+void* TRT_GUEST_ABI ole_CoTaskMemAlloc(u32 bytes) {
+  return trt_cotask_alloc(bytes);
+}
+// Host-side twin of CoTaskMemFree for code that hands the guest a pointer and
+// has to release it too (tests, helpers). Guest code must call CoTaskMemFree.
+extern "C" void trt_cotask_free(void* p) {
+  if (p) free((u64*)p - 1);
 }
 void* TRT_GUEST_ABI ole_CoTaskMemRealloc(void* p, u32 bytes) {
   if (!p) return ole_CoTaskMemAlloc(bytes);

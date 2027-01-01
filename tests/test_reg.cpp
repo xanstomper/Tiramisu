@@ -15,6 +15,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <algorithm>
+#include <vector>
 
 extern "C" {
 TRT_GUEST_ABI int trt_RegEnumKeyExA(u64, u32, char*, u32*, u32*, char*, u32*, void*);
@@ -597,6 +599,149 @@ int main(int argc, char** argv) {
     trt_RegCloseKey((u64)(uintptr_t)h2);
     trt_RegCloseKey((u64)(uintptr_t)h3);
     trt_RegCloseKey((u64)(uintptr_t)h4);
+  }
+
+  // ---- GitHub #24: the predefined-HKEY contract, offline ----
+  // A guest passes the real Win32 constant. The bridge must resolve every
+  // winreg.h predefined key (0x80000000..0x80000006); before the fix only
+  // five roots existed and HKEY_CURRENT_CONFIG was mis-keyed at 0x80000004
+  // (which is really HKEY_PERFORMANCE_DATA), so a game reading the
+  // hardware-profile/display hive got ERROR_INVALID_HANDLE (6) and aborted.
+  {
+    static const struct {
+      u64 hkey;
+      const char* name;
+    } k_predefs[7] = {{0x80000000ull, "HKCR"},
+                      {0x80000001ull, "HKCU"},
+                      {0x80000002ull, "HKLM"},
+                      {0x80000003ull, "HKU"},
+                      {0x80000004ull, "HKPD"},
+                      {0x80000005ull, "HKCC"},
+                      {0x80000006ull, "HKDD"}};
+    bool all_open = true;
+    for (const auto& r : k_predefs) {
+      void* h = nullptr;
+      const int rc = trt_RegOpenKeyExA(r.hkey, nullptr, 0, 1, &h);
+      if (rc != 0 || !h) {
+        printf("  FAIL predefined %s (0x%llx) -> %d\n", r.name,
+               (unsigned long long)r.hkey, rc);
+        all_open = false;
+      }
+      if (h) trt_RegCloseKey((u64)(uintptr_t)h);
+    }
+    CHECK(all_open, "predefined HKCR/HKCU/HKLM/HKU/HKPD/HKCC/HKDD all open");
+
+    // Sign-extended spellings (a 32-bit LONG widened to a pointer) resolve
+    // too -- the old code accepted them for issued handles but a root like
+    // 0xFFFFFFFF80000002 must not depend on which side of the widening the
+    // compiler picked.
+    static const u64 k_signed[3] = {0xFFFFFFFF80000000ull,
+                                    0xFFFFFFFF80000002ull,
+                                    0xFFFFFFFF80000005ull};
+    bool signed_ok = true;
+    for (u64 hk : k_signed) {
+      void* h = nullptr;
+      if (trt_RegOpenKeyExA(hk, nullptr, 0, 1, &h) != 0 || !h) signed_ok = false;
+      if (h) trt_RegCloseKey((u64)(uintptr_t)h);
+    }
+    CHECK(signed_ok, "sign-extended 0x80000000/0x80000002/0x80000005 roots open");
+
+    // Create -> set -> close -> reopen keeps the value and yields a fresh
+    // valid handle.
+    void* hc = nullptr;
+    bool rt = trt_RegCreateKeyExA(0x80000001ull, "Software\\TiramisuIssue24",
+                                  0, nullptr, 0, 0xF003F, nullptr, &hc,
+                                  nullptr) == 0 && hc;
+    const u64 hcv = (u64)(uintptr_t)hc;
+    const u8 rtval[] = "issue24";
+    rt = rt && trt_RegSetValueExA(hcv, "V", 0, 1, rtval, sizeof(rtval)) == 0;
+    rt = rt && trt_RegCloseKey(hcv) == 0;
+    void* hr = nullptr;
+    rt = rt && trt_RegOpenKeyExA(0x80000001ull, "Software\\TiramisuIssue24", 0,
+                                 1, &hr) == 0 && hr;
+    const u64 hrv = (u64)(uintptr_t)hr;
+    u8 rbuf[16] = {0};
+    u32 rcb = sizeof(rbuf), rty = 0;
+    rt = rt && trt_RegQueryValueExA(hrv, "V", nullptr, &rty, rbuf, &rcb) == 0 &&
+         rty == 1 && strcmp((const char*)rbuf, "issue24") == 0;
+    if (hr) trt_RegCloseKey(hrv);
+    CHECK(rt, "create -> set -> close -> reopen round-trips the value");
+
+    // Closed handle stays invalid; an absent key is FILE_NOT_FOUND, not 6.
+    void* hdead = nullptr;
+    bool dead = trt_RegCreateKeyExA(0x80000001ull,
+                                    "Software\\TiramisuIssue24Dead", 0, nullptr,
+                                    0, 0xF003F, nullptr, &hdead,
+                                    nullptr) == 0 && hdead;
+    const u64 deadv = (u64)(uintptr_t)hdead;
+    dead = dead && trt_RegCloseKey(deadv) == 0;
+    dead = dead && trt_RegCloseKey(deadv) == 6;
+    void* dummy = nullptr;
+    dead = dead && trt_RegOpenKeyExA(deadv, nullptr, 0, 1, &dummy) == 6;
+    dead = dead && trt_RegOpenKeyExA(0x80000002ull, "No\\Such\\Path\\Here", 0,
+                                     1, &dummy) == 2;
+    CHECK(dead, "closed handle -> 6; absent subkey -> 2");
+
+    // Closing one key must not invalidate a sibling handle.
+    void* ha = nullptr;
+    void* hb = nullptr;
+    bool sib = trt_RegCreateKeyExA(0x80000001ull, "Software\\TiramisuI24A", 0,
+                                   nullptr, 0, 0xF003F, nullptr, &ha,
+                                   nullptr) == 0 && ha &&
+               trt_RegCreateKeyExA(0x80000001ull, "Software\\TiramisuI24B", 0,
+                                   nullptr, 0, 0xF003F, nullptr, &hb,
+                                   nullptr) == 0 && hb;
+    const u64 hbv = (u64)(uintptr_t)hb;
+    if (ha) trt_RegCloseKey((u64)(uintptr_t)ha);
+    u8 four[4] = {4, 0, 0, 0};
+    sib = sib && trt_RegSetValueExA(hbv, "Four", 0, 4, four, 4) == 0;
+    u8 gbuf[4] = {0};
+    u32 gcb = sizeof(gbuf), gty = 0;
+    sib = sib && trt_RegQueryValueExA(hbv, "Four", nullptr, &gty, gbuf, &gcb) ==
+                   0 && gty == 4 && gbuf[0] == 4;
+    if (hb) trt_RegCloseKey(hbv);
+    CHECK(sib, "sibling handle survives RegCloseKey of another key");
+  }
+
+  // Stress: 256 simultaneously open keys -- no aliasing, no invalidation of
+  // live handles, every handle closes exactly once.
+  {
+    static void* hs[256];
+    int n = 0;
+    bool created = true;
+    for (int i = 0; i < 256; ++i) {
+      char path[64];
+      snprintf(path, sizeof(path), "Software\\TiramisuI24Stress\\K%03d", i);
+      void* h = nullptr;
+      if (trt_RegCreateKeyExA(0x80000001ull, path, 0, nullptr, 0, 0xF003F,
+                              nullptr, &h, nullptr) != 0 || !h) {
+        created = false;
+        break;
+      }
+      hs[n++] = h;
+    }
+    CHECK(created, "stress: 256 keys created/open at once");
+    std::vector<u64> vals(n);
+    for (int i = 0; i < n; ++i) vals[i] = (u64)(uintptr_t)hs[i];
+    std::sort(vals.begin(), vals.end());
+    bool distinct = true;
+    for (int i = 1; i < n; ++i)
+      if (vals[i] == vals[i - 1]) distinct = false;
+    CHECK(distinct, "stress: 256 handle values are distinct");
+    bool usable = true;
+    for (int i = 0; i < n; ++i) {
+      u32 v = 0x24u;
+      if (trt_RegSetValueExA((u64)(uintptr_t)hs[i], "N", 0, 4,
+                             (const u8*)&v, 4) != 0) {
+        usable = false;
+        break;
+      }
+    }
+    CHECK(usable, "stress: all 256 handles accept writes");
+    bool closed = true;
+    for (int i = 0; i < n; ++i)
+      if (trt_RegCloseKey((u64)(uintptr_t)hs[i]) != 0) closed = false;
+    CHECK(closed, "stress: all 256 handles close exactly once");
   }
 
   // the hive must exist on disk and carry the value

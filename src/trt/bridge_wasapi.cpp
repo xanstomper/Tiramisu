@@ -2114,7 +2114,9 @@ i32 TRT_GUEST_ABI prop_GetValue(void* self, const void* key, void* pv) {
   }
   // FriendlyName or any string property -> VT_LPWSTR (31)
   static const char k_name[] = "Tiramisu Xbox Audio";
-  u16* wstr = (u16*)malloc(sizeof(k_name) * 2);
+  // CoTaskMemAlloc: the guest frees this with CoTaskMemFree (same contract
+  // as alloc_mix_format above).
+  u16* wstr = (u16*)ole_CoTaskMemAlloc((u32)(sizeof(k_name) * 2));
   if (!wstr) return k_e_outofmemory;
   for (size_t i = 0; i < sizeof(k_name); ++i) wstr[i] = (u16)(u8)k_name[i];
   *(u16*)pv = 31u;  // VT_LPWSTR
@@ -2225,7 +2227,8 @@ i32 TRT_GUEST_ABI dev_GetId(void* self, u16** out_id) {
   (void)self;
   if (!out_id) return k_e_invalidarg;
   static const char k_id[] = "{0.0.0.00000000}.{tiramisu-xbox-render}";
-  u16* s = (u16*)malloc(sizeof(k_id) * 2);
+  // CoTaskMemAlloc: IMMDevice::GetId returns a CoTaskMem string.
+  u16* s = (u16*)ole_CoTaskMemAlloc((u32)(sizeof(k_id) * 2));
   if (!s) return k_e_outofmemory;
   for (size_t i = 0; i < sizeof(k_id); ++i) s[i] = (u16)(u8)k_id[i];
   *out_id = s;

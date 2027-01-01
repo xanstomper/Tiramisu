@@ -2033,6 +2033,22 @@ static void* steam_get_iface(int idx) {
   return (void*)&g_steam_ifaces[idx][0];
 }
 
+// ---- unset interface slots -------------------------------------------
+// A title built against a NEWER Steamworks SDK calls a slot this build's
+// table does not carry; before this, that slot was NULL and the title
+// jumped to it. The unset slots now exist: they answer 0 / NULL (the
+// documented offline value) and name themselves, so a title that expects a
+// method this SDK does not have sees why instead of crashing or getting a
+// silent success.
+static void steam_unset_slot_log(const char* iface, int slot) {
+  char line[192];
+  snprintf(line, sizeof(line),
+           "steam: %s::slot%d offline (no user) -> 0 (no such method in this "
+           "SDK build)",
+           iface, slot);
+  trt_core_log(line);
+}
+
 // ---- ISteamApps ----
 int TRT_GUEST_ABI st_apps_BIsSubscribed(void*) {
   trt_core_log("trt: steam ISteamApps::BIsSubscribed -> 0 (no license server)");
@@ -2091,6 +2107,161 @@ int TRT_GUEST_ABI st_apps_GetCurrentBetaName(void*, char* pchName, int cchNameBu
 // ISteamApps (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_apps_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_apps_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamApps", 63);
+  return 0;
+}
+
 const void* g_steam_apps_vtbl[64] = {
     (const void*)&st_apps_BIsSubscribed,  // 0 BIsSubscribed
     (const void*)&st_apps_BIsLowViolence,  // 1 BIsLowViolence
@@ -2125,15 +2296,50 @@ const void* g_steam_apps_vtbl[64] = {
     (const void*)&st_apps_GetNumBetas,  // 30 GetNumBetas
     (const void*)&st_apps_GetBetaInfo,  // 31 GetBetaInfo
     (const void*)&st_apps_SetActiveBeta,  // 32 SetActiveBeta
+    (const void*)&steam_unset_apps_33,  // 33 unset
+    (const void*)&steam_unset_apps_34,  // 34 unset
+    (const void*)&steam_unset_apps_35,  // 35 unset
+    (const void*)&steam_unset_apps_36,  // 36 unset
+    (const void*)&steam_unset_apps_37,  // 37 unset
+    (const void*)&steam_unset_apps_38,  // 38 unset
+    (const void*)&steam_unset_apps_39,  // 39 unset
+    (const void*)&steam_unset_apps_40,  // 40 unset
+    (const void*)&steam_unset_apps_41,  // 41 unset
+    (const void*)&steam_unset_apps_42,  // 42 unset
+    (const void*)&steam_unset_apps_43,  // 43 unset
+    (const void*)&steam_unset_apps_44,  // 44 unset
+    (const void*)&steam_unset_apps_45,  // 45 unset
+    (const void*)&steam_unset_apps_46,  // 46 unset
+    (const void*)&steam_unset_apps_47,  // 47 unset
+    (const void*)&steam_unset_apps_48,  // 48 unset
+    (const void*)&steam_unset_apps_49,  // 49 unset
+    (const void*)&steam_unset_apps_50,  // 50 unset
+    (const void*)&steam_unset_apps_51,  // 51 unset
+    (const void*)&steam_unset_apps_52,  // 52 unset
+    (const void*)&steam_unset_apps_53,  // 53 unset
+    (const void*)&steam_unset_apps_54,  // 54 unset
+    (const void*)&steam_unset_apps_55,  // 55 unset
+    (const void*)&steam_unset_apps_56,  // 56 unset
+    (const void*)&steam_unset_apps_57,  // 57 unset
+    (const void*)&steam_unset_apps_58,  // 58 unset
+    (const void*)&steam_unset_apps_59,  // 59 unset
+    (const void*)&steam_unset_apps_60,  // 60 unset
+    (const void*)&steam_unset_apps_61,  // 61 unset
+    (const void*)&steam_unset_apps_62,  // 62 unset
+    (const void*)&steam_unset_apps_63,  // 63 unset
 };
 fake_steam_iface g_steam_apps_obj = {g_steam_apps_vtbl};
 
 // ---- ISteamUser ----
 int TRT_GUEST_ABI st_user_GetHSteamUser(void*) { return g_initialized ? 1 : 0; }
 // Logged on means a real account proved itself via OpenID; a local-only
-// session is initialised but NOT logged on to Steam.
+// session is initialised but NOT logged on to Steam. The signed-out answer
+// names itself: a title that gates boot on BLoggedOn sees the reason in the
+// log instead of a silent 0.
 int TRT_GUEST_ABI st_user_BLoggedOn(void*) {
-  return (g_initialized && g_signed_in) ? 1 : 0;
+  if (g_initialized && g_signed_in) return 1;
+  trt_core_log("steam: ISteamUser::BLoggedOn offline (no user)");
+  return 0;
 }
 u64 TRT_GUEST_ABI st_user_GetSteamID(void*, u64* hidden_sret) {
   const u64 id = trt_SteamAPI_GetSteamID();
@@ -2164,6 +2370,161 @@ int TRT_GUEST_ABI st_user_GetUserDataFolder(void* self, char* buf, int size) {
 // ISteamUser (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_user_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_user_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUser", 63);
+  return 0;
+}
+
 const void* g_steam_user_vtbl[64] = {
     (const void*)&st_user_GetHSteamUser,  // 0 GetHSteamUser
     (const void*)&st_user_BLoggedOn,  // 1 BLoggedOn
@@ -2198,6 +2559,37 @@ const void* g_steam_user_vtbl[64] = {
     (const void*)&st_user_GetMarketEligibility,  // 30 GetMarketEligibility
     (const void*)&st_user_GetDurationControl,  // 31 GetDurationControl
     (const void*)&st_user_BSetDurationControlOnlineState,  // 32 BSetDurationControlOnlineState
+    (const void*)&steam_unset_user_33,  // 33 unset
+    (const void*)&steam_unset_user_34,  // 34 unset
+    (const void*)&steam_unset_user_35,  // 35 unset
+    (const void*)&steam_unset_user_36,  // 36 unset
+    (const void*)&steam_unset_user_37,  // 37 unset
+    (const void*)&steam_unset_user_38,  // 38 unset
+    (const void*)&steam_unset_user_39,  // 39 unset
+    (const void*)&steam_unset_user_40,  // 40 unset
+    (const void*)&steam_unset_user_41,  // 41 unset
+    (const void*)&steam_unset_user_42,  // 42 unset
+    (const void*)&steam_unset_user_43,  // 43 unset
+    (const void*)&steam_unset_user_44,  // 44 unset
+    (const void*)&steam_unset_user_45,  // 45 unset
+    (const void*)&steam_unset_user_46,  // 46 unset
+    (const void*)&steam_unset_user_47,  // 47 unset
+    (const void*)&steam_unset_user_48,  // 48 unset
+    (const void*)&steam_unset_user_49,  // 49 unset
+    (const void*)&steam_unset_user_50,  // 50 unset
+    (const void*)&steam_unset_user_51,  // 51 unset
+    (const void*)&steam_unset_user_52,  // 52 unset
+    (const void*)&steam_unset_user_53,  // 53 unset
+    (const void*)&steam_unset_user_54,  // 54 unset
+    (const void*)&steam_unset_user_55,  // 55 unset
+    (const void*)&steam_unset_user_56,  // 56 unset
+    (const void*)&steam_unset_user_57,  // 57 unset
+    (const void*)&steam_unset_user_58,  // 58 unset
+    (const void*)&steam_unset_user_59,  // 59 unset
+    (const void*)&steam_unset_user_60,  // 60 unset
+    (const void*)&steam_unset_user_61,  // 61 unset
+    (const void*)&steam_unset_user_62,  // 62 unset
+    (const void*)&steam_unset_user_63,  // 63 unset
 };
 fake_steam_iface g_steam_user_obj = {g_steam_user_vtbl};
 
@@ -2224,6 +2616,106 @@ static int TRT_GUEST_ABI st_gs_BSecure(void*) {
 // ISteamGameServer (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_gameserver_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gameserver_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServer", 63);
+  return 0;
+}
+
 const void* g_steam_gameserver_vtbl[64] = {
     (const void*)&st_gs_InitGameServer,  // 0 InitGameServer
     (const void*)&st_gs_SetProduct,  // 1 SetProduct
@@ -2269,6 +2761,26 @@ const void* g_steam_gameserver_vtbl[64] = {
     (const void*)&st_gs_BUpdateUserData,  // 41 BUpdateUserData
     (const void*)&st_gs_SetMasterServerHeartbeatInterval_DEPRECATED,  // 42 SetMasterServerHeartbeatInterval_DEPRECATED
     (const void*)&st_gs_ForceMasterServerHeartbeat_DEPRECATED,  // 43 ForceMasterServerHeartbeat_DEPRECATED
+    (const void*)&steam_unset_gameserver_44,  // 44 unset
+    (const void*)&steam_unset_gameserver_45,  // 45 unset
+    (const void*)&steam_unset_gameserver_46,  // 46 unset
+    (const void*)&steam_unset_gameserver_47,  // 47 unset
+    (const void*)&steam_unset_gameserver_48,  // 48 unset
+    (const void*)&steam_unset_gameserver_49,  // 49 unset
+    (const void*)&steam_unset_gameserver_50,  // 50 unset
+    (const void*)&steam_unset_gameserver_51,  // 51 unset
+    (const void*)&steam_unset_gameserver_52,  // 52 unset
+    (const void*)&steam_unset_gameserver_53,  // 53 unset
+    (const void*)&steam_unset_gameserver_54,  // 54 unset
+    (const void*)&steam_unset_gameserver_55,  // 55 unset
+    (const void*)&steam_unset_gameserver_56,  // 56 unset
+    (const void*)&steam_unset_gameserver_57,  // 57 unset
+    (const void*)&steam_unset_gameserver_58,  // 58 unset
+    (const void*)&steam_unset_gameserver_59,  // 59 unset
+    (const void*)&steam_unset_gameserver_60,  // 60 unset
+    (const void*)&steam_unset_gameserver_61,  // 61 unset
+    (const void*)&steam_unset_gameserver_62,  // 62 unset
+    (const void*)&steam_unset_gameserver_63,  // 63 unset
 };
 fake_steam_iface g_steam_gameserver_obj = {g_steam_gameserver_vtbl};
 
@@ -2311,6 +2823,131 @@ const char* TRT_GUEST_ABI st_utils_GetSteamUILanguage(void*) {
 // ISteamUtils (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_utils_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_utils_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUtils", 63);
+  return 0;
+}
+
 const void* g_steam_utils_vtbl[64] = {
     (const void*)&st_utils_GetSecondsSinceAppActive,  // 0 GetSecondsSinceAppActive
     (const void*)&st_utils_GetSecondsSinceComputerActive,  // 1 GetSecondsSinceComputerActive
@@ -2351,6 +2988,31 @@ const void* g_steam_utils_vtbl[64] = {
     (const void*)&st_utils_SetGameLauncherMode,  // 36 SetGameLauncherMode
     (const void*)&st_utils_DismissFloatingGamepadTextInput,  // 37 DismissFloatingGamepadTextInput
     (const void*)&st_utils_DismissGamepadTextInput,  // 38 DismissGamepadTextInput
+    (const void*)&steam_unset_utils_39,  // 39 unset
+    (const void*)&steam_unset_utils_40,  // 40 unset
+    (const void*)&steam_unset_utils_41,  // 41 unset
+    (const void*)&steam_unset_utils_42,  // 42 unset
+    (const void*)&steam_unset_utils_43,  // 43 unset
+    (const void*)&steam_unset_utils_44,  // 44 unset
+    (const void*)&steam_unset_utils_45,  // 45 unset
+    (const void*)&steam_unset_utils_46,  // 46 unset
+    (const void*)&steam_unset_utils_47,  // 47 unset
+    (const void*)&steam_unset_utils_48,  // 48 unset
+    (const void*)&steam_unset_utils_49,  // 49 unset
+    (const void*)&steam_unset_utils_50,  // 50 unset
+    (const void*)&steam_unset_utils_51,  // 51 unset
+    (const void*)&steam_unset_utils_52,  // 52 unset
+    (const void*)&steam_unset_utils_53,  // 53 unset
+    (const void*)&steam_unset_utils_54,  // 54 unset
+    (const void*)&steam_unset_utils_55,  // 55 unset
+    (const void*)&steam_unset_utils_56,  // 56 unset
+    (const void*)&steam_unset_utils_57,  // 57 unset
+    (const void*)&steam_unset_utils_58,  // 58 unset
+    (const void*)&steam_unset_utils_59,  // 59 unset
+    (const void*)&steam_unset_utils_60,  // 60 unset
+    (const void*)&steam_unset_utils_61,  // 61 unset
+    (const void*)&steam_unset_utils_62,  // 62 unset
+    (const void*)&steam_unset_utils_63,  // 63 unset
 };
 fake_steam_iface g_steam_utils_obj = {g_steam_utils_vtbl};
 
@@ -2493,6 +3155,256 @@ const char* TRT_GUEST_ABI st_friends_GetFriendRichPresenceKeyByIndex(void* self,
 // ISteamFriends (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_friends_78(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 78);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_79(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 79);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_80(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 80);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_81(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 81);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_82(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 82);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_83(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 83);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_84(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 84);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_85(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 85);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_86(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 86);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_87(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 87);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_88(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 88);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_89(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 89);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_90(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 90);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_91(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 91);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_92(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 92);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_93(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 93);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_94(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 94);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_95(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 95);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_96(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 96);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_97(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 97);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_98(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 98);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_99(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 99);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_100(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 100);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_101(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 101);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_102(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 102);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_103(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 103);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_104(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 104);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_105(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 105);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_106(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 106);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_107(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 107);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_108(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 108);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_109(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 109);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_110(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 110);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_111(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 111);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_112(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 112);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_113(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 113);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_114(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 114);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_115(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 115);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_116(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 116);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_117(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 117);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_118(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 118);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_119(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 119);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_120(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 120);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_121(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 121);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_122(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 122);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_123(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 123);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_124(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 124);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_125(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 125);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_126(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 126);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends_127(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 127);
+  return 0;
+}
+
 const void* g_steam_friends_vtbl[128] = {
     (const void*)&st_friends_GetPersonaName,  // 0 GetPersonaName
     (const void*)&st_friends_GetPersonaState,  // 1 GetPersonaState
@@ -2572,6 +3484,56 @@ const void* g_steam_friends_vtbl[128] = {
     (const void*)&st_friends_BHasEquippedProfileItem,  // 75 BHasEquippedProfileItem
     (const void*)&st_friends_GetProfileItemPropertyString,  // 76 GetProfileItemPropertyString
     (const void*)&st_friends_GetProfileItemPropertyUint,  // 77 GetProfileItemPropertyUint
+    (const void*)&steam_unset_friends_78,  // 78 unset
+    (const void*)&steam_unset_friends_79,  // 79 unset
+    (const void*)&steam_unset_friends_80,  // 80 unset
+    (const void*)&steam_unset_friends_81,  // 81 unset
+    (const void*)&steam_unset_friends_82,  // 82 unset
+    (const void*)&steam_unset_friends_83,  // 83 unset
+    (const void*)&steam_unset_friends_84,  // 84 unset
+    (const void*)&steam_unset_friends_85,  // 85 unset
+    (const void*)&steam_unset_friends_86,  // 86 unset
+    (const void*)&steam_unset_friends_87,  // 87 unset
+    (const void*)&steam_unset_friends_88,  // 88 unset
+    (const void*)&steam_unset_friends_89,  // 89 unset
+    (const void*)&steam_unset_friends_90,  // 90 unset
+    (const void*)&steam_unset_friends_91,  // 91 unset
+    (const void*)&steam_unset_friends_92,  // 92 unset
+    (const void*)&steam_unset_friends_93,  // 93 unset
+    (const void*)&steam_unset_friends_94,  // 94 unset
+    (const void*)&steam_unset_friends_95,  // 95 unset
+    (const void*)&steam_unset_friends_96,  // 96 unset
+    (const void*)&steam_unset_friends_97,  // 97 unset
+    (const void*)&steam_unset_friends_98,  // 98 unset
+    (const void*)&steam_unset_friends_99,  // 99 unset
+    (const void*)&steam_unset_friends_100,  // 100 unset
+    (const void*)&steam_unset_friends_101,  // 101 unset
+    (const void*)&steam_unset_friends_102,  // 102 unset
+    (const void*)&steam_unset_friends_103,  // 103 unset
+    (const void*)&steam_unset_friends_104,  // 104 unset
+    (const void*)&steam_unset_friends_105,  // 105 unset
+    (const void*)&steam_unset_friends_106,  // 106 unset
+    (const void*)&steam_unset_friends_107,  // 107 unset
+    (const void*)&steam_unset_friends_108,  // 108 unset
+    (const void*)&steam_unset_friends_109,  // 109 unset
+    (const void*)&steam_unset_friends_110,  // 110 unset
+    (const void*)&steam_unset_friends_111,  // 111 unset
+    (const void*)&steam_unset_friends_112,  // 112 unset
+    (const void*)&steam_unset_friends_113,  // 113 unset
+    (const void*)&steam_unset_friends_114,  // 114 unset
+    (const void*)&steam_unset_friends_115,  // 115 unset
+    (const void*)&steam_unset_friends_116,  // 116 unset
+    (const void*)&steam_unset_friends_117,  // 117 unset
+    (const void*)&steam_unset_friends_118,  // 118 unset
+    (const void*)&steam_unset_friends_119,  // 119 unset
+    (const void*)&steam_unset_friends_120,  // 120 unset
+    (const void*)&steam_unset_friends_121,  // 121 unset
+    (const void*)&steam_unset_friends_122,  // 122 unset
+    (const void*)&steam_unset_friends_123,  // 123 unset
+    (const void*)&steam_unset_friends_124,  // 124 unset
+    (const void*)&steam_unset_friends_125,  // 125 unset
+    (const void*)&steam_unset_friends_126,  // 126 unset
+    (const void*)&steam_unset_friends_127,  // 127 unset
 };
 fake_steam_iface g_steam_friends_obj = {g_steam_friends_vtbl};
 
@@ -3020,6 +3982,106 @@ int TRT_GUEST_ABI st_userstats_GetLeaderboardEntryCount(void*, u64) { return 0; 
 // ISteamUserStats (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_userstats_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 63);
+  return 0;
+}
+
 const void* g_steam_userstats_vtbl[64] = {
     (const void*)&st_userstats_GetStatInt32,  // 0 GetStat
     (const void*)&st_userstats_GetStatFloat,  // 1 GetStat
@@ -3065,11 +4127,126 @@ const void* g_steam_userstats_vtbl[64] = {
     (const void*)&st_userstats_GetGlobalStatHistory_2,  // 41 GetGlobalStatHistory
     (const void*)&st_userstats_GetAchievementProgressLimits,  // 42 GetAchievementProgressLimits
     (const void*)&st_userstats_GetAchievementProgressLimits_2,  // 43 GetAchievementProgressLimits
+    (const void*)&steam_unset_userstats_44,  // 44 unset
+    (const void*)&steam_unset_userstats_45,  // 45 unset
+    (const void*)&steam_unset_userstats_46,  // 46 unset
+    (const void*)&steam_unset_userstats_47,  // 47 unset
+    (const void*)&steam_unset_userstats_48,  // 48 unset
+    (const void*)&steam_unset_userstats_49,  // 49 unset
+    (const void*)&steam_unset_userstats_50,  // 50 unset
+    (const void*)&steam_unset_userstats_51,  // 51 unset
+    (const void*)&steam_unset_userstats_52,  // 52 unset
+    (const void*)&steam_unset_userstats_53,  // 53 unset
+    (const void*)&steam_unset_userstats_54,  // 54 unset
+    (const void*)&steam_unset_userstats_55,  // 55 unset
+    (const void*)&steam_unset_userstats_56,  // 56 unset
+    (const void*)&steam_unset_userstats_57,  // 57 unset
+    (const void*)&steam_unset_userstats_58,  // 58 unset
+    (const void*)&steam_unset_userstats_59,  // 59 unset
+    (const void*)&steam_unset_userstats_60,  // 60 unset
+    (const void*)&steam_unset_userstats_61,  // 61 unset
+    (const void*)&steam_unset_userstats_62,  // 62 unset
+    (const void*)&steam_unset_userstats_63,  // 63 unset
 };
 fake_steam_iface g_steam_userstats_obj = {g_steam_userstats_vtbl};
 
 // ISteamUserStats011/012 (SDK <= 1.60) still declare RequestCurrentStats at
 // slot 0, so every later slot is one higher than in SteamUserStats013.
+static u64 TRT_GUEST_ABI steam_unset_userstats012_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_userstats012_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUserStats", 63);
+  return 0;
+}
+
 const void* g_steam_userstats012_vtbl[64] = {
     (const void*)&st_userstats_RequestCurrentStats,  // 0 RequestCurrentStats (SDK <= 1.60, SteamUserStats011/012)
     (const void*)&st_userstats_GetStatInt32,  // 1 GetStat
@@ -3116,6 +4293,25 @@ const void* g_steam_userstats012_vtbl[64] = {
     (const void*)&st_userstats_GetGlobalStatHistory_2,  // 42 GetGlobalStatHistory
     (const void*)&st_userstats_GetAchievementProgressLimits,  // 43 GetAchievementProgressLimits
     (const void*)&st_userstats_GetAchievementProgressLimits_2,  // 44 GetAchievementProgressLimits
+    (const void*)&steam_unset_userstats012_45,  // 45 unset
+    (const void*)&steam_unset_userstats012_46,  // 46 unset
+    (const void*)&steam_unset_userstats012_47,  // 47 unset
+    (const void*)&steam_unset_userstats012_48,  // 48 unset
+    (const void*)&steam_unset_userstats012_49,  // 49 unset
+    (const void*)&steam_unset_userstats012_50,  // 50 unset
+    (const void*)&steam_unset_userstats012_51,  // 51 unset
+    (const void*)&steam_unset_userstats012_52,  // 52 unset
+    (const void*)&steam_unset_userstats012_53,  // 53 unset
+    (const void*)&steam_unset_userstats012_54,  // 54 unset
+    (const void*)&steam_unset_userstats012_55,  // 55 unset
+    (const void*)&steam_unset_userstats012_56,  // 56 unset
+    (const void*)&steam_unset_userstats012_57,  // 57 unset
+    (const void*)&steam_unset_userstats012_58,  // 58 unset
+    (const void*)&steam_unset_userstats012_59,  // 59 unset
+    (const void*)&steam_unset_userstats012_60,  // 60 unset
+    (const void*)&steam_unset_userstats012_61,  // 61 unset
+    (const void*)&steam_unset_userstats012_62,  // 62 unset
+    (const void*)&steam_unset_userstats012_63,  // 63 unset
 };
 fake_steam_iface g_steam_userstats012_obj = {g_steam_userstats012_vtbl};
 
@@ -3344,6 +4540,136 @@ int TRT_GUEST_ABI st_mm_SetLobbyOwner(void*, u64 lobby_id, u64 new_owner) {
 // ISteamMatchmaking (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_matchmaking_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmaking", 63);
+  return 0;
+}
+
 const void* g_steam_matchmaking_vtbl[64] = {
     (const void*)&st_mm_GetFavoriteGameCount,  // 0 GetFavoriteGameCount
     (const void*)&st_mm_GetFavoriteGame,  // 1 GetFavoriteGame
@@ -3383,6 +4709,32 @@ const void* g_steam_matchmaking_vtbl[64] = {
     (const void*)&st_mm_GetLobbyOwner,  // 35 GetLobbyOwner
     (const void*)&st_mm_SetLobbyOwner,  // 36 SetLobbyOwner
     (const void*)&st_mm_SetLinkedLobby,  // 37 SetLinkedLobby
+    (const void*)&steam_unset_matchmaking_38,  // 38 unset
+    (const void*)&steam_unset_matchmaking_39,  // 39 unset
+    (const void*)&steam_unset_matchmaking_40,  // 40 unset
+    (const void*)&steam_unset_matchmaking_41,  // 41 unset
+    (const void*)&steam_unset_matchmaking_42,  // 42 unset
+    (const void*)&steam_unset_matchmaking_43,  // 43 unset
+    (const void*)&steam_unset_matchmaking_44,  // 44 unset
+    (const void*)&steam_unset_matchmaking_45,  // 45 unset
+    (const void*)&steam_unset_matchmaking_46,  // 46 unset
+    (const void*)&steam_unset_matchmaking_47,  // 47 unset
+    (const void*)&steam_unset_matchmaking_48,  // 48 unset
+    (const void*)&steam_unset_matchmaking_49,  // 49 unset
+    (const void*)&steam_unset_matchmaking_50,  // 50 unset
+    (const void*)&steam_unset_matchmaking_51,  // 51 unset
+    (const void*)&steam_unset_matchmaking_52,  // 52 unset
+    (const void*)&steam_unset_matchmaking_53,  // 53 unset
+    (const void*)&steam_unset_matchmaking_54,  // 54 unset
+    (const void*)&steam_unset_matchmaking_55,  // 55 unset
+    (const void*)&steam_unset_matchmaking_56,  // 56 unset
+    (const void*)&steam_unset_matchmaking_57,  // 57 unset
+    (const void*)&steam_unset_matchmaking_58,  // 58 unset
+    (const void*)&steam_unset_matchmaking_59,  // 59 unset
+    (const void*)&steam_unset_matchmaking_60,  // 60 unset
+    (const void*)&steam_unset_matchmaking_61,  // 61 unset
+    (const void*)&steam_unset_matchmaking_62,  // 62 unset
+    (const void*)&steam_unset_matchmaking_63,  // 63 unset
 };
 fake_steam_iface g_steam_matchmaking_obj = {g_steam_matchmaking_vtbl};
 
@@ -3470,6 +4822,216 @@ int TRT_GUEST_ABI st_net_AllowP2PPacketRelay(void*, int allow) {
 // ISteamNetworking (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_networking_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_networking_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworking", 63);
+  return 0;
+}
+
 const void* g_steam_networking_vtbl[64] = {
     (const void*)&st_net_SendP2PPacket,  // 0 SendP2PPacket
     (const void*)&st_net_IsP2PPacketAvailable,  // 1 IsP2PPacketAvailable
@@ -3493,6 +5055,48 @@ const void* g_steam_networking_vtbl[64] = {
     (const void*)&st_net_GetListenSocketInfo,  // 19 GetListenSocketInfo
     (const void*)&st_net_GetSocketConnectionType,  // 20 GetSocketConnectionType
     (const void*)&st_net_GetMaxPacketSize,  // 21 GetMaxPacketSize
+    (const void*)&steam_unset_networking_22,  // 22 unset
+    (const void*)&steam_unset_networking_23,  // 23 unset
+    (const void*)&steam_unset_networking_24,  // 24 unset
+    (const void*)&steam_unset_networking_25,  // 25 unset
+    (const void*)&steam_unset_networking_26,  // 26 unset
+    (const void*)&steam_unset_networking_27,  // 27 unset
+    (const void*)&steam_unset_networking_28,  // 28 unset
+    (const void*)&steam_unset_networking_29,  // 29 unset
+    (const void*)&steam_unset_networking_30,  // 30 unset
+    (const void*)&steam_unset_networking_31,  // 31 unset
+    (const void*)&steam_unset_networking_32,  // 32 unset
+    (const void*)&steam_unset_networking_33,  // 33 unset
+    (const void*)&steam_unset_networking_34,  // 34 unset
+    (const void*)&steam_unset_networking_35,  // 35 unset
+    (const void*)&steam_unset_networking_36,  // 36 unset
+    (const void*)&steam_unset_networking_37,  // 37 unset
+    (const void*)&steam_unset_networking_38,  // 38 unset
+    (const void*)&steam_unset_networking_39,  // 39 unset
+    (const void*)&steam_unset_networking_40,  // 40 unset
+    (const void*)&steam_unset_networking_41,  // 41 unset
+    (const void*)&steam_unset_networking_42,  // 42 unset
+    (const void*)&steam_unset_networking_43,  // 43 unset
+    (const void*)&steam_unset_networking_44,  // 44 unset
+    (const void*)&steam_unset_networking_45,  // 45 unset
+    (const void*)&steam_unset_networking_46,  // 46 unset
+    (const void*)&steam_unset_networking_47,  // 47 unset
+    (const void*)&steam_unset_networking_48,  // 48 unset
+    (const void*)&steam_unset_networking_49,  // 49 unset
+    (const void*)&steam_unset_networking_50,  // 50 unset
+    (const void*)&steam_unset_networking_51,  // 51 unset
+    (const void*)&steam_unset_networking_52,  // 52 unset
+    (const void*)&steam_unset_networking_53,  // 53 unset
+    (const void*)&steam_unset_networking_54,  // 54 unset
+    (const void*)&steam_unset_networking_55,  // 55 unset
+    (const void*)&steam_unset_networking_56,  // 56 unset
+    (const void*)&steam_unset_networking_57,  // 57 unset
+    (const void*)&steam_unset_networking_58,  // 58 unset
+    (const void*)&steam_unset_networking_59,  // 59 unset
+    (const void*)&steam_unset_networking_60,  // 60 unset
+    (const void*)&steam_unset_networking_61,  // 61 unset
+    (const void*)&steam_unset_networking_62,  // 62 unset
+    (const void*)&steam_unset_networking_63,  // 63 unset
 };
 fake_steam_iface g_steam_networking_obj = {g_steam_networking_vtbl};
 
@@ -3965,6 +5569,31 @@ void TRT_GUEST_ABI st_rs_SetCloudEnabledForApp(void*, int enabled) {
 // ISteamRemoteStorage (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_rs_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemoteStorage", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_rs_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemoteStorage", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_rs_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemoteStorage", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_rs_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemoteStorage", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_rs_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemoteStorage", 63);
+  return 0;
+}
+
 const void* g_steam_rs_vtbl[64] = {
     (const void*)&st_rs_FileWrite,  // 0 FileWrite
     (const void*)&st_rs_FileRead,  // 1 FileRead
@@ -4025,6 +5654,11 @@ const void* g_steam_rs_vtbl[64] = {
     (const void*)&st_rs_GetLocalFileChange,  // 56 GetLocalFileChange
     (const void*)&st_rs_BeginFileWriteBatch,  // 57 BeginFileWriteBatch
     (const void*)&st_rs_EndFileWriteBatch,  // 58 EndFileWriteBatch
+    (const void*)&steam_unset_rs_59,  // 59 unset
+    (const void*)&steam_unset_rs_60,  // 60 unset
+    (const void*)&steam_unset_rs_61,  // 61 unset
+    (const void*)&steam_unset_rs_62,  // 62 unset
+    (const void*)&steam_unset_rs_63,  // 63 unset
 };
 fake_steam_iface g_steam_rs_obj = {g_steam_rs_vtbl};
 
@@ -4203,11 +5837,21 @@ void* TRT_GUEST_ABI st_client_GetISteamGameSearch(void*, int, int, const char*) 
 void TRT_GUEST_ABI st_client_RunFrame(void*) {}
 u32 TRT_GUEST_ABI st_client_GetIPCCallCount(void*) { return 1; }
 void TRT_GUEST_ABI st_client_SetWarningMessageHook(void*, void*) {}
-int TRT_GUEST_ABI st_client_BShutdownIfAllPipesClosed(void*) { return 1; }
+int TRT_GUEST_ABI st_client_BShutdownIfAllPipesClosed(void*) {
+  // No pipe backend: the answer stays as it was (the client can shut down),
+  // but the path names itself instead of answering in silence.
+  trt_core_log("steam: ISteamClient::BShutdownIfAllPipesClosed offline "
+               "(no user) -> 1 (no pipe backend; client may shut down)");
+  return 1;
+}
 void* TRT_GUEST_ABI st_client_GetISteamHTTP(void*, int, int, const char*) {
   return &g_steam_http_obj;
 }
 void* TRT_GUEST_ABI st_client_GetISteamUnifiedMessages(void*, int, int, const char*) {
+  // No UnifiedMessages backend: the object is the zero-returning
+  // placeholder, and the name is in the log.
+  trt_core_log("steam: ISteamUnifiedMessages offline (no user) -> "
+               "placeholder interface (no Steam client backend)");
   return steam_get_iface(23);
 }
 void* TRT_GUEST_ABI st_client_GetISteamController(void*, int, int, const char*) {
@@ -4217,6 +5861,10 @@ void* TRT_GUEST_ABI st_client_GetISteamUGC(void*, int, int, const char*) {
   return &g_steam_ugc_obj;
 }
 void* TRT_GUEST_ABI st_client_GetISteamAppList(void*, int, int, const char*) {
+  // No AppList backend: the object is the zero-returning placeholder, and
+  // the name is in the log.
+  trt_core_log("steam: ISteamAppList offline (no user) -> "
+               "placeholder interface (no Steam client backend)");
   return steam_get_iface(14);
 }
 void* TRT_GUEST_ABI st_client_GetISteamMusic(void*, int, int, const char*) {
@@ -4256,6 +5904,126 @@ void* TRT_GUEST_ABI st_client_GetISteamRemotePlay(void*, int, int, const char*) 
 // ISteamClient (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_client_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_client_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamClient", 63);
+  return 0;
+}
+
 const void* g_steam_client_vtbl[64] = {
     (const void*)&st_client_CreateSteamPipe,  // 0 CreateSteamPipe
     (const void*)&st_client_BReleaseSteamPipe,  // 1 BReleaseSteamPipe
@@ -4297,6 +6065,30 @@ const void* g_steam_client_vtbl[64] = {
     (const void*)&st_client_GetISteamParties,  // 37 GetISteamParties
     (const void*)&st_client_GetISteamRemotePlay,  // 38 GetISteamRemotePlay
     (const void*)&st_client_DestroyAllInterfaces,  // 39 DestroyAllInterfaces
+    (const void*)&steam_unset_client_40,  // 40 unset
+    (const void*)&steam_unset_client_41,  // 41 unset
+    (const void*)&steam_unset_client_42,  // 42 unset
+    (const void*)&steam_unset_client_43,  // 43 unset
+    (const void*)&steam_unset_client_44,  // 44 unset
+    (const void*)&steam_unset_client_45,  // 45 unset
+    (const void*)&steam_unset_client_46,  // 46 unset
+    (const void*)&steam_unset_client_47,  // 47 unset
+    (const void*)&steam_unset_client_48,  // 48 unset
+    (const void*)&steam_unset_client_49,  // 49 unset
+    (const void*)&steam_unset_client_50,  // 50 unset
+    (const void*)&steam_unset_client_51,  // 51 unset
+    (const void*)&steam_unset_client_52,  // 52 unset
+    (const void*)&steam_unset_client_53,  // 53 unset
+    (const void*)&steam_unset_client_54,  // 54 unset
+    (const void*)&steam_unset_client_55,  // 55 unset
+    (const void*)&steam_unset_client_56,  // 56 unset
+    (const void*)&steam_unset_client_57,  // 57 unset
+    (const void*)&steam_unset_client_58,  // 58 unset
+    (const void*)&steam_unset_client_59,  // 59 unset
+    (const void*)&steam_unset_client_60,  // 60 unset
+    (const void*)&steam_unset_client_61,  // 61 unset
+    (const void*)&steam_unset_client_62,  // 62 unset
+    (const void*)&steam_unset_client_63,  // 63 unset
 };
 fake_steam_iface g_steam_client_obj = {g_steam_client_vtbl};
 
@@ -4421,9 +6213,21 @@ void* TRT_GUEST_ABI trt_SteamInternal_CreateInterface(const char* version) {
   if (strncmp(version, "SteamGameServer", 15) == 0 ||
       strncmp(version, "STEAMGAMESERVER_INTERFACE_VERSION", 33) == 0)
     return &g_steam_gameserver_obj;
-  char line[128];
+  // ISteamTV (SteamTV001): the legacy broadcast surface. Present so a title
+  // that still asks for it gets a named offline object, not a placeholder.
+  if (strncmp(version, "SteamTV", 7) == 0 ||
+      strncmp(version, "STEAMTV_INTERFACE_VERSION", 27) == 0)
+    return &g_steam_tv_obj;
+  // ISteamMasterServerUpdater (SteamMasterserverUpdater001): the legacy
+  // dedicated-server announce. Same rule: named offline object.
+  if (strncmp(version, "SteamMasterserverUpdater", 24) == 0 ||
+      strncmp(version, "SteamMasterServerUpdater", 24) == 0 ||
+      strncmp(version, "STEAMMASTERSERVERUPDATER_INTERFACE_VERSION", 42) == 0)
+    return &g_steam_msu_obj;
+  char line[256];
   snprintf(line, sizeof(line),
-           "trt: SteamInternal_CreateInterface('%s') -> auth-only iface",
+           "steam: SteamInternal_CreateInterface('%s') offline (no user) -> "
+           "zero-returning placeholder iface, not a Steam interface",
            version);
   trt_core_log(line);
   return steam_get_iface(20);
@@ -5891,6 +7695,78 @@ static const char* const k_steam_str_exports[] = {
     "SteamAPI_servernetadr_t_GetQueryAddressString",
 };
 
+// ---- flat exports with no slot in this build -----------------------------
+// These Steamworks exports are imported by titles but have no vtable slot
+// in this build. The import still resolves (a missing import fails the
+// whole load), and the call names itself and answers with the documented
+// offline value: 0 / NULL. No fake success.
+static u64 TRT_GUEST_ABI steam_offline_ISteamUGC_GetNumDownloadedItems(
+    void*, u64, u64, u64) {
+  trt_core_log("steam: ISteamUGC::GetNumDownloadedItems offline (no user) -> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamUGC_GetDownloadedItems(
+    void*, u64, u64, u64) {
+  trt_core_log("steam: ISteamUGC::GetDownloadedItems offline (no user) -> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamUGC_MarkDownloadedItemAsUnused(
+    void*, u64, u64, u64) {
+  trt_core_log(
+      "steam: ISteamUGC::MarkDownloadedItemAsUnused offline (no user) -> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamRemotePlay_BSessionRemotePlayTogether(
+    void*, u64, u64, u64) {
+  trt_core_log(
+      "steam: ISteamRemotePlay::BSessionRemotePlayTogether offline (no user) "
+      "-> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamRemotePlay_GetSessionGuestID(
+    void*, u64, u64, u64) {
+  trt_core_log("steam: ISteamRemotePlay::GetSessionGuestID offline (no user) "
+               "-> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamRemotePlay_GetSmallSessionAvatar(
+    void*, u64, u64, u64) {
+  trt_core_log(
+      "steam: ISteamRemotePlay::GetSmallSessionAvatar offline (no user) -> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamRemotePlay_GetMediumSessionAvatar(
+    void*, u64, u64, u64) {
+  trt_core_log("steam: ISteamRemotePlay::GetMediumSessionAvatar offline (no "
+               "user) -> 0");
+  return 0;
+}
+static u64 TRT_GUEST_ABI steam_offline_ISteamRemotePlay_GetLargeSessionAvatar(
+    void*, u64, u64, u64) {
+  trt_core_log("steam: ISteamRemotePlay::GetLargeSessionAvatar offline (no "
+               "user) -> 0");
+  return 0;
+}
+
+static const trt_named_fn k_steam_offline_exports[] = {
+    {"SteamAPI_ISteamRemotePlay_BSessionRemotePlayTogether",
+     (void*)&steam_offline_ISteamRemotePlay_BSessionRemotePlayTogether, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamRemotePlay_GetLargeSessionAvatar",
+     (void*)&steam_offline_ISteamRemotePlay_GetLargeSessionAvatar, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamRemotePlay_GetMediumSessionAvatar",
+     (void*)&steam_offline_ISteamRemotePlay_GetMediumSessionAvatar, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamRemotePlay_GetSessionGuestID",
+     (void*)&steam_offline_ISteamRemotePlay_GetSessionGuestID, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamRemotePlay_GetSmallSessionAvatar",
+     (void*)&steam_offline_ISteamRemotePlay_GetSmallSessionAvatar, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamUGC_GetDownloadedItems",
+     (void*)&steam_offline_ISteamUGC_GetDownloadedItems, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamUGC_GetNumDownloadedItems",
+     (void*)&steam_offline_ISteamUGC_GetNumDownloadedItems, TRT_IMPL_NAMED_SILENT},
+    {"SteamAPI_ISteamUGC_MarkDownloadedItemAsUnused",
+     (void*)&steam_offline_ISteamUGC_MarkDownloadedItemAsUnused, TRT_IMPL_NAMED_SILENT},
+};
+
 static const char* const k_steam_noop_exports[] = {
     "SteamAPI_ISteamApps_BGetDLCDataByIndex",
     "SteamAPI_ISteamApps_BIsCybercafe",
@@ -6671,6 +8547,11 @@ int trt_bridge_register_steam(void) {
   }
   for (int i = 0; i < (int)(sizeof(k_steam_str_exports) / sizeof(k_steam_str_exports[0])); ++i) {
     add_fn(k_steam_str_exports[i], (void*)steam_empty_str);
+  }
+  // Flat exports with no slot in this build: named offline answers, so
+  // they cannot fall through to the silent zero stub below.
+  for (int i = 0; i < (int)(sizeof(k_steam_offline_exports) / sizeof(k_steam_offline_exports[0])); ++i) {
+    add_fn(k_steam_offline_exports[i].name, k_steam_offline_exports[i].fn);
   }
   for (int i = 0; i < (int)(sizeof(k_steam_noop_exports) / sizeof(k_steam_noop_exports[0])); ++i) {
     add_fn(k_steam_noop_exports[i], (void*)steam_noop_zero);
@@ -7584,10 +9465,22 @@ int TRT_GUEST_ABI st_friends_HasFriend(void* self, u64 steam_id, int flags) {
 // ---- Honest 'not available' implementations (generated) ----
 
 // Every method below returns a truthful value: 0/false/NULL/empty,
+// an invalid handle/call, or a zeroed struct. No fake success. Each
+// names itself at call time through steam_offline_log(), so a title
+// that asks for a Steam service this console does not have gets:
+//     steam: <iface>::<method> offline (no user)
+// and the documented offline value back. Nothing here is silent, and
+// nothing here is a simulated success.
 
-// an invalid handle/call, or a zeroed struct. No fake success.
+static void steam_offline_log(const char* iface, const char* method) {
+  char line[192];
+  snprintf(line, sizeof(line), "steam: %s::%s offline (no user)", iface,
+           method);
+  trt_core_log(line);
+}
 
 void TRT_GUEST_ABI st_client_DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess(void* self, void* arg0) {
+  steam_offline_log("ISteamClient", "DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess");
   (void)self;
   (void)arg0;
   return;
@@ -7595,6 +9488,7 @@ void TRT_GUEST_ABI st_client_DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess(voi
 
 
 void TRT_GUEST_ABI st_client_DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess(void* self, void* arg0) {
+  steam_offline_log("ISteamClient", "DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess");
   (void)self;
   (void)arg0;
   return;
@@ -7602,6 +9496,7 @@ void TRT_GUEST_ABI st_client_DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess(
 
 
 void TRT_GUEST_ABI st_client_Set_SteamAPI_CCheckCallbackRegisteredInProcess(void* self, void* func) {
+  steam_offline_log("ISteamClient", "Set_SteamAPI_CCheckCallbackRegisteredInProcess");
   (void)self;
   (void)func;
   return;
@@ -7609,12 +9504,14 @@ void TRT_GUEST_ABI st_client_Set_SteamAPI_CCheckCallbackRegisteredInProcess(void
 
 
 void TRT_GUEST_ABI st_client_DestroyAllInterfaces(void* self) {
+  steam_offline_log("ISteamClient", "DestroyAllInterfaces");
   (void)self;
   return;
 }
 
 
 i32 TRT_GUEST_ABI st_user_InitiateGameConnection_DEPRECATED(void* self, void* pAuthBlob, i32 cbMaxAuthBlob, u64 steamIDGameServer, u32 unIPServer, u16 usPortServer, int bSecure) {
+  steam_offline_log("ISteamUser", "InitiateGameConnection_DEPRECATED");
   (void)self;
   (void)pAuthBlob;
   (void)cbMaxAuthBlob;
@@ -7627,6 +9524,7 @@ i32 TRT_GUEST_ABI st_user_InitiateGameConnection_DEPRECATED(void* self, void* pA
 
 
 void TRT_GUEST_ABI st_user_TerminateGameConnection_DEPRECATED(void* self, u32 unIPServer, u16 usPortServer) {
+  steam_offline_log("ISteamUser", "TerminateGameConnection_DEPRECATED");
   (void)self;
   (void)unIPServer;
   (void)usPortServer;
@@ -7635,6 +9533,7 @@ void TRT_GUEST_ABI st_user_TerminateGameConnection_DEPRECATED(void* self, u32 un
 
 
 void TRT_GUEST_ABI st_user_TrackAppUsageEvent(void* self, u64 gameID, i32 eAppUsageEvent, const char* pchExtraInfo) {
+  steam_offline_log("ISteamUser", "TrackAppUsageEvent");
   (void)self;
   (void)gameID;
   (void)eAppUsageEvent;
@@ -7644,29 +9543,35 @@ void TRT_GUEST_ABI st_user_TrackAppUsageEvent(void* self, u64 gameID, i32 eAppUs
 
 
 void TRT_GUEST_ABI st_user_StartVoiceRecording(void* self) {
+  steam_offline_log("ISteamUser", "StartVoiceRecording");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_user_StopVoiceRecording(void* self) {
+  steam_offline_log("ISteamUser", "StopVoiceRecording");
   (void)self;
   return;
 }
 
 
 int TRT_GUEST_ABI st_user_GetAvailableVoice(void* self, void* pcbCompressed, void* pcbUncompressed_Deprecated, u32 nUncompressedVoiceDesiredSampleRate_Deprecated) {
+  steam_offline_log("ISteamUser", "GetAvailableVoice");
   (void)self;
   (void)pcbCompressed;
   (void)pcbUncompressed_Deprecated;
   (void)nUncompressedVoiceDesiredSampleRate_Deprecated;
   if (pcbCompressed) *(u32*)pcbCompressed = 0;
   if (pcbUncompressed_Deprecated) *(u32*)pcbUncompressed_Deprecated = 0;
-  return 1;
+  // false: there is no microphone and no voice data. True here used to mean
+  // "voice is available" and the game then read 0 bytes and looped.
+  return 0;
 }
 
 
 int TRT_GUEST_ABI st_user_GetVoice(void* self, int bWantCompressed, void* pDestBuffer, u32 cbDestBufferSize, void* nBytesWritten, int bWantUncompressed_Deprecated, void* pUncompressedDestBuffer_Deprecated, u32 cbUncompressedDestBufferSize_Deprecated, void* nUncompressBytesWritten_Deprecated, u32 nUncompressedVoiceDesiredSampleRate_Deprecated) {
+  steam_offline_log("ISteamUser", "GetVoice");
   (void)self;
   (void)bWantCompressed;
   (void)pDestBuffer;
@@ -7679,11 +9584,13 @@ int TRT_GUEST_ABI st_user_GetVoice(void* self, int bWantCompressed, void* pDestB
   (void)nUncompressedVoiceDesiredSampleRate_Deprecated;
   if (nBytesWritten) *(u32*)nBytesWritten = 0;
   if (nUncompressBytesWritten_Deprecated) *(u32*)nUncompressBytesWritten_Deprecated = 0;
-  return 1;
+  // false: no voice buffer was filled (no capture backend on this console).
+  return 0;
 }
 
 
 int TRT_GUEST_ABI st_user_DecompressVoice(void* self, const void* pCompressed, u32 cbCompressed, void* pDestBuffer, u32 cbDestBufferSize, void* nBytesWritten, u32 nDesiredSampleRate) {
+  steam_offline_log("ISteamUser", "DecompressVoice");
   (void)self;
   (void)pCompressed;
   (void)cbCompressed;
@@ -7692,17 +9599,20 @@ int TRT_GUEST_ABI st_user_DecompressVoice(void* self, const void* pCompressed, u
   (void)nBytesWritten;
   (void)nDesiredSampleRate;
   if (nBytesWritten) *(u32*)nBytesWritten = 0;
-  return 1;
+  // false: nothing to decompress — no voice data exists on this console.
+  return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_user_GetVoiceOptimalSampleRate(void* self) {
+  steam_offline_log("ISteamUser", "GetVoiceOptimalSampleRate");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_user_GetAuthTicketForWebApi(void* self, const char* pchIdentity) {
+  steam_offline_log("ISteamUser", "GetAuthTicketForWebApi");
   (void)self;
   (void)pchIdentity;
   return 0;
@@ -7710,12 +9620,14 @@ u32 TRT_GUEST_ABI st_user_GetAuthTicketForWebApi(void* self, const char* pchIden
 
 
 int TRT_GUEST_ABI st_user_BIsBehindNAT(void* self) {
+  steam_offline_log("ISteamUser", "BIsBehindNAT");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_user_AdvertiseGame(void* self, u64 steamIDGameServer, u32 unIPServer, u16 usPortServer) {
+  steam_offline_log("ISteamUser", "AdvertiseGame");
   (void)self;
   (void)steamIDGameServer;
   (void)unIPServer;
@@ -7725,6 +9637,7 @@ void TRT_GUEST_ABI st_user_AdvertiseGame(void* self, u64 steamIDGameServer, u32 
 
 
 u64 TRT_GUEST_ABI st_user_RequestEncryptedAppTicket(void* self, void* pDataToInclude, i32 cbDataToInclude) {
+  steam_offline_log("ISteamUser", "RequestEncryptedAppTicket");
   (void)self;
   (void)pDataToInclude;
   (void)cbDataToInclude;
@@ -7733,6 +9646,7 @@ u64 TRT_GUEST_ABI st_user_RequestEncryptedAppTicket(void* self, void* pDataToInc
 
 
 int TRT_GUEST_ABI st_user_GetEncryptedAppTicket(void* self, void* pTicket, i32 cbMaxTicket, void* pcbTicket) {
+  steam_offline_log("ISteamUser", "GetEncryptedAppTicket");
   (void)self;
   (void)pTicket;
   (void)cbMaxTicket;
@@ -7743,6 +9657,7 @@ int TRT_GUEST_ABI st_user_GetEncryptedAppTicket(void* self, void* pTicket, i32 c
 
 
 i32 TRT_GUEST_ABI st_user_GetGameBadgeLevel(void* self, i32 nSeries, int bFoil) {
+  steam_offline_log("ISteamUser", "GetGameBadgeLevel");
   (void)self;
   (void)nSeries;
   (void)bFoil;
@@ -7751,12 +9666,14 @@ i32 TRT_GUEST_ABI st_user_GetGameBadgeLevel(void* self, i32 nSeries, int bFoil) 
 
 
 i32 TRT_GUEST_ABI st_user_GetPlayerSteamLevel(void* self) {
+  steam_offline_log("ISteamUser", "GetPlayerSteamLevel");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_user_RequestStoreAuthURL(void* self, const char* pchRedirectURL) {
+  steam_offline_log("ISteamUser", "RequestStoreAuthURL");
   (void)self;
   (void)pchRedirectURL;
   return 0;
@@ -7764,42 +9681,49 @@ u64 TRT_GUEST_ABI st_user_RequestStoreAuthURL(void* self, const char* pchRedirec
 
 
 int TRT_GUEST_ABI st_user_BIsPhoneVerified(void* self) {
+  steam_offline_log("ISteamUser", "BIsPhoneVerified");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_user_BIsTwoFactorEnabled(void* self) {
+  steam_offline_log("ISteamUser", "BIsTwoFactorEnabled");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_user_BIsPhoneIdentifying(void* self) {
+  steam_offline_log("ISteamUser", "BIsPhoneIdentifying");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_user_BIsPhoneRequiringVerification(void* self) {
+  steam_offline_log("ISteamUser", "BIsPhoneRequiringVerification");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_user_GetMarketEligibility(void* self) {
+  steam_offline_log("ISteamUser", "GetMarketEligibility");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_user_GetDurationControl(void* self) {
+  steam_offline_log("ISteamUser", "GetDurationControl");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_user_BSetDurationControlOnlineState(void* self, int eNewState) {
+  steam_offline_log("ISteamUser", "BSetDurationControlOnlineState");
   (void)self;
   (void)eNewState;
   return 0;
@@ -7807,6 +9731,7 @@ int TRT_GUEST_ABI st_user_BSetDurationControlOnlineState(void* self, int eNewSta
 
 
 int TRT_GUEST_ABI st_friends_GetFriendGamePlayed(void* self, u64 steamIDFriend, void* pFriendGameInfo) {
+  steam_offline_log("ISteamFriends", "GetFriendGamePlayed");
   (void)self;
   (void)steamIDFriend;
   (void)pFriendGameInfo;
@@ -7815,6 +9740,7 @@ int TRT_GUEST_ABI st_friends_GetFriendGamePlayed(void* self, u64 steamIDFriend, 
 
 
 i32 TRT_GUEST_ABI st_friends_GetFriendSteamLevel(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "GetFriendSteamLevel");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -7822,12 +9748,14 @@ i32 TRT_GUEST_ABI st_friends_GetFriendSteamLevel(void* self, u64 steamIDFriend) 
 
 
 i32 TRT_GUEST_ABI st_friends_GetFriendsGroupCount(void* self) {
+  steam_offline_log("ISteamFriends", "GetFriendsGroupCount");
   (void)self;
   return 0;
 }
 
 
 i16 TRT_GUEST_ABI st_friends_GetFriendsGroupIDByIndex(void* self, i32 iFG) {
+  steam_offline_log("ISteamFriends", "GetFriendsGroupIDByIndex");
   (void)self;
   (void)iFG;
   return 0;
@@ -7835,6 +9763,7 @@ i16 TRT_GUEST_ABI st_friends_GetFriendsGroupIDByIndex(void* self, i32 iFG) {
 
 
 i32 TRT_GUEST_ABI st_friends_GetFriendsGroupMembersCount(void* self, i16 friendsGroupID) {
+  steam_offline_log("ISteamFriends", "GetFriendsGroupMembersCount");
   (void)self;
   (void)friendsGroupID;
   return 0;
@@ -7842,6 +9771,7 @@ i32 TRT_GUEST_ABI st_friends_GetFriendsGroupMembersCount(void* self, i16 friends
 
 
 void TRT_GUEST_ABI st_friends_GetFriendsGroupMembersList(void* self, i16 friendsGroupID, void* pOutSteamIDMembers, i32 nMembersCount) {
+  steam_offline_log("ISteamFriends", "GetFriendsGroupMembersList");
   (void)self;
   (void)friendsGroupID;
   (void)pOutSteamIDMembers;
@@ -7852,12 +9782,14 @@ void TRT_GUEST_ABI st_friends_GetFriendsGroupMembersList(void* self, i16 friends
 
 
 i32 TRT_GUEST_ABI st_friends_GetClanCount(void* self) {
+  steam_offline_log("ISteamFriends", "GetClanCount");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_friends_GetClanByIndex(void* self, i32 iClan) {
+  steam_offline_log("ISteamFriends", "GetClanByIndex");
   (void)self;
   (void)iClan;
   return 0;
@@ -7865,6 +9797,7 @@ u64 TRT_GUEST_ABI st_friends_GetClanByIndex(void* self, i32 iClan) {
 
 
 int TRT_GUEST_ABI st_friends_GetClanActivityCounts(void* self, u64 steamIDClan, void* pnOnline, void* pnInGame, void* pnChatting) {
+  steam_offline_log("ISteamFriends", "GetClanActivityCounts");
   (void)self;
   (void)steamIDClan;
   (void)pnOnline;
@@ -7878,6 +9811,7 @@ int TRT_GUEST_ABI st_friends_GetClanActivityCounts(void* self, u64 steamIDClan, 
 
 
 u64 TRT_GUEST_ABI st_friends_DownloadClanActivityCounts(void* self, void* psteamIDClans, i32 cClansToRequest) {
+  steam_offline_log("ISteamFriends", "DownloadClanActivityCounts");
   (void)self;
   (void)psteamIDClans;
   (void)cClansToRequest;
@@ -7887,6 +9821,7 @@ u64 TRT_GUEST_ABI st_friends_DownloadClanActivityCounts(void* self, void* psteam
 
 
 i32 TRT_GUEST_ABI st_friends_GetFriendCountFromSource(void* self, u64 steamIDSource) {
+  steam_offline_log("ISteamFriends", "GetFriendCountFromSource");
   (void)self;
   (void)steamIDSource;
   return 0;
@@ -7894,6 +9829,7 @@ i32 TRT_GUEST_ABI st_friends_GetFriendCountFromSource(void* self, u64 steamIDSou
 
 
 u64 TRT_GUEST_ABI st_friends_GetFriendFromSourceByIndex(void* self, u64 steamIDSource, i32 iFriend) {
+  steam_offline_log("ISteamFriends", "GetFriendFromSourceByIndex");
   (void)self;
   (void)steamIDSource;
   (void)iFriend;
@@ -7902,6 +9838,7 @@ u64 TRT_GUEST_ABI st_friends_GetFriendFromSourceByIndex(void* self, u64 steamIDS
 
 
 int TRT_GUEST_ABI st_friends_IsUserInSource(void* self, u64 steamIDUser, u64 steamIDSource) {
+  steam_offline_log("ISteamFriends", "IsUserInSource");
   (void)self;
   (void)steamIDUser;
   (void)steamIDSource;
@@ -7910,6 +9847,7 @@ int TRT_GUEST_ABI st_friends_IsUserInSource(void* self, u64 steamIDUser, u64 ste
 
 
 void TRT_GUEST_ABI st_friends_SetInGameVoiceSpeaking(void* self, u64 steamIDUser, int bSpeaking) {
+  steam_offline_log("ISteamFriends", "SetInGameVoiceSpeaking");
   (void)self;
   (void)steamIDUser;
   (void)bSpeaking;
@@ -7918,6 +9856,7 @@ void TRT_GUEST_ABI st_friends_SetInGameVoiceSpeaking(void* self, u64 steamIDUser
 
 
 void TRT_GUEST_ABI st_friends_ActivateGameOverlayToWebPage(void* self, const char* pchURL, int eMode) {
+  steam_offline_log("ISteamFriends", "ActivateGameOverlayToWebPage");
   (void)self;
   (void)pchURL;
   (void)eMode;
@@ -7926,6 +9865,7 @@ void TRT_GUEST_ABI st_friends_ActivateGameOverlayToWebPage(void* self, const cha
 
 
 void TRT_GUEST_ABI st_friends_ActivateGameOverlayToStore(void* self, u32 nAppID, int eFlag) {
+  steam_offline_log("ISteamFriends", "ActivateGameOverlayToStore");
   (void)self;
   (void)nAppID;
   (void)eFlag;
@@ -7934,6 +9874,7 @@ void TRT_GUEST_ABI st_friends_ActivateGameOverlayToStore(void* self, u32 nAppID,
 
 
 void TRT_GUEST_ABI st_friends_SetPlayedWith(void* self, u64 steamIDUserPlayedWith) {
+  steam_offline_log("ISteamFriends", "SetPlayedWith");
   (void)self;
   (void)steamIDUserPlayedWith;
   return;
@@ -7941,6 +9882,7 @@ void TRT_GUEST_ABI st_friends_SetPlayedWith(void* self, u64 steamIDUserPlayedWit
 
 
 i32 TRT_GUEST_ABI st_friends_GetSmallFriendAvatar(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "GetSmallFriendAvatar");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -7948,6 +9890,7 @@ i32 TRT_GUEST_ABI st_friends_GetSmallFriendAvatar(void* self, u64 steamIDFriend)
 
 
 i32 TRT_GUEST_ABI st_friends_GetMediumFriendAvatar(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "GetMediumFriendAvatar");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -7955,6 +9898,7 @@ i32 TRT_GUEST_ABI st_friends_GetMediumFriendAvatar(void* self, u64 steamIDFriend
 
 
 i32 TRT_GUEST_ABI st_friends_GetLargeFriendAvatar(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "GetLargeFriendAvatar");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -7962,6 +9906,7 @@ i32 TRT_GUEST_ABI st_friends_GetLargeFriendAvatar(void* self, u64 steamIDFriend)
 
 
 int TRT_GUEST_ABI st_friends_RequestUserInformation(void* self, u64 steamIDUser, int bRequireNameOnly) {
+  steam_offline_log("ISteamFriends", "RequestUserInformation");
   (void)self;
   (void)steamIDUser;
   (void)bRequireNameOnly;
@@ -7970,6 +9915,7 @@ int TRT_GUEST_ABI st_friends_RequestUserInformation(void* self, u64 steamIDUser,
 
 
 u64 TRT_GUEST_ABI st_friends_RequestClanOfficerList(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "RequestClanOfficerList");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -7977,6 +9923,7 @@ u64 TRT_GUEST_ABI st_friends_RequestClanOfficerList(void* self, u64 steamIDClan)
 
 
 u64 TRT_GUEST_ABI st_friends_GetClanOwner(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "GetClanOwner");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -7984,6 +9931,7 @@ u64 TRT_GUEST_ABI st_friends_GetClanOwner(void* self, u64 steamIDClan) {
 
 
 i32 TRT_GUEST_ABI st_friends_GetClanOfficerCount(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "GetClanOfficerCount");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -7991,6 +9939,7 @@ i32 TRT_GUEST_ABI st_friends_GetClanOfficerCount(void* self, u64 steamIDClan) {
 
 
 u64 TRT_GUEST_ABI st_friends_GetClanOfficerByIndex(void* self, u64 steamIDClan, i32 iOfficer) {
+  steam_offline_log("ISteamFriends", "GetClanOfficerByIndex");
   (void)self;
   (void)steamIDClan;
   (void)iOfficer;
@@ -7999,6 +9948,7 @@ u64 TRT_GUEST_ABI st_friends_GetClanOfficerByIndex(void* self, u64 steamIDClan, 
 
 
 void TRT_GUEST_ABI st_friends_RequestFriendRichPresence(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "RequestFriendRichPresence");
   (void)self;
   (void)steamIDFriend;
   return;
@@ -8006,6 +9956,7 @@ void TRT_GUEST_ABI st_friends_RequestFriendRichPresence(void* self, u64 steamIDF
 
 
 int TRT_GUEST_ABI st_friends_InviteUserToGame(void* self, u64 steamIDFriend, const char* pchConnectString) {
+  steam_offline_log("ISteamFriends", "InviteUserToGame");
   (void)self;
   (void)steamIDFriend;
   (void)pchConnectString;
@@ -8014,12 +9965,14 @@ int TRT_GUEST_ABI st_friends_InviteUserToGame(void* self, u64 steamIDFriend, con
 
 
 i32 TRT_GUEST_ABI st_friends_GetCoplayFriendCount(void* self) {
+  steam_offline_log("ISteamFriends", "GetCoplayFriendCount");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_friends_GetCoplayFriend(void* self, i32 iCoplayFriend) {
+  steam_offline_log("ISteamFriends", "GetCoplayFriend");
   (void)self;
   (void)iCoplayFriend;
   return 0;
@@ -8027,6 +9980,7 @@ u64 TRT_GUEST_ABI st_friends_GetCoplayFriend(void* self, i32 iCoplayFriend) {
 
 
 i32 TRT_GUEST_ABI st_friends_GetFriendCoplayTime(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "GetFriendCoplayTime");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -8034,6 +9988,7 @@ i32 TRT_GUEST_ABI st_friends_GetFriendCoplayTime(void* self, u64 steamIDFriend) 
 
 
 u32 TRT_GUEST_ABI st_friends_GetFriendCoplayGame(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamFriends", "GetFriendCoplayGame");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -8041,6 +9996,7 @@ u32 TRT_GUEST_ABI st_friends_GetFriendCoplayGame(void* self, u64 steamIDFriend) 
 
 
 u64 TRT_GUEST_ABI st_friends_JoinClanChatRoom(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "JoinClanChatRoom");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -8048,6 +10004,7 @@ u64 TRT_GUEST_ABI st_friends_JoinClanChatRoom(void* self, u64 steamIDClan) {
 
 
 int TRT_GUEST_ABI st_friends_LeaveClanChatRoom(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "LeaveClanChatRoom");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -8055,6 +10012,7 @@ int TRT_GUEST_ABI st_friends_LeaveClanChatRoom(void* self, u64 steamIDClan) {
 
 
 i32 TRT_GUEST_ABI st_friends_GetClanChatMemberCount(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "GetClanChatMemberCount");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -8062,6 +10020,7 @@ i32 TRT_GUEST_ABI st_friends_GetClanChatMemberCount(void* self, u64 steamIDClan)
 
 
 u64 TRT_GUEST_ABI st_friends_GetChatMemberByIndex(void* self, u64 steamIDClan, i32 iUser) {
+  steam_offline_log("ISteamFriends", "GetChatMemberByIndex");
   (void)self;
   (void)steamIDClan;
   (void)iUser;
@@ -8070,6 +10029,7 @@ u64 TRT_GUEST_ABI st_friends_GetChatMemberByIndex(void* self, u64 steamIDClan, i
 
 
 int TRT_GUEST_ABI st_friends_SendClanChatMessage(void* self, u64 steamIDClanChat, const char* pchText) {
+  steam_offline_log("ISteamFriends", "SendClanChatMessage");
   (void)self;
   (void)steamIDClanChat;
   (void)pchText;
@@ -8078,6 +10038,7 @@ int TRT_GUEST_ABI st_friends_SendClanChatMessage(void* self, u64 steamIDClanChat
 
 
 i32 TRT_GUEST_ABI st_friends_GetClanChatMessage(void* self, u64 steamIDClanChat, i32 iMessage, void* prgchText, i32 cchTextMax, void* peChatEntryType, void* psteamidChatter) {
+  steam_offline_log("ISteamFriends", "GetClanChatMessage");
   (void)self;
   (void)steamIDClanChat;
   (void)iMessage;
@@ -8092,6 +10053,7 @@ i32 TRT_GUEST_ABI st_friends_GetClanChatMessage(void* self, u64 steamIDClanChat,
 
 
 int TRT_GUEST_ABI st_friends_IsClanChatAdmin(void* self, u64 steamIDClanChat, u64 steamIDUser) {
+  steam_offline_log("ISteamFriends", "IsClanChatAdmin");
   (void)self;
   (void)steamIDClanChat;
   (void)steamIDUser;
@@ -8100,6 +10062,7 @@ int TRT_GUEST_ABI st_friends_IsClanChatAdmin(void* self, u64 steamIDClanChat, u6
 
 
 int TRT_GUEST_ABI st_friends_IsClanChatWindowOpenInSteam(void* self, u64 steamIDClanChat) {
+  steam_offline_log("ISteamFriends", "IsClanChatWindowOpenInSteam");
   (void)self;
   (void)steamIDClanChat;
   return 0;
@@ -8107,6 +10070,7 @@ int TRT_GUEST_ABI st_friends_IsClanChatWindowOpenInSteam(void* self, u64 steamID
 
 
 int TRT_GUEST_ABI st_friends_OpenClanChatWindowInSteam(void* self, u64 steamIDClanChat) {
+  steam_offline_log("ISteamFriends", "OpenClanChatWindowInSteam");
   (void)self;
   (void)steamIDClanChat;
   return 0;
@@ -8114,6 +10078,7 @@ int TRT_GUEST_ABI st_friends_OpenClanChatWindowInSteam(void* self, u64 steamIDCl
 
 
 int TRT_GUEST_ABI st_friends_CloseClanChatWindowInSteam(void* self, u64 steamIDClanChat) {
+  steam_offline_log("ISteamFriends", "CloseClanChatWindowInSteam");
   (void)self;
   (void)steamIDClanChat;
   return 0;
@@ -8121,6 +10086,7 @@ int TRT_GUEST_ABI st_friends_CloseClanChatWindowInSteam(void* self, u64 steamIDC
 
 
 int TRT_GUEST_ABI st_friends_SetListenForFriendsMessages(void* self, int bInterceptEnabled) {
+  steam_offline_log("ISteamFriends", "SetListenForFriendsMessages");
   (void)self;
   (void)bInterceptEnabled;
   return 0;
@@ -8128,6 +10094,7 @@ int TRT_GUEST_ABI st_friends_SetListenForFriendsMessages(void* self, int bInterc
 
 
 int TRT_GUEST_ABI st_friends_ReplyToFriendMessage(void* self, u64 steamIDFriend, const char* pchMsgToSend) {
+  steam_offline_log("ISteamFriends", "ReplyToFriendMessage");
   (void)self;
   (void)steamIDFriend;
   (void)pchMsgToSend;
@@ -8136,6 +10103,7 @@ int TRT_GUEST_ABI st_friends_ReplyToFriendMessage(void* self, u64 steamIDFriend,
 
 
 i32 TRT_GUEST_ABI st_friends_GetFriendMessage(void* self, u64 steamIDFriend, i32 iMessageID, void* pvData, i32 cubData, void* peChatEntryType) {
+  steam_offline_log("ISteamFriends", "GetFriendMessage");
   (void)self;
   (void)steamIDFriend;
   (void)iMessageID;
@@ -8148,6 +10116,7 @@ i32 TRT_GUEST_ABI st_friends_GetFriendMessage(void* self, u64 steamIDFriend, i32
 
 
 u64 TRT_GUEST_ABI st_friends_GetFollowerCount(void* self, u64 steamID) {
+  steam_offline_log("ISteamFriends", "GetFollowerCount");
   (void)self;
   (void)steamID;
   return 0;
@@ -8155,6 +10124,7 @@ u64 TRT_GUEST_ABI st_friends_GetFollowerCount(void* self, u64 steamID) {
 
 
 u64 TRT_GUEST_ABI st_friends_IsFollowing(void* self, u64 steamID) {
+  steam_offline_log("ISteamFriends", "IsFollowing");
   (void)self;
   (void)steamID;
   return 0;
@@ -8162,6 +10132,7 @@ u64 TRT_GUEST_ABI st_friends_IsFollowing(void* self, u64 steamID) {
 
 
 u64 TRT_GUEST_ABI st_friends_EnumerateFollowingList(void* self, u32 unStartIndex) {
+  steam_offline_log("ISteamFriends", "EnumerateFollowingList");
   (void)self;
   (void)unStartIndex;
   return 0;
@@ -8169,6 +10140,7 @@ u64 TRT_GUEST_ABI st_friends_EnumerateFollowingList(void* self, u32 unStartIndex
 
 
 int TRT_GUEST_ABI st_friends_IsClanPublic(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "IsClanPublic");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -8176,6 +10148,7 @@ int TRT_GUEST_ABI st_friends_IsClanPublic(void* self, u64 steamIDClan) {
 
 
 int TRT_GUEST_ABI st_friends_IsClanOfficialGameGroup(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamFriends", "IsClanOfficialGameGroup");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -8183,12 +10156,14 @@ int TRT_GUEST_ABI st_friends_IsClanOfficialGameGroup(void* self, u64 steamIDClan
 
 
 i32 TRT_GUEST_ABI st_friends_GetNumChatsWithUnreadPriorityMessages(void* self) {
+  steam_offline_log("ISteamFriends", "GetNumChatsWithUnreadPriorityMessages");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_friends_ActivateGameOverlayRemotePlayTogetherInviteDialog(void* self, u64 steamIDLobby) {
+  steam_offline_log("ISteamFriends", "ActivateGameOverlayRemotePlayTogetherInviteDialog");
   (void)self;
   (void)steamIDLobby;
   return;
@@ -8196,6 +10171,7 @@ void TRT_GUEST_ABI st_friends_ActivateGameOverlayRemotePlayTogetherInviteDialog(
 
 
 int TRT_GUEST_ABI st_friends_RegisterProtocolInOverlayBrowser(void* self, const char* pchProtocol) {
+  steam_offline_log("ISteamFriends", "RegisterProtocolInOverlayBrowser");
   (void)self;
   (void)pchProtocol;
   return 0;
@@ -8203,6 +10179,7 @@ int TRT_GUEST_ABI st_friends_RegisterProtocolInOverlayBrowser(void* self, const 
 
 
 void TRT_GUEST_ABI st_friends_ActivateGameOverlayInviteDialogConnectString(void* self, const char* pchConnectString) {
+  steam_offline_log("ISteamFriends", "ActivateGameOverlayInviteDialogConnectString");
   (void)self;
   (void)pchConnectString;
   return;
@@ -8210,6 +10187,7 @@ void TRT_GUEST_ABI st_friends_ActivateGameOverlayInviteDialogConnectString(void*
 
 
 u64 TRT_GUEST_ABI st_friends_RequestEquippedProfileItems(void* self, u64 steamID) {
+  steam_offline_log("ISteamFriends", "RequestEquippedProfileItems");
   (void)self;
   (void)steamID;
   return 0;
@@ -8217,6 +10195,7 @@ u64 TRT_GUEST_ABI st_friends_RequestEquippedProfileItems(void* self, u64 steamID
 
 
 int TRT_GUEST_ABI st_friends_BHasEquippedProfileItem(void* self, u64 steamID, int itemType) {
+  steam_offline_log("ISteamFriends", "BHasEquippedProfileItem");
   (void)self;
   (void)steamID;
   (void)itemType;
@@ -8225,6 +10204,7 @@ int TRT_GUEST_ABI st_friends_BHasEquippedProfileItem(void* self, u64 steamID, in
 
 
 const char* TRT_GUEST_ABI st_friends_GetProfileItemPropertyString(void* self, u64 steamID, int itemType, int prop) {
+  steam_offline_log("ISteamFriends", "GetProfileItemPropertyString");
   (void)self;
   (void)steamID;
   (void)itemType;
@@ -8234,6 +10214,7 @@ const char* TRT_GUEST_ABI st_friends_GetProfileItemPropertyString(void* self, u6
 
 
 u32 TRT_GUEST_ABI st_friends_GetProfileItemPropertyUint(void* self, u64 steamID, int itemType, int prop) {
+  steam_offline_log("ISteamFriends", "GetProfileItemPropertyUint");
   (void)self;
   (void)steamID;
   (void)itemType;
@@ -8243,6 +10224,7 @@ u32 TRT_GUEST_ABI st_friends_GetProfileItemPropertyUint(void* self, u64 steamID,
 
 
 int TRT_GUEST_ABI st_utils_GetImageSize(void* self, i32 iImage, void* pnWidth, void* pnHeight) {
+  steam_offline_log("ISteamUtils", "GetImageSize");
   (void)self;
   (void)iImage;
   (void)pnWidth;
@@ -8254,6 +10236,7 @@ int TRT_GUEST_ABI st_utils_GetImageSize(void* self, i32 iImage, void* pnWidth, v
 
 
 int TRT_GUEST_ABI st_utils_GetImageRGBA(void* self, i32 iImage, void* pubDest, i32 nDestBufferSize) {
+  steam_offline_log("ISteamUtils", "GetImageRGBA");
   (void)self;
   (void)iImage;
   (void)pubDest;
@@ -8264,6 +10247,7 @@ int TRT_GUEST_ABI st_utils_GetImageRGBA(void* self, i32 iImage, void* pubDest, i
 
 
 int TRT_GUEST_ABI st_utils_GetCSERIPPort(void* self, void* unIP, void* usPort) {
+  steam_offline_log("ISteamUtils", "GetCSERIPPort");
   (void)self;
   (void)unIP;
   (void)usPort;
@@ -8274,6 +10258,7 @@ int TRT_GUEST_ABI st_utils_GetCSERIPPort(void* self, void* unIP, void* usPort) {
 
 
 void TRT_GUEST_ABI st_utils_SetOverlayNotificationPosition(void* self, int eNotificationPosition) {
+  steam_offline_log("ISteamUtils", "SetOverlayNotificationPosition");
   (void)self;
   (void)eNotificationPosition;
   return;
@@ -8281,6 +10266,7 @@ void TRT_GUEST_ABI st_utils_SetOverlayNotificationPosition(void* self, int eNoti
 
 
 int TRT_GUEST_ABI st_utils_GetAPICallFailureReason(void* self, u64 hSteamAPICall) {
+  steam_offline_log("ISteamUtils", "GetAPICallFailureReason");
   (void)self;
   (void)hSteamAPICall;
   return 2;
@@ -8288,12 +10274,14 @@ int TRT_GUEST_ABI st_utils_GetAPICallFailureReason(void* self, u64 hSteamAPICall
 
 
 void TRT_GUEST_ABI st_utils_RunFrame(void* self) {
+  steam_offline_log("ISteamUtils", "RunFrame");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_utils_SetWarningMessageHook(void* self, void* pFunction) {
+  steam_offline_log("ISteamUtils", "SetWarningMessageHook");
   (void)self;
   (void)pFunction;
   return;
@@ -8301,18 +10289,21 @@ void TRT_GUEST_ABI st_utils_SetWarningMessageHook(void* self, void* pFunction) {
 
 
 int TRT_GUEST_ABI st_utils_IsOverlayEnabled(void* self) {
+  steam_offline_log("ISteamUtils", "IsOverlayEnabled");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_utils_BOverlayNeedsPresent(void* self) {
+  steam_offline_log("ISteamUtils", "BOverlayNeedsPresent");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_utils_CheckFileSignature(void* self, const char* szFileName) {
+  steam_offline_log("ISteamUtils", "CheckFileSignature");
   (void)self;
   (void)szFileName;
   return 0;
@@ -8320,6 +10311,7 @@ u64 TRT_GUEST_ABI st_utils_CheckFileSignature(void* self, const char* szFileName
 
 
 int TRT_GUEST_ABI st_utils_ShowGamepadTextInput(void* self, int eInputMode, int eLineInputMode, const char* pchDescription, u32 unCharMax, const char* pchExistingText) {
+  steam_offline_log("ISteamUtils", "ShowGamepadTextInput");
   (void)self; (void)eInputMode; (void)eLineInputMode; (void)pchDescription;
   (void)unCharMax; (void)pchExistingText;
   // No Steam gamepad keyboard exists here, so the dialog cannot open. Report
@@ -8335,12 +10327,14 @@ int TRT_GUEST_ABI st_utils_ShowGamepadTextInput(void* self, int eInputMode, int 
 
 
 u32 TRT_GUEST_ABI st_utils_GetEnteredGamepadTextLength(void* self) {
+  steam_offline_log("ISteamUtils", "GetEnteredGamepadTextLength");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_utils_GetEnteredGamepadTextInput(void* self, char* pchText, u32 cchText) {
+  steam_offline_log("ISteamUtils", "GetEnteredGamepadTextInput");
   (void)self;
   (void)pchText;
   (void)cchText;
@@ -8350,12 +10344,14 @@ int TRT_GUEST_ABI st_utils_GetEnteredGamepadTextInput(void* self, char* pchText,
 
 
 int TRT_GUEST_ABI st_utils_IsSteamRunningInVR(void* self) {
+  steam_offline_log("ISteamUtils", "IsSteamRunningInVR");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_utils_SetOverlayNotificationInset(void* self, i32 nHorizontalInset, i32 nVerticalInset) {
+  steam_offline_log("ISteamUtils", "SetOverlayNotificationInset");
   (void)self;
   (void)nHorizontalInset;
   (void)nVerticalInset;
@@ -8364,24 +10360,28 @@ void TRT_GUEST_ABI st_utils_SetOverlayNotificationInset(void* self, i32 nHorizon
 
 
 int TRT_GUEST_ABI st_utils_IsSteamInBigPictureMode(void* self) {
+  steam_offline_log("ISteamUtils", "IsSteamInBigPictureMode");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_utils_StartVRDashboard(void* self) {
+  steam_offline_log("ISteamUtils", "StartVRDashboard");
   (void)self;
   return;
 }
 
 
 int TRT_GUEST_ABI st_utils_IsVRHeadsetStreamingEnabled(void* self) {
+  steam_offline_log("ISteamUtils", "IsVRHeadsetStreamingEnabled");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_utils_SetVRHeadsetStreamingEnabled(void* self, int bEnabled) {
+  steam_offline_log("ISteamUtils", "SetVRHeadsetStreamingEnabled");
   (void)self;
   (void)bEnabled;
   return;
@@ -8389,12 +10389,14 @@ void TRT_GUEST_ABI st_utils_SetVRHeadsetStreamingEnabled(void* self, int bEnable
 
 
 int TRT_GUEST_ABI st_utils_IsSteamChinaLauncher(void* self) {
+  steam_offline_log("ISteamUtils", "IsSteamChinaLauncher");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_utils_InitFilterText(void* self, u32 unFilterOptions) {
+  steam_offline_log("ISteamUtils", "InitFilterText");
   (void)self;
   (void)unFilterOptions;
   return 0;
@@ -8402,6 +10404,7 @@ int TRT_GUEST_ABI st_utils_InitFilterText(void* self, u32 unFilterOptions) {
 
 
 int TRT_GUEST_ABI st_utils_GetIPv6ConnectivityState(void* self, int eProtocol) {
+  steam_offline_log("ISteamUtils", "GetIPv6ConnectivityState");
   (void)self;
   (void)eProtocol;
   return 0;
@@ -8409,12 +10412,14 @@ int TRT_GUEST_ABI st_utils_GetIPv6ConnectivityState(void* self, int eProtocol) {
 
 
 int TRT_GUEST_ABI st_utils_IsSteamRunningOnSteamDeck(void* self) {
+  steam_offline_log("ISteamUtils", "IsSteamRunningOnSteamDeck");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_utils_ShowFloatingGamepadTextInput(void* self, int eKeyboardMode, i32 nTextFieldXPosition, i32 nTextFieldYPosition, i32 nTextFieldWidth, i32 nTextFieldHeight) {
+  steam_offline_log("ISteamUtils", "ShowFloatingGamepadTextInput");
   (void)self; (void)eKeyboardMode; (void)nTextFieldXPosition;
   (void)nTextFieldYPosition; (void)nTextFieldWidth; (void)nTextFieldHeight;
   // FloatingGamepadTextInputDismissed_t (738) has no fields.
@@ -8424,6 +10429,7 @@ int TRT_GUEST_ABI st_utils_ShowFloatingGamepadTextInput(void* self, int eKeyboar
 
 
 void TRT_GUEST_ABI st_utils_SetGameLauncherMode(void* self, int bLauncherMode) {
+  steam_offline_log("ISteamUtils", "SetGameLauncherMode");
   (void)self;
   (void)bLauncherMode;
   return;
@@ -8431,18 +10437,21 @@ void TRT_GUEST_ABI st_utils_SetGameLauncherMode(void* self, int bLauncherMode) {
 
 
 int TRT_GUEST_ABI st_utils_DismissFloatingGamepadTextInput(void* self) {
+  steam_offline_log("ISteamUtils", "DismissFloatingGamepadTextInput");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_utils_DismissGamepadTextInput(void* self) {
+  steam_offline_log("ISteamUtils", "DismissGamepadTextInput");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_mm_AddRequestLobbyListFilterSlotsAvailable(void* self, i32 nSlotsAvailable) {
+  steam_offline_log("ISteamMatchmaking", "AddRequestLobbyListFilterSlotsAvailable");
   (void)self;
   (void)nSlotsAvailable;
   return;
@@ -8450,6 +10459,7 @@ void TRT_GUEST_ABI st_mm_AddRequestLobbyListFilterSlotsAvailable(void* self, i32
 
 
 void TRT_GUEST_ABI st_mm_AddRequestLobbyListDistanceFilter(void* self, int eLobbyDistanceFilter) {
+  steam_offline_log("ISteamMatchmaking", "AddRequestLobbyListDistanceFilter");
   (void)self;
   (void)eLobbyDistanceFilter;
   return;
@@ -8457,6 +10467,7 @@ void TRT_GUEST_ABI st_mm_AddRequestLobbyListDistanceFilter(void* self, int eLobb
 
 
 void TRT_GUEST_ABI st_mm_AddRequestLobbyListCompatibleMembersFilter(void* self, u64 steamIDLobby) {
+  steam_offline_log("ISteamMatchmaking", "AddRequestLobbyListCompatibleMembersFilter");
   (void)self;
   (void)steamIDLobby;
   return;
@@ -8464,6 +10475,7 @@ void TRT_GUEST_ABI st_mm_AddRequestLobbyListCompatibleMembersFilter(void* self, 
 
 
 void TRT_GUEST_ABI st_mm_SetLobbyGameServer(void* self, u64 steamIDLobby, u32 unGameServerIP, u16 unGameServerPort, u64 steamIDGameServer) {
+  steam_offline_log("ISteamMatchmaking", "SetLobbyGameServer");
   (void)self;
   (void)steamIDLobby;
   (void)unGameServerIP;
@@ -8474,6 +10486,7 @@ void TRT_GUEST_ABI st_mm_SetLobbyGameServer(void* self, u64 steamIDLobby, u32 un
 
 
 int TRT_GUEST_ABI st_mm_GetLobbyGameServer(void* self, u64 steamIDLobby, void* punGameServerIP, void* punGameServerPort, void* psteamIDGameServer) {
+  steam_offline_log("ISteamMatchmaking", "GetLobbyGameServer");
   (void)self;
   (void)steamIDLobby;
   (void)punGameServerIP;
@@ -8487,6 +10500,7 @@ int TRT_GUEST_ABI st_mm_GetLobbyGameServer(void* self, u64 steamIDLobby, void* p
 
 
 int TRT_GUEST_ABI st_mm_SetLinkedLobby(void* self, u64 steamIDLobby, u64 steamIDLobbyDependent) {
+  steam_offline_log("ISteamMatchmaking", "SetLinkedLobby");
   (void)self;
   (void)steamIDLobby;
   (void)steamIDLobbyDependent;
@@ -8495,6 +10509,7 @@ int TRT_GUEST_ABI st_mm_SetLinkedLobby(void* self, u64 steamIDLobby, u64 steamID
 
 
 void* TRT_GUEST_ABI st_mmservers_RequestInternetServerList(void* self, u32 iApp, void* ppchFilters, u32 nFilters, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "RequestInternetServerList");
   (void)self;
   (void)iApp;
   (void)ppchFilters;
@@ -8505,6 +10520,7 @@ void* TRT_GUEST_ABI st_mmservers_RequestInternetServerList(void* self, u32 iApp,
 
 
 void* TRT_GUEST_ABI st_mmservers_RequestLANServerList(void* self, u32 iApp, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "RequestLANServerList");
   (void)self;
   (void)iApp;
   (void)pRequestServersResponse;
@@ -8513,6 +10529,7 @@ void* TRT_GUEST_ABI st_mmservers_RequestLANServerList(void* self, u32 iApp, void
 
 
 void* TRT_GUEST_ABI st_mmservers_RequestFriendsServerList(void* self, u32 iApp, void* ppchFilters, u32 nFilters, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "RequestFriendsServerList");
   (void)self;
   (void)iApp;
   (void)ppchFilters;
@@ -8523,6 +10540,7 @@ void* TRT_GUEST_ABI st_mmservers_RequestFriendsServerList(void* self, u32 iApp, 
 
 
 void* TRT_GUEST_ABI st_mmservers_RequestFavoritesServerList(void* self, u32 iApp, void* ppchFilters, u32 nFilters, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "RequestFavoritesServerList");
   (void)self;
   (void)iApp;
   (void)ppchFilters;
@@ -8533,6 +10551,7 @@ void* TRT_GUEST_ABI st_mmservers_RequestFavoritesServerList(void* self, u32 iApp
 
 
 void* TRT_GUEST_ABI st_mmservers_RequestHistoryServerList(void* self, u32 iApp, void* ppchFilters, u32 nFilters, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "RequestHistoryServerList");
   (void)self;
   (void)iApp;
   (void)ppchFilters;
@@ -8543,6 +10562,7 @@ void* TRT_GUEST_ABI st_mmservers_RequestHistoryServerList(void* self, u32 iApp, 
 
 
 void* TRT_GUEST_ABI st_mmservers_RequestSpectatorServerList(void* self, u32 iApp, void* ppchFilters, u32 nFilters, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "RequestSpectatorServerList");
   (void)self;
   (void)iApp;
   (void)ppchFilters;
@@ -8553,6 +10573,7 @@ void* TRT_GUEST_ABI st_mmservers_RequestSpectatorServerList(void* self, u32 iApp
 
 
 void TRT_GUEST_ABI st_mmservers_ReleaseRequest(void* self, void* hServerListRequest) {
+  steam_offline_log("ISteamMatchmakingServers", "ReleaseRequest");
   (void)self;
   (void)hServerListRequest;
   return;
@@ -8560,6 +10581,7 @@ void TRT_GUEST_ABI st_mmservers_ReleaseRequest(void* self, void* hServerListRequ
 
 
 void* TRT_GUEST_ABI st_mmservers_GetServerDetails(void* self, void* hRequest, i32 iServer) {
+  steam_offline_log("ISteamMatchmakingServers", "GetServerDetails");
   (void)self;
   (void)hRequest;
   (void)iServer;
@@ -8568,6 +10590,7 @@ void* TRT_GUEST_ABI st_mmservers_GetServerDetails(void* self, void* hRequest, i3
 
 
 void TRT_GUEST_ABI st_mmservers_CancelQuery(void* self, void* hRequest) {
+  steam_offline_log("ISteamMatchmakingServers", "CancelQuery");
   (void)self;
   (void)hRequest;
   return;
@@ -8575,6 +10598,7 @@ void TRT_GUEST_ABI st_mmservers_CancelQuery(void* self, void* hRequest) {
 
 
 void TRT_GUEST_ABI st_mmservers_RefreshQuery(void* self, void* hRequest) {
+  steam_offline_log("ISteamMatchmakingServers", "RefreshQuery");
   (void)self;
   (void)hRequest;
   return;
@@ -8582,6 +10606,7 @@ void TRT_GUEST_ABI st_mmservers_RefreshQuery(void* self, void* hRequest) {
 
 
 int TRT_GUEST_ABI st_mmservers_IsRefreshing(void* self, void* hRequest) {
+  steam_offline_log("ISteamMatchmakingServers", "IsRefreshing");
   (void)self;
   (void)hRequest;
   return 0;
@@ -8589,6 +10614,7 @@ int TRT_GUEST_ABI st_mmservers_IsRefreshing(void* self, void* hRequest) {
 
 
 i32 TRT_GUEST_ABI st_mmservers_GetServerCount(void* self, void* hRequest) {
+  steam_offline_log("ISteamMatchmakingServers", "GetServerCount");
   (void)self;
   (void)hRequest;
   return 0;
@@ -8596,6 +10622,7 @@ i32 TRT_GUEST_ABI st_mmservers_GetServerCount(void* self, void* hRequest) {
 
 
 void TRT_GUEST_ABI st_mmservers_RefreshServer(void* self, void* hRequest, i32 iServer) {
+  steam_offline_log("ISteamMatchmakingServers", "RefreshServer");
   (void)self;
   (void)hRequest;
   (void)iServer;
@@ -8604,6 +10631,7 @@ void TRT_GUEST_ABI st_mmservers_RefreshServer(void* self, void* hRequest, i32 iS
 
 
 i32 TRT_GUEST_ABI st_mmservers_PingServer(void* self, u32 unIP, u16 usPort, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "PingServer");
   (void)self;
   (void)unIP;
   (void)usPort;
@@ -8613,6 +10641,7 @@ i32 TRT_GUEST_ABI st_mmservers_PingServer(void* self, u32 unIP, u16 usPort, void
 
 
 i32 TRT_GUEST_ABI st_mmservers_PlayerDetails(void* self, u32 unIP, u16 usPort, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "PlayerDetails");
   (void)self;
   (void)unIP;
   (void)usPort;
@@ -8622,6 +10651,7 @@ i32 TRT_GUEST_ABI st_mmservers_PlayerDetails(void* self, u32 unIP, u16 usPort, v
 
 
 i32 TRT_GUEST_ABI st_mmservers_ServerRules(void* self, u32 unIP, u16 usPort, void* pRequestServersResponse) {
+  steam_offline_log("ISteamMatchmakingServers", "ServerRules");
   (void)self;
   (void)unIP;
   (void)usPort;
@@ -8631,6 +10661,7 @@ i32 TRT_GUEST_ABI st_mmservers_ServerRules(void* self, u32 unIP, u16 usPort, voi
 
 
 void TRT_GUEST_ABI st_mmservers_CancelServerQuery(void* self, i32 hServerQuery) {
+  steam_offline_log("ISteamMatchmakingServers", "CancelServerQuery");
   (void)self;
   (void)hServerQuery;
   return;
@@ -8638,6 +10669,7 @@ void TRT_GUEST_ABI st_mmservers_CancelServerQuery(void* self, i32 hServerQuery) 
 
 
 int TRT_GUEST_ABI st_gamesearch_AddGameSearchParams(void* self, const char* pchKeyToFind, const char* pchValuesToFind) {
+  steam_offline_log("ISteamGameSearch", "AddGameSearchParams");
   (void)self;
   (void)pchKeyToFind;
   (void)pchValuesToFind;
@@ -8646,6 +10678,7 @@ int TRT_GUEST_ABI st_gamesearch_AddGameSearchParams(void* self, const char* pchK
 
 
 int TRT_GUEST_ABI st_gamesearch_SearchForGameWithLobby(void* self, u64 steamIDLobby, i32 nPlayerMin, i32 nPlayerMax) {
+  steam_offline_log("ISteamGameSearch", "SearchForGameWithLobby");
   (void)self;
   (void)steamIDLobby;
   (void)nPlayerMin;
@@ -8655,6 +10688,7 @@ int TRT_GUEST_ABI st_gamesearch_SearchForGameWithLobby(void* self, u64 steamIDLo
 
 
 int TRT_GUEST_ABI st_gamesearch_SearchForGameSolo(void* self, i32 nPlayerMin, i32 nPlayerMax) {
+  steam_offline_log("ISteamGameSearch", "SearchForGameSolo");
   (void)self;
   (void)nPlayerMin;
   (void)nPlayerMax;
@@ -8663,18 +10697,21 @@ int TRT_GUEST_ABI st_gamesearch_SearchForGameSolo(void* self, i32 nPlayerMin, i3
 
 
 int TRT_GUEST_ABI st_gamesearch_AcceptGame(void* self) {
+  steam_offline_log("ISteamGameSearch", "AcceptGame");
   (void)self;
   return 7;
 }
 
 
 int TRT_GUEST_ABI st_gamesearch_DeclineGame(void* self) {
+  steam_offline_log("ISteamGameSearch", "DeclineGame");
   (void)self;
   return 7;
 }
 
 
 int TRT_GUEST_ABI st_gamesearch_RetrieveConnectionDetails(void* self, u64 steamIDHost, char* pchConnectionDetails, i32 cubConnectionDetails) {
+  steam_offline_log("ISteamGameSearch", "RetrieveConnectionDetails");
   (void)self;
   (void)steamIDHost;
   (void)pchConnectionDetails;
@@ -8685,12 +10722,14 @@ int TRT_GUEST_ABI st_gamesearch_RetrieveConnectionDetails(void* self, u64 steamI
 
 
 int TRT_GUEST_ABI st_gamesearch_EndGameSearch(void* self) {
+  steam_offline_log("ISteamGameSearch", "EndGameSearch");
   (void)self;
   return 7;
 }
 
 
 int TRT_GUEST_ABI st_gamesearch_SetGameHostParams(void* self, const char* pchKey, const char* pchValue) {
+  steam_offline_log("ISteamGameSearch", "SetGameHostParams");
   (void)self;
   (void)pchKey;
   (void)pchValue;
@@ -8699,6 +10738,7 @@ int TRT_GUEST_ABI st_gamesearch_SetGameHostParams(void* self, const char* pchKey
 
 
 int TRT_GUEST_ABI st_gamesearch_SetConnectionDetails(void* self, const char* pchConnectionDetails, i32 cubConnectionDetails) {
+  steam_offline_log("ISteamGameSearch", "SetConnectionDetails");
   (void)self;
   (void)pchConnectionDetails;
   (void)cubConnectionDetails;
@@ -8707,6 +10747,7 @@ int TRT_GUEST_ABI st_gamesearch_SetConnectionDetails(void* self, const char* pch
 
 
 int TRT_GUEST_ABI st_gamesearch_RequestPlayersForGame(void* self, i32 nPlayerMin, i32 nPlayerMax, i32 nMaxTeamSize) {
+  steam_offline_log("ISteamGameSearch", "RequestPlayersForGame");
   (void)self;
   (void)nPlayerMin;
   (void)nPlayerMax;
@@ -8716,6 +10757,7 @@ int TRT_GUEST_ABI st_gamesearch_RequestPlayersForGame(void* self, i32 nPlayerMin
 
 
 int TRT_GUEST_ABI st_gamesearch_HostConfirmGameStart(void* self, u64 ullUniqueGameID) {
+  steam_offline_log("ISteamGameSearch", "HostConfirmGameStart");
   (void)self;
   (void)ullUniqueGameID;
   return 7;
@@ -8723,12 +10765,14 @@ int TRT_GUEST_ABI st_gamesearch_HostConfirmGameStart(void* self, u64 ullUniqueGa
 
 
 int TRT_GUEST_ABI st_gamesearch_CancelRequestPlayersForGame(void* self) {
+  steam_offline_log("ISteamGameSearch", "CancelRequestPlayersForGame");
   (void)self;
   return 7;
 }
 
 
 int TRT_GUEST_ABI st_gamesearch_SubmitPlayerResult(void* self, u64 ullUniqueGameID, u64 steamIDPlayer, int EPlayerResult) {
+  steam_offline_log("ISteamGameSearch", "SubmitPlayerResult");
   (void)self;
   (void)ullUniqueGameID;
   (void)steamIDPlayer;
@@ -8738,6 +10782,7 @@ int TRT_GUEST_ABI st_gamesearch_SubmitPlayerResult(void* self, u64 ullUniqueGame
 
 
 int TRT_GUEST_ABI st_gamesearch_EndGame(void* self, u64 ullUniqueGameID) {
+  steam_offline_log("ISteamGameSearch", "EndGame");
   (void)self;
   (void)ullUniqueGameID;
   return 7;
@@ -8745,12 +10790,14 @@ int TRT_GUEST_ABI st_gamesearch_EndGame(void* self, u64 ullUniqueGameID) {
 
 
 u32 TRT_GUEST_ABI st_parties_GetNumActiveBeacons(void* self) {
+  steam_offline_log("ISteamParties", "GetNumActiveBeacons");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_parties_GetBeaconByIndex(void* self, u32 unIndex) {
+  steam_offline_log("ISteamParties", "GetBeaconByIndex");
   (void)self;
   (void)unIndex;
   return 0;
@@ -8758,6 +10805,7 @@ u64 TRT_GUEST_ABI st_parties_GetBeaconByIndex(void* self, u32 unIndex) {
 
 
 int TRT_GUEST_ABI st_parties_GetBeaconDetails(void* self, u64 ulBeaconID, void* pSteamIDBeaconOwner, void* pLocation, char* pchMetadata, i32 cchMetadata) {
+  steam_offline_log("ISteamParties", "GetBeaconDetails");
   (void)self;
   (void)ulBeaconID;
   (void)pSteamIDBeaconOwner;
@@ -8771,6 +10819,7 @@ int TRT_GUEST_ABI st_parties_GetBeaconDetails(void* self, u64 ulBeaconID, void* 
 
 
 u64 TRT_GUEST_ABI st_parties_JoinParty(void* self, u64 ulBeaconID) {
+  steam_offline_log("ISteamParties", "JoinParty");
   (void)self;
   (void)ulBeaconID;
   return 0;
@@ -8778,6 +10827,7 @@ u64 TRT_GUEST_ABI st_parties_JoinParty(void* self, u64 ulBeaconID) {
 
 
 int TRT_GUEST_ABI st_parties_GetNumAvailableBeaconLocations(void* self, void* puNumLocations) {
+  steam_offline_log("ISteamParties", "GetNumAvailableBeaconLocations");
   (void)self;
   (void)puNumLocations;
   if (puNumLocations) *(u32*)puNumLocations = 0;
@@ -8786,6 +10836,7 @@ int TRT_GUEST_ABI st_parties_GetNumAvailableBeaconLocations(void* self, void* pu
 
 
 int TRT_GUEST_ABI st_parties_GetAvailableBeaconLocations(void* self, void* pLocationList, u32 uMaxNumLocations) {
+  steam_offline_log("ISteamParties", "GetAvailableBeaconLocations");
   (void)self;
   (void)pLocationList;
   (void)uMaxNumLocations;
@@ -8794,6 +10845,7 @@ int TRT_GUEST_ABI st_parties_GetAvailableBeaconLocations(void* self, void* pLoca
 
 
 u64 TRT_GUEST_ABI st_parties_CreateBeacon(void* self, u32 unOpenSlots, void* pBeaconLocation, const char* pchConnectString, const char* pchMetadata) {
+  steam_offline_log("ISteamParties", "CreateBeacon");
   (void)self;
   (void)unOpenSlots;
   (void)pBeaconLocation;
@@ -8804,6 +10856,7 @@ u64 TRT_GUEST_ABI st_parties_CreateBeacon(void* self, u32 unOpenSlots, void* pBe
 
 
 void TRT_GUEST_ABI st_parties_OnReservationCompleted(void* self, u64 ulBeacon, u64 steamIDUser) {
+  steam_offline_log("ISteamParties", "OnReservationCompleted");
   (void)self;
   (void)ulBeacon;
   (void)steamIDUser;
@@ -8812,6 +10865,7 @@ void TRT_GUEST_ABI st_parties_OnReservationCompleted(void* self, u64 ulBeacon, u
 
 
 void TRT_GUEST_ABI st_parties_CancelReservation(void* self, u64 ulBeacon, u64 steamIDUser) {
+  steam_offline_log("ISteamParties", "CancelReservation");
   (void)self;
   (void)ulBeacon;
   (void)steamIDUser;
@@ -8820,6 +10874,7 @@ void TRT_GUEST_ABI st_parties_CancelReservation(void* self, u64 ulBeacon, u64 st
 
 
 u64 TRT_GUEST_ABI st_parties_ChangeNumOpenSlots(void* self, u64 ulBeacon, u32 unOpenSlots) {
+  steam_offline_log("ISteamParties", "ChangeNumOpenSlots");
   (void)self;
   (void)ulBeacon;
   (void)unOpenSlots;
@@ -8828,6 +10883,7 @@ u64 TRT_GUEST_ABI st_parties_ChangeNumOpenSlots(void* self, u64 ulBeacon, u32 un
 
 
 int TRT_GUEST_ABI st_parties_DestroyBeacon(void* self, u64 ulBeacon) {
+  steam_offline_log("ISteamParties", "DestroyBeacon");
   (void)self;
   (void)ulBeacon;
   return 0;
@@ -8835,6 +10891,7 @@ int TRT_GUEST_ABI st_parties_DestroyBeacon(void* self, u64 ulBeacon) {
 
 
 int TRT_GUEST_ABI st_parties_GetBeaconLocationData(void* self, void* BeaconLocation, int eData, char* pchDataStringOut, i32 cchDataStringOut) {
+  steam_offline_log("ISteamParties", "GetBeaconLocationData");
   (void)self;
   (void)BeaconLocation;
   (void)eData;
@@ -8852,6 +10909,7 @@ int TRT_GUEST_ABI st_parties_GetBeaconLocationData(void* self, void* BeaconLocat
 
 
 u64 TRT_GUEST_ABI st_rs_FileShare(void* self, const char* pchFile) {
+  steam_offline_log("ISteamRemoteStorage", "FileShare");
   (void)self;
   (void)pchFile;
   return 0;
@@ -8871,6 +10929,7 @@ u64 TRT_GUEST_ABI st_rs_FileShare(void* self, const char* pchFile) {
 
 
 u64 TRT_GUEST_ABI st_rs_UGCDownload(void* self, u64 hContent, u32 unPriority) {
+  steam_offline_log("ISteamRemoteStorage", "UGCDownload");
   (void)self;
   (void)hContent;
   (void)unPriority;
@@ -8879,6 +10938,7 @@ u64 TRT_GUEST_ABI st_rs_UGCDownload(void* self, u64 hContent, u32 unPriority) {
 
 
 int TRT_GUEST_ABI st_rs_GetUGCDownloadProgress(void* self, u64 hContent, void* pnBytesDownloaded, void* pnBytesExpected) {
+  steam_offline_log("ISteamRemoteStorage", "GetUGCDownloadProgress");
   (void)self;
   (void)hContent;
   (void)pnBytesDownloaded;
@@ -8890,6 +10950,7 @@ int TRT_GUEST_ABI st_rs_GetUGCDownloadProgress(void* self, u64 hContent, void* p
 
 
 int TRT_GUEST_ABI st_rs_GetUGCDetails(void* self, u64 hContent, void* pnAppID, void* ppchName, void* pnFileSizeInBytes, void* pSteamIDOwner) {
+  steam_offline_log("ISteamRemoteStorage", "GetUGCDetails");
   (void)self;
   (void)hContent;
   (void)pnAppID;
@@ -8904,6 +10965,7 @@ int TRT_GUEST_ABI st_rs_GetUGCDetails(void* self, u64 hContent, void* pnAppID, v
 
 
 i32 TRT_GUEST_ABI st_rs_UGCRead(void* self, u64 hContent, void* pvData, i32 cubDataToRead, u32 cOffset, int eAction) {
+  steam_offline_log("ISteamRemoteStorage", "UGCRead");
   (void)self;
   (void)hContent;
   (void)pvData;
@@ -8915,12 +10977,14 @@ i32 TRT_GUEST_ABI st_rs_UGCRead(void* self, u64 hContent, void* pvData, i32 cubD
 
 
 i32 TRT_GUEST_ABI st_rs_GetCachedUGCCount(void* self) {
+  steam_offline_log("ISteamRemoteStorage", "GetCachedUGCCount");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_rs_GetCachedUGCHandle(void* self, i32 iCachedContent) {
+  steam_offline_log("ISteamRemoteStorage", "GetCachedUGCHandle");
   (void)self;
   (void)iCachedContent;
   return 0;
@@ -8928,6 +10992,7 @@ u64 TRT_GUEST_ABI st_rs_GetCachedUGCHandle(void* self, i32 iCachedContent) {
 
 
 u64 TRT_GUEST_ABI st_rs_PublishWorkshopFile(void* self, const char* pchFile, const char* pchPreviewFile, u32 nConsumerAppId, const char* pchTitle, const char* pchDescription, int eVisibility, void* pTags, int eWorkshopFileType) {
+  steam_offline_log("ISteamRemoteStorage", "PublishWorkshopFile");
   (void)self;
   (void)pchFile;
   (void)pchPreviewFile;
@@ -8942,6 +11007,7 @@ u64 TRT_GUEST_ABI st_rs_PublishWorkshopFile(void* self, const char* pchFile, con
 
 
 u64 TRT_GUEST_ABI st_rs_CreatePublishedFileUpdateRequest(void* self, u64 unPublishedFileId) {
+  steam_offline_log("ISteamRemoteStorage", "CreatePublishedFileUpdateRequest");
   (void)self;
   (void)unPublishedFileId;
   return 0;
@@ -8949,6 +11015,7 @@ u64 TRT_GUEST_ABI st_rs_CreatePublishedFileUpdateRequest(void* self, u64 unPubli
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFileFile(void* self, u64 updateHandle, const char* pchFile) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFileFile");
   (void)self;
   (void)updateHandle;
   (void)pchFile;
@@ -8957,6 +11024,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFileFile(void* self, u64 updateHandle, co
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFilePreviewFile(void* self, u64 updateHandle, const char* pchPreviewFile) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFilePreviewFile");
   (void)self;
   (void)updateHandle;
   (void)pchPreviewFile;
@@ -8965,6 +11033,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFilePreviewFile(void* self, u64 updateHan
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFileTitle(void* self, u64 updateHandle, const char* pchTitle) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFileTitle");
   (void)self;
   (void)updateHandle;
   (void)pchTitle;
@@ -8973,6 +11042,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFileTitle(void* self, u64 updateHandle, c
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFileDescription(void* self, u64 updateHandle, const char* pchDescription) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFileDescription");
   (void)self;
   (void)updateHandle;
   (void)pchDescription;
@@ -8981,6 +11051,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFileDescription(void* self, u64 updateHan
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFileVisibility(void* self, u64 updateHandle, int eVisibility) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFileVisibility");
   (void)self;
   (void)updateHandle;
   (void)eVisibility;
@@ -8989,6 +11060,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFileVisibility(void* self, u64 updateHand
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFileTags(void* self, u64 updateHandle, void* pTags) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFileTags");
   (void)self;
   (void)updateHandle;
   (void)pTags;
@@ -8997,6 +11069,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFileTags(void* self, u64 updateHandle, vo
 
 
 u64 TRT_GUEST_ABI st_rs_CommitPublishedFileUpdate(void* self, u64 updateHandle) {
+  steam_offline_log("ISteamRemoteStorage", "CommitPublishedFileUpdate");
   (void)self;
   (void)updateHandle;
   return 0;
@@ -9004,6 +11077,7 @@ u64 TRT_GUEST_ABI st_rs_CommitPublishedFileUpdate(void* self, u64 updateHandle) 
 
 
 u64 TRT_GUEST_ABI st_rs_GetPublishedFileDetails(void* self, u64 unPublishedFileId, u32 unMaxSecondsOld) {
+  steam_offline_log("ISteamRemoteStorage", "GetPublishedFileDetails");
   (void)self;
   (void)unPublishedFileId;
   (void)unMaxSecondsOld;
@@ -9012,6 +11086,7 @@ u64 TRT_GUEST_ABI st_rs_GetPublishedFileDetails(void* self, u64 unPublishedFileI
 
 
 u64 TRT_GUEST_ABI st_rs_DeletePublishedFile(void* self, u64 unPublishedFileId) {
+  steam_offline_log("ISteamRemoteStorage", "DeletePublishedFile");
   (void)self;
   (void)unPublishedFileId;
   return 0;
@@ -9019,6 +11094,7 @@ u64 TRT_GUEST_ABI st_rs_DeletePublishedFile(void* self, u64 unPublishedFileId) {
 
 
 u64 TRT_GUEST_ABI st_rs_EnumerateUserPublishedFiles(void* self, u32 unStartIndex) {
+  steam_offline_log("ISteamRemoteStorage", "EnumerateUserPublishedFiles");
   (void)self;
   (void)unStartIndex;
   return 0;
@@ -9026,6 +11102,7 @@ u64 TRT_GUEST_ABI st_rs_EnumerateUserPublishedFiles(void* self, u32 unStartIndex
 
 
 u64 TRT_GUEST_ABI st_rs_SubscribePublishedFile(void* self, u64 unPublishedFileId) {
+  steam_offline_log("ISteamRemoteStorage", "SubscribePublishedFile");
   (void)self;
   (void)unPublishedFileId;
   return 0;
@@ -9033,6 +11110,7 @@ u64 TRT_GUEST_ABI st_rs_SubscribePublishedFile(void* self, u64 unPublishedFileId
 
 
 u64 TRT_GUEST_ABI st_rs_EnumerateUserSubscribedFiles(void* self, u32 unStartIndex) {
+  steam_offline_log("ISteamRemoteStorage", "EnumerateUserSubscribedFiles");
   (void)self;
   (void)unStartIndex;
   return 0;
@@ -9040,6 +11118,7 @@ u64 TRT_GUEST_ABI st_rs_EnumerateUserSubscribedFiles(void* self, u32 unStartInde
 
 
 u64 TRT_GUEST_ABI st_rs_UnsubscribePublishedFile(void* self, u64 unPublishedFileId) {
+  steam_offline_log("ISteamRemoteStorage", "UnsubscribePublishedFile");
   (void)self;
   (void)unPublishedFileId;
   return 0;
@@ -9047,6 +11126,7 @@ u64 TRT_GUEST_ABI st_rs_UnsubscribePublishedFile(void* self, u64 unPublishedFile
 
 
 int TRT_GUEST_ABI st_rs_UpdatePublishedFileSetChangeDescription(void* self, u64 updateHandle, const char* pchChangeDescription) {
+  steam_offline_log("ISteamRemoteStorage", "UpdatePublishedFileSetChangeDescription");
   (void)self;
   (void)updateHandle;
   (void)pchChangeDescription;
@@ -9055,6 +11135,7 @@ int TRT_GUEST_ABI st_rs_UpdatePublishedFileSetChangeDescription(void* self, u64 
 
 
 u64 TRT_GUEST_ABI st_rs_GetPublishedItemVoteDetails(void* self, u64 unPublishedFileId) {
+  steam_offline_log("ISteamRemoteStorage", "GetPublishedItemVoteDetails");
   (void)self;
   (void)unPublishedFileId;
   return 0;
@@ -9062,6 +11143,7 @@ u64 TRT_GUEST_ABI st_rs_GetPublishedItemVoteDetails(void* self, u64 unPublishedF
 
 
 u64 TRT_GUEST_ABI st_rs_UpdateUserPublishedItemVote(void* self, u64 unPublishedFileId, int bVoteUp) {
+  steam_offline_log("ISteamRemoteStorage", "UpdateUserPublishedItemVote");
   (void)self;
   (void)unPublishedFileId;
   (void)bVoteUp;
@@ -9070,6 +11152,7 @@ u64 TRT_GUEST_ABI st_rs_UpdateUserPublishedItemVote(void* self, u64 unPublishedF
 
 
 u64 TRT_GUEST_ABI st_rs_GetUserPublishedItemVoteDetails(void* self, u64 unPublishedFileId) {
+  steam_offline_log("ISteamRemoteStorage", "GetUserPublishedItemVoteDetails");
   (void)self;
   (void)unPublishedFileId;
   return 0;
@@ -9077,6 +11160,7 @@ u64 TRT_GUEST_ABI st_rs_GetUserPublishedItemVoteDetails(void* self, u64 unPublis
 
 
 u64 TRT_GUEST_ABI st_rs_EnumerateUserSharedWorkshopFiles(void* self, u64 steamId, u32 unStartIndex, void* pRequiredTags, void* pExcludedTags) {
+  steam_offline_log("ISteamRemoteStorage", "EnumerateUserSharedWorkshopFiles");
   (void)self;
   (void)steamId;
   (void)unStartIndex;
@@ -9087,6 +11171,7 @@ u64 TRT_GUEST_ABI st_rs_EnumerateUserSharedWorkshopFiles(void* self, u64 steamId
 
 
 u64 TRT_GUEST_ABI st_rs_PublishVideo(void* self, int eVideoProvider, const char* pchVideoAccount, const char* pchVideoIdentifier, const char* pchPreviewFile, u32 nConsumerAppId, const char* pchTitle, const char* pchDescription, int eVisibility, void* pTags) {
+  steam_offline_log("ISteamRemoteStorage", "PublishVideo");
   (void)self;
   (void)eVideoProvider;
   (void)pchVideoAccount;
@@ -9102,6 +11187,7 @@ u64 TRT_GUEST_ABI st_rs_PublishVideo(void* self, int eVideoProvider, const char*
 
 
 u64 TRT_GUEST_ABI st_rs_SetUserPublishedFileAction(void* self, u64 unPublishedFileId, int eAction) {
+  steam_offline_log("ISteamRemoteStorage", "SetUserPublishedFileAction");
   (void)self;
   (void)unPublishedFileId;
   (void)eAction;
@@ -9110,6 +11196,7 @@ u64 TRT_GUEST_ABI st_rs_SetUserPublishedFileAction(void* self, u64 unPublishedFi
 
 
 u64 TRT_GUEST_ABI st_rs_EnumeratePublishedFilesByUserAction(void* self, int eAction, u32 unStartIndex) {
+  steam_offline_log("ISteamRemoteStorage", "EnumeratePublishedFilesByUserAction");
   (void)self;
   (void)eAction;
   (void)unStartIndex;
@@ -9118,6 +11205,7 @@ u64 TRT_GUEST_ABI st_rs_EnumeratePublishedFilesByUserAction(void* self, int eAct
 
 
 u64 TRT_GUEST_ABI st_rs_EnumeratePublishedWorkshopFiles(void* self, int eEnumerationType, u32 unStartIndex, u32 unCount, u32 unDays, void* pTags, void* pUserTags) {
+  steam_offline_log("ISteamRemoteStorage", "EnumeratePublishedWorkshopFiles");
   (void)self;
   (void)eEnumerationType;
   (void)unStartIndex;
@@ -9130,6 +11218,7 @@ u64 TRT_GUEST_ABI st_rs_EnumeratePublishedWorkshopFiles(void* self, int eEnumera
 
 
 u64 TRT_GUEST_ABI st_rs_UGCDownloadToLocation(void* self, u64 hContent, const char* pchLocation, u32 unPriority) {
+  steam_offline_log("ISteamRemoteStorage", "UGCDownloadToLocation");
   (void)self;
   (void)hContent;
   (void)pchLocation;
@@ -9139,12 +11228,14 @@ u64 TRT_GUEST_ABI st_rs_UGCDownloadToLocation(void* self, u64 hContent, const ch
 
 
 i32 TRT_GUEST_ABI st_rs_GetLocalFileChangeCount(void* self) {
+  steam_offline_log("ISteamRemoteStorage", "GetLocalFileChangeCount");
   (void)self;
   return 0;
 }
 
 
 const char* TRT_GUEST_ABI st_rs_GetLocalFileChange(void* self, i32 iFile, void* pEChangeType, void* pEFilePathType) {
+  steam_offline_log("ISteamRemoteStorage", "GetLocalFileChange");
   (void)self;
   (void)iFile;
   (void)pEChangeType;
@@ -9160,6 +11251,7 @@ const char* TRT_GUEST_ABI st_rs_GetLocalFileChange(void* self, i32 iFile, void* 
 
 
 int TRT_GUEST_ABI st_userstats_GetUserAchievementAndUnlockTime(void* self, u64 steamIDUser, const char* pchName, void* pbAchieved, void* punUnlockTime) {
+  steam_offline_log("ISteamUserStats", "GetUserAchievementAndUnlockTime");
   if (!steam_is_self_id(steamIDUser)) {
     if (pbAchieved) *(u8*)pbAchieved = 0;
     if (punUnlockTime) *(u32*)punUnlockTime = 0;
@@ -9171,6 +11263,7 @@ int TRT_GUEST_ABI st_userstats_GetUserAchievementAndUnlockTime(void* self, u64 s
 
 
 int TRT_GUEST_ABI st_userstats_GetLeaderboardSortMethod(void* self, u64 hSteamLeaderboard) {
+  steam_offline_log("ISteamUserStats", "GetLeaderboardSortMethod");
   (void)self;
   (void)hSteamLeaderboard;
   return 0;
@@ -9178,6 +11271,7 @@ int TRT_GUEST_ABI st_userstats_GetLeaderboardSortMethod(void* self, u64 hSteamLe
 
 
 int TRT_GUEST_ABI st_userstats_GetLeaderboardDisplayType(void* self, u64 hSteamLeaderboard) {
+  steam_offline_log("ISteamUserStats", "GetLeaderboardDisplayType");
   (void)self;
   (void)hSteamLeaderboard;
   return 0;
@@ -9185,6 +11279,7 @@ int TRT_GUEST_ABI st_userstats_GetLeaderboardDisplayType(void* self, u64 hSteamL
 
 
 u64 TRT_GUEST_ABI st_userstats_DownloadLeaderboardEntries(void* self, u64 hSteamLeaderboard, int eLeaderboardDataRequest, i32 nRangeStart, i32 nRangeEnd) {
+  steam_offline_log("ISteamUserStats", "DownloadLeaderboardEntries");
   (void)self;
   (void)hSteamLeaderboard;
   (void)eLeaderboardDataRequest;
@@ -9195,6 +11290,7 @@ u64 TRT_GUEST_ABI st_userstats_DownloadLeaderboardEntries(void* self, u64 hSteam
 
 
 u64 TRT_GUEST_ABI st_userstats_DownloadLeaderboardEntriesForUsers(void* self, u64 hSteamLeaderboard, void* prgUsers, i32 cUsers) {
+  steam_offline_log("ISteamUserStats", "DownloadLeaderboardEntriesForUsers");
   (void)self;
   (void)hSteamLeaderboard;
   (void)prgUsers;
@@ -9205,6 +11301,7 @@ u64 TRT_GUEST_ABI st_userstats_DownloadLeaderboardEntriesForUsers(void* self, u6
 
 
 int TRT_GUEST_ABI st_userstats_GetDownloadedLeaderboardEntry(void* self, u64 hSteamLeaderboardEntries, i32 index, void* pLeaderboardEntry, void* pDetails, i32 cDetailsMax) {
+  steam_offline_log("ISteamUserStats", "GetDownloadedLeaderboardEntry");
   (void)self;
   (void)hSteamLeaderboardEntries;
   (void)index;
@@ -9217,6 +11314,7 @@ int TRT_GUEST_ABI st_userstats_GetDownloadedLeaderboardEntry(void* self, u64 hSt
 
 
 u64 TRT_GUEST_ABI st_userstats_UploadLeaderboardScore(void* self, u64 hSteamLeaderboard, int eLeaderboardUploadScoreMethod, i32 nScore, void* pScoreDetails, i32 cScoreDetailsCount) {
+  steam_offline_log("ISteamUserStats", "UploadLeaderboardScore");
   (void)self;
   (void)hSteamLeaderboard;
   (void)eLeaderboardUploadScoreMethod;
@@ -9228,6 +11326,7 @@ u64 TRT_GUEST_ABI st_userstats_UploadLeaderboardScore(void* self, u64 hSteamLead
 
 
 u64 TRT_GUEST_ABI st_userstats_AttachLeaderboardUGC(void* self, u64 hSteamLeaderboard, u64 hUGC) {
+  steam_offline_log("ISteamUserStats", "AttachLeaderboardUGC");
   (void)self;
   (void)hSteamLeaderboard;
   (void)hUGC;
@@ -9236,18 +11335,21 @@ u64 TRT_GUEST_ABI st_userstats_AttachLeaderboardUGC(void* self, u64 hSteamLeader
 
 
 u64 TRT_GUEST_ABI st_userstats_GetNumberOfCurrentPlayers(void* self) {
+  steam_offline_log("ISteamUserStats", "GetNumberOfCurrentPlayers");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_userstats_RequestGlobalAchievementPercentages(void* self) {
+  steam_offline_log("ISteamUserStats", "RequestGlobalAchievementPercentages");
   (void)self;
   return 0;
 }
 
 
 i32 TRT_GUEST_ABI st_userstats_GetMostAchievedAchievementInfo(void* self, char* pchName, u32 unNameBufLen, void* pflPercent, void* pbAchieved) {
+  steam_offline_log("ISteamUserStats", "GetMostAchievedAchievementInfo");
   (void)self;
   (void)pchName;
   (void)unNameBufLen;
@@ -9261,6 +11363,7 @@ i32 TRT_GUEST_ABI st_userstats_GetMostAchievedAchievementInfo(void* self, char* 
 
 
 i32 TRT_GUEST_ABI st_userstats_GetNextMostAchievedAchievementInfo(void* self, i32 iIteratorPrevious, char* pchName, u32 unNameBufLen, void* pflPercent, void* pbAchieved) {
+  steam_offline_log("ISteamUserStats", "GetNextMostAchievedAchievementInfo");
   (void)self;
   (void)iIteratorPrevious;
   (void)pchName;
@@ -9275,6 +11378,7 @@ i32 TRT_GUEST_ABI st_userstats_GetNextMostAchievedAchievementInfo(void* self, i3
 
 
 int TRT_GUEST_ABI st_userstats_GetAchievementAchievedPercent(void* self, const char* pchName, void* pflPercent) {
+  steam_offline_log("ISteamUserStats", "GetAchievementAchievedPercent");
   (void)self;
   (void)pchName;
   (void)pflPercent;
@@ -9284,6 +11388,7 @@ int TRT_GUEST_ABI st_userstats_GetAchievementAchievedPercent(void* self, const c
 
 
 u64 TRT_GUEST_ABI st_userstats_RequestGlobalStats(void* self, i32 nHistoryDays) {
+  steam_offline_log("ISteamUserStats", "RequestGlobalStats");
   (void)self;
   (void)nHistoryDays;
   return 0;
@@ -9291,6 +11396,7 @@ u64 TRT_GUEST_ABI st_userstats_RequestGlobalStats(void* self, i32 nHistoryDays) 
 
 
 int TRT_GUEST_ABI st_userstats_GetGlobalStat(void* self, const char* pchStatName, void* pData) {
+  steam_offline_log("ISteamUserStats", "GetGlobalStat");
   (void)self;
   (void)pchStatName;
   (void)pData;
@@ -9300,6 +11406,7 @@ int TRT_GUEST_ABI st_userstats_GetGlobalStat(void* self, const char* pchStatName
 
 
 int TRT_GUEST_ABI st_userstats_GetGlobalStat_2(void* self, const char* pchStatName, void* pData) {
+  steam_offline_log("ISteamUserStats", "GetGlobalStat_2");
   (void)self;
   (void)pchStatName;
   (void)pData;
@@ -9309,6 +11416,7 @@ int TRT_GUEST_ABI st_userstats_GetGlobalStat_2(void* self, const char* pchStatNa
 
 
 i32 TRT_GUEST_ABI st_userstats_GetGlobalStatHistory(void* self, const char* pchStatName, void* pData, u32 cubData) {
+  steam_offline_log("ISteamUserStats", "GetGlobalStatHistory");
   (void)self;
   (void)pchStatName;
   (void)pData;
@@ -9319,6 +11427,7 @@ i32 TRT_GUEST_ABI st_userstats_GetGlobalStatHistory(void* self, const char* pchS
 
 
 i32 TRT_GUEST_ABI st_userstats_GetGlobalStatHistory_2(void* self, const char* pchStatName, void* pData, u32 cubData) {
+  steam_offline_log("ISteamUserStats", "GetGlobalStatHistory_2");
   (void)self;
   (void)pchStatName;
   (void)pData;
@@ -9329,6 +11438,7 @@ i32 TRT_GUEST_ABI st_userstats_GetGlobalStatHistory_2(void* self, const char* pc
 
 
 int TRT_GUEST_ABI st_userstats_GetAchievementProgressLimits(void* self, const char* pchName, void* pnMinProgress, void* pnMaxProgress) {
+  steam_offline_log("ISteamUserStats", "GetAchievementProgressLimits");
   (void)self;
   (void)pchName;
   (void)pnMinProgress;
@@ -9340,6 +11450,7 @@ int TRT_GUEST_ABI st_userstats_GetAchievementProgressLimits(void* self, const ch
 
 
 int TRT_GUEST_ABI st_userstats_GetAchievementProgressLimits_2(void* self, const char* pchName, void* pfMinProgress, void* pfMaxProgress) {
+  steam_offline_log("ISteamUserStats", "GetAchievementProgressLimits_2");
   (void)self;
   (void)pchName;
   (void)pfMinProgress;
@@ -9351,6 +11462,7 @@ int TRT_GUEST_ABI st_userstats_GetAchievementProgressLimits_2(void* self, const 
 
 
 u32 TRT_GUEST_ABI st_apps_GetEarliestPurchaseUnixTime(void* self, u32 nAppID) {
+  steam_offline_log("ISteamApps", "GetEarliestPurchaseUnixTime");
   (void)self;
   (void)nAppID;
   return 0;
@@ -9358,18 +11470,21 @@ u32 TRT_GUEST_ABI st_apps_GetEarliestPurchaseUnixTime(void* self, u32 nAppID) {
 
 
 int TRT_GUEST_ABI st_apps_BIsSubscribedFromFreeWeekend(void* self) {
+  steam_offline_log("ISteamApps", "BIsSubscribedFromFreeWeekend");
   (void)self;
   return 0;
 }
 
 
 i32 TRT_GUEST_ABI st_apps_GetDLCCount(void* self) {
+  steam_offline_log("ISteamApps", "GetDLCCount");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_apps_BGetDLCDataByIndex(void* self, i32 iDLC, void* pAppID, void* pbAvailable, char* pchName, i32 cchNameBufferSize) {
+  steam_offline_log("ISteamApps", "BGetDLCDataByIndex");
   (void)self;
   (void)iDLC;
   (void)pAppID;
@@ -9384,6 +11499,7 @@ int TRT_GUEST_ABI st_apps_BGetDLCDataByIndex(void* self, i32 iDLC, void* pAppID,
 
 
 void TRT_GUEST_ABI st_apps_InstallDLC(void* self, u32 nAppID) {
+  steam_offline_log("ISteamApps", "InstallDLC");
   (void)self;
   (void)nAppID;
   return;
@@ -9391,6 +11507,7 @@ void TRT_GUEST_ABI st_apps_InstallDLC(void* self, u32 nAppID) {
 
 
 void TRT_GUEST_ABI st_apps_UninstallDLC(void* self, u32 nAppID) {
+  steam_offline_log("ISteamApps", "UninstallDLC");
   (void)self;
   (void)nAppID;
   return;
@@ -9398,6 +11515,7 @@ void TRT_GUEST_ABI st_apps_UninstallDLC(void* self, u32 nAppID) {
 
 
 void TRT_GUEST_ABI st_apps_RequestAppProofOfPurchaseKey(void* self, u32 nAppID) {
+  steam_offline_log("ISteamApps", "RequestAppProofOfPurchaseKey");
   (void)self;
   (void)nAppID;
   return;
@@ -9405,6 +11523,7 @@ void TRT_GUEST_ABI st_apps_RequestAppProofOfPurchaseKey(void* self, u32 nAppID) 
 
 
 int TRT_GUEST_ABI st_apps_MarkContentCorrupt(void* self, int bMissingFilesOnly) {
+  steam_offline_log("ISteamApps", "MarkContentCorrupt");
   (void)self;
   (void)bMissingFilesOnly;
   return 0;
@@ -9412,6 +11531,7 @@ int TRT_GUEST_ABI st_apps_MarkContentCorrupt(void* self, int bMissingFilesOnly) 
 
 
 u32 TRT_GUEST_ABI st_apps_GetInstalledDepots(void* self, u32 appID, void* pvecDepots, u32 cMaxDepots) {
+  steam_offline_log("ISteamApps", "GetInstalledDepots");
   (void)self;
   // Depot ids mounted for the app, read from its appmanifest. 0 when the
   // library has no manifest for it.
@@ -9420,6 +11540,7 @@ u32 TRT_GUEST_ABI st_apps_GetInstalledDepots(void* self, u32 appID, void* pvecDe
 
 
 int TRT_GUEST_ABI st_apps_GetDlcDownloadProgress(void* self, u32 nAppID, void* punBytesDownloaded, void* punBytesTotal) {
+  steam_offline_log("ISteamApps", "GetDlcDownloadProgress");
   (void)self;
   (void)nAppID;
   (void)punBytesDownloaded;
@@ -9431,12 +11552,14 @@ int TRT_GUEST_ABI st_apps_GetDlcDownloadProgress(void* self, u32 nAppID, void* p
 
 
 void TRT_GUEST_ABI st_apps_RequestAllProofOfPurchaseKeys(void* self) {
+  steam_offline_log("ISteamApps", "RequestAllProofOfPurchaseKeys");
   (void)self;
   return;
 }
 
 
 u64 TRT_GUEST_ABI st_apps_GetFileDetails(void* self, const char* pszFileName) {
+  steam_offline_log("ISteamApps", "GetFileDetails");
   (void)self;
   (void)pszFileName;
   return 0;
@@ -9444,6 +11567,7 @@ u64 TRT_GUEST_ABI st_apps_GetFileDetails(void* self, const char* pszFileName) {
 
 
 i32 TRT_GUEST_ABI st_apps_GetLaunchCommandLine(void* self, char* pszCommandLine, i32 cubCommandLine) {
+  steam_offline_log("ISteamApps", "GetLaunchCommandLine");
   (void)self;
   // The command line this process was started with, minus argv[0].
   std::string args;
@@ -9476,12 +11600,14 @@ i32 TRT_GUEST_ABI st_apps_GetLaunchCommandLine(void* self, char* pszCommandLine,
 
 
 int TRT_GUEST_ABI st_apps_BIsSubscribedFromFamilySharing(void* self) {
+  steam_offline_log("ISteamApps", "BIsSubscribedFromFamilySharing");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_apps_BIsTimedTrial(void* self, void* punSecondsAllowed, void* punSecondsPlayed) {
+  steam_offline_log("ISteamApps", "BIsTimedTrial");
   (void)self;
   (void)punSecondsAllowed;
   (void)punSecondsPlayed;
@@ -9492,6 +11618,7 @@ int TRT_GUEST_ABI st_apps_BIsTimedTrial(void* self, void* punSecondsAllowed, voi
 
 
 int TRT_GUEST_ABI st_apps_SetDlcContext(void* self, u32 nAppID) {
+  steam_offline_log("ISteamApps", "SetDlcContext");
   (void)self;
   (void)nAppID;
   return 0;
@@ -9499,6 +11626,7 @@ int TRT_GUEST_ABI st_apps_SetDlcContext(void* self, u32 nAppID) {
 
 
 i32 TRT_GUEST_ABI st_apps_GetNumBetas(void* self, void* pnAvailable, void* pnPrivate) {
+  steam_offline_log("ISteamApps", "GetNumBetas");
   (void)self;
   (void)pnAvailable;
   (void)pnPrivate;
@@ -9509,6 +11637,7 @@ i32 TRT_GUEST_ABI st_apps_GetNumBetas(void* self, void* pnAvailable, void* pnPri
 
 
 int TRT_GUEST_ABI st_apps_GetBetaInfo(void* self, i32 iBetaIndex, void* punFlags, void* punBuildID, char* pchBetaName, i32 cchBetaName, char* pchDescription, i32 cchDescription) {
+  steam_offline_log("ISteamApps", "GetBetaInfo");
   (void)self;
   (void)iBetaIndex;
   (void)punFlags;
@@ -9526,6 +11655,7 @@ int TRT_GUEST_ABI st_apps_GetBetaInfo(void* self, i32 iBetaIndex, void* punFlags
 
 
 int TRT_GUEST_ABI st_apps_SetActiveBeta(void* self, const char* pchBetaName) {
+  steam_offline_log("ISteamApps", "SetActiveBeta");
   (void)self;
   (void)pchBetaName;
   return 0;
@@ -9533,6 +11663,7 @@ int TRT_GUEST_ABI st_apps_SetActiveBeta(void* self, const char* pchBetaName) {
 
 
 u32 TRT_GUEST_ABI st_net_CreateListenSocket(void* self, i32 nVirtualP2PPort, void* nIP, u16 nPort, int bAllowUseOfPacketRelay) {
+  steam_offline_log("ISteamNetworking", "CreateListenSocket");
   (void)self;
   (void)nVirtualP2PPort;
   (void)nIP;
@@ -9543,6 +11674,7 @@ u32 TRT_GUEST_ABI st_net_CreateListenSocket(void* self, i32 nVirtualP2PPort, voi
 
 
 u32 TRT_GUEST_ABI st_net_CreateP2PConnectionSocket(void* self, u64 steamIDTarget, i32 nVirtualPort, i32 nTimeoutSec, int bAllowUseOfPacketRelay) {
+  steam_offline_log("ISteamNetworking", "CreateP2PConnectionSocket");
   (void)self;
   (void)steamIDTarget;
   (void)nVirtualPort;
@@ -9553,6 +11685,7 @@ u32 TRT_GUEST_ABI st_net_CreateP2PConnectionSocket(void* self, u64 steamIDTarget
 
 
 u32 TRT_GUEST_ABI st_net_CreateConnectionSocket(void* self, void* nIP, u16 nPort, i32 nTimeoutSec) {
+  steam_offline_log("ISteamNetworking", "CreateConnectionSocket");
   (void)self;
   (void)nIP;
   (void)nPort;
@@ -9562,6 +11695,7 @@ u32 TRT_GUEST_ABI st_net_CreateConnectionSocket(void* self, void* nIP, u16 nPort
 
 
 int TRT_GUEST_ABI st_net_DestroySocket(void* self, u32 hSocket, int bNotifyRemoteEnd) {
+  steam_offline_log("ISteamNetworking", "DestroySocket");
   (void)self;
   (void)hSocket;
   (void)bNotifyRemoteEnd;
@@ -9570,6 +11704,7 @@ int TRT_GUEST_ABI st_net_DestroySocket(void* self, u32 hSocket, int bNotifyRemot
 
 
 int TRT_GUEST_ABI st_net_DestroyListenSocket(void* self, u32 hSocket, int bNotifyRemoteEnd) {
+  steam_offline_log("ISteamNetworking", "DestroyListenSocket");
   (void)self;
   (void)hSocket;
   (void)bNotifyRemoteEnd;
@@ -9578,6 +11713,7 @@ int TRT_GUEST_ABI st_net_DestroyListenSocket(void* self, u32 hSocket, int bNotif
 
 
 int TRT_GUEST_ABI st_net_SendDataOnSocket(void* self, u32 hSocket, void* pubData, u32 cubData, int bReliable) {
+  steam_offline_log("ISteamNetworking", "SendDataOnSocket");
   (void)self;
   (void)hSocket;
   (void)pubData;
@@ -9588,6 +11724,7 @@ int TRT_GUEST_ABI st_net_SendDataOnSocket(void* self, u32 hSocket, void* pubData
 
 
 int TRT_GUEST_ABI st_net_IsDataAvailableOnSocket(void* self, u32 hSocket, void* pcubMsgSize) {
+  steam_offline_log("ISteamNetworking", "IsDataAvailableOnSocket");
   (void)self;
   (void)hSocket;
   (void)pcubMsgSize;
@@ -9597,6 +11734,7 @@ int TRT_GUEST_ABI st_net_IsDataAvailableOnSocket(void* self, u32 hSocket, void* 
 
 
 int TRT_GUEST_ABI st_net_RetrieveDataFromSocket(void* self, u32 hSocket, void* pubDest, u32 cubDest, void* pcubMsgSize) {
+  steam_offline_log("ISteamNetworking", "RetrieveDataFromSocket");
   (void)self;
   (void)hSocket;
   (void)pubDest;
@@ -9608,6 +11746,7 @@ int TRT_GUEST_ABI st_net_RetrieveDataFromSocket(void* self, u32 hSocket, void* p
 
 
 int TRT_GUEST_ABI st_net_IsDataAvailable(void* self, u32 hListenSocket, void* pcubMsgSize, void* phSocket) {
+  steam_offline_log("ISteamNetworking", "IsDataAvailable");
   (void)self;
   (void)hListenSocket;
   (void)pcubMsgSize;
@@ -9619,6 +11758,7 @@ int TRT_GUEST_ABI st_net_IsDataAvailable(void* self, u32 hListenSocket, void* pc
 
 
 int TRT_GUEST_ABI st_net_RetrieveData(void* self, u32 hListenSocket, void* pubDest, u32 cubDest, void* pcubMsgSize, void* phSocket) {
+  steam_offline_log("ISteamNetworking", "RetrieveData");
   (void)self;
   (void)hListenSocket;
   (void)pubDest;
@@ -9632,6 +11772,7 @@ int TRT_GUEST_ABI st_net_RetrieveData(void* self, u32 hListenSocket, void* pubDe
 
 
 int TRT_GUEST_ABI st_net_GetSocketInfo(void* self, u32 hSocket, void* pSteamIDRemote, void* peSocketStatus, void* punIPRemote, void* punPortRemote) {
+  steam_offline_log("ISteamNetworking", "GetSocketInfo");
   (void)self;
   (void)hSocket;
   (void)pSteamIDRemote;
@@ -9646,6 +11787,7 @@ int TRT_GUEST_ABI st_net_GetSocketInfo(void* self, u32 hSocket, void* pSteamIDRe
 
 
 int TRT_GUEST_ABI st_net_GetListenSocketInfo(void* self, u32 hListenSocket, void* pnIP, void* pnPort) {
+  steam_offline_log("ISteamNetworking", "GetListenSocketInfo");
   (void)self;
   (void)hListenSocket;
   (void)pnIP;
@@ -9656,6 +11798,7 @@ int TRT_GUEST_ABI st_net_GetListenSocketInfo(void* self, u32 hListenSocket, void
 
 
 int TRT_GUEST_ABI st_net_GetSocketConnectionType(void* self, u32 hSocket) {
+  steam_offline_log("ISteamNetworking", "GetSocketConnectionType");
   (void)self;
   (void)hSocket;
   return 0;
@@ -9663,6 +11806,7 @@ int TRT_GUEST_ABI st_net_GetSocketConnectionType(void* self, u32 hSocket) {
 
 
 i32 TRT_GUEST_ABI st_net_GetMaxPacketSize(void* self, u32 hSocket) {
+  steam_offline_log("ISteamNetworking", "GetMaxPacketSize");
   (void)self;
   (void)hSocket;
   return 0;
@@ -9670,6 +11814,7 @@ i32 TRT_GUEST_ABI st_net_GetMaxPacketSize(void* self, u32 hSocket) {
 
 
 u32 TRT_GUEST_ABI st_shots_WriteScreenshot(void* self, void* pubRGB, u32 cubRGB, i32 nWidth, i32 nHeight) {
+  steam_offline_log("ISteamScreenshots", "WriteScreenshot");
   (void)self;
   (void)pubRGB;
   (void)cubRGB;
@@ -9680,6 +11825,7 @@ u32 TRT_GUEST_ABI st_shots_WriteScreenshot(void* self, void* pubRGB, u32 cubRGB,
 
 
 u32 TRT_GUEST_ABI st_shots_AddScreenshotToLibrary(void* self, const char* pchFilename, const char* pchThumbnailFilename, i32 nWidth, i32 nHeight) {
+  steam_offline_log("ISteamScreenshots", "AddScreenshotToLibrary");
   (void)self;
   (void)pchFilename;
   (void)pchThumbnailFilename;
@@ -9690,12 +11836,14 @@ u32 TRT_GUEST_ABI st_shots_AddScreenshotToLibrary(void* self, const char* pchFil
 
 
 void TRT_GUEST_ABI st_shots_TriggerScreenshot(void* self) {
+  steam_offline_log("ISteamScreenshots", "TriggerScreenshot");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_shots_HookScreenshots(void* self, int bHook) {
+  steam_offline_log("ISteamScreenshots", "HookScreenshots");
   (void)self;
   (void)bHook;
   return;
@@ -9703,6 +11851,7 @@ void TRT_GUEST_ABI st_shots_HookScreenshots(void* self, int bHook) {
 
 
 int TRT_GUEST_ABI st_shots_SetLocation(void* self, u32 hScreenshot, const char* pchLocation) {
+  steam_offline_log("ISteamScreenshots", "SetLocation");
   (void)self;
   (void)hScreenshot;
   (void)pchLocation;
@@ -9711,6 +11860,7 @@ int TRT_GUEST_ABI st_shots_SetLocation(void* self, u32 hScreenshot, const char* 
 
 
 int TRT_GUEST_ABI st_shots_TagUser(void* self, u32 hScreenshot, u64 steamID) {
+  steam_offline_log("ISteamScreenshots", "TagUser");
   (void)self;
   (void)hScreenshot;
   (void)steamID;
@@ -9719,6 +11869,7 @@ int TRT_GUEST_ABI st_shots_TagUser(void* self, u32 hScreenshot, u64 steamID) {
 
 
 int TRT_GUEST_ABI st_shots_TagPublishedFile(void* self, u32 hScreenshot, u64 unPublishedFileID) {
+  steam_offline_log("ISteamScreenshots", "TagPublishedFile");
   (void)self;
   (void)hScreenshot;
   (void)unPublishedFileID;
@@ -9727,12 +11878,14 @@ int TRT_GUEST_ABI st_shots_TagPublishedFile(void* self, u32 hScreenshot, u64 unP
 
 
 int TRT_GUEST_ABI st_shots_IsScreenshotsHooked(void* self) {
+  steam_offline_log("ISteamScreenshots", "IsScreenshotsHooked");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_shots_AddVRScreenshotToLibrary(void* self, int eType, const char* pchFilename, const char* pchVRFilename) {
+  steam_offline_log("ISteamScreenshots", "AddVRScreenshotToLibrary");
   (void)self;
   (void)eType;
   (void)pchFilename;
@@ -9742,48 +11895,56 @@ u32 TRT_GUEST_ABI st_shots_AddVRScreenshotToLibrary(void* self, int eType, const
 
 
 int TRT_GUEST_ABI st_music_BIsEnabled(void* self) {
+  steam_offline_log("ISteamMusic", "BIsEnabled");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_music_BIsPlaying(void* self) {
+  steam_offline_log("ISteamMusic", "BIsPlaying");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_music_GetPlaybackStatus(void* self) {
+  steam_offline_log("ISteamMusic", "GetPlaybackStatus");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_music_Play(void* self) {
+  steam_offline_log("ISteamMusic", "Play");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_music_Pause(void* self) {
+  steam_offline_log("ISteamMusic", "Pause");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_music_PlayPrevious(void* self) {
+  steam_offline_log("ISteamMusic", "PlayPrevious");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_music_PlayNext(void* self) {
+  steam_offline_log("ISteamMusic", "PlayNext");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_music_SetVolume(void* self, float flVolume) {
+  steam_offline_log("ISteamMusic", "SetVolume");
   (void)self;
   (void)flVolume;
   return;
@@ -9791,12 +11952,14 @@ void TRT_GUEST_ABI st_music_SetVolume(void* self, float flVolume) {
 
 
 float TRT_GUEST_ABI st_music_GetVolume(void* self) {
+  steam_offline_log("ISteamMusic", "GetVolume");
   (void)self;
   return 0.0f;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_RegisterSteamMusicRemote(void* self, const char* pchName) {
+  steam_offline_log("ISteamMusicRemote", "RegisterSteamMusicRemote");
   (void)self;
   (void)pchName;
   return 0;
@@ -9804,18 +11967,21 @@ int TRT_GUEST_ABI st_musicremote_RegisterSteamMusicRemote(void* self, const char
 
 
 int TRT_GUEST_ABI st_musicremote_DeregisterSteamMusicRemote(void* self) {
+  steam_offline_log("ISteamMusicRemote", "DeregisterSteamMusicRemote");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_BIsCurrentMusicRemote(void* self) {
+  steam_offline_log("ISteamMusicRemote", "BIsCurrentMusicRemote");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_BActivationSuccess(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "BActivationSuccess");
   (void)self;
   (void)bValue;
   return 0;
@@ -9823,6 +11989,7 @@ int TRT_GUEST_ABI st_musicremote_BActivationSuccess(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_SetDisplayName(void* self, const char* pchDisplayName) {
+  steam_offline_log("ISteamMusicRemote", "SetDisplayName");
   (void)self;
   (void)pchDisplayName;
   return 0;
@@ -9830,6 +11997,7 @@ int TRT_GUEST_ABI st_musicremote_SetDisplayName(void* self, const char* pchDispl
 
 
 int TRT_GUEST_ABI st_musicremote_SetPNGIcon_64x64(void* self, void* pvBuffer, u32 cbBufferLength) {
+  steam_offline_log("ISteamMusicRemote", "SetPNGIcon_64x64");
   (void)self;
   (void)pvBuffer;
   (void)cbBufferLength;
@@ -9838,6 +12006,7 @@ int TRT_GUEST_ABI st_musicremote_SetPNGIcon_64x64(void* self, void* pvBuffer, u3
 
 
 int TRT_GUEST_ABI st_musicremote_EnablePlayPrevious(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "EnablePlayPrevious");
   (void)self;
   (void)bValue;
   return 0;
@@ -9845,6 +12014,7 @@ int TRT_GUEST_ABI st_musicremote_EnablePlayPrevious(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_EnablePlayNext(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "EnablePlayNext");
   (void)self;
   (void)bValue;
   return 0;
@@ -9852,6 +12022,7 @@ int TRT_GUEST_ABI st_musicremote_EnablePlayNext(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_EnableShuffled(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "EnableShuffled");
   (void)self;
   (void)bValue;
   return 0;
@@ -9859,6 +12030,7 @@ int TRT_GUEST_ABI st_musicremote_EnableShuffled(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_EnableLooped(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "EnableLooped");
   (void)self;
   (void)bValue;
   return 0;
@@ -9866,6 +12038,7 @@ int TRT_GUEST_ABI st_musicremote_EnableLooped(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_EnableQueue(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "EnableQueue");
   (void)self;
   (void)bValue;
   return 0;
@@ -9873,6 +12046,7 @@ int TRT_GUEST_ABI st_musicremote_EnableQueue(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_EnablePlaylists(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "EnablePlaylists");
   (void)self;
   (void)bValue;
   return 0;
@@ -9880,6 +12054,7 @@ int TRT_GUEST_ABI st_musicremote_EnablePlaylists(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_UpdatePlaybackStatus(void* self, int nStatus) {
+  steam_offline_log("ISteamMusicRemote", "UpdatePlaybackStatus");
   (void)self;
   (void)nStatus;
   return 0;
@@ -9887,6 +12062,7 @@ int TRT_GUEST_ABI st_musicremote_UpdatePlaybackStatus(void* self, int nStatus) {
 
 
 int TRT_GUEST_ABI st_musicremote_UpdateShuffled(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "UpdateShuffled");
   (void)self;
   (void)bValue;
   return 0;
@@ -9894,6 +12070,7 @@ int TRT_GUEST_ABI st_musicremote_UpdateShuffled(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_UpdateLooped(void* self, int bValue) {
+  steam_offline_log("ISteamMusicRemote", "UpdateLooped");
   (void)self;
   (void)bValue;
   return 0;
@@ -9901,6 +12078,7 @@ int TRT_GUEST_ABI st_musicremote_UpdateLooped(void* self, int bValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_UpdateVolume(void* self, float flValue) {
+  steam_offline_log("ISteamMusicRemote", "UpdateVolume");
   (void)self;
   (void)flValue;
   return 0;
@@ -9908,12 +12086,14 @@ int TRT_GUEST_ABI st_musicremote_UpdateVolume(void* self, float flValue) {
 
 
 int TRT_GUEST_ABI st_musicremote_CurrentEntryWillChange(void* self) {
+  steam_offline_log("ISteamMusicRemote", "CurrentEntryWillChange");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_CurrentEntryIsAvailable(void* self, int bAvailable) {
+  steam_offline_log("ISteamMusicRemote", "CurrentEntryIsAvailable");
   (void)self;
   (void)bAvailable;
   return 0;
@@ -9921,6 +12101,7 @@ int TRT_GUEST_ABI st_musicremote_CurrentEntryIsAvailable(void* self, int bAvaila
 
 
 int TRT_GUEST_ABI st_musicremote_UpdateCurrentEntryText(void* self, const char* pchText) {
+  steam_offline_log("ISteamMusicRemote", "UpdateCurrentEntryText");
   (void)self;
   (void)pchText;
   return 0;
@@ -9928,6 +12109,7 @@ int TRT_GUEST_ABI st_musicremote_UpdateCurrentEntryText(void* self, const char* 
 
 
 int TRT_GUEST_ABI st_musicremote_UpdateCurrentEntryElapsedSeconds(void* self, i32 nValue) {
+  steam_offline_log("ISteamMusicRemote", "UpdateCurrentEntryElapsedSeconds");
   (void)self;
   (void)nValue;
   return 0;
@@ -9935,6 +12117,7 @@ int TRT_GUEST_ABI st_musicremote_UpdateCurrentEntryElapsedSeconds(void* self, i3
 
 
 int TRT_GUEST_ABI st_musicremote_UpdateCurrentEntryCoverArt(void* self, void* pvBuffer, u32 cbBufferLength) {
+  steam_offline_log("ISteamMusicRemote", "UpdateCurrentEntryCoverArt");
   (void)self;
   (void)pvBuffer;
   (void)cbBufferLength;
@@ -9943,24 +12126,28 @@ int TRT_GUEST_ABI st_musicremote_UpdateCurrentEntryCoverArt(void* self, void* pv
 
 
 int TRT_GUEST_ABI st_musicremote_CurrentEntryDidChange(void* self) {
+  steam_offline_log("ISteamMusicRemote", "CurrentEntryDidChange");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_QueueWillChange(void* self) {
+  steam_offline_log("ISteamMusicRemote", "QueueWillChange");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_ResetQueueEntries(void* self) {
+  steam_offline_log("ISteamMusicRemote", "ResetQueueEntries");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_SetQueueEntry(void* self, i32 nID, i32 nPosition, const char* pchEntryText) {
+  steam_offline_log("ISteamMusicRemote", "SetQueueEntry");
   (void)self;
   (void)nID;
   (void)nPosition;
@@ -9970,6 +12157,7 @@ int TRT_GUEST_ABI st_musicremote_SetQueueEntry(void* self, i32 nID, i32 nPositio
 
 
 int TRT_GUEST_ABI st_musicremote_SetCurrentQueueEntry(void* self, i32 nID) {
+  steam_offline_log("ISteamMusicRemote", "SetCurrentQueueEntry");
   (void)self;
   (void)nID;
   return 0;
@@ -9977,24 +12165,28 @@ int TRT_GUEST_ABI st_musicremote_SetCurrentQueueEntry(void* self, i32 nID) {
 
 
 int TRT_GUEST_ABI st_musicremote_QueueDidChange(void* self) {
+  steam_offline_log("ISteamMusicRemote", "QueueDidChange");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_PlaylistWillChange(void* self) {
+  steam_offline_log("ISteamMusicRemote", "PlaylistWillChange");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_ResetPlaylistEntries(void* self) {
+  steam_offline_log("ISteamMusicRemote", "ResetPlaylistEntries");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_musicremote_SetPlaylistEntry(void* self, i32 nID, i32 nPosition, const char* pchEntryText) {
+  steam_offline_log("ISteamMusicRemote", "SetPlaylistEntry");
   (void)self;
   (void)nID;
   (void)nPosition;
@@ -10004,6 +12196,7 @@ int TRT_GUEST_ABI st_musicremote_SetPlaylistEntry(void* self, i32 nID, i32 nPosi
 
 
 int TRT_GUEST_ABI st_musicremote_SetCurrentPlaylistEntry(void* self, i32 nID) {
+  steam_offline_log("ISteamMusicRemote", "SetCurrentPlaylistEntry");
   (void)self;
   (void)nID;
   return 0;
@@ -10011,12 +12204,14 @@ int TRT_GUEST_ABI st_musicremote_SetCurrentPlaylistEntry(void* self, i32 nID) {
 
 
 int TRT_GUEST_ABI st_musicremote_PlaylistDidChange(void* self) {
+  steam_offline_log("ISteamMusicRemote", "PlaylistDidChange");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_http_CreateHTTPRequest(void* self, int eHTTPRequestMethod, const char* pchAbsoluteURL) {
+  steam_offline_log("ISteamHTTP", "CreateHTTPRequest");
   (void)self;
   (void)eHTTPRequestMethod;
   (void)pchAbsoluteURL;
@@ -10025,6 +12220,7 @@ u32 TRT_GUEST_ABI st_http_CreateHTTPRequest(void* self, int eHTTPRequestMethod, 
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestContextValue(void* self, u32 hRequest, u64 ulContextValue) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestContextValue");
   (void)self;
   (void)hRequest;
   (void)ulContextValue;
@@ -10033,6 +12229,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestContextValue(void* self, u32 hRequest, u
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestNetworkActivityTimeout(void* self, u32 hRequest, u32 unTimeoutSeconds) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestNetworkActivityTimeout");
   (void)self;
   (void)hRequest;
   (void)unTimeoutSeconds;
@@ -10041,6 +12238,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestNetworkActivityTimeout(void* self, u32 h
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestHeaderValue(void* self, u32 hRequest, const char* pchHeaderName, const char* pchHeaderValue) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestHeaderValue");
   (void)self;
   (void)hRequest;
   (void)pchHeaderName;
@@ -10050,6 +12248,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestHeaderValue(void* self, u32 hRequest, co
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestGetOrPostParameter(void* self, u32 hRequest, const char* pchParamName, const char* pchParamValue) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestGetOrPostParameter");
   (void)self;
   (void)hRequest;
   (void)pchParamName;
@@ -10059,6 +12258,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestGetOrPostParameter(void* self, u32 hRequ
 
 
 int TRT_GUEST_ABI st_http_SendHTTPRequest(void* self, u32 hRequest, void* pCallHandle) {
+  steam_offline_log("ISteamHTTP", "SendHTTPRequest");
   (void)self;
   (void)hRequest;
   (void)pCallHandle;
@@ -10068,6 +12268,7 @@ int TRT_GUEST_ABI st_http_SendHTTPRequest(void* self, u32 hRequest, void* pCallH
 
 
 int TRT_GUEST_ABI st_http_SendHTTPRequestAndStreamResponse(void* self, u32 hRequest, void* pCallHandle) {
+  steam_offline_log("ISteamHTTP", "SendHTTPRequestAndStreamResponse");
   (void)self;
   (void)hRequest;
   (void)pCallHandle;
@@ -10077,6 +12278,7 @@ int TRT_GUEST_ABI st_http_SendHTTPRequestAndStreamResponse(void* self, u32 hRequ
 
 
 int TRT_GUEST_ABI st_http_DeferHTTPRequest(void* self, u32 hRequest) {
+  steam_offline_log("ISteamHTTP", "DeferHTTPRequest");
   (void)self;
   (void)hRequest;
   return 0;
@@ -10084,6 +12286,7 @@ int TRT_GUEST_ABI st_http_DeferHTTPRequest(void* self, u32 hRequest) {
 
 
 int TRT_GUEST_ABI st_http_PrioritizeHTTPRequest(void* self, u32 hRequest) {
+  steam_offline_log("ISteamHTTP", "PrioritizeHTTPRequest");
   (void)self;
   (void)hRequest;
   return 0;
@@ -10091,6 +12294,7 @@ int TRT_GUEST_ABI st_http_PrioritizeHTTPRequest(void* self, u32 hRequest) {
 
 
 int TRT_GUEST_ABI st_http_GetHTTPResponseHeaderSize(void* self, u32 hRequest, const char* pchHeaderName, void* unResponseHeaderSize) {
+  steam_offline_log("ISteamHTTP", "GetHTTPResponseHeaderSize");
   (void)self;
   (void)hRequest;
   (void)pchHeaderName;
@@ -10101,6 +12305,7 @@ int TRT_GUEST_ABI st_http_GetHTTPResponseHeaderSize(void* self, u32 hRequest, co
 
 
 int TRT_GUEST_ABI st_http_GetHTTPResponseHeaderValue(void* self, u32 hRequest, const char* pchHeaderName, void* pHeaderValueBuffer, u32 unBufferSize) {
+  steam_offline_log("ISteamHTTP", "GetHTTPResponseHeaderValue");
   (void)self;
   (void)hRequest;
   (void)pchHeaderName;
@@ -10112,6 +12317,7 @@ int TRT_GUEST_ABI st_http_GetHTTPResponseHeaderValue(void* self, u32 hRequest, c
 
 
 int TRT_GUEST_ABI st_http_GetHTTPResponseBodySize(void* self, u32 hRequest, void* unBodySize) {
+  steam_offline_log("ISteamHTTP", "GetHTTPResponseBodySize");
   (void)self;
   (void)hRequest;
   (void)unBodySize;
@@ -10121,6 +12327,7 @@ int TRT_GUEST_ABI st_http_GetHTTPResponseBodySize(void* self, u32 hRequest, void
 
 
 int TRT_GUEST_ABI st_http_GetHTTPResponseBodyData(void* self, u32 hRequest, void* pBodyDataBuffer, u32 unBufferSize) {
+  steam_offline_log("ISteamHTTP", "GetHTTPResponseBodyData");
   (void)self;
   (void)hRequest;
   (void)pBodyDataBuffer;
@@ -10131,6 +12338,7 @@ int TRT_GUEST_ABI st_http_GetHTTPResponseBodyData(void* self, u32 hRequest, void
 
 
 int TRT_GUEST_ABI st_http_GetHTTPStreamingResponseBodyData(void* self, u32 hRequest, u32 cOffset, void* pBodyDataBuffer, u32 unBufferSize) {
+  steam_offline_log("ISteamHTTP", "GetHTTPStreamingResponseBodyData");
   (void)self;
   (void)hRequest;
   (void)cOffset;
@@ -10142,6 +12350,7 @@ int TRT_GUEST_ABI st_http_GetHTTPStreamingResponseBodyData(void* self, u32 hRequ
 
 
 int TRT_GUEST_ABI st_http_ReleaseHTTPRequest(void* self, u32 hRequest) {
+  steam_offline_log("ISteamHTTP", "ReleaseHTTPRequest");
   (void)self;
   (void)hRequest;
   return 0;
@@ -10149,6 +12358,7 @@ int TRT_GUEST_ABI st_http_ReleaseHTTPRequest(void* self, u32 hRequest) {
 
 
 int TRT_GUEST_ABI st_http_GetHTTPDownloadProgressPct(void* self, u32 hRequest, void* pflPercentOut) {
+  steam_offline_log("ISteamHTTP", "GetHTTPDownloadProgressPct");
   (void)self;
   (void)hRequest;
   (void)pflPercentOut;
@@ -10158,6 +12368,7 @@ int TRT_GUEST_ABI st_http_GetHTTPDownloadProgressPct(void* self, u32 hRequest, v
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestRawPostBody(void* self, u32 hRequest, const char* pchContentType, void* pubBody, u32 unBodyLen) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestRawPostBody");
   (void)self;
   (void)hRequest;
   (void)pchContentType;
@@ -10169,6 +12380,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestRawPostBody(void* self, u32 hRequest, co
 
 
 u32 TRT_GUEST_ABI st_http_CreateCookieContainer(void* self, int bAllowResponsesToModify) {
+  steam_offline_log("ISteamHTTP", "CreateCookieContainer");
   (void)self;
   (void)bAllowResponsesToModify;
   return 0;
@@ -10176,6 +12388,7 @@ u32 TRT_GUEST_ABI st_http_CreateCookieContainer(void* self, int bAllowResponsesT
 
 
 int TRT_GUEST_ABI st_http_ReleaseCookieContainer(void* self, u32 hCookieContainer) {
+  steam_offline_log("ISteamHTTP", "ReleaseCookieContainer");
   (void)self;
   (void)hCookieContainer;
   return 0;
@@ -10183,6 +12396,7 @@ int TRT_GUEST_ABI st_http_ReleaseCookieContainer(void* self, u32 hCookieContaine
 
 
 int TRT_GUEST_ABI st_http_SetCookie(void* self, u32 hCookieContainer, const char* pchHost, const char* pchUrl, const char* pchCookie) {
+  steam_offline_log("ISteamHTTP", "SetCookie");
   (void)self;
   (void)hCookieContainer;
   (void)pchHost;
@@ -10193,6 +12407,7 @@ int TRT_GUEST_ABI st_http_SetCookie(void* self, u32 hCookieContainer, const char
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestCookieContainer(void* self, u32 hRequest, u32 hCookieContainer) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestCookieContainer");
   (void)self;
   (void)hRequest;
   (void)hCookieContainer;
@@ -10201,6 +12416,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestCookieContainer(void* self, u32 hRequest
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestUserAgentInfo(void* self, u32 hRequest, const char* pchUserAgentInfo) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestUserAgentInfo");
   (void)self;
   (void)hRequest;
   (void)pchUserAgentInfo;
@@ -10209,6 +12425,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestUserAgentInfo(void* self, u32 hRequest, 
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestRequiresVerifiedCertificate(void* self, u32 hRequest, int bRequireVerifiedCertificate) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestRequiresVerifiedCertificate");
   (void)self;
   (void)hRequest;
   (void)bRequireVerifiedCertificate;
@@ -10217,6 +12434,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestRequiresVerifiedCertificate(void* self, 
 
 
 int TRT_GUEST_ABI st_http_SetHTTPRequestAbsoluteTimeoutMS(void* self, u32 hRequest, u32 unMilliseconds) {
+  steam_offline_log("ISteamHTTP", "SetHTTPRequestAbsoluteTimeoutMS");
   (void)self;
   (void)hRequest;
   (void)unMilliseconds;
@@ -10225,6 +12443,7 @@ int TRT_GUEST_ABI st_http_SetHTTPRequestAbsoluteTimeoutMS(void* self, u32 hReque
 
 
 int TRT_GUEST_ABI st_http_GetHTTPRequestWasTimedOut(void* self, u32 hRequest, void* pbWasTimedOut) {
+  steam_offline_log("ISteamHTTP", "GetHTTPRequestWasTimedOut");
   (void)self;
   (void)hRequest;
   (void)pbWasTimedOut;
@@ -10234,6 +12453,7 @@ int TRT_GUEST_ABI st_http_GetHTTPRequestWasTimedOut(void* self, u32 hRequest, vo
 
 
 int TRT_GUEST_ABI st_input_SetInputActionManifestFilePath(void* self, const char* pchInputActionManifestAbsolutePath) {
+  steam_offline_log("ISteamInput", "SetInputActionManifestFilePath");
   (void)self;
   (void)pchInputActionManifestAbsolutePath;
   return 0;
@@ -10241,12 +12461,14 @@ int TRT_GUEST_ABI st_input_SetInputActionManifestFilePath(void* self, const char
 
 
 void TRT_GUEST_ABI st_input_EnableDeviceCallbacks(void* self) {
+  steam_offline_log("ISteamInput", "EnableDeviceCallbacks");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_input_EnableActionEventCallbacks(void* self, void* pCallback) {
+  steam_offline_log("ISteamInput", "EnableActionEventCallbacks");
   (void)self;
   (void)pCallback;
   return;
@@ -10254,6 +12476,7 @@ void TRT_GUEST_ABI st_input_EnableActionEventCallbacks(void* self, void* pCallba
 
 
 i32 TRT_GUEST_ABI st_input_GetDigitalActionOrigins(void* self, u64 inputHandle, u64 actionSetHandle, u64 digitalActionHandle, void* originsOut) {
+  steam_offline_log("ISteamController", "GetDigitalActionOrigins");
   (void)self;
   (void)inputHandle;
   (void)actionSetHandle;
@@ -10265,6 +12488,7 @@ i32 TRT_GUEST_ABI st_input_GetDigitalActionOrigins(void* self, u64 inputHandle, 
 
 
 i32 TRT_GUEST_ABI st_input_GetAnalogActionOrigins(void* self, u64 inputHandle, u64 actionSetHandle, u64 analogActionHandle, void* originsOut) {
+  steam_offline_log("ISteamController", "GetAnalogActionOrigins");
   (void)self;
   (void)inputHandle;
   (void)actionSetHandle;
@@ -10276,6 +12500,7 @@ i32 TRT_GUEST_ABI st_input_GetAnalogActionOrigins(void* self, u64 inputHandle, u
 
 
 const char* TRT_GUEST_ABI st_input_GetGlyphPNGForActionOrigin(void* self, int eOrigin, int eSize, u32 unFlags) {
+  steam_offline_log("ISteamInput", "GetGlyphPNGForActionOrigin");
   (void)self;
   (void)eOrigin;
   (void)eSize;
@@ -10285,6 +12510,7 @@ const char* TRT_GUEST_ABI st_input_GetGlyphPNGForActionOrigin(void* self, int eO
 
 
 const char* TRT_GUEST_ABI st_input_GetGlyphSVGForActionOrigin(void* self, int eOrigin, u32 unFlags) {
+  steam_offline_log("ISteamInput", "GetGlyphSVGForActionOrigin");
   (void)self;
   (void)eOrigin;
   (void)unFlags;
@@ -10293,6 +12519,7 @@ const char* TRT_GUEST_ABI st_input_GetGlyphSVGForActionOrigin(void* self, int eO
 
 
 const char* TRT_GUEST_ABI st_input_GetGlyphForActionOrigin_Legacy(void* self, int eOrigin) {
+  steam_offline_log("ISteamInput", "GetGlyphForActionOrigin_Legacy");
   (void)self;
   (void)eOrigin;
   return "";
@@ -10300,6 +12527,7 @@ const char* TRT_GUEST_ABI st_input_GetGlyphForActionOrigin_Legacy(void* self, in
 
 
 const char* TRT_GUEST_ABI st_input_GetStringForActionOrigin(void* self, int eOrigin) {
+  steam_offline_log("ISteamController", "GetStringForActionOrigin");
   (void)self;
   (void)eOrigin;
   return "";
@@ -10307,6 +12535,7 @@ const char* TRT_GUEST_ABI st_input_GetStringForActionOrigin(void* self, int eOri
 
 
 void TRT_GUEST_ABI st_input_StopAnalogActionMomentum(void* self, u64 inputHandle, u64 eAction) {
+  steam_offline_log("ISteamController", "StopAnalogActionMomentum");
   (void)self;
   (void)inputHandle;
   (void)eAction;
@@ -10315,6 +12544,7 @@ void TRT_GUEST_ABI st_input_StopAnalogActionMomentum(void* self, u64 inputHandle
 
 
 void TRT_GUEST_ABI st_input_TriggerSimpleHapticEvent(void* self, u64 inputHandle, int eHapticLocation, u8 nIntensity, char nGainDB, u8 nOtherIntensity, char nOtherGainDB) {
+  steam_offline_log("ISteamInput", "TriggerSimpleHapticEvent");
   (void)self;
   (void)inputHandle;
   (void)eHapticLocation;
@@ -10327,6 +12557,7 @@ void TRT_GUEST_ABI st_input_TriggerSimpleHapticEvent(void* self, u64 inputHandle
 
 
 void TRT_GUEST_ABI st_input_SetLEDColor(void* self, u64 inputHandle, u8 nColorR, u8 nColorG, u8 nColorB, u32 nFlags) {
+  steam_offline_log("ISteamController", "SetLEDColor");
   (void)self;
   (void)inputHandle;
   (void)nColorR;
@@ -10338,6 +12569,7 @@ void TRT_GUEST_ABI st_input_SetLEDColor(void* self, u64 inputHandle, u8 nColorR,
 
 
 void TRT_GUEST_ABI st_input_Legacy_TriggerHapticPulse(void* self, u64 inputHandle, int eTargetPad, u16 usDurationMicroSec) {
+  steam_offline_log("ISteamInput", "Legacy_TriggerHapticPulse");
   (void)self;
   (void)inputHandle;
   (void)eTargetPad;
@@ -10347,6 +12579,7 @@ void TRT_GUEST_ABI st_input_Legacy_TriggerHapticPulse(void* self, u64 inputHandl
 
 
 void TRT_GUEST_ABI st_input_Legacy_TriggerRepeatedHapticPulse(void* self, u64 inputHandle, int eTargetPad, u16 usDurationMicroSec, u16 usOffMicroSec, u16 unRepeat, u32 nFlags) {
+  steam_offline_log("ISteamInput", "Legacy_TriggerRepeatedHapticPulse");
   (void)self;
   (void)inputHandle;
   (void)eTargetPad;
@@ -10359,6 +12592,7 @@ void TRT_GUEST_ABI st_input_Legacy_TriggerRepeatedHapticPulse(void* self, u64 in
 
 
 int TRT_GUEST_ABI st_input_ShowBindingPanel(void* self, u64 inputHandle) {
+  steam_offline_log("ISteamController", "ShowBindingPanel");
   (void)self;
   (void)inputHandle;
   return 0;
@@ -10366,6 +12600,7 @@ int TRT_GUEST_ABI st_input_ShowBindingPanel(void* self, u64 inputHandle) {
 
 
 const char* TRT_GUEST_ABI st_input_GetStringForXboxOrigin(void* self, int eOrigin) {
+  steam_offline_log("ISteamController", "GetStringForXboxOrigin");
   (void)self;
   (void)eOrigin;
   return "";
@@ -10373,6 +12608,7 @@ const char* TRT_GUEST_ABI st_input_GetStringForXboxOrigin(void* self, int eOrigi
 
 
 const char* TRT_GUEST_ABI st_input_GetGlyphForXboxOrigin(void* self, int eOrigin) {
+  steam_offline_log("ISteamController", "GetGlyphForXboxOrigin");
   (void)self;
   (void)eOrigin;
   return "";
@@ -10380,6 +12616,7 @@ const char* TRT_GUEST_ABI st_input_GetGlyphForXboxOrigin(void* self, int eOrigin
 
 
 int TRT_GUEST_ABI st_input_GetActionOriginFromXboxOrigin(void* self, u64 inputHandle, int eOrigin) {
+  steam_offline_log("ISteamController", "GetActionOriginFromXboxOrigin");
   (void)self;
   (void)inputHandle;
   (void)eOrigin;
@@ -10388,6 +12625,7 @@ int TRT_GUEST_ABI st_input_GetActionOriginFromXboxOrigin(void* self, u64 inputHa
 
 
 int TRT_GUEST_ABI st_input_GetDeviceBindingRevision(void* self, u64 inputHandle, void* pMajor, void* pMinor) {
+  steam_offline_log("ISteamInput", "GetDeviceBindingRevision");
   (void)self;
   (void)inputHandle;
   (void)pMajor;
@@ -10399,6 +12637,7 @@ int TRT_GUEST_ABI st_input_GetDeviceBindingRevision(void* self, u64 inputHandle,
 
 
 u32 TRT_GUEST_ABI st_input_GetRemotePlaySessionID(void* self, u64 inputHandle) {
+  steam_offline_log("ISteamInput", "GetRemotePlaySessionID");
   (void)self;
   (void)inputHandle;
   return 0;
@@ -10406,12 +12645,14 @@ u32 TRT_GUEST_ABI st_input_GetRemotePlaySessionID(void* self, u64 inputHandle) {
 
 
 u16 TRT_GUEST_ABI st_input_GetSessionInputConfigurationSettings(void* self) {
+  steam_offline_log("ISteamInput", "GetSessionInputConfigurationSettings");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_input_SetDualSenseTriggerEffect(void* self, u64 inputHandle, void* pParam) {
+  steam_offline_log("ISteamInput", "SetDualSenseTriggerEffect");
   (void)self;
   (void)inputHandle;
   (void)pParam;
@@ -10420,6 +12661,7 @@ void TRT_GUEST_ABI st_input_SetDualSenseTriggerEffect(void* self, u64 inputHandl
 
 
 const char* TRT_GUEST_ABI st_controller_GetGlyphForActionOrigin(void* self, int eOrigin) {
+  steam_offline_log("ISteamController", "GetGlyphForActionOrigin");
   (void)self;
   (void)eOrigin;
   return "";
@@ -10427,6 +12669,7 @@ const char* TRT_GUEST_ABI st_controller_GetGlyphForActionOrigin(void* self, int 
 
 
 void TRT_GUEST_ABI st_controller_TriggerHapticPulse(void* self, u64 controllerHandle, int eTargetPad, u16 usDurationMicroSec) {
+  steam_offline_log("ISteamController", "TriggerHapticPulse");
   (void)self;
   (void)controllerHandle;
   (void)eTargetPad;
@@ -10436,6 +12679,7 @@ void TRT_GUEST_ABI st_controller_TriggerHapticPulse(void* self, u64 controllerHa
 
 
 void TRT_GUEST_ABI st_controller_TriggerRepeatedHapticPulse(void* self, u64 controllerHandle, int eTargetPad, u16 usDurationMicroSec, u16 usOffMicroSec, u16 unRepeat, u32 nFlags) {
+  steam_offline_log("ISteamController", "TriggerRepeatedHapticPulse");
   (void)self;
   (void)controllerHandle;
   (void)eTargetPad;
@@ -10448,6 +12692,7 @@ void TRT_GUEST_ABI st_controller_TriggerRepeatedHapticPulse(void* self, u64 cont
 
 
 int TRT_GUEST_ABI st_controller_GetControllerBindingRevision(void* self, u64 controllerHandle, void* pMajor, void* pMinor) {
+  steam_offline_log("ISteamController", "GetControllerBindingRevision");
   (void)self;
   (void)controllerHandle;
   (void)pMajor;
@@ -10459,6 +12704,7 @@ int TRT_GUEST_ABI st_controller_GetControllerBindingRevision(void* self, u64 con
 
 
 u64 TRT_GUEST_ABI st_ugc_CreateQueryUserUGCRequest(void* self, u32 unAccountID, int eListType, int eMatchingUGCType, int eSortOrder, u32 nCreatorAppID, u32 nConsumerAppID, u32 unPage) {
+  steam_offline_log("ISteamUGC", "CreateQueryUserUGCRequest");
   (void)self;
   (void)unAccountID;
   (void)eListType;
@@ -10472,6 +12718,7 @@ u64 TRT_GUEST_ABI st_ugc_CreateQueryUserUGCRequest(void* self, u32 unAccountID, 
 
 
 u64 TRT_GUEST_ABI st_ugc_CreateQueryAllUGCRequest(void* self, int eQueryType, int eMatchingeMatchingUGCTypeFileType, u32 nCreatorAppID, u32 nConsumerAppID, u32 unPage) {
+  steam_offline_log("ISteamUGC", "CreateQueryAllUGCRequest");
   (void)self;
   (void)eQueryType;
   (void)eMatchingeMatchingUGCTypeFileType;
@@ -10483,6 +12730,7 @@ u64 TRT_GUEST_ABI st_ugc_CreateQueryAllUGCRequest(void* self, int eQueryType, in
 
 
 u64 TRT_GUEST_ABI st_ugc_CreateQueryAllUGCRequest_2(void* self, int eQueryType, int eMatchingeMatchingUGCTypeFileType, u32 nCreatorAppID, u32 nConsumerAppID, const char* pchCursor) {
+  steam_offline_log("ISteamUGC", "CreateQueryAllUGCRequest_2");
   (void)self;
   (void)eQueryType;
   (void)eMatchingeMatchingUGCTypeFileType;
@@ -10494,6 +12742,7 @@ u64 TRT_GUEST_ABI st_ugc_CreateQueryAllUGCRequest_2(void* self, int eQueryType, 
 
 
 u64 TRT_GUEST_ABI st_ugc_CreateQueryUGCDetailsRequest(void* self, void* pvecPublishedFileID, u32 unNumPublishedFileIDs) {
+  steam_offline_log("ISteamUGC", "CreateQueryUGCDetailsRequest");
   (void)self;
   (void)pvecPublishedFileID;
   (void)unNumPublishedFileIDs;
@@ -10503,6 +12752,7 @@ u64 TRT_GUEST_ABI st_ugc_CreateQueryUGCDetailsRequest(void* self, void* pvecPubl
 
 
 u64 TRT_GUEST_ABI st_ugc_SendQueryUGCRequest(void* self, u64 handle) {
+  steam_offline_log("ISteamUGC", "SendQueryUGCRequest");
   (void)self;
   (void)handle;
   return 0;
@@ -10510,6 +12760,7 @@ u64 TRT_GUEST_ABI st_ugc_SendQueryUGCRequest(void* self, u64 handle) {
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCResult(void* self, u64 handle, u32 index, void* pDetails) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCResult");
   (void)self;
   (void)handle;
   (void)index;
@@ -10519,6 +12770,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCResult(void* self, u64 handle, u32 index, vo
 
 
 u32 TRT_GUEST_ABI st_ugc_GetQueryUGCNumTags(void* self, u64 handle, u32 index) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCNumTags");
   (void)self;
   (void)handle;
   (void)index;
@@ -10527,6 +12779,7 @@ u32 TRT_GUEST_ABI st_ugc_GetQueryUGCNumTags(void* self, u64 handle, u32 index) {
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCTag(void* self, u64 handle, u32 index, u32 indexTag, char* pchValue, u32 cchValueSize) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCTag");
   (void)self;
   (void)handle;
   (void)index;
@@ -10539,6 +12792,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCTag(void* self, u64 handle, u32 index, u32 i
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCTagDisplayName(void* self, u64 handle, u32 index, u32 indexTag, char* pchValue, u32 cchValueSize) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCTagDisplayName");
   (void)self;
   (void)handle;
   (void)index;
@@ -10551,6 +12805,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCTagDisplayName(void* self, u64 handle, u32 i
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCPreviewURL(void* self, u64 handle, u32 index, char* pchURL, u32 cchURLSize) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCPreviewURL");
   (void)self;
   (void)handle;
   (void)index;
@@ -10562,6 +12817,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCPreviewURL(void* self, u64 handle, u32 index
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCMetadata(void* self, u64 handle, u32 index, char* pchMetadata, u32 cchMetadatasize) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCMetadata");
   (void)self;
   (void)handle;
   (void)index;
@@ -10573,6 +12829,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCMetadata(void* self, u64 handle, u32 index, 
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCChildren(void* self, u64 handle, u32 index, void* pvecPublishedFileID, u32 cMaxEntries) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCChildren");
   (void)self;
   (void)handle;
   (void)index;
@@ -10584,6 +12841,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCChildren(void* self, u64 handle, u32 index, 
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCStatistic(void* self, u64 handle, u32 index, int eStatType, void* pStatValue) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCStatistic");
   (void)self;
   (void)handle;
   (void)index;
@@ -10595,6 +12853,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCStatistic(void* self, u64 handle, u32 index,
 
 
 u32 TRT_GUEST_ABI st_ugc_GetQueryUGCNumAdditionalPreviews(void* self, u64 handle, u32 index) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCNumAdditionalPreviews");
   (void)self;
   (void)handle;
   (void)index;
@@ -10603,6 +12862,7 @@ u32 TRT_GUEST_ABI st_ugc_GetQueryUGCNumAdditionalPreviews(void* self, u64 handle
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCAdditionalPreview(void* self, u64 handle, u32 index, u32 previewIndex, char* pchURLOrVideoID, u32 cchURLSize, char* pchOriginalFileName, u32 cchOriginalFileNameSize, void* pPreviewType) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCAdditionalPreview");
   (void)self;
   (void)handle;
   (void)index;
@@ -10620,6 +12880,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCAdditionalPreview(void* self, u64 handle, u3
 
 
 u32 TRT_GUEST_ABI st_ugc_GetQueryUGCNumKeyValueTags(void* self, u64 handle, u32 index) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCNumKeyValueTags");
   (void)self;
   (void)handle;
   (void)index;
@@ -10628,6 +12889,7 @@ u32 TRT_GUEST_ABI st_ugc_GetQueryUGCNumKeyValueTags(void* self, u64 handle, u32 
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCKeyValueTag(void* self, u64 handle, u32 index, u32 keyValueTagIndex, char* pchKey, u32 cchKeySize, char* pchValue, u32 cchValueSize) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCKeyValueTag");
   (void)self;
   (void)handle;
   (void)index;
@@ -10643,6 +12905,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCKeyValueTag(void* self, u64 handle, u32 inde
 
 
 int TRT_GUEST_ABI st_ugc_GetQueryUGCKeyValueTag_2(void* self, u64 handle, u32 index, const char* pchKey, char* pchValue, u32 cchValueSize) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCKeyValueTag_2");
   (void)self;
   (void)handle;
   (void)index;
@@ -10655,6 +12918,7 @@ int TRT_GUEST_ABI st_ugc_GetQueryUGCKeyValueTag_2(void* self, u64 handle, u32 in
 
 
 u32 TRT_GUEST_ABI st_ugc_GetNumSupportedGameVersions(void* self, u64 handle, u32 index) {
+  steam_offline_log("ISteamUGC", "GetNumSupportedGameVersions");
   (void)self;
   (void)handle;
   (void)index;
@@ -10663,6 +12927,7 @@ u32 TRT_GUEST_ABI st_ugc_GetNumSupportedGameVersions(void* self, u64 handle, u32
 
 
 int TRT_GUEST_ABI st_ugc_GetSupportedGameVersionData(void* self, u64 handle, u32 index, u32 versionIndex, char* pchGameBranchMin, char* pchGameBranchMax, u32 cchGameBranchSize) {
+  steam_offline_log("ISteamUGC", "GetSupportedGameVersionData");
   (void)self;
   (void)handle;
   (void)index;
@@ -10677,6 +12942,7 @@ int TRT_GUEST_ABI st_ugc_GetSupportedGameVersionData(void* self, u64 handle, u32
 
 
 u32 TRT_GUEST_ABI st_ugc_GetQueryUGCContentDescriptors(void* self, u64 handle, u32 index, void* pvecDescriptors, u32 cMaxEntries) {
+  steam_offline_log("ISteamUGC", "GetQueryUGCContentDescriptors");
   (void)self;
   (void)handle;
   (void)index;
@@ -10688,6 +12954,7 @@ u32 TRT_GUEST_ABI st_ugc_GetQueryUGCContentDescriptors(void* self, u64 handle, u
 
 
 int TRT_GUEST_ABI st_ugc_ReleaseQueryUGCRequest(void* self, u64 handle) {
+  steam_offline_log("ISteamUGC", "ReleaseQueryUGCRequest");
   (void)self;
   (void)handle;
   return 0;
@@ -10695,6 +12962,7 @@ int TRT_GUEST_ABI st_ugc_ReleaseQueryUGCRequest(void* self, u64 handle) {
 
 
 int TRT_GUEST_ABI st_ugc_AddRequiredTag(void* self, u64 handle, const char* pTagName) {
+  steam_offline_log("ISteamUGC", "AddRequiredTag");
   (void)self;
   (void)handle;
   (void)pTagName;
@@ -10703,6 +12971,7 @@ int TRT_GUEST_ABI st_ugc_AddRequiredTag(void* self, u64 handle, const char* pTag
 
 
 int TRT_GUEST_ABI st_ugc_AddRequiredTagGroup(void* self, u64 handle, void* pTagGroups) {
+  steam_offline_log("ISteamUGC", "AddRequiredTagGroup");
   (void)self;
   (void)handle;
   (void)pTagGroups;
@@ -10711,6 +12980,7 @@ int TRT_GUEST_ABI st_ugc_AddRequiredTagGroup(void* self, u64 handle, void* pTagG
 
 
 int TRT_GUEST_ABI st_ugc_AddExcludedTag(void* self, u64 handle, const char* pTagName) {
+  steam_offline_log("ISteamUGC", "AddExcludedTag");
   (void)self;
   (void)handle;
   (void)pTagName;
@@ -10719,6 +12989,7 @@ int TRT_GUEST_ABI st_ugc_AddExcludedTag(void* self, u64 handle, const char* pTag
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnOnlyIDs(void* self, u64 handle, int bReturnOnlyIDs) {
+  steam_offline_log("ISteamUGC", "SetReturnOnlyIDs");
   (void)self;
   (void)handle;
   (void)bReturnOnlyIDs;
@@ -10727,6 +12998,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnOnlyIDs(void* self, u64 handle, int bReturnOnl
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnKeyValueTags(void* self, u64 handle, int bReturnKeyValueTags) {
+  steam_offline_log("ISteamUGC", "SetReturnKeyValueTags");
   (void)self;
   (void)handle;
   (void)bReturnKeyValueTags;
@@ -10735,6 +13007,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnKeyValueTags(void* self, u64 handle, int bRetu
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnLongDescription(void* self, u64 handle, int bReturnLongDescription) {
+  steam_offline_log("ISteamUGC", "SetReturnLongDescription");
   (void)self;
   (void)handle;
   (void)bReturnLongDescription;
@@ -10743,6 +13016,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnLongDescription(void* self, u64 handle, int bR
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnMetadata(void* self, u64 handle, int bReturnMetadata) {
+  steam_offline_log("ISteamUGC", "SetReturnMetadata");
   (void)self;
   (void)handle;
   (void)bReturnMetadata;
@@ -10751,6 +13025,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnMetadata(void* self, u64 handle, int bReturnMe
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnChildren(void* self, u64 handle, int bReturnChildren) {
+  steam_offline_log("ISteamUGC", "SetReturnChildren");
   (void)self;
   (void)handle;
   (void)bReturnChildren;
@@ -10759,6 +13034,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnChildren(void* self, u64 handle, int bReturnCh
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnAdditionalPreviews(void* self, u64 handle, int bReturnAdditionalPreviews) {
+  steam_offline_log("ISteamUGC", "SetReturnAdditionalPreviews");
   (void)self;
   (void)handle;
   (void)bReturnAdditionalPreviews;
@@ -10767,6 +13043,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnAdditionalPreviews(void* self, u64 handle, int
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnTotalOnly(void* self, u64 handle, int bReturnTotalOnly) {
+  steam_offline_log("ISteamUGC", "SetReturnTotalOnly");
   (void)self;
   (void)handle;
   (void)bReturnTotalOnly;
@@ -10775,6 +13052,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnTotalOnly(void* self, u64 handle, int bReturnT
 
 
 int TRT_GUEST_ABI st_ugc_SetReturnPlaytimeStats(void* self, u64 handle, u32 unDays) {
+  steam_offline_log("ISteamUGC", "SetReturnPlaytimeStats");
   (void)self;
   (void)handle;
   (void)unDays;
@@ -10783,6 +13061,7 @@ int TRT_GUEST_ABI st_ugc_SetReturnPlaytimeStats(void* self, u64 handle, u32 unDa
 
 
 int TRT_GUEST_ABI st_ugc_SetLanguage(void* self, u64 handle, const char* pchLanguage) {
+  steam_offline_log("ISteamUGC", "SetLanguage");
   (void)self;
   (void)handle;
   (void)pchLanguage;
@@ -10791,6 +13070,7 @@ int TRT_GUEST_ABI st_ugc_SetLanguage(void* self, u64 handle, const char* pchLang
 
 
 int TRT_GUEST_ABI st_ugc_SetAllowCachedResponse(void* self, u64 handle, u32 unMaxAgeSeconds) {
+  steam_offline_log("ISteamUGC", "SetAllowCachedResponse");
   (void)self;
   (void)handle;
   (void)unMaxAgeSeconds;
@@ -10799,6 +13079,7 @@ int TRT_GUEST_ABI st_ugc_SetAllowCachedResponse(void* self, u64 handle, u32 unMa
 
 
 int TRT_GUEST_ABI st_ugc_SetAdminQuery(void* self, u64 handle, int bAdminQuery) {
+  steam_offline_log("ISteamUGC", "SetAdminQuery");
   (void)self;
   (void)handle;
   (void)bAdminQuery;
@@ -10807,6 +13088,7 @@ int TRT_GUEST_ABI st_ugc_SetAdminQuery(void* self, u64 handle, int bAdminQuery) 
 
 
 int TRT_GUEST_ABI st_ugc_SetCloudFileNameFilter(void* self, u64 handle, const char* pMatchCloudFileName) {
+  steam_offline_log("ISteamUGC", "SetCloudFileNameFilter");
   (void)self;
   (void)handle;
   (void)pMatchCloudFileName;
@@ -10815,6 +13097,7 @@ int TRT_GUEST_ABI st_ugc_SetCloudFileNameFilter(void* self, u64 handle, const ch
 
 
 int TRT_GUEST_ABI st_ugc_SetMatchAnyTag(void* self, u64 handle, int bMatchAnyTag) {
+  steam_offline_log("ISteamUGC", "SetMatchAnyTag");
   (void)self;
   (void)handle;
   (void)bMatchAnyTag;
@@ -10823,6 +13106,7 @@ int TRT_GUEST_ABI st_ugc_SetMatchAnyTag(void* self, u64 handle, int bMatchAnyTag
 
 
 int TRT_GUEST_ABI st_ugc_SetSearchText(void* self, u64 handle, const char* pSearchText) {
+  steam_offline_log("ISteamUGC", "SetSearchText");
   (void)self;
   (void)handle;
   (void)pSearchText;
@@ -10831,6 +13115,7 @@ int TRT_GUEST_ABI st_ugc_SetSearchText(void* self, u64 handle, const char* pSear
 
 
 int TRT_GUEST_ABI st_ugc_SetRankedByTrendDays(void* self, u64 handle, u32 unDays) {
+  steam_offline_log("ISteamUGC", "SetRankedByTrendDays");
   (void)self;
   (void)handle;
   (void)unDays;
@@ -10839,6 +13124,7 @@ int TRT_GUEST_ABI st_ugc_SetRankedByTrendDays(void* self, u64 handle, u32 unDays
 
 
 int TRT_GUEST_ABI st_ugc_SetTimeCreatedDateRange(void* self, u64 handle, u32 rtStart, u32 rtEnd) {
+  steam_offline_log("ISteamUGC", "SetTimeCreatedDateRange");
   (void)self;
   (void)handle;
   (void)rtStart;
@@ -10848,6 +13134,7 @@ int TRT_GUEST_ABI st_ugc_SetTimeCreatedDateRange(void* self, u64 handle, u32 rtS
 
 
 int TRT_GUEST_ABI st_ugc_SetTimeUpdatedDateRange(void* self, u64 handle, u32 rtStart, u32 rtEnd) {
+  steam_offline_log("ISteamUGC", "SetTimeUpdatedDateRange");
   (void)self;
   (void)handle;
   (void)rtStart;
@@ -10857,6 +13144,7 @@ int TRT_GUEST_ABI st_ugc_SetTimeUpdatedDateRange(void* self, u64 handle, u32 rtS
 
 
 int TRT_GUEST_ABI st_ugc_AddRequiredKeyValueTag(void* self, u64 handle, const char* pKey, const char* pValue) {
+  steam_offline_log("ISteamUGC", "AddRequiredKeyValueTag");
   (void)self;
   (void)handle;
   (void)pKey;
@@ -10866,6 +13154,7 @@ int TRT_GUEST_ABI st_ugc_AddRequiredKeyValueTag(void* self, u64 handle, const ch
 
 
 u64 TRT_GUEST_ABI st_ugc_RequestUGCDetails(void* self, u64 nPublishedFileID, u32 unMaxAgeSeconds) {
+  steam_offline_log("ISteamUGC", "RequestUGCDetails");
   (void)self;
   (void)nPublishedFileID;
   (void)unMaxAgeSeconds;
@@ -10874,6 +13163,7 @@ u64 TRT_GUEST_ABI st_ugc_RequestUGCDetails(void* self, u64 nPublishedFileID, u32
 
 
 u64 TRT_GUEST_ABI st_ugc_CreateItem(void* self, u32 nConsumerAppId, int eFileType) {
+  steam_offline_log("ISteamUGC", "CreateItem");
   (void)self;
   (void)nConsumerAppId;
   (void)eFileType;
@@ -10882,6 +13172,7 @@ u64 TRT_GUEST_ABI st_ugc_CreateItem(void* self, u32 nConsumerAppId, int eFileTyp
 
 
 u64 TRT_GUEST_ABI st_ugc_StartItemUpdate(void* self, u32 nConsumerAppId, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "StartItemUpdate");
   (void)self;
   (void)nConsumerAppId;
   (void)nPublishedFileID;
@@ -10890,6 +13181,7 @@ u64 TRT_GUEST_ABI st_ugc_StartItemUpdate(void* self, u32 nConsumerAppId, u64 nPu
 
 
 int TRT_GUEST_ABI st_ugc_SetItemTitle(void* self, u64 handle, const char* pchTitle) {
+  steam_offline_log("ISteamUGC", "SetItemTitle");
   (void)self;
   (void)handle;
   (void)pchTitle;
@@ -10898,6 +13190,7 @@ int TRT_GUEST_ABI st_ugc_SetItemTitle(void* self, u64 handle, const char* pchTit
 
 
 int TRT_GUEST_ABI st_ugc_SetItemDescription(void* self, u64 handle, const char* pchDescription) {
+  steam_offline_log("ISteamUGC", "SetItemDescription");
   (void)self;
   (void)handle;
   (void)pchDescription;
@@ -10906,6 +13199,7 @@ int TRT_GUEST_ABI st_ugc_SetItemDescription(void* self, u64 handle, const char* 
 
 
 int TRT_GUEST_ABI st_ugc_SetItemUpdateLanguage(void* self, u64 handle, const char* pchLanguage) {
+  steam_offline_log("ISteamUGC", "SetItemUpdateLanguage");
   (void)self;
   (void)handle;
   (void)pchLanguage;
@@ -10914,6 +13208,7 @@ int TRT_GUEST_ABI st_ugc_SetItemUpdateLanguage(void* self, u64 handle, const cha
 
 
 int TRT_GUEST_ABI st_ugc_SetItemMetadata(void* self, u64 handle, const char* pchMetaData) {
+  steam_offline_log("ISteamUGC", "SetItemMetadata");
   (void)self;
   (void)handle;
   (void)pchMetaData;
@@ -10922,6 +13217,7 @@ int TRT_GUEST_ABI st_ugc_SetItemMetadata(void* self, u64 handle, const char* pch
 
 
 int TRT_GUEST_ABI st_ugc_SetItemVisibility(void* self, u64 handle, int eVisibility) {
+  steam_offline_log("ISteamUGC", "SetItemVisibility");
   (void)self;
   (void)handle;
   (void)eVisibility;
@@ -10930,6 +13226,7 @@ int TRT_GUEST_ABI st_ugc_SetItemVisibility(void* self, u64 handle, int eVisibili
 
 
 int TRT_GUEST_ABI st_ugc_SetItemTags(void* self, u64 updateHandle, void* pTags, int bAllowAdminTags) {
+  steam_offline_log("ISteamUGC", "SetItemTags");
   (void)self;
   (void)updateHandle;
   (void)pTags;
@@ -10939,6 +13236,7 @@ int TRT_GUEST_ABI st_ugc_SetItemTags(void* self, u64 updateHandle, void* pTags, 
 
 
 int TRT_GUEST_ABI st_ugc_SetItemContent(void* self, u64 handle, const char* pszContentFolder) {
+  steam_offline_log("ISteamUGC", "SetItemContent");
   (void)self;
   (void)handle;
   (void)pszContentFolder;
@@ -10947,6 +13245,7 @@ int TRT_GUEST_ABI st_ugc_SetItemContent(void* self, u64 handle, const char* pszC
 
 
 int TRT_GUEST_ABI st_ugc_SetItemPreview(void* self, u64 handle, const char* pszPreviewFile) {
+  steam_offline_log("ISteamUGC", "SetItemPreview");
   (void)self;
   (void)handle;
   (void)pszPreviewFile;
@@ -10955,6 +13254,7 @@ int TRT_GUEST_ABI st_ugc_SetItemPreview(void* self, u64 handle, const char* pszP
 
 
 int TRT_GUEST_ABI st_ugc_SetAllowLegacyUpload(void* self, u64 handle, int bAllowLegacyUpload) {
+  steam_offline_log("ISteamUGC", "SetAllowLegacyUpload");
   (void)self;
   (void)handle;
   (void)bAllowLegacyUpload;
@@ -10963,6 +13263,7 @@ int TRT_GUEST_ABI st_ugc_SetAllowLegacyUpload(void* self, u64 handle, int bAllow
 
 
 int TRT_GUEST_ABI st_ugc_RemoveAllItemKeyValueTags(void* self, u64 handle) {
+  steam_offline_log("ISteamUGC", "RemoveAllItemKeyValueTags");
   (void)self;
   (void)handle;
   return 0;
@@ -10970,6 +13271,7 @@ int TRT_GUEST_ABI st_ugc_RemoveAllItemKeyValueTags(void* self, u64 handle) {
 
 
 int TRT_GUEST_ABI st_ugc_RemoveItemKeyValueTags(void* self, u64 handle, const char* pchKey) {
+  steam_offline_log("ISteamUGC", "RemoveItemKeyValueTags");
   (void)self;
   (void)handle;
   (void)pchKey;
@@ -10978,6 +13280,7 @@ int TRT_GUEST_ABI st_ugc_RemoveItemKeyValueTags(void* self, u64 handle, const ch
 
 
 int TRT_GUEST_ABI st_ugc_AddItemKeyValueTag(void* self, u64 handle, const char* pchKey, const char* pchValue) {
+  steam_offline_log("ISteamUGC", "AddItemKeyValueTag");
   (void)self;
   (void)handle;
   (void)pchKey;
@@ -10987,6 +13290,7 @@ int TRT_GUEST_ABI st_ugc_AddItemKeyValueTag(void* self, u64 handle, const char* 
 
 
 int TRT_GUEST_ABI st_ugc_AddItemPreviewFile(void* self, u64 handle, const char* pszPreviewFile, int type) {
+  steam_offline_log("ISteamUGC", "AddItemPreviewFile");
   (void)self;
   (void)handle;
   (void)pszPreviewFile;
@@ -10996,6 +13300,7 @@ int TRT_GUEST_ABI st_ugc_AddItemPreviewFile(void* self, u64 handle, const char* 
 
 
 int TRT_GUEST_ABI st_ugc_AddItemPreviewVideo(void* self, u64 handle, const char* pszVideoID) {
+  steam_offline_log("ISteamUGC", "AddItemPreviewVideo");
   (void)self;
   (void)handle;
   (void)pszVideoID;
@@ -11004,6 +13309,7 @@ int TRT_GUEST_ABI st_ugc_AddItemPreviewVideo(void* self, u64 handle, const char*
 
 
 int TRT_GUEST_ABI st_ugc_UpdateItemPreviewFile(void* self, u64 handle, u32 index, const char* pszPreviewFile) {
+  steam_offline_log("ISteamUGC", "UpdateItemPreviewFile");
   (void)self;
   (void)handle;
   (void)index;
@@ -11013,6 +13319,7 @@ int TRT_GUEST_ABI st_ugc_UpdateItemPreviewFile(void* self, u64 handle, u32 index
 
 
 int TRT_GUEST_ABI st_ugc_UpdateItemPreviewVideo(void* self, u64 handle, u32 index, const char* pszVideoID) {
+  steam_offline_log("ISteamUGC", "UpdateItemPreviewVideo");
   (void)self;
   (void)handle;
   (void)index;
@@ -11022,6 +13329,7 @@ int TRT_GUEST_ABI st_ugc_UpdateItemPreviewVideo(void* self, u64 handle, u32 inde
 
 
 int TRT_GUEST_ABI st_ugc_RemoveItemPreview(void* self, u64 handle, u32 index) {
+  steam_offline_log("ISteamUGC", "RemoveItemPreview");
   (void)self;
   (void)handle;
   (void)index;
@@ -11030,6 +13338,7 @@ int TRT_GUEST_ABI st_ugc_RemoveItemPreview(void* self, u64 handle, u32 index) {
 
 
 int TRT_GUEST_ABI st_ugc_AddContentDescriptor(void* self, u64 handle, int descid) {
+  steam_offline_log("ISteamUGC", "AddContentDescriptor");
   (void)self;
   (void)handle;
   (void)descid;
@@ -11038,6 +13347,7 @@ int TRT_GUEST_ABI st_ugc_AddContentDescriptor(void* self, u64 handle, int descid
 
 
 int TRT_GUEST_ABI st_ugc_RemoveContentDescriptor(void* self, u64 handle, int descid) {
+  steam_offline_log("ISteamUGC", "RemoveContentDescriptor");
   (void)self;
   (void)handle;
   (void)descid;
@@ -11046,6 +13356,7 @@ int TRT_GUEST_ABI st_ugc_RemoveContentDescriptor(void* self, u64 handle, int des
 
 
 int TRT_GUEST_ABI st_ugc_SetRequiredGameVersions(void* self, u64 handle, const char* pszGameBranchMin, const char* pszGameBranchMax) {
+  steam_offline_log("ISteamUGC", "SetRequiredGameVersions");
   (void)self;
   (void)handle;
   (void)pszGameBranchMin;
@@ -11055,6 +13366,7 @@ int TRT_GUEST_ABI st_ugc_SetRequiredGameVersions(void* self, u64 handle, const c
 
 
 u64 TRT_GUEST_ABI st_ugc_SubmitItemUpdate(void* self, u64 handle, const char* pchChangeNote) {
+  steam_offline_log("ISteamUGC", "SubmitItemUpdate");
   (void)self;
   (void)handle;
   (void)pchChangeNote;
@@ -11063,6 +13375,7 @@ u64 TRT_GUEST_ABI st_ugc_SubmitItemUpdate(void* self, u64 handle, const char* pc
 
 
 int TRT_GUEST_ABI st_ugc_GetItemUpdateProgress(void* self, u64 handle, void* punBytesProcessed, void* punBytesTotal) {
+  steam_offline_log("ISteamUGC", "GetItemUpdateProgress");
   (void)self;
   (void)handle;
   (void)punBytesProcessed;
@@ -11074,6 +13387,7 @@ int TRT_GUEST_ABI st_ugc_GetItemUpdateProgress(void* self, u64 handle, void* pun
 
 
 u64 TRT_GUEST_ABI st_ugc_SetUserItemVote(void* self, u64 nPublishedFileID, int bVoteUp) {
+  steam_offline_log("ISteamUGC", "SetUserItemVote");
   (void)self;
   (void)nPublishedFileID;
   (void)bVoteUp;
@@ -11082,6 +13396,7 @@ u64 TRT_GUEST_ABI st_ugc_SetUserItemVote(void* self, u64 nPublishedFileID, int b
 
 
 u64 TRT_GUEST_ABI st_ugc_GetUserItemVote(void* self, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "GetUserItemVote");
   (void)self;
   (void)nPublishedFileID;
   return 0;
@@ -11089,6 +13404,7 @@ u64 TRT_GUEST_ABI st_ugc_GetUserItemVote(void* self, u64 nPublishedFileID) {
 
 
 u64 TRT_GUEST_ABI st_ugc_AddItemToFavorites(void* self, u32 nAppId, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "AddItemToFavorites");
   (void)self;
   (void)nAppId;
   (void)nPublishedFileID;
@@ -11097,6 +13413,7 @@ u64 TRT_GUEST_ABI st_ugc_AddItemToFavorites(void* self, u32 nAppId, u64 nPublish
 
 
 u64 TRT_GUEST_ABI st_ugc_RemoveItemFromFavorites(void* self, u32 nAppId, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "RemoveItemFromFavorites");
   (void)self;
   (void)nAppId;
   (void)nPublishedFileID;
@@ -11105,6 +13422,7 @@ u64 TRT_GUEST_ABI st_ugc_RemoveItemFromFavorites(void* self, u32 nAppId, u64 nPu
 
 
 u64 TRT_GUEST_ABI st_ugc_SubscribeItem(void* self, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "SubscribeItem");
   (void)self;
   (void)nPublishedFileID;
   return 0;
@@ -11112,6 +13430,7 @@ u64 TRT_GUEST_ABI st_ugc_SubscribeItem(void* self, u64 nPublishedFileID) {
 
 
 u64 TRT_GUEST_ABI st_ugc_UnsubscribeItem(void* self, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "UnsubscribeItem");
   (void)self;
   (void)nPublishedFileID;
   return 0;
@@ -11119,6 +13438,7 @@ u64 TRT_GUEST_ABI st_ugc_UnsubscribeItem(void* self, u64 nPublishedFileID) {
 
 
 u32 TRT_GUEST_ABI st_ugc_GetNumSubscribedItems(void* self, int bIncludeLocallyDisabled) {
+  steam_offline_log("ISteamUGC", "GetNumSubscribedItems");
   (void)self;
   (void)bIncludeLocallyDisabled;
   return 0;
@@ -11126,6 +13446,7 @@ u32 TRT_GUEST_ABI st_ugc_GetNumSubscribedItems(void* self, int bIncludeLocallyDi
 
 
 u32 TRT_GUEST_ABI st_ugc_GetSubscribedItems(void* self, void* pvecPublishedFileID, u32 cMaxEntries, int bIncludeLocallyDisabled) {
+  steam_offline_log("ISteamUGC", "GetSubscribedItems");
   (void)self;
   (void)pvecPublishedFileID;
   (void)cMaxEntries;
@@ -11136,6 +13457,7 @@ u32 TRT_GUEST_ABI st_ugc_GetSubscribedItems(void* self, void* pvecPublishedFileI
 
 
 u32 TRT_GUEST_ABI st_ugc_GetItemState(void* self, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "GetItemState");
   (void)self;
   (void)nPublishedFileID;
   return 0;
@@ -11143,6 +13465,7 @@ u32 TRT_GUEST_ABI st_ugc_GetItemState(void* self, u64 nPublishedFileID) {
 
 
 int TRT_GUEST_ABI st_ugc_GetItemInstallInfo(void* self, u64 nPublishedFileID, void* punSizeOnDisk, char* pchFolder, u32 cchFolderSize, void* punTimeStamp) {
+  steam_offline_log("ISteamUGC", "GetItemInstallInfo");
   (void)self;
   (void)nPublishedFileID;
   (void)punSizeOnDisk;
@@ -11157,6 +13480,7 @@ int TRT_GUEST_ABI st_ugc_GetItemInstallInfo(void* self, u64 nPublishedFileID, vo
 
 
 int TRT_GUEST_ABI st_ugc_GetItemDownloadInfo(void* self, u64 nPublishedFileID, void* punBytesDownloaded, void* punBytesTotal) {
+  steam_offline_log("ISteamUGC", "GetItemDownloadInfo");
   (void)self;
   (void)nPublishedFileID;
   (void)punBytesDownloaded;
@@ -11168,6 +13492,7 @@ int TRT_GUEST_ABI st_ugc_GetItemDownloadInfo(void* self, u64 nPublishedFileID, v
 
 
 int TRT_GUEST_ABI st_ugc_DownloadItem(void* self, u64 nPublishedFileID, int bHighPriority) {
+  steam_offline_log("ISteamUGC", "DownloadItem");
   (void)self;
   (void)nPublishedFileID;
   (void)bHighPriority;
@@ -11176,6 +13501,7 @@ int TRT_GUEST_ABI st_ugc_DownloadItem(void* self, u64 nPublishedFileID, int bHig
 
 
 int TRT_GUEST_ABI st_ugc_BInitWorkshopForGameServer(void* self, u32 unWorkshopDepotID, const char* pszFolder) {
+  steam_offline_log("ISteamUGC", "BInitWorkshopForGameServer");
   (void)self;
   (void)unWorkshopDepotID;
   (void)pszFolder;
@@ -11184,6 +13510,7 @@ int TRT_GUEST_ABI st_ugc_BInitWorkshopForGameServer(void* self, u32 unWorkshopDe
 
 
 void TRT_GUEST_ABI st_ugc_SuspendDownloads(void* self, int bSuspend) {
+  steam_offline_log("ISteamUGC", "SuspendDownloads");
   (void)self;
   (void)bSuspend;
   return;
@@ -11191,6 +13518,7 @@ void TRT_GUEST_ABI st_ugc_SuspendDownloads(void* self, int bSuspend) {
 
 
 u64 TRT_GUEST_ABI st_ugc_StartPlaytimeTracking(void* self, void* pvecPublishedFileID, u32 unNumPublishedFileIDs) {
+  steam_offline_log("ISteamUGC", "StartPlaytimeTracking");
   (void)self;
   (void)pvecPublishedFileID;
   (void)unNumPublishedFileIDs;
@@ -11200,6 +13528,7 @@ u64 TRT_GUEST_ABI st_ugc_StartPlaytimeTracking(void* self, void* pvecPublishedFi
 
 
 u64 TRT_GUEST_ABI st_ugc_StopPlaytimeTracking(void* self, void* pvecPublishedFileID, u32 unNumPublishedFileIDs) {
+  steam_offline_log("ISteamUGC", "StopPlaytimeTracking");
   (void)self;
   (void)pvecPublishedFileID;
   (void)unNumPublishedFileIDs;
@@ -11209,12 +13538,14 @@ u64 TRT_GUEST_ABI st_ugc_StopPlaytimeTracking(void* self, void* pvecPublishedFil
 
 
 u64 TRT_GUEST_ABI st_ugc_StopPlaytimeTrackingForAllItems(void* self) {
+  steam_offline_log("ISteamUGC", "StopPlaytimeTrackingForAllItems");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_ugc_AddDependency(void* self, u64 nParentPublishedFileID, u64 nChildPublishedFileID) {
+  steam_offline_log("ISteamUGC", "AddDependency");
   (void)self;
   (void)nParentPublishedFileID;
   (void)nChildPublishedFileID;
@@ -11223,6 +13554,7 @@ u64 TRT_GUEST_ABI st_ugc_AddDependency(void* self, u64 nParentPublishedFileID, u
 
 
 u64 TRT_GUEST_ABI st_ugc_RemoveDependency(void* self, u64 nParentPublishedFileID, u64 nChildPublishedFileID) {
+  steam_offline_log("ISteamUGC", "RemoveDependency");
   (void)self;
   (void)nParentPublishedFileID;
   (void)nChildPublishedFileID;
@@ -11231,6 +13563,7 @@ u64 TRT_GUEST_ABI st_ugc_RemoveDependency(void* self, u64 nParentPublishedFileID
 
 
 u64 TRT_GUEST_ABI st_ugc_AddAppDependency(void* self, u64 nPublishedFileID, u32 nAppID) {
+  steam_offline_log("ISteamUGC", "AddAppDependency");
   (void)self;
   (void)nPublishedFileID;
   (void)nAppID;
@@ -11239,6 +13572,7 @@ u64 TRT_GUEST_ABI st_ugc_AddAppDependency(void* self, u64 nPublishedFileID, u32 
 
 
 u64 TRT_GUEST_ABI st_ugc_RemoveAppDependency(void* self, u64 nPublishedFileID, u32 nAppID) {
+  steam_offline_log("ISteamUGC", "RemoveAppDependency");
   (void)self;
   (void)nPublishedFileID;
   (void)nAppID;
@@ -11247,6 +13581,7 @@ u64 TRT_GUEST_ABI st_ugc_RemoveAppDependency(void* self, u64 nPublishedFileID, u
 
 
 u64 TRT_GUEST_ABI st_ugc_GetAppDependencies(void* self, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "GetAppDependencies");
   (void)self;
   (void)nPublishedFileID;
   return 0;
@@ -11254,6 +13589,7 @@ u64 TRT_GUEST_ABI st_ugc_GetAppDependencies(void* self, u64 nPublishedFileID) {
 
 
 u64 TRT_GUEST_ABI st_ugc_DeleteItem(void* self, u64 nPublishedFileID) {
+  steam_offline_log("ISteamUGC", "DeleteItem");
   (void)self;
   (void)nPublishedFileID;
   return 0;
@@ -11261,18 +13597,21 @@ u64 TRT_GUEST_ABI st_ugc_DeleteItem(void* self, u64 nPublishedFileID) {
 
 
 int TRT_GUEST_ABI st_ugc_ShowWorkshopEULA(void* self) {
+  steam_offline_log("ISteamUGC", "ShowWorkshopEULA");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_ugc_GetWorkshopEULAStatus(void* self) {
+  steam_offline_log("ISteamUGC", "GetWorkshopEULAStatus");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_ugc_GetUserContentDescriptorPreferences(void* self, void* pvecDescriptors, u32 cMaxEntries) {
+  steam_offline_log("ISteamUGC", "GetUserContentDescriptorPreferences");
   (void)self;
   (void)pvecDescriptors;
   (void)cMaxEntries;
@@ -11282,6 +13621,7 @@ u32 TRT_GUEST_ABI st_ugc_GetUserContentDescriptorPreferences(void* self, void* p
 
 
 int TRT_GUEST_ABI st_ugc_SetItemsDisabledLocally(void* self, void* pvecPublishedFileIDs, u32 unNumPublishedFileIDs, int bDisabledLocally) {
+  steam_offline_log("ISteamUGC", "SetItemsDisabledLocally");
   (void)self;
   (void)pvecPublishedFileIDs;
   (void)unNumPublishedFileIDs;
@@ -11292,6 +13632,7 @@ int TRT_GUEST_ABI st_ugc_SetItemsDisabledLocally(void* self, void* pvecPublished
 
 
 int TRT_GUEST_ABI st_ugc_SetSubscriptionsLoadOrder(void* self, void* pvecPublishedFileIDs, u32 unNumPublishedFileIDs) {
+  steam_offline_log("ISteamUGC", "SetSubscriptionsLoadOrder");
   (void)self;
   (void)pvecPublishedFileIDs;
   (void)unNumPublishedFileIDs;
@@ -11301,18 +13642,21 @@ int TRT_GUEST_ABI st_ugc_SetSubscriptionsLoadOrder(void* self, void* pvecPublish
 
 
 int TRT_GUEST_ABI st_html_Init(void* self) {
+  steam_offline_log("ISteamHTMLSurface", "Init");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_html_Shutdown(void* self) {
+  steam_offline_log("ISteamHTMLSurface", "Shutdown");
   (void)self;
   return 0;
 }
 
 
 u64 TRT_GUEST_ABI st_html_CreateBrowser(void* self, const char* pchUserAgent, const char* pchUserCSS) {
+  steam_offline_log("ISteamHTMLSurface", "CreateBrowser");
   (void)self;
   (void)pchUserAgent;
   (void)pchUserCSS;
@@ -11321,6 +13665,7 @@ u64 TRT_GUEST_ABI st_html_CreateBrowser(void* self, const char* pchUserAgent, co
 
 
 void TRT_GUEST_ABI st_html_RemoveBrowser(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "RemoveBrowser");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11328,6 +13673,7 @@ void TRT_GUEST_ABI st_html_RemoveBrowser(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_LoadURL(void* self, u32 unBrowserHandle, const char* pchURL, const char* pchPostData) {
+  steam_offline_log("ISteamHTMLSurface", "LoadURL");
   (void)self;
   (void)unBrowserHandle;
   (void)pchURL;
@@ -11337,6 +13683,7 @@ void TRT_GUEST_ABI st_html_LoadURL(void* self, u32 unBrowserHandle, const char* 
 
 
 void TRT_GUEST_ABI st_html_SetSize(void* self, u32 unBrowserHandle, u32 unWidth, u32 unHeight) {
+  steam_offline_log("ISteamHTMLSurface", "SetSize");
   (void)self;
   (void)unBrowserHandle;
   (void)unWidth;
@@ -11346,6 +13693,7 @@ void TRT_GUEST_ABI st_html_SetSize(void* self, u32 unBrowserHandle, u32 unWidth,
 
 
 void TRT_GUEST_ABI st_html_StopLoad(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "StopLoad");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11353,6 +13701,7 @@ void TRT_GUEST_ABI st_html_StopLoad(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_Reload(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "Reload");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11360,6 +13709,7 @@ void TRT_GUEST_ABI st_html_Reload(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_GoBack(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "GoBack");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11367,6 +13717,7 @@ void TRT_GUEST_ABI st_html_GoBack(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_GoForward(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "GoForward");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11374,6 +13725,7 @@ void TRT_GUEST_ABI st_html_GoForward(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_AddHeader(void* self, u32 unBrowserHandle, const char* pchKey, const char* pchValue) {
+  steam_offline_log("ISteamHTMLSurface", "AddHeader");
   (void)self;
   (void)unBrowserHandle;
   (void)pchKey;
@@ -11383,6 +13735,7 @@ void TRT_GUEST_ABI st_html_AddHeader(void* self, u32 unBrowserHandle, const char
 
 
 void TRT_GUEST_ABI st_html_ExecuteJavascript(void* self, u32 unBrowserHandle, const char* pchScript) {
+  steam_offline_log("ISteamHTMLSurface", "ExecuteJavascript");
   (void)self;
   (void)unBrowserHandle;
   (void)pchScript;
@@ -11391,6 +13744,7 @@ void TRT_GUEST_ABI st_html_ExecuteJavascript(void* self, u32 unBrowserHandle, co
 
 
 void TRT_GUEST_ABI st_html_MouseUp(void* self, u32 unBrowserHandle, int eMouseButton) {
+  steam_offline_log("ISteamHTMLSurface", "MouseUp");
   (void)self;
   (void)unBrowserHandle;
   (void)eMouseButton;
@@ -11399,6 +13753,7 @@ void TRT_GUEST_ABI st_html_MouseUp(void* self, u32 unBrowserHandle, int eMouseBu
 
 
 void TRT_GUEST_ABI st_html_MouseDown(void* self, u32 unBrowserHandle, int eMouseButton) {
+  steam_offline_log("ISteamHTMLSurface", "MouseDown");
   (void)self;
   (void)unBrowserHandle;
   (void)eMouseButton;
@@ -11407,6 +13762,7 @@ void TRT_GUEST_ABI st_html_MouseDown(void* self, u32 unBrowserHandle, int eMouse
 
 
 void TRT_GUEST_ABI st_html_MouseDoubleClick(void* self, u32 unBrowserHandle, int eMouseButton) {
+  steam_offline_log("ISteamHTMLSurface", "MouseDoubleClick");
   (void)self;
   (void)unBrowserHandle;
   (void)eMouseButton;
@@ -11415,6 +13771,7 @@ void TRT_GUEST_ABI st_html_MouseDoubleClick(void* self, u32 unBrowserHandle, int
 
 
 void TRT_GUEST_ABI st_html_MouseMove(void* self, u32 unBrowserHandle, i32 x, i32 y) {
+  steam_offline_log("ISteamHTMLSurface", "MouseMove");
   (void)self;
   (void)unBrowserHandle;
   (void)x;
@@ -11424,6 +13781,7 @@ void TRT_GUEST_ABI st_html_MouseMove(void* self, u32 unBrowserHandle, i32 x, i32
 
 
 void TRT_GUEST_ABI st_html_MouseWheel(void* self, u32 unBrowserHandle, i32 nDelta) {
+  steam_offline_log("ISteamHTMLSurface", "MouseWheel");
   (void)self;
   (void)unBrowserHandle;
   (void)nDelta;
@@ -11432,6 +13790,7 @@ void TRT_GUEST_ABI st_html_MouseWheel(void* self, u32 unBrowserHandle, i32 nDelt
 
 
 void TRT_GUEST_ABI st_html_KeyDown(void* self, u32 unBrowserHandle, u32 nNativeKeyCode, int eHTMLKeyModifiers, int bIsSystemKey) {
+  steam_offline_log("ISteamHTMLSurface", "KeyDown");
   (void)self;
   (void)unBrowserHandle;
   (void)nNativeKeyCode;
@@ -11442,6 +13801,7 @@ void TRT_GUEST_ABI st_html_KeyDown(void* self, u32 unBrowserHandle, u32 nNativeK
 
 
 void TRT_GUEST_ABI st_html_KeyUp(void* self, u32 unBrowserHandle, u32 nNativeKeyCode, int eHTMLKeyModifiers) {
+  steam_offline_log("ISteamHTMLSurface", "KeyUp");
   (void)self;
   (void)unBrowserHandle;
   (void)nNativeKeyCode;
@@ -11451,6 +13811,7 @@ void TRT_GUEST_ABI st_html_KeyUp(void* self, u32 unBrowserHandle, u32 nNativeKey
 
 
 void TRT_GUEST_ABI st_html_KeyChar(void* self, u32 unBrowserHandle, u32 cUnicodeChar, int eHTMLKeyModifiers) {
+  steam_offline_log("ISteamHTMLSurface", "KeyChar");
   (void)self;
   (void)unBrowserHandle;
   (void)cUnicodeChar;
@@ -11460,6 +13821,7 @@ void TRT_GUEST_ABI st_html_KeyChar(void* self, u32 unBrowserHandle, u32 cUnicode
 
 
 void TRT_GUEST_ABI st_html_SetHorizontalScroll(void* self, u32 unBrowserHandle, u32 nAbsolutePixelScroll) {
+  steam_offline_log("ISteamHTMLSurface", "SetHorizontalScroll");
   (void)self;
   (void)unBrowserHandle;
   (void)nAbsolutePixelScroll;
@@ -11468,6 +13830,7 @@ void TRT_GUEST_ABI st_html_SetHorizontalScroll(void* self, u32 unBrowserHandle, 
 
 
 void TRT_GUEST_ABI st_html_SetVerticalScroll(void* self, u32 unBrowserHandle, u32 nAbsolutePixelScroll) {
+  steam_offline_log("ISteamHTMLSurface", "SetVerticalScroll");
   (void)self;
   (void)unBrowserHandle;
   (void)nAbsolutePixelScroll;
@@ -11476,6 +13839,7 @@ void TRT_GUEST_ABI st_html_SetVerticalScroll(void* self, u32 unBrowserHandle, u3
 
 
 void TRT_GUEST_ABI st_html_SetKeyFocus(void* self, u32 unBrowserHandle, int bHasKeyFocus) {
+  steam_offline_log("ISteamHTMLSurface", "SetKeyFocus");
   (void)self;
   (void)unBrowserHandle;
   (void)bHasKeyFocus;
@@ -11484,6 +13848,7 @@ void TRT_GUEST_ABI st_html_SetKeyFocus(void* self, u32 unBrowserHandle, int bHas
 
 
 void TRT_GUEST_ABI st_html_ViewSource(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "ViewSource");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11491,6 +13856,7 @@ void TRT_GUEST_ABI st_html_ViewSource(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_CopyToClipboard(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "CopyToClipboard");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11498,6 +13864,7 @@ void TRT_GUEST_ABI st_html_CopyToClipboard(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_PasteFromClipboard(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "PasteFromClipboard");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11505,6 +13872,7 @@ void TRT_GUEST_ABI st_html_PasteFromClipboard(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_Find(void* self, u32 unBrowserHandle, const char* pchSearchStr, int bCurrentlyInFind, int bReverse) {
+  steam_offline_log("ISteamHTMLSurface", "Find");
   (void)self;
   (void)unBrowserHandle;
   (void)pchSearchStr;
@@ -11515,6 +13883,7 @@ void TRT_GUEST_ABI st_html_Find(void* self, u32 unBrowserHandle, const char* pch
 
 
 void TRT_GUEST_ABI st_html_StopFind(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "StopFind");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11522,6 +13891,7 @@ void TRT_GUEST_ABI st_html_StopFind(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_GetLinkAtPosition(void* self, u32 unBrowserHandle, i32 x, i32 y) {
+  steam_offline_log("ISteamHTMLSurface", "GetLinkAtPosition");
   (void)self;
   (void)unBrowserHandle;
   (void)x;
@@ -11531,6 +13901,7 @@ void TRT_GUEST_ABI st_html_GetLinkAtPosition(void* self, u32 unBrowserHandle, i3
 
 
 void TRT_GUEST_ABI st_html_SetCookie(void* self, const char* pchHostname, const char* pchKey, const char* pchValue, const char* pchPath, u32 nExpires, int bSecure, int bHTTPOnly) {
+  steam_offline_log("ISteamHTMLSurface", "SetCookie");
   (void)self;
   (void)pchHostname;
   (void)pchKey;
@@ -11544,6 +13915,7 @@ void TRT_GUEST_ABI st_html_SetCookie(void* self, const char* pchHostname, const 
 
 
 void TRT_GUEST_ABI st_html_SetPageScaleFactor(void* self, u32 unBrowserHandle, float flZoom, i32 nPointX, i32 nPointY) {
+  steam_offline_log("ISteamHTMLSurface", "SetPageScaleFactor");
   (void)self;
   (void)unBrowserHandle;
   (void)flZoom;
@@ -11554,6 +13926,7 @@ void TRT_GUEST_ABI st_html_SetPageScaleFactor(void* self, u32 unBrowserHandle, f
 
 
 void TRT_GUEST_ABI st_html_SetBackgroundMode(void* self, u32 unBrowserHandle, int bBackgroundMode) {
+  steam_offline_log("ISteamHTMLSurface", "SetBackgroundMode");
   (void)self;
   (void)unBrowserHandle;
   (void)bBackgroundMode;
@@ -11562,6 +13935,7 @@ void TRT_GUEST_ABI st_html_SetBackgroundMode(void* self, u32 unBrowserHandle, in
 
 
 void TRT_GUEST_ABI st_html_SetDPIScalingFactor(void* self, u32 unBrowserHandle, float flDPIScaling) {
+  steam_offline_log("ISteamHTMLSurface", "SetDPIScalingFactor");
   (void)self;
   (void)unBrowserHandle;
   (void)flDPIScaling;
@@ -11570,6 +13944,7 @@ void TRT_GUEST_ABI st_html_SetDPIScalingFactor(void* self, u32 unBrowserHandle, 
 
 
 void TRT_GUEST_ABI st_html_OpenDeveloperTools(void* self, u32 unBrowserHandle) {
+  steam_offline_log("ISteamHTMLSurface", "OpenDeveloperTools");
   (void)self;
   (void)unBrowserHandle;
   return;
@@ -11577,6 +13952,7 @@ void TRT_GUEST_ABI st_html_OpenDeveloperTools(void* self, u32 unBrowserHandle) {
 
 
 void TRT_GUEST_ABI st_html_AllowStartRequest(void* self, u32 unBrowserHandle, int bAllowed) {
+  steam_offline_log("ISteamHTMLSurface", "AllowStartRequest");
   (void)self;
   (void)unBrowserHandle;
   (void)bAllowed;
@@ -11585,6 +13961,7 @@ void TRT_GUEST_ABI st_html_AllowStartRequest(void* self, u32 unBrowserHandle, in
 
 
 void TRT_GUEST_ABI st_html_JSDialogResponse(void* self, u32 unBrowserHandle, int bResult) {
+  steam_offline_log("ISteamHTMLSurface", "JSDialogResponse");
   (void)self;
   (void)unBrowserHandle;
   (void)bResult;
@@ -11593,6 +13970,7 @@ void TRT_GUEST_ABI st_html_JSDialogResponse(void* self, u32 unBrowserHandle, int
 
 
 void TRT_GUEST_ABI st_html_FileLoadDialogResponse(void* self, u32 unBrowserHandle, void* pchSelectedFiles) {
+  steam_offline_log("ISteamHTMLSurface", "FileLoadDialogResponse");
   (void)self;
   (void)unBrowserHandle;
   (void)pchSelectedFiles;
@@ -11601,6 +13979,7 @@ void TRT_GUEST_ABI st_html_FileLoadDialogResponse(void* self, u32 unBrowserHandl
 
 
 int TRT_GUEST_ABI st_inv_GetResultStatus(void* self, i32 resultHandle) {
+  steam_offline_log("ISteamInventory", "GetResultStatus");
   (void)self;
   (void)resultHandle;
   return 2;
@@ -11608,6 +13987,7 @@ int TRT_GUEST_ABI st_inv_GetResultStatus(void* self, i32 resultHandle) {
 
 
 int TRT_GUEST_ABI st_inv_GetResultItems(void* self, i32 resultHandle, void* pOutItemsArray, void* punOutItemsArraySize) {
+  steam_offline_log("ISteamInventory", "GetResultItems");
   (void)self;
   (void)resultHandle;
   (void)pOutItemsArray;
@@ -11618,6 +13998,7 @@ int TRT_GUEST_ABI st_inv_GetResultItems(void* self, i32 resultHandle, void* pOut
 
 
 int TRT_GUEST_ABI st_inv_GetResultItemProperty(void* self, i32 resultHandle, u32 unItemIndex, const char* pchPropertyName, char* pchValueBuffer, void* punValueBufferSizeOut) {
+  steam_offline_log("ISteamInventory", "GetResultItemProperty");
   (void)self;
   (void)resultHandle;
   (void)unItemIndex;
@@ -11631,6 +14012,7 @@ int TRT_GUEST_ABI st_inv_GetResultItemProperty(void* self, i32 resultHandle, u32
 
 
 u32 TRT_GUEST_ABI st_inv_GetResultTimestamp(void* self, i32 resultHandle) {
+  steam_offline_log("ISteamInventory", "GetResultTimestamp");
   (void)self;
   (void)resultHandle;
   return 0;
@@ -11638,6 +14020,7 @@ u32 TRT_GUEST_ABI st_inv_GetResultTimestamp(void* self, i32 resultHandle) {
 
 
 int TRT_GUEST_ABI st_inv_CheckResultSteamID(void* self, i32 resultHandle, u64 steamIDExpected) {
+  steam_offline_log("ISteamInventory", "CheckResultSteamID");
   (void)self;
   (void)resultHandle;
   (void)steamIDExpected;
@@ -11646,6 +14029,7 @@ int TRT_GUEST_ABI st_inv_CheckResultSteamID(void* self, i32 resultHandle, u64 st
 
 
 void TRT_GUEST_ABI st_inv_DestroyResult(void* self, i32 resultHandle) {
+  steam_offline_log("ISteamInventory", "DestroyResult");
   (void)self;
   (void)resultHandle;
   return;
@@ -11653,6 +14037,7 @@ void TRT_GUEST_ABI st_inv_DestroyResult(void* self, i32 resultHandle) {
 
 
 int TRT_GUEST_ABI st_inv_GetAllItems(void* self, void* pResultHandle) {
+  steam_offline_log("ISteamInventory", "GetAllItems");
   (void)self;
   (void)pResultHandle;
   if (pResultHandle) *(i32*)pResultHandle = 0;
@@ -11661,6 +14046,7 @@ int TRT_GUEST_ABI st_inv_GetAllItems(void* self, void* pResultHandle) {
 
 
 int TRT_GUEST_ABI st_inv_GetItemsByID(void* self, void* pResultHandle, void* pInstanceIDs, u32 unCountInstanceIDs) {
+  steam_offline_log("ISteamInventory", "GetItemsByID");
   (void)self;
   (void)pResultHandle;
   (void)pInstanceIDs;
@@ -11671,6 +14057,7 @@ int TRT_GUEST_ABI st_inv_GetItemsByID(void* self, void* pResultHandle, void* pIn
 
 
 int TRT_GUEST_ABI st_inv_SerializeResult(void* self, i32 resultHandle, void* pOutBuffer, void* punOutBufferSize) {
+  steam_offline_log("ISteamInventory", "SerializeResult");
   (void)self;
   (void)resultHandle;
   (void)pOutBuffer;
@@ -11681,6 +14068,7 @@ int TRT_GUEST_ABI st_inv_SerializeResult(void* self, i32 resultHandle, void* pOu
 
 
 int TRT_GUEST_ABI st_inv_DeserializeResult(void* self, void* pOutResultHandle, const void* pBuffer, u32 unBufferSize, int bRESERVED_MUST_BE_FALSE) {
+  steam_offline_log("ISteamInventory", "DeserializeResult");
   (void)self;
   (void)pOutResultHandle;
   (void)pBuffer;
@@ -11692,6 +14080,7 @@ int TRT_GUEST_ABI st_inv_DeserializeResult(void* self, void* pOutResultHandle, c
 
 
 int TRT_GUEST_ABI st_inv_GenerateItems(void* self, void* pResultHandle, void* pArrayItemDefs, void* punArrayQuantity, u32 unArrayLength) {
+  steam_offline_log("ISteamInventory", "GenerateItems");
   (void)self;
   (void)pResultHandle;
   (void)pArrayItemDefs;
@@ -11703,6 +14092,7 @@ int TRT_GUEST_ABI st_inv_GenerateItems(void* self, void* pResultHandle, void* pA
 
 
 int TRT_GUEST_ABI st_inv_GrantPromoItems(void* self, void* pResultHandle) {
+  steam_offline_log("ISteamInventory", "GrantPromoItems");
   (void)self;
   (void)pResultHandle;
   if (pResultHandle) *(i32*)pResultHandle = 0;
@@ -11711,6 +14101,7 @@ int TRT_GUEST_ABI st_inv_GrantPromoItems(void* self, void* pResultHandle) {
 
 
 int TRT_GUEST_ABI st_inv_AddPromoItem(void* self, void* pResultHandle, i32 itemDef) {
+  steam_offline_log("ISteamInventory", "AddPromoItem");
   (void)self;
   (void)pResultHandle;
   (void)itemDef;
@@ -11720,6 +14111,7 @@ int TRT_GUEST_ABI st_inv_AddPromoItem(void* self, void* pResultHandle, i32 itemD
 
 
 int TRT_GUEST_ABI st_inv_AddPromoItems(void* self, void* pResultHandle, void* pArrayItemDefs, u32 unArrayLength) {
+  steam_offline_log("ISteamInventory", "AddPromoItems");
   (void)self;
   (void)pResultHandle;
   (void)pArrayItemDefs;
@@ -11730,6 +14122,7 @@ int TRT_GUEST_ABI st_inv_AddPromoItems(void* self, void* pResultHandle, void* pA
 
 
 int TRT_GUEST_ABI st_inv_ConsumeItem(void* self, void* pResultHandle, u64 itemConsume, u32 unQuantity) {
+  steam_offline_log("ISteamInventory", "ConsumeItem");
   (void)self;
   (void)pResultHandle;
   (void)itemConsume;
@@ -11740,6 +14133,7 @@ int TRT_GUEST_ABI st_inv_ConsumeItem(void* self, void* pResultHandle, u64 itemCo
 
 
 int TRT_GUEST_ABI st_inv_ExchangeItems(void* self, void* pResultHandle, void* pArrayGenerate, void* punArrayGenerateQuantity, u32 unArrayGenerateLength, void* pArrayDestroy, void* punArrayDestroyQuantity, u32 unArrayDestroyLength) {
+  steam_offline_log("ISteamInventory", "ExchangeItems");
   (void)self;
   (void)pResultHandle;
   (void)pArrayGenerate;
@@ -11754,6 +14148,7 @@ int TRT_GUEST_ABI st_inv_ExchangeItems(void* self, void* pResultHandle, void* pA
 
 
 int TRT_GUEST_ABI st_inv_TransferItemQuantity(void* self, void* pResultHandle, u64 itemIdSource, u32 unQuantity, u64 itemIdDest) {
+  steam_offline_log("ISteamInventory", "TransferItemQuantity");
   (void)self;
   (void)pResultHandle;
   (void)itemIdSource;
@@ -11765,12 +14160,14 @@ int TRT_GUEST_ABI st_inv_TransferItemQuantity(void* self, void* pResultHandle, u
 
 
 void TRT_GUEST_ABI st_inv_SendItemDropHeartbeat(void* self) {
+  steam_offline_log("ISteamInventory", "SendItemDropHeartbeat");
   (void)self;
   return;
 }
 
 
 int TRT_GUEST_ABI st_inv_TriggerItemDrop(void* self, void* pResultHandle, i32 dropListDefinition) {
+  steam_offline_log("ISteamInventory", "TriggerItemDrop");
   (void)self;
   (void)pResultHandle;
   (void)dropListDefinition;
@@ -11780,6 +14177,7 @@ int TRT_GUEST_ABI st_inv_TriggerItemDrop(void* self, void* pResultHandle, i32 dr
 
 
 int TRT_GUEST_ABI st_inv_TradeItems(void* self, void* pResultHandle, u64 steamIDTradePartner, void* pArrayGive, void* pArrayGiveQuantity, u32 nArrayGiveLength, void* pArrayGet, void* pArrayGetQuantity, u32 nArrayGetLength) {
+  steam_offline_log("ISteamInventory", "TradeItems");
   (void)self;
   (void)pResultHandle;
   (void)steamIDTradePartner;
@@ -11795,12 +14193,14 @@ int TRT_GUEST_ABI st_inv_TradeItems(void* self, void* pResultHandle, u64 steamID
 
 
 int TRT_GUEST_ABI st_inv_LoadItemDefinitions(void* self) {
+  steam_offline_log("ISteamInventory", "LoadItemDefinitions");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_inv_GetItemDefinitionIDs(void* self, void* pItemDefIDs, void* punItemDefIDsArraySize) {
+  steam_offline_log("ISteamInventory", "GetItemDefinitionIDs");
   (void)self;
   (void)pItemDefIDs;
   (void)punItemDefIDsArraySize;
@@ -11811,6 +14211,7 @@ int TRT_GUEST_ABI st_inv_GetItemDefinitionIDs(void* self, void* pItemDefIDs, voi
 
 
 int TRT_GUEST_ABI st_inv_GetItemDefinitionProperty(void* self, i32 iDefinition, const char* pchPropertyName, char* pchValueBuffer, void* punValueBufferSizeOut) {
+  steam_offline_log("ISteamInventory", "GetItemDefinitionProperty");
   (void)self;
   (void)iDefinition;
   (void)pchPropertyName;
@@ -11823,6 +14224,7 @@ int TRT_GUEST_ABI st_inv_GetItemDefinitionProperty(void* self, i32 iDefinition, 
 
 
 u64 TRT_GUEST_ABI st_inv_RequestEligiblePromoItemDefinitionsIDs(void* self, u64 steamID) {
+  steam_offline_log("ISteamInventory", "RequestEligiblePromoItemDefinitionsIDs");
   (void)self;
   (void)steamID;
   return 0;
@@ -11830,6 +14232,7 @@ u64 TRT_GUEST_ABI st_inv_RequestEligiblePromoItemDefinitionsIDs(void* self, u64 
 
 
 int TRT_GUEST_ABI st_inv_GetEligiblePromoItemDefinitionIDs(void* self, u64 steamID, void* pItemDefIDs, void* punItemDefIDsArraySize) {
+  steam_offline_log("ISteamInventory", "GetEligiblePromoItemDefinitionIDs");
   (void)self;
   (void)steamID;
   (void)pItemDefIDs;
@@ -11841,6 +14244,7 @@ int TRT_GUEST_ABI st_inv_GetEligiblePromoItemDefinitionIDs(void* self, u64 steam
 
 
 u64 TRT_GUEST_ABI st_inv_StartPurchase(void* self, void* pArrayItemDefs, void* punArrayQuantity, u32 unArrayLength) {
+  steam_offline_log("ISteamInventory", "StartPurchase");
   (void)self;
   (void)pArrayItemDefs;
   (void)punArrayQuantity;
@@ -11850,18 +14254,21 @@ u64 TRT_GUEST_ABI st_inv_StartPurchase(void* self, void* pArrayItemDefs, void* p
 
 
 u64 TRT_GUEST_ABI st_inv_RequestPrices(void* self) {
+  steam_offline_log("ISteamInventory", "RequestPrices");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_inv_GetNumItemsWithPrices(void* self) {
+  steam_offline_log("ISteamInventory", "GetNumItemsWithPrices");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_inv_GetItemsWithPrices(void* self, void* pArrayItemDefs, void* pCurrentPrices, void* pBasePrices, u32 unArrayLength) {
+  steam_offline_log("ISteamInventory", "GetItemsWithPrices");
   (void)self;
   (void)pArrayItemDefs;
   (void)pCurrentPrices;
@@ -11875,6 +14282,7 @@ int TRT_GUEST_ABI st_inv_GetItemsWithPrices(void* self, void* pArrayItemDefs, vo
 
 
 int TRT_GUEST_ABI st_inv_GetItemPrice(void* self, i32 iDefinition, void* pCurrentPrice, void* pBasePrice) {
+  steam_offline_log("ISteamInventory", "GetItemPrice");
   (void)self;
   (void)iDefinition;
   (void)pCurrentPrice;
@@ -11886,12 +14294,14 @@ int TRT_GUEST_ABI st_inv_GetItemPrice(void* self, i32 iDefinition, void* pCurren
 
 
 u64 TRT_GUEST_ABI st_inv_StartUpdateProperties(void* self) {
+  steam_offline_log("ISteamInventory", "StartUpdateProperties");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_inv_RemoveProperty(void* self, u64 handle, u64 nItemID, const char* pchPropertyName) {
+  steam_offline_log("ISteamInventory", "RemoveProperty");
   (void)self;
   (void)handle;
   (void)nItemID;
@@ -11901,6 +14311,7 @@ int TRT_GUEST_ABI st_inv_RemoveProperty(void* self, u64 handle, u64 nItemID, con
 
 
 int TRT_GUEST_ABI st_inv_SetProperty(void* self, u64 handle, u64 nItemID, const char* pchPropertyName, const char* pchPropertyValue) {
+  steam_offline_log("ISteamInventory", "SetProperty");
   (void)self;
   (void)handle;
   (void)nItemID;
@@ -11911,6 +14322,7 @@ int TRT_GUEST_ABI st_inv_SetProperty(void* self, u64 handle, u64 nItemID, const 
 
 
 int TRT_GUEST_ABI st_inv_SetProperty_2(void* self, u64 handle, u64 nItemID, const char* pchPropertyName, int bValue) {
+  steam_offline_log("ISteamInventory", "SetProperty_2");
   (void)self;
   (void)handle;
   (void)nItemID;
@@ -11921,6 +14333,7 @@ int TRT_GUEST_ABI st_inv_SetProperty_2(void* self, u64 handle, u64 nItemID, cons
 
 
 int TRT_GUEST_ABI st_inv_SetProperty_3(void* self, u64 handle, u64 nItemID, const char* pchPropertyName, i64 nValue) {
+  steam_offline_log("ISteamInventory", "SetProperty_3");
   (void)self;
   (void)handle;
   (void)nItemID;
@@ -11931,6 +14344,7 @@ int TRT_GUEST_ABI st_inv_SetProperty_3(void* self, u64 handle, u64 nItemID, cons
 
 
 int TRT_GUEST_ABI st_inv_SetProperty_4(void* self, u64 handle, u64 nItemID, const char* pchPropertyName, float flValue) {
+  steam_offline_log("ISteamInventory", "SetProperty_4");
   (void)self;
   (void)handle;
   (void)nItemID;
@@ -11941,6 +14355,7 @@ int TRT_GUEST_ABI st_inv_SetProperty_4(void* self, u64 handle, u64 nItemID, cons
 
 
 int TRT_GUEST_ABI st_inv_SubmitUpdateProperties(void* self, u64 handle, void* pResultHandle) {
+  steam_offline_log("ISteamInventory", "SubmitUpdateProperties");
   (void)self;
   (void)handle;
   (void)pResultHandle;
@@ -11950,6 +14365,7 @@ int TRT_GUEST_ABI st_inv_SubmitUpdateProperties(void* self, u64 handle, void* pR
 
 
 int TRT_GUEST_ABI st_inv_InspectItem(void* self, void* pResultHandle, const char* pchItemToken) {
+  steam_offline_log("ISteamInventory", "InspectItem");
   (void)self;
   (void)pResultHandle;
   (void)pchItemToken;
@@ -11959,6 +14375,7 @@ int TRT_GUEST_ABI st_inv_InspectItem(void* self, void* pResultHandle, const char
 
 
 void TRT_GUEST_ABI st_timeline_SetTimelineTooltip(void* self, const char* pchDescription, float flTimeDelta) {
+  steam_offline_log("ISteamTimeline", "SetTimelineTooltip");
   (void)self;
   (void)pchDescription;
   (void)flTimeDelta;
@@ -11967,6 +14384,7 @@ void TRT_GUEST_ABI st_timeline_SetTimelineTooltip(void* self, const char* pchDes
 
 
 void TRT_GUEST_ABI st_timeline_ClearTimelineTooltip(void* self, float flTimeDelta) {
+  steam_offline_log("ISteamTimeline", "ClearTimelineTooltip");
   (void)self;
   (void)flTimeDelta;
   return;
@@ -11974,6 +14392,7 @@ void TRT_GUEST_ABI st_timeline_ClearTimelineTooltip(void* self, float flTimeDelt
 
 
 void TRT_GUEST_ABI st_timeline_SetTimelineGameMode(void* self, int eMode) {
+  steam_offline_log("ISteamTimeline", "SetTimelineGameMode");
   (void)self;
   (void)eMode;
   return;
@@ -11981,6 +14400,7 @@ void TRT_GUEST_ABI st_timeline_SetTimelineGameMode(void* self, int eMode) {
 
 
 u64 TRT_GUEST_ABI st_timeline_AddInstantaneousTimelineEvent(void* self, const char* pchTitle, const char* pchDescription, const char* pchIcon, u32 unIconPriority, float flStartOffsetSeconds, int ePossibleClip) {
+  steam_offline_log("ISteamTimeline", "AddInstantaneousTimelineEvent");
   (void)self;
   (void)pchTitle;
   (void)pchDescription;
@@ -11993,6 +14413,7 @@ u64 TRT_GUEST_ABI st_timeline_AddInstantaneousTimelineEvent(void* self, const ch
 
 
 u64 TRT_GUEST_ABI st_timeline_AddRangeTimelineEvent(void* self, const char* pchTitle, const char* pchDescription, const char* pchIcon, u32 unIconPriority, float flStartOffsetSeconds, float flDuration, int ePossibleClip) {
+  steam_offline_log("ISteamTimeline", "AddRangeTimelineEvent");
   (void)self;
   (void)pchTitle;
   (void)pchDescription;
@@ -12006,6 +14427,7 @@ u64 TRT_GUEST_ABI st_timeline_AddRangeTimelineEvent(void* self, const char* pchT
 
 
 u64 TRT_GUEST_ABI st_timeline_StartRangeTimelineEvent(void* self, const char* pchTitle, const char* pchDescription, const char* pchIcon, u32 unPriority, float flStartOffsetSeconds, int ePossibleClip) {
+  steam_offline_log("ISteamTimeline", "StartRangeTimelineEvent");
   (void)self;
   (void)pchTitle;
   (void)pchDescription;
@@ -12018,6 +14440,7 @@ u64 TRT_GUEST_ABI st_timeline_StartRangeTimelineEvent(void* self, const char* pc
 
 
 void TRT_GUEST_ABI st_timeline_UpdateRangeTimelineEvent(void* self, u64 ulEvent, const char* pchTitle, const char* pchDescription, const char* pchIcon, u32 unPriority, int ePossibleClip) {
+  steam_offline_log("ISteamTimeline", "UpdateRangeTimelineEvent");
   (void)self;
   (void)ulEvent;
   (void)pchTitle;
@@ -12030,6 +14453,7 @@ void TRT_GUEST_ABI st_timeline_UpdateRangeTimelineEvent(void* self, u64 ulEvent,
 
 
 void TRT_GUEST_ABI st_timeline_EndRangeTimelineEvent(void* self, u64 ulEvent, float flEndOffsetSeconds) {
+  steam_offline_log("ISteamTimeline", "EndRangeTimelineEvent");
   (void)self;
   (void)ulEvent;
   (void)flEndOffsetSeconds;
@@ -12038,6 +14462,7 @@ void TRT_GUEST_ABI st_timeline_EndRangeTimelineEvent(void* self, u64 ulEvent, fl
 
 
 void TRT_GUEST_ABI st_timeline_RemoveTimelineEvent(void* self, u64 ulEvent) {
+  steam_offline_log("ISteamTimeline", "RemoveTimelineEvent");
   (void)self;
   (void)ulEvent;
   return;
@@ -12045,6 +14470,7 @@ void TRT_GUEST_ABI st_timeline_RemoveTimelineEvent(void* self, u64 ulEvent) {
 
 
 u64 TRT_GUEST_ABI st_timeline_DoesEventRecordingExist(void* self, u64 ulEvent) {
+  steam_offline_log("ISteamTimeline", "DoesEventRecordingExist");
   (void)self;
   (void)ulEvent;
   return 0;
@@ -12052,18 +14478,21 @@ u64 TRT_GUEST_ABI st_timeline_DoesEventRecordingExist(void* self, u64 ulEvent) {
 
 
 void TRT_GUEST_ABI st_timeline_StartGamePhase(void* self) {
+  steam_offline_log("ISteamTimeline", "StartGamePhase");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_timeline_EndGamePhase(void* self) {
+  steam_offline_log("ISteamTimeline", "EndGamePhase");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_timeline_SetGamePhaseID(void* self, const char* pchPhaseID) {
+  steam_offline_log("ISteamTimeline", "SetGamePhaseID");
   (void)self;
   (void)pchPhaseID;
   return;
@@ -12071,6 +14500,7 @@ void TRT_GUEST_ABI st_timeline_SetGamePhaseID(void* self, const char* pchPhaseID
 
 
 u64 TRT_GUEST_ABI st_timeline_DoesGamePhaseRecordingExist(void* self, const char* pchPhaseID) {
+  steam_offline_log("ISteamTimeline", "DoesGamePhaseRecordingExist");
   (void)self;
   (void)pchPhaseID;
   return 0;
@@ -12078,6 +14508,7 @@ u64 TRT_GUEST_ABI st_timeline_DoesGamePhaseRecordingExist(void* self, const char
 
 
 void TRT_GUEST_ABI st_timeline_AddGamePhaseTag(void* self, const char* pchTagName, const char* pchTagIcon, const char* pchTagGroup, u32 unPriority) {
+  steam_offline_log("ISteamTimeline", "AddGamePhaseTag");
   (void)self;
   (void)pchTagName;
   (void)pchTagIcon;
@@ -12088,6 +14519,7 @@ void TRT_GUEST_ABI st_timeline_AddGamePhaseTag(void* self, const char* pchTagNam
 
 
 void TRT_GUEST_ABI st_timeline_SetGamePhaseAttribute(void* self, const char* pchAttributeGroup, const char* pchAttributeValue, u32 unPriority) {
+  steam_offline_log("ISteamTimeline", "SetGamePhaseAttribute");
   (void)self;
   (void)pchAttributeGroup;
   (void)pchAttributeValue;
@@ -12097,6 +14529,7 @@ void TRT_GUEST_ABI st_timeline_SetGamePhaseAttribute(void* self, const char* pch
 
 
 void TRT_GUEST_ABI st_timeline_OpenOverlayToGamePhase(void* self, const char* pchPhaseID) {
+  steam_offline_log("ISteamTimeline", "OpenOverlayToGamePhase");
   (void)self;
   (void)pchPhaseID;
   return;
@@ -12104,6 +14537,7 @@ void TRT_GUEST_ABI st_timeline_OpenOverlayToGamePhase(void* self, const char* pc
 
 
 void TRT_GUEST_ABI st_timeline_OpenOverlayToTimelineEvent(void* self, void* ulEvent) {
+  steam_offline_log("ISteamTimeline", "OpenOverlayToTimelineEvent");
   (void)self;
   (void)ulEvent;
   return;
@@ -12111,6 +14545,7 @@ void TRT_GUEST_ABI st_timeline_OpenOverlayToTimelineEvent(void* self, void* ulEv
 
 
 void TRT_GUEST_ABI st_video_GetVideoURL(void* self, u32 unVideoAppID) {
+  steam_offline_log("ISteamVideo", "GetVideoURL");
   (void)self;
   (void)unVideoAppID;
   return;
@@ -12118,6 +14553,7 @@ void TRT_GUEST_ABI st_video_GetVideoURL(void* self, u32 unVideoAppID) {
 
 
 int TRT_GUEST_ABI st_video_IsBroadcasting(void* self, void* pnNumViewers) {
+  steam_offline_log("ISteamVideo", "IsBroadcasting");
   (void)self;
   (void)pnNumViewers;
   if (pnNumViewers) *(i32*)pnNumViewers = 0;
@@ -12126,6 +14562,7 @@ int TRT_GUEST_ABI st_video_IsBroadcasting(void* self, void* pnNumViewers) {
 
 
 void TRT_GUEST_ABI st_video_GetOPFSettings(void* self, u32 unVideoAppID) {
+  steam_offline_log("ISteamVideo", "GetOPFSettings");
   (void)self;
   (void)unVideoAppID;
   return;
@@ -12133,6 +14570,7 @@ void TRT_GUEST_ABI st_video_GetOPFSettings(void* self, u32 unVideoAppID) {
 
 
 int TRT_GUEST_ABI st_video_GetOPFStringForApp(void* self, u32 unVideoAppID, char* pchBuffer, void* pnBufferSize) {
+  steam_offline_log("ISteamVideo", "GetOPFStringForApp");
   (void)self;
   (void)unVideoAppID;
   (void)pchBuffer;
@@ -12144,18 +14582,21 @@ int TRT_GUEST_ABI st_video_GetOPFStringForApp(void* self, u32 unVideoAppID, char
 
 
 int TRT_GUEST_ABI st_parental_BIsParentalLockEnabled(void* self) {
+  steam_offline_log("ISteamParentalSettings", "BIsParentalLockEnabled");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_parental_BIsParentalLockLocked(void* self) {
+  steam_offline_log("ISteamParentalSettings", "BIsParentalLockLocked");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_parental_BIsAppBlocked(void* self, u32 nAppID) {
+  steam_offline_log("ISteamParentalSettings", "BIsAppBlocked");
   (void)self;
   (void)nAppID;
   return 0;
@@ -12163,6 +14604,7 @@ int TRT_GUEST_ABI st_parental_BIsAppBlocked(void* self, u32 nAppID) {
 
 
 int TRT_GUEST_ABI st_parental_BIsAppInBlockList(void* self, u32 nAppID) {
+  steam_offline_log("ISteamParentalSettings", "BIsAppInBlockList");
   (void)self;
   (void)nAppID;
   return 0;
@@ -12170,6 +14612,7 @@ int TRT_GUEST_ABI st_parental_BIsAppInBlockList(void* self, u32 nAppID) {
 
 
 int TRT_GUEST_ABI st_parental_BIsFeatureBlocked(void* self, int eFeature) {
+  steam_offline_log("ISteamParentalSettings", "BIsFeatureBlocked");
   (void)self;
   (void)eFeature;
   return 0;
@@ -12177,6 +14620,7 @@ int TRT_GUEST_ABI st_parental_BIsFeatureBlocked(void* self, int eFeature) {
 
 
 int TRT_GUEST_ABI st_parental_BIsFeatureInBlockList(void* self, int eFeature) {
+  steam_offline_log("ISteamParentalSettings", "BIsFeatureInBlockList");
   (void)self;
   (void)eFeature;
   return 0;
@@ -12184,12 +14628,14 @@ int TRT_GUEST_ABI st_parental_BIsFeatureInBlockList(void* self, int eFeature) {
 
 
 u32 TRT_GUEST_ABI st_remoteplay_GetSessionCount(void* self) {
+  steam_offline_log("ISteamRemotePlay", "GetSessionCount");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_remoteplay_GetSessionID(void* self, i32 iSessionIndex) {
+  steam_offline_log("ISteamRemotePlay", "GetSessionID");
   (void)self;
   (void)iSessionIndex;
   return 0;
@@ -12197,6 +14643,7 @@ u32 TRT_GUEST_ABI st_remoteplay_GetSessionID(void* self, i32 iSessionIndex) {
 
 
 u64 TRT_GUEST_ABI st_remoteplay_GetSessionSteamID(void* self, u32 unSessionID) {
+  steam_offline_log("ISteamRemotePlay", "GetSessionSteamID");
   (void)self;
   (void)unSessionID;
   return 0;
@@ -12204,6 +14651,7 @@ u64 TRT_GUEST_ABI st_remoteplay_GetSessionSteamID(void* self, u32 unSessionID) {
 
 
 const char* TRT_GUEST_ABI st_remoteplay_GetSessionClientName(void* self, u32 unSessionID) {
+  steam_offline_log("ISteamRemotePlay", "GetSessionClientName");
   (void)self;
   (void)unSessionID;
   return "";
@@ -12211,6 +14659,7 @@ const char* TRT_GUEST_ABI st_remoteplay_GetSessionClientName(void* self, u32 unS
 
 
 int TRT_GUEST_ABI st_remoteplay_GetSessionClientFormFactor(void* self, u32 unSessionID) {
+  steam_offline_log("ISteamRemotePlay", "GetSessionClientFormFactor");
   (void)self;
   (void)unSessionID;
   return 0;
@@ -12218,6 +14667,7 @@ int TRT_GUEST_ABI st_remoteplay_GetSessionClientFormFactor(void* self, u32 unSes
 
 
 int TRT_GUEST_ABI st_remoteplay_BGetSessionClientResolution(void* self, u32 unSessionID, void* pnResolutionX, void* pnResolutionY) {
+  steam_offline_log("ISteamRemotePlay", "BGetSessionClientResolution");
   (void)self;
   (void)unSessionID;
   (void)pnResolutionX;
@@ -12229,12 +14679,14 @@ int TRT_GUEST_ABI st_remoteplay_BGetSessionClientResolution(void* self, u32 unSe
 
 
 int TRT_GUEST_ABI st_remoteplay_ShowRemotePlayTogetherUI(void* self) {
+  steam_offline_log("ISteamRemotePlay", "ShowRemotePlayTogetherUI");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_remoteplay_BSendRemotePlayTogetherInvite(void* self, u64 steamIDFriend) {
+  steam_offline_log("ISteamRemotePlay", "BSendRemotePlayTogetherInvite");
   (void)self;
   (void)steamIDFriend;
   return 0;
@@ -12242,18 +14694,21 @@ int TRT_GUEST_ABI st_remoteplay_BSendRemotePlayTogetherInvite(void* self, u64 st
 
 
 int TRT_GUEST_ABI st_remoteplay_BEnableRemotePlayTogetherDirectInput(void* self) {
+  steam_offline_log("ISteamRemotePlay", "BEnableRemotePlayTogetherDirectInput");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_remoteplay_DisableRemotePlayTogetherDirectInput(void* self) {
+  steam_offline_log("ISteamRemotePlay", "DisableRemotePlayTogetherDirectInput");
   (void)self;
   return;
 }
 
 
 u32 TRT_GUEST_ABI st_remoteplay_GetInput(void* self, void* pInput, u32 unMaxEvents) {
+  steam_offline_log("ISteamRemotePlay", "GetInput");
   (void)self;
   (void)pInput;
   (void)unMaxEvents;
@@ -12262,6 +14717,7 @@ u32 TRT_GUEST_ABI st_remoteplay_GetInput(void* self, void* pInput, u32 unMaxEven
 
 
 void TRT_GUEST_ABI st_remoteplay_SetMouseVisibility(void* self, u32 unSessionID, int bVisible) {
+  steam_offline_log("ISteamRemotePlay", "SetMouseVisibility");
   (void)self;
   (void)unSessionID;
   (void)bVisible;
@@ -12270,6 +14726,7 @@ void TRT_GUEST_ABI st_remoteplay_SetMouseVisibility(void* self, u32 unSessionID,
 
 
 void TRT_GUEST_ABI st_remoteplay_SetMousePosition(void* self, u32 unSessionID, float flNormalizedX, float flNormalizedY) {
+  steam_offline_log("ISteamRemotePlay", "SetMousePosition");
   (void)self;
   (void)unSessionID;
   (void)flNormalizedX;
@@ -12279,6 +14736,7 @@ void TRT_GUEST_ABI st_remoteplay_SetMousePosition(void* self, u32 unSessionID, f
 
 
 u32 TRT_GUEST_ABI st_remoteplay_CreateMouseCursor(void* self, i32 nWidth, i32 nHeight, i32 nHotX, i32 nHotY, const void* pBGRA, i32 nPitch) {
+  steam_offline_log("ISteamRemotePlay", "CreateMouseCursor");
   (void)self;
   (void)nWidth;
   (void)nHeight;
@@ -12291,6 +14749,7 @@ u32 TRT_GUEST_ABI st_remoteplay_CreateMouseCursor(void* self, i32 nWidth, i32 nH
 
 
 void TRT_GUEST_ABI st_remoteplay_SetMouseCursor(void* self, u32 unSessionID, u32 unCursorID) {
+  steam_offline_log("ISteamRemotePlay", "SetMouseCursor");
   (void)self;
   (void)unSessionID;
   (void)unCursorID;
@@ -12299,6 +14758,7 @@ void TRT_GUEST_ABI st_remoteplay_SetMouseCursor(void* self, u32 unSessionID, u32
 
 
 int TRT_GUEST_ABI st_netmsg_SendMessageToUser(void* self, void* identityRemote, const void* pubData, u32 cubData, i32 nSendFlags, i32 nRemoteChannel) {
+  steam_offline_log("ISteamNetworkingMessages", "SendMessageToUser");
   (void)self;
   (void)identityRemote;
   (void)pubData;
@@ -12310,6 +14770,7 @@ int TRT_GUEST_ABI st_netmsg_SendMessageToUser(void* self, void* identityRemote, 
 
 
 i32 TRT_GUEST_ABI st_netmsg_ReceiveMessagesOnChannel(void* self, i32 nLocalChannel, void* ppOutMessages, i32 nMaxMessages) {
+  steam_offline_log("ISteamNetworkingMessages", "ReceiveMessagesOnChannel");
   (void)self;
   (void)nLocalChannel;
   (void)ppOutMessages;
@@ -12319,6 +14780,7 @@ i32 TRT_GUEST_ABI st_netmsg_ReceiveMessagesOnChannel(void* self, i32 nLocalChann
 
 
 int TRT_GUEST_ABI st_netmsg_AcceptSessionWithUser(void* self, void* identityRemote) {
+  steam_offline_log("ISteamNetworkingMessages", "AcceptSessionWithUser");
   (void)self;
   (void)identityRemote;
   return 0;
@@ -12326,6 +14788,7 @@ int TRT_GUEST_ABI st_netmsg_AcceptSessionWithUser(void* self, void* identityRemo
 
 
 int TRT_GUEST_ABI st_netmsg_CloseSessionWithUser(void* self, void* identityRemote) {
+  steam_offline_log("ISteamNetworkingMessages", "CloseSessionWithUser");
   (void)self;
   (void)identityRemote;
   return 0;
@@ -12333,6 +14796,7 @@ int TRT_GUEST_ABI st_netmsg_CloseSessionWithUser(void* self, void* identityRemot
 
 
 int TRT_GUEST_ABI st_netmsg_CloseChannelWithUser(void* self, void* identityRemote, i32 nLocalChannel) {
+  steam_offline_log("ISteamNetworkingMessages", "CloseChannelWithUser");
   (void)self;
   (void)identityRemote;
   (void)nLocalChannel;
@@ -12341,6 +14805,7 @@ int TRT_GUEST_ABI st_netmsg_CloseChannelWithUser(void* self, void* identityRemot
 
 
 int TRT_GUEST_ABI st_netmsg_GetSessionConnectionInfo(void* self, void* identityRemote, void* pConnectionInfo, void* pQuickStatus) {
+  steam_offline_log("ISteamNetworkingMessages", "GetSessionConnectionInfo");
   (void)self;
   (void)identityRemote;
   (void)pConnectionInfo;
@@ -12350,6 +14815,7 @@ int TRT_GUEST_ABI st_netmsg_GetSessionConnectionInfo(void* self, void* identityR
 
 
 u32 TRT_GUEST_ABI st_netsock_CreateListenSocketIP(void* self, void* localAddress, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "CreateListenSocketIP");
   (void)self;
   (void)localAddress;
   (void)nOptions;
@@ -12359,6 +14825,7 @@ u32 TRT_GUEST_ABI st_netsock_CreateListenSocketIP(void* self, void* localAddress
 
 
 u32 TRT_GUEST_ABI st_netsock_ConnectByIPAddress(void* self, void* address, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "ConnectByIPAddress");
   (void)self;
   (void)address;
   (void)nOptions;
@@ -12368,6 +14835,7 @@ u32 TRT_GUEST_ABI st_netsock_ConnectByIPAddress(void* self, void* address, i32 n
 
 
 u32 TRT_GUEST_ABI st_netsock_CreateListenSocketP2P(void* self, i32 nLocalVirtualPort, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "CreateListenSocketP2P");
   (void)self;
   (void)nLocalVirtualPort;
   (void)nOptions;
@@ -12377,6 +14845,7 @@ u32 TRT_GUEST_ABI st_netsock_CreateListenSocketP2P(void* self, i32 nLocalVirtual
 
 
 u32 TRT_GUEST_ABI st_netsock_ConnectP2P(void* self, void* identityRemote, i32 nRemoteVirtualPort, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "ConnectP2P");
   (void)self;
   (void)identityRemote;
   (void)nRemoteVirtualPort;
@@ -12387,6 +14856,7 @@ u32 TRT_GUEST_ABI st_netsock_ConnectP2P(void* self, void* identityRemote, i32 nR
 
 
 int TRT_GUEST_ABI st_netsock_AcceptConnection(void* self, u32 hConn) {
+  steam_offline_log("ISteamNetworkingSockets", "AcceptConnection");
   (void)self;
   (void)hConn;
   return 2;
@@ -12394,6 +14864,7 @@ int TRT_GUEST_ABI st_netsock_AcceptConnection(void* self, u32 hConn) {
 
 
 int TRT_GUEST_ABI st_netsock_CloseConnection(void* self, u32 hPeer, i32 nReason, const char* pszDebug, int bEnableLinger) {
+  steam_offline_log("ISteamNetworkingSockets", "CloseConnection");
   (void)self;
   (void)hPeer;
   (void)nReason;
@@ -12404,6 +14875,7 @@ int TRT_GUEST_ABI st_netsock_CloseConnection(void* self, u32 hPeer, i32 nReason,
 
 
 int TRT_GUEST_ABI st_netsock_CloseListenSocket(void* self, u32 hSocket) {
+  steam_offline_log("ISteamNetworkingSockets", "CloseListenSocket");
   (void)self;
   (void)hSocket;
   return 0;
@@ -12411,6 +14883,7 @@ int TRT_GUEST_ABI st_netsock_CloseListenSocket(void* self, u32 hSocket) {
 
 
 int TRT_GUEST_ABI st_netsock_SetConnectionUserData(void* self, u32 hPeer, i64 nUserData) {
+  steam_offline_log("ISteamNetworkingSockets", "SetConnectionUserData");
   (void)self;
   (void)hPeer;
   (void)nUserData;
@@ -12419,6 +14892,7 @@ int TRT_GUEST_ABI st_netsock_SetConnectionUserData(void* self, u32 hPeer, i64 nU
 
 
 i64 TRT_GUEST_ABI st_netsock_GetConnectionUserData(void* self, u32 hPeer) {
+  steam_offline_log("ISteamNetworkingSockets", "GetConnectionUserData");
   (void)self;
   (void)hPeer;
   return 0;
@@ -12426,6 +14900,7 @@ i64 TRT_GUEST_ABI st_netsock_GetConnectionUserData(void* self, u32 hPeer) {
 
 
 void TRT_GUEST_ABI st_netsock_SetConnectionName(void* self, u32 hPeer, const char* pszName) {
+  steam_offline_log("ISteamNetworkingSockets", "SetConnectionName");
   (void)self;
   (void)hPeer;
   (void)pszName;
@@ -12434,6 +14909,7 @@ void TRT_GUEST_ABI st_netsock_SetConnectionName(void* self, u32 hPeer, const cha
 
 
 int TRT_GUEST_ABI st_netsock_GetConnectionName(void* self, u32 hPeer, char* pszName, i32 nMaxLen) {
+  steam_offline_log("ISteamNetworkingSockets", "GetConnectionName");
   (void)self;
   (void)hPeer;
   (void)pszName;
@@ -12444,6 +14920,7 @@ int TRT_GUEST_ABI st_netsock_GetConnectionName(void* self, u32 hPeer, char* pszN
 
 
 int TRT_GUEST_ABI st_netsock_SendMessageToConnection(void* self, u32 hConn, const void* pData, u32 cbData, i32 nSendFlags, void* pOutMessageNumber) {
+  steam_offline_log("ISteamNetworkingSockets", "SendMessageToConnection");
   (void)self;
   (void)hConn;
   (void)pData;
@@ -12456,6 +14933,7 @@ int TRT_GUEST_ABI st_netsock_SendMessageToConnection(void* self, u32 hConn, cons
 
 
 void TRT_GUEST_ABI st_netsock_SendMessages(void* self, i32 nMessages, void* pMessages, void* pOutMessageNumberOrResult) {
+  steam_offline_log("ISteamNetworkingSockets", "SendMessages");
   (void)self;
   (void)nMessages;
   (void)pMessages;
@@ -12466,6 +14944,7 @@ void TRT_GUEST_ABI st_netsock_SendMessages(void* self, i32 nMessages, void* pMes
 
 
 int TRT_GUEST_ABI st_netsock_FlushMessagesOnConnection(void* self, u32 hConn) {
+  steam_offline_log("ISteamNetworkingSockets", "FlushMessagesOnConnection");
   (void)self;
   (void)hConn;
   return 2;
@@ -12473,6 +14952,7 @@ int TRT_GUEST_ABI st_netsock_FlushMessagesOnConnection(void* self, u32 hConn) {
 
 
 i32 TRT_GUEST_ABI st_netsock_ReceiveMessagesOnConnection(void* self, u32 hConn, void* ppOutMessages, i32 nMaxMessages) {
+  steam_offline_log("ISteamNetworkingSockets", "ReceiveMessagesOnConnection");
   (void)self;
   (void)hConn;
   (void)ppOutMessages;
@@ -12482,6 +14962,7 @@ i32 TRT_GUEST_ABI st_netsock_ReceiveMessagesOnConnection(void* self, u32 hConn, 
 
 
 int TRT_GUEST_ABI st_netsock_GetConnectionInfo(void* self, u32 hConn, void* pInfo) {
+  steam_offline_log("ISteamNetworkingSockets", "GetConnectionInfo");
   (void)self;
   (void)hConn;
   (void)pInfo;
@@ -12490,6 +14971,7 @@ int TRT_GUEST_ABI st_netsock_GetConnectionInfo(void* self, u32 hConn, void* pInf
 
 
 int TRT_GUEST_ABI st_netsock_GetConnectionRealTimeStatus(void* self, u32 hConn, void* pStatus, i32 nLanes, void* pLanes) {
+  steam_offline_log("ISteamNetworkingSockets", "GetConnectionRealTimeStatus");
   (void)self;
   (void)hConn;
   (void)pStatus;
@@ -12500,6 +14982,7 @@ int TRT_GUEST_ABI st_netsock_GetConnectionRealTimeStatus(void* self, u32 hConn, 
 
 
 i32 TRT_GUEST_ABI st_netsock_GetDetailedConnectionStatus(void* self, u32 hConn, char* pszBuf, i32 cbBuf) {
+  steam_offline_log("ISteamNetworkingSockets", "GetDetailedConnectionStatus");
   (void)self;
   (void)hConn;
   (void)pszBuf;
@@ -12510,6 +14993,7 @@ i32 TRT_GUEST_ABI st_netsock_GetDetailedConnectionStatus(void* self, u32 hConn, 
 
 
 int TRT_GUEST_ABI st_netsock_GetListenSocketAddress(void* self, u32 hSocket, void* address) {
+  steam_offline_log("ISteamNetworkingSockets", "GetListenSocketAddress");
   (void)self;
   (void)hSocket;
   (void)address;
@@ -12518,6 +15002,7 @@ int TRT_GUEST_ABI st_netsock_GetListenSocketAddress(void* self, u32 hSocket, voi
 
 
 int TRT_GUEST_ABI st_netsock_CreateSocketPair(void* self, void* pOutConnection1, void* pOutConnection2, int bUseNetworkLoopback, void* pIdentity1, void* pIdentity2) {
+  steam_offline_log("ISteamNetworkingSockets", "CreateSocketPair");
   (void)self;
   (void)pOutConnection1;
   (void)pOutConnection2;
@@ -12531,6 +15016,7 @@ int TRT_GUEST_ABI st_netsock_CreateSocketPair(void* self, void* pOutConnection1,
 
 
 int TRT_GUEST_ABI st_netsock_ConfigureConnectionLanes(void* self, u32 hConn, i32 nNumLanes, void* pLanePriorities, void* pLaneWeights) {
+  steam_offline_log("ISteamNetworkingSockets", "ConfigureConnectionLanes");
   (void)self;
   (void)hConn;
   (void)nNumLanes;
@@ -12541,6 +15027,7 @@ int TRT_GUEST_ABI st_netsock_ConfigureConnectionLanes(void* self, u32 hConn, i32
 
 
 int TRT_GUEST_ABI st_netsock_GetIdentity(void* self, void* pIdentity) {
+  steam_offline_log("ISteamNetworkingSockets", "GetIdentity");
   (void)self;
   (void)pIdentity;
   return 0;
@@ -12548,12 +15035,14 @@ int TRT_GUEST_ABI st_netsock_GetIdentity(void* self, void* pIdentity) {
 
 
 int TRT_GUEST_ABI st_netsock_InitAuthentication(void* self) {
+  steam_offline_log("ISteamNetworkingSockets", "InitAuthentication");
   (void)self;
   return -102;
 }
 
 
 int TRT_GUEST_ABI st_netsock_GetAuthenticationStatus(void* self, void* pDetails) {
+  steam_offline_log("ISteamNetworkingSockets", "GetAuthenticationStatus");
   (void)self;
   (void)pDetails;
   return -102;
@@ -12561,12 +15050,14 @@ int TRT_GUEST_ABI st_netsock_GetAuthenticationStatus(void* self, void* pDetails)
 
 
 u32 TRT_GUEST_ABI st_netsock_CreatePollGroup(void* self) {
+  steam_offline_log("ISteamNetworkingSockets", "CreatePollGroup");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_netsock_DestroyPollGroup(void* self, u32 hPollGroup) {
+  steam_offline_log("ISteamNetworkingSockets", "DestroyPollGroup");
   (void)self;
   (void)hPollGroup;
   return 0;
@@ -12574,6 +15065,7 @@ int TRT_GUEST_ABI st_netsock_DestroyPollGroup(void* self, u32 hPollGroup) {
 
 
 int TRT_GUEST_ABI st_netsock_SetConnectionPollGroup(void* self, u32 hConn, u32 hPollGroup) {
+  steam_offline_log("ISteamNetworkingSockets", "SetConnectionPollGroup");
   (void)self;
   (void)hConn;
   (void)hPollGroup;
@@ -12582,6 +15074,7 @@ int TRT_GUEST_ABI st_netsock_SetConnectionPollGroup(void* self, u32 hConn, u32 h
 
 
 i32 TRT_GUEST_ABI st_netsock_ReceiveMessagesOnPollGroup(void* self, u32 hPollGroup, void* ppOutMessages, i32 nMaxMessages) {
+  steam_offline_log("ISteamNetworkingSockets", "ReceiveMessagesOnPollGroup");
   (void)self;
   (void)hPollGroup;
   (void)ppOutMessages;
@@ -12591,6 +15084,7 @@ i32 TRT_GUEST_ABI st_netsock_ReceiveMessagesOnPollGroup(void* self, u32 hPollGro
 
 
 int TRT_GUEST_ABI st_netsock_ReceivedRelayAuthTicket(void* self, const void* pvTicket, i32 cbTicket, void* pOutParsedTicket) {
+  steam_offline_log("ISteamNetworkingSockets", "ReceivedRelayAuthTicket");
   (void)self;
   (void)pvTicket;
   (void)cbTicket;
@@ -12600,6 +15094,7 @@ int TRT_GUEST_ABI st_netsock_ReceivedRelayAuthTicket(void* self, const void* pvT
 
 
 i32 TRT_GUEST_ABI st_netsock_FindRelayAuthTicketForServer(void* self, void* identityGameServer, i32 nRemoteVirtualPort, void* pOutParsedTicket) {
+  steam_offline_log("ISteamNetworkingSockets", "FindRelayAuthTicketForServer");
   (void)self;
   (void)identityGameServer;
   (void)nRemoteVirtualPort;
@@ -12609,6 +15104,7 @@ i32 TRT_GUEST_ABI st_netsock_FindRelayAuthTicketForServer(void* self, void* iden
 
 
 u32 TRT_GUEST_ABI st_netsock_ConnectToHostedDedicatedServer(void* self, void* identityTarget, i32 nRemoteVirtualPort, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "ConnectToHostedDedicatedServer");
   (void)self;
   (void)identityTarget;
   (void)nRemoteVirtualPort;
@@ -12619,18 +15115,21 @@ u32 TRT_GUEST_ABI st_netsock_ConnectToHostedDedicatedServer(void* self, void* id
 
 
 u16 TRT_GUEST_ABI st_netsock_GetHostedDedicatedServerPort(void* self) {
+  steam_offline_log("ISteamNetworkingSockets", "GetHostedDedicatedServerPort");
   (void)self;
   return 0;
 }
 
 
 u32 TRT_GUEST_ABI st_netsock_GetHostedDedicatedServerPOPID(void* self) {
+  steam_offline_log("ISteamNetworkingSockets", "GetHostedDedicatedServerPOPID");
   (void)self;
   return 0;
 }
 
 
 int TRT_GUEST_ABI st_netsock_GetHostedDedicatedServerAddress(void* self, void* pRouting) {
+  steam_offline_log("ISteamNetworkingSockets", "GetHostedDedicatedServerAddress");
   (void)self;
   (void)pRouting;
   return 2;
@@ -12638,6 +15137,7 @@ int TRT_GUEST_ABI st_netsock_GetHostedDedicatedServerAddress(void* self, void* p
 
 
 u32 TRT_GUEST_ABI st_netsock_CreateHostedDedicatedServerListenSocket(void* self, i32 nLocalVirtualPort, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "CreateHostedDedicatedServerListenSocket");
   (void)self;
   (void)nLocalVirtualPort;
   (void)nOptions;
@@ -12647,6 +15147,7 @@ u32 TRT_GUEST_ABI st_netsock_CreateHostedDedicatedServerListenSocket(void* self,
 
 
 int TRT_GUEST_ABI st_netsock_GetGameCoordinatorServerLogin(void* self, void* pLoginInfo, void* pcbSignedBlob, void* pBlob) {
+  steam_offline_log("ISteamNetworkingSockets", "GetGameCoordinatorServerLogin");
   (void)self;
   (void)pLoginInfo;
   (void)pcbSignedBlob;
@@ -12657,6 +15158,7 @@ int TRT_GUEST_ABI st_netsock_GetGameCoordinatorServerLogin(void* self, void* pLo
 
 
 u32 TRT_GUEST_ABI st_netsock_ConnectP2PCustomSignaling(void* self, void* pSignaling, void* pPeerIdentity, i32 nRemoteVirtualPort, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "ConnectP2PCustomSignaling");
   (void)self;
   (void)pSignaling;
   (void)pPeerIdentity;
@@ -12668,6 +15170,7 @@ u32 TRT_GUEST_ABI st_netsock_ConnectP2PCustomSignaling(void* self, void* pSignal
 
 
 int TRT_GUEST_ABI st_netsock_ReceivedP2PCustomSignal(void* self, const void* pMsg, i32 cbMsg, void* pContext) {
+  steam_offline_log("ISteamNetworkingSockets", "ReceivedP2PCustomSignal");
   (void)self;
   (void)pMsg;
   (void)cbMsg;
@@ -12677,6 +15180,7 @@ int TRT_GUEST_ABI st_netsock_ReceivedP2PCustomSignal(void* self, const void* pMs
 
 
 int TRT_GUEST_ABI st_netsock_GetCertificateRequest(void* self, void* pcbBlob, void* pBlob, void* errMsg) {
+  steam_offline_log("ISteamNetworkingSockets", "GetCertificateRequest");
   (void)self;
   (void)pcbBlob;
   (void)pBlob;
@@ -12687,6 +15191,7 @@ int TRT_GUEST_ABI st_netsock_GetCertificateRequest(void* self, void* pcbBlob, vo
 
 
 int TRT_GUEST_ABI st_netsock_SetCertificate(void* self, const void* pCertificate, i32 cbCertificate, void* errMsg) {
+  steam_offline_log("ISteamNetworkingSockets", "SetCertificate");
   (void)self;
   (void)pCertificate;
   (void)cbCertificate;
@@ -12696,6 +15201,7 @@ int TRT_GUEST_ABI st_netsock_SetCertificate(void* self, const void* pCertificate
 
 
 void TRT_GUEST_ABI st_netsock_ResetIdentity(void* self, void* pIdentity) {
+  steam_offline_log("ISteamNetworkingSockets", "ResetIdentity");
   (void)self;
   (void)pIdentity;
   return;
@@ -12703,12 +15209,14 @@ void TRT_GUEST_ABI st_netsock_ResetIdentity(void* self, void* pIdentity) {
 
 
 void TRT_GUEST_ABI st_netsock_RunCallbacks(void* self) {
+  steam_offline_log("ISteamNetworkingSockets", "RunCallbacks");
   (void)self;
   return;
 }
 
 
 int TRT_GUEST_ABI st_netsock_BeginAsyncRequestFakeIP(void* self, i32 nNumPorts) {
+  steam_offline_log("ISteamNetworkingSockets", "BeginAsyncRequestFakeIP");
   (void)self;
   (void)nNumPorts;
   return 0;
@@ -12716,6 +15224,7 @@ int TRT_GUEST_ABI st_netsock_BeginAsyncRequestFakeIP(void* self, i32 nNumPorts) 
 
 
 void TRT_GUEST_ABI st_netsock_GetFakeIP(void* self, i32 idxFirstPort, void* pInfo) {
+  steam_offline_log("ISteamNetworkingSockets", "GetFakeIP");
   (void)self;
   (void)idxFirstPort;
   (void)pInfo;
@@ -12724,6 +15233,7 @@ void TRT_GUEST_ABI st_netsock_GetFakeIP(void* self, i32 idxFirstPort, void* pInf
 
 
 u32 TRT_GUEST_ABI st_netsock_CreateListenSocketP2PFakeIP(void* self, i32 idxFakePort, i32 nOptions, void* pOptions) {
+  steam_offline_log("ISteamNetworkingSockets", "CreateListenSocketP2PFakeIP");
   (void)self;
   (void)idxFakePort;
   (void)nOptions;
@@ -12733,6 +15243,7 @@ u32 TRT_GUEST_ABI st_netsock_CreateListenSocketP2PFakeIP(void* self, i32 idxFake
 
 
 int TRT_GUEST_ABI st_netsock_GetRemoteFakeIPForConnection(void* self, u32 hConn, void* pOutAddr) {
+  steam_offline_log("ISteamNetworkingSockets", "GetRemoteFakeIPForConnection");
   (void)self;
   (void)hConn;
   (void)pOutAddr;
@@ -12741,6 +15252,7 @@ int TRT_GUEST_ABI st_netsock_GetRemoteFakeIPForConnection(void* self, u32 hConn,
 
 
 void* TRT_GUEST_ABI st_netsock_CreateFakeUDPPort(void* self, i32 idxFakeServerPort) {
+  steam_offline_log("ISteamNetworkingSockets", "CreateFakeUDPPort");
   (void)self;
   (void)idxFakeServerPort;
   return NULL;
@@ -12748,6 +15260,7 @@ void* TRT_GUEST_ABI st_netsock_CreateFakeUDPPort(void* self, i32 idxFakeServerPo
 
 
 void* TRT_GUEST_ABI st_netutils_AllocateMessage(void* self, i32 cbAllocateBuffer) {
+  steam_offline_log("ISteamNetworkingUtils", "AllocateMessage");
   (void)self;
   (void)cbAllocateBuffer;
   return NULL;
@@ -12755,6 +15268,7 @@ void* TRT_GUEST_ABI st_netutils_AllocateMessage(void* self, i32 cbAllocateBuffer
 
 
 int TRT_GUEST_ABI st_netutils_GetRelayNetworkStatus(void* self, void* pDetails) {
+  steam_offline_log("ISteamNetworkingUtils", "GetRelayNetworkStatus");
   (void)self;
   (void)pDetails;
   return -102;
@@ -12762,6 +15276,7 @@ int TRT_GUEST_ABI st_netutils_GetRelayNetworkStatus(void* self, void* pDetails) 
 
 
 float TRT_GUEST_ABI st_netutils_GetLocalPingLocation(void* self, void* result) {
+  steam_offline_log("ISteamNetworkingUtils", "GetLocalPingLocation");
   (void)self;
   (void)result;
   return -1.0f;
@@ -12769,6 +15284,7 @@ float TRT_GUEST_ABI st_netutils_GetLocalPingLocation(void* self, void* result) {
 
 
 i32 TRT_GUEST_ABI st_netutils_EstimatePingTimeBetweenTwoLocations(void* self, void* location1, void* location2) {
+  steam_offline_log("ISteamNetworkingUtils", "EstimatePingTimeBetweenTwoLocations");
   (void)self;
   (void)location1;
   (void)location2;
@@ -12777,6 +15293,7 @@ i32 TRT_GUEST_ABI st_netutils_EstimatePingTimeBetweenTwoLocations(void* self, vo
 
 
 i32 TRT_GUEST_ABI st_netutils_EstimatePingTimeFromLocalHost(void* self, void* remoteLocation) {
+  steam_offline_log("ISteamNetworkingUtils", "EstimatePingTimeFromLocalHost");
   (void)self;
   (void)remoteLocation;
   return -1;
@@ -12784,6 +15301,7 @@ i32 TRT_GUEST_ABI st_netutils_EstimatePingTimeFromLocalHost(void* self, void* re
 
 
 void TRT_GUEST_ABI st_netutils_ConvertPingLocationToString(void* self, void* location, char* pszBuf, i32 cchBufSize) {
+  steam_offline_log("ISteamNetworkingUtils", "ConvertPingLocationToString");
   (void)self;
   (void)location;
   (void)pszBuf;
@@ -12794,6 +15312,7 @@ void TRT_GUEST_ABI st_netutils_ConvertPingLocationToString(void* self, void* loc
 
 
 int TRT_GUEST_ABI st_netutils_ParsePingLocationString(void* self, const char* pszString, void* result) {
+  steam_offline_log("ISteamNetworkingUtils", "ParsePingLocationString");
   (void)self;
   (void)pszString;
   (void)result;
@@ -12802,6 +15321,7 @@ int TRT_GUEST_ABI st_netutils_ParsePingLocationString(void* self, const char* ps
 
 
 int TRT_GUEST_ABI st_netutils_CheckPingDataUpToDate(void* self, float flMaxAgeSeconds) {
+  steam_offline_log("ISteamNetworkingUtils", "CheckPingDataUpToDate");
   (void)self;
   (void)flMaxAgeSeconds;
   return 0;
@@ -12809,6 +15329,7 @@ int TRT_GUEST_ABI st_netutils_CheckPingDataUpToDate(void* self, float flMaxAgeSe
 
 
 i32 TRT_GUEST_ABI st_netutils_GetPingToDataCenter(void* self, u32 popID, void* pViaRelayPoP) {
+  steam_offline_log("ISteamNetworkingUtils", "GetPingToDataCenter");
   (void)self;
   (void)popID;
   (void)pViaRelayPoP;
@@ -12818,6 +15339,7 @@ i32 TRT_GUEST_ABI st_netutils_GetPingToDataCenter(void* self, u32 popID, void* p
 
 
 i32 TRT_GUEST_ABI st_netutils_GetDirectPingToPOP(void* self, u32 popID) {
+  steam_offline_log("ISteamNetworkingUtils", "GetDirectPingToPOP");
   (void)self;
   (void)popID;
   return -1;
@@ -12825,12 +15347,14 @@ i32 TRT_GUEST_ABI st_netutils_GetDirectPingToPOP(void* self, u32 popID) {
 
 
 i32 TRT_GUEST_ABI st_netutils_GetPOPCount(void* self) {
+  steam_offline_log("ISteamNetworkingUtils", "GetPOPCount");
   (void)self;
   return 0;
 }
 
 
 i32 TRT_GUEST_ABI st_netutils_GetPOPList(void* self, void* list, i32 nListSz) {
+  steam_offline_log("ISteamNetworkingUtils", "GetPOPList");
   (void)self;
   (void)list;
   (void)nListSz;
@@ -12840,6 +15364,7 @@ i32 TRT_GUEST_ABI st_netutils_GetPOPList(void* self, void* list, i32 nListSz) {
 
 
 void TRT_GUEST_ABI st_netutils_SetDebugOutputFunction(void* self, int eDetailLevel, void* pfnFunc) {
+  steam_offline_log("ISteamNetworkingUtils", "SetDebugOutputFunction");
   (void)self;
   (void)eDetailLevel;
   (void)pfnFunc;
@@ -12848,6 +15373,7 @@ void TRT_GUEST_ABI st_netutils_SetDebugOutputFunction(void* self, int eDetailLev
 
 
 int TRT_GUEST_ABI st_netutils_GetIPv4FakeIPType(void* self, u32 nIPv4) {
+  steam_offline_log("ISteamNetworkingUtils", "GetIPv4FakeIPType");
   (void)self;
   (void)nIPv4;
   return 0;
@@ -12855,6 +15381,7 @@ int TRT_GUEST_ABI st_netutils_GetIPv4FakeIPType(void* self, u32 nIPv4) {
 
 
 int TRT_GUEST_ABI st_netutils_GetRealIdentityForFakeIP(void* self, void* fakeIP, void* pOutRealIdentity) {
+  steam_offline_log("ISteamNetworkingUtils", "GetRealIdentityForFakeIP");
   (void)self;
   (void)fakeIP;
   (void)pOutRealIdentity;
@@ -12863,6 +15390,7 @@ int TRT_GUEST_ABI st_netutils_GetRealIdentityForFakeIP(void* self, void* fakeIP,
 
 
 int TRT_GUEST_ABI st_netutils_SetConfigValue(void* self, int eValue, int eScopeType, i64 scopeObj, int eDataType, const void* pArg) {
+  steam_offline_log("ISteamNetworkingUtils", "SetConfigValue");
   (void)self;
   (void)eValue;
   (void)eScopeType;
@@ -12874,6 +15402,7 @@ int TRT_GUEST_ABI st_netutils_SetConfigValue(void* self, int eValue, int eScopeT
 
 
 int TRT_GUEST_ABI st_netutils_GetConfigValue(void* self, int eValue, int eScopeType, i64 scopeObj, void* pOutDataType, void* pResult, void* cbResult) {
+  steam_offline_log("ISteamNetworkingUtils", "GetConfigValue");
   (void)self;
   (void)eValue;
   (void)eScopeType;
@@ -12888,6 +15417,7 @@ int TRT_GUEST_ABI st_netutils_GetConfigValue(void* self, int eValue, int eScopeT
 
 
 const char* TRT_GUEST_ABI st_netutils_GetConfigValueInfo(void* self, int eValue, void* pOutDataType, void* pOutScope) {
+  steam_offline_log("ISteamNetworkingUtils", "GetConfigValueInfo");
   (void)self;
   (void)eValue;
   (void)pOutDataType;
@@ -12899,6 +15429,7 @@ const char* TRT_GUEST_ABI st_netutils_GetConfigValueInfo(void* self, int eValue,
 
 
 int TRT_GUEST_ABI st_netutils_IterateGenericEditableConfigValues(void* self, int eCurrent, int bEnumerateDevVars) {
+  steam_offline_log("ISteamNetworkingUtils", "IterateGenericEditableConfigValues");
   (void)self;
   (void)eCurrent;
   (void)bEnumerateDevVars;
@@ -12907,6 +15438,7 @@ int TRT_GUEST_ABI st_netutils_IterateGenericEditableConfigValues(void* self, int
 
 
 void TRT_GUEST_ABI st_netutils_SteamNetworkingIPAddr_ToString(void* self, void* addr, char* buf, u64 cbBuf, int bWithPort) {
+  steam_offline_log("ISteamNetworkingUtils", "SteamNetworkingIPAddr_ToString");
   (void)self;
   (void)addr;
   (void)buf;
@@ -12918,6 +15450,7 @@ void TRT_GUEST_ABI st_netutils_SteamNetworkingIPAddr_ToString(void* self, void* 
 
 
 int TRT_GUEST_ABI st_netutils_SteamNetworkingIPAddr_ParseString(void* self, void* pAddr, const char* pszStr) {
+  steam_offline_log("ISteamNetworkingUtils", "SteamNetworkingIPAddr_ParseString");
   (void)self;
   (void)pAddr;
   (void)pszStr;
@@ -12926,6 +15459,7 @@ int TRT_GUEST_ABI st_netutils_SteamNetworkingIPAddr_ParseString(void* self, void
 
 
 int TRT_GUEST_ABI st_netutils_SteamNetworkingIPAddr_GetFakeIPType(void* self, void* addr) {
+  steam_offline_log("ISteamNetworkingUtils", "SteamNetworkingIPAddr_GetFakeIPType");
   (void)self;
   (void)addr;
   return 0;
@@ -12933,6 +15467,7 @@ int TRT_GUEST_ABI st_netutils_SteamNetworkingIPAddr_GetFakeIPType(void* self, vo
 
 
 void TRT_GUEST_ABI st_netutils_SteamNetworkingIdentity_ToString(void* self, void* identity, char* buf, u64 cbBuf) {
+  steam_offline_log("ISteamNetworkingUtils", "SteamNetworkingIdentity_ToString");
   (void)self;
   (void)identity;
   (void)buf;
@@ -12943,6 +15478,7 @@ void TRT_GUEST_ABI st_netutils_SteamNetworkingIdentity_ToString(void* self, void
 
 
 int TRT_GUEST_ABI st_netutils_SteamNetworkingIdentity_ParseString(void* self, void* pIdentity, const char* pszStr) {
+  steam_offline_log("ISteamNetworkingUtils", "SteamNetworkingIdentity_ParseString");
   (void)self;
   (void)pIdentity;
   (void)pszStr;
@@ -12951,6 +15487,7 @@ int TRT_GUEST_ABI st_netutils_SteamNetworkingIdentity_ParseString(void* self, vo
 
 
 int TRT_GUEST_ABI st_gs_InitGameServer(void* self, u32 unIP, u16 usGamePort, u16 usQueryPort, u32 unFlags, u32 nGameAppId, const char* pchVersionString) {
+  steam_offline_log("ISteamGameServer", "InitGameServer");
   (void)self;
   (void)unIP;
   (void)usGamePort;
@@ -12963,6 +15500,7 @@ int TRT_GUEST_ABI st_gs_InitGameServer(void* self, u32 unIP, u16 usGamePort, u16
 
 
 void TRT_GUEST_ABI st_gs_SetProduct(void* self, const char* pszProduct) {
+  steam_offline_log("ISteamGameServer", "SetProduct");
   (void)self;
   (void)pszProduct;
   return;
@@ -12970,6 +15508,7 @@ void TRT_GUEST_ABI st_gs_SetProduct(void* self, const char* pszProduct) {
 
 
 void TRT_GUEST_ABI st_gs_SetGameDescription(void* self, const char* pszGameDescription) {
+  steam_offline_log("ISteamGameServer", "SetGameDescription");
   (void)self;
   (void)pszGameDescription;
   return;
@@ -12977,6 +15516,7 @@ void TRT_GUEST_ABI st_gs_SetGameDescription(void* self, const char* pszGameDescr
 
 
 void TRT_GUEST_ABI st_gs_SetModDir(void* self, const char* pszModDir) {
+  steam_offline_log("ISteamGameServer", "SetModDir");
   (void)self;
   (void)pszModDir;
   return;
@@ -12984,6 +15524,7 @@ void TRT_GUEST_ABI st_gs_SetModDir(void* self, const char* pszModDir) {
 
 
 void TRT_GUEST_ABI st_gs_SetDedicatedServer(void* self, int bDedicated) {
+  steam_offline_log("ISteamGameServer", "SetDedicatedServer");
   (void)self;
   (void)bDedicated;
   return;
@@ -12991,6 +15532,7 @@ void TRT_GUEST_ABI st_gs_SetDedicatedServer(void* self, int bDedicated) {
 
 
 void TRT_GUEST_ABI st_gs_LogOn(void* self, const char* pszToken) {
+  steam_offline_log("ISteamGameServer", "LogOn");
   (void)self;
   (void)pszToken;
   return;
@@ -12998,24 +15540,28 @@ void TRT_GUEST_ABI st_gs_LogOn(void* self, const char* pszToken) {
 
 
 void TRT_GUEST_ABI st_gs_LogOnAnonymous(void* self) {
+  steam_offline_log("ISteamGameServer", "LogOnAnonymous");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_gs_LogOff(void* self) {
+  steam_offline_log("ISteamGameServer", "LogOff");
   (void)self;
   return;
 }
 
 
 int TRT_GUEST_ABI st_gs_WasRestartRequested(void* self) {
+  steam_offline_log("ISteamGameServer", "WasRestartRequested");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_gs_SetMaxPlayerCount(void* self, i32 cPlayersMax) {
+  steam_offline_log("ISteamGameServer", "SetMaxPlayerCount");
   (void)self;
   (void)cPlayersMax;
   return;
@@ -13023,6 +15569,7 @@ void TRT_GUEST_ABI st_gs_SetMaxPlayerCount(void* self, i32 cPlayersMax) {
 
 
 void TRT_GUEST_ABI st_gs_SetBotPlayerCount(void* self, i32 cBotplayers) {
+  steam_offline_log("ISteamGameServer", "SetBotPlayerCount");
   (void)self;
   (void)cBotplayers;
   return;
@@ -13030,6 +15577,7 @@ void TRT_GUEST_ABI st_gs_SetBotPlayerCount(void* self, i32 cBotplayers) {
 
 
 void TRT_GUEST_ABI st_gs_SetServerName(void* self, const char* pszServerName) {
+  steam_offline_log("ISteamGameServer", "SetServerName");
   (void)self;
   (void)pszServerName;
   return;
@@ -13037,6 +15585,7 @@ void TRT_GUEST_ABI st_gs_SetServerName(void* self, const char* pszServerName) {
 
 
 void TRT_GUEST_ABI st_gs_SetMapName(void* self, const char* pszMapName) {
+  steam_offline_log("ISteamGameServer", "SetMapName");
   (void)self;
   (void)pszMapName;
   return;
@@ -13044,6 +15593,7 @@ void TRT_GUEST_ABI st_gs_SetMapName(void* self, const char* pszMapName) {
 
 
 void TRT_GUEST_ABI st_gs_SetPasswordProtected(void* self, int bPasswordProtected) {
+  steam_offline_log("ISteamGameServer", "SetPasswordProtected");
   (void)self;
   (void)bPasswordProtected;
   return;
@@ -13051,6 +15601,7 @@ void TRT_GUEST_ABI st_gs_SetPasswordProtected(void* self, int bPasswordProtected
 
 
 void TRT_GUEST_ABI st_gs_SetSpectatorPort(void* self, u16 unSpectatorPort) {
+  steam_offline_log("ISteamGameServer", "SetSpectatorPort");
   (void)self;
   (void)unSpectatorPort;
   return;
@@ -13058,6 +15609,7 @@ void TRT_GUEST_ABI st_gs_SetSpectatorPort(void* self, u16 unSpectatorPort) {
 
 
 void TRT_GUEST_ABI st_gs_SetSpectatorServerName(void* self, const char* pszSpectatorServerName) {
+  steam_offline_log("ISteamGameServer", "SetSpectatorServerName");
   (void)self;
   (void)pszSpectatorServerName;
   return;
@@ -13065,12 +15617,14 @@ void TRT_GUEST_ABI st_gs_SetSpectatorServerName(void* self, const char* pszSpect
 
 
 void TRT_GUEST_ABI st_gs_ClearAllKeyValues(void* self) {
+  steam_offline_log("ISteamGameServer", "ClearAllKeyValues");
   (void)self;
   return;
 }
 
 
 void TRT_GUEST_ABI st_gs_SetKeyValue(void* self, const char* pKey, const char* pValue) {
+  steam_offline_log("ISteamGameServer", "SetKeyValue");
   (void)self;
   (void)pKey;
   (void)pValue;
@@ -13079,6 +15633,7 @@ void TRT_GUEST_ABI st_gs_SetKeyValue(void* self, const char* pKey, const char* p
 
 
 void TRT_GUEST_ABI st_gs_SetGameTags(void* self, const char* pchGameTags) {
+  steam_offline_log("ISteamGameServer", "SetGameTags");
   (void)self;
   (void)pchGameTags;
   return;
@@ -13086,6 +15641,7 @@ void TRT_GUEST_ABI st_gs_SetGameTags(void* self, const char* pchGameTags) {
 
 
 void TRT_GUEST_ABI st_gs_SetGameData(void* self, const char* pchGameData) {
+  steam_offline_log("ISteamGameServer", "SetGameData");
   (void)self;
   (void)pchGameData;
   return;
@@ -13093,6 +15649,7 @@ void TRT_GUEST_ABI st_gs_SetGameData(void* self, const char* pchGameData) {
 
 
 void TRT_GUEST_ABI st_gs_SetRegion(void* self, const char* pszRegion) {
+  steam_offline_log("ISteamGameServer", "SetRegion");
   (void)self;
   (void)pszRegion;
   return;
@@ -13100,6 +15657,7 @@ void TRT_GUEST_ABI st_gs_SetRegion(void* self, const char* pszRegion) {
 
 
 void TRT_GUEST_ABI st_gs_SetAdvertiseServerActive(void* self, int bActive) {
+  steam_offline_log("ISteamGameServer", "SetAdvertiseServerActive");
   (void)self;
   (void)bActive;
   return;
@@ -13107,6 +15665,7 @@ void TRT_GUEST_ABI st_gs_SetAdvertiseServerActive(void* self, int bActive) {
 
 
 int TRT_GUEST_ABI st_gs_RequestUserGroupStatus(void* self, u64 steamIDUser, u64 steamIDGroup) {
+  steam_offline_log("ISteamGameServer", "RequestUserGroupStatus");
   (void)self;
   (void)steamIDUser;
   (void)steamIDGroup;
@@ -13115,18 +15674,21 @@ int TRT_GUEST_ABI st_gs_RequestUserGroupStatus(void* self, u64 steamIDUser, u64 
 
 
 void TRT_GUEST_ABI st_gs_GetGameplayStats(void* self) {
+  steam_offline_log("ISteamGameServer", "GetGameplayStats");
   (void)self;
   return;
 }
 
 
 u64 TRT_GUEST_ABI st_gs_GetServerReputation(void* self) {
+  steam_offline_log("ISteamGameServer", "GetServerReputation");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_gs_GetPublicIP(void* self, void* sret) {
+  steam_offline_log("ISteamGameServer", "GetPublicIP");
   (void)self;
   (void)sret;
   void* _self = NULL;
@@ -13139,6 +15701,7 @@ void TRT_GUEST_ABI st_gs_GetPublicIP(void* self, void* sret) {
 
 
 int TRT_GUEST_ABI st_gs_HandleIncomingPacket(void* self, const void* pData, i32 cbData, u32 srcIP, u16 srcPort) {
+  steam_offline_log("ISteamGameServer", "HandleIncomingPacket");
   (void)self;
   (void)pData;
   (void)cbData;
@@ -13149,6 +15712,7 @@ int TRT_GUEST_ABI st_gs_HandleIncomingPacket(void* self, const void* pData, i32 
 
 
 i32 TRT_GUEST_ABI st_gs_GetNextOutgoingPacket(void* self, void* pOut, i32 cbMaxOut, void* pNetAdr, void* pPort) {
+  steam_offline_log("ISteamGameServer", "GetNextOutgoingPacket");
   (void)self;
   (void)pOut;
   (void)cbMaxOut;
@@ -13161,6 +15725,7 @@ i32 TRT_GUEST_ABI st_gs_GetNextOutgoingPacket(void* self, void* pOut, i32 cbMaxO
 
 
 u64 TRT_GUEST_ABI st_gs_AssociateWithClan(void* self, u64 steamIDClan) {
+  steam_offline_log("ISteamGameServer", "AssociateWithClan");
   (void)self;
   (void)steamIDClan;
   return 0;
@@ -13168,6 +15733,7 @@ u64 TRT_GUEST_ABI st_gs_AssociateWithClan(void* self, u64 steamIDClan) {
 
 
 u64 TRT_GUEST_ABI st_gs_ComputeNewPlayerCompatibility(void* self, u64 steamIDNewPlayer) {
+  steam_offline_log("ISteamGameServer", "ComputeNewPlayerCompatibility");
   (void)self;
   (void)steamIDNewPlayer;
   return 0;
@@ -13175,6 +15741,7 @@ u64 TRT_GUEST_ABI st_gs_ComputeNewPlayerCompatibility(void* self, u64 steamIDNew
 
 
 int TRT_GUEST_ABI st_gs_SendUserConnectAndAuthenticate_DEPRECATED(void* self, u32 unIPClient, const void* pvAuthBlob, u32 cubAuthBlobSize, void* pSteamIDUser) {
+  steam_offline_log("ISteamGameServer", "SendUserConnectAndAuthenticate_DEPRECATED");
   (void)self;
   (void)unIPClient;
   (void)pvAuthBlob;
@@ -13186,12 +15753,14 @@ int TRT_GUEST_ABI st_gs_SendUserConnectAndAuthenticate_DEPRECATED(void* self, u3
 
 
 u64 TRT_GUEST_ABI st_gs_CreateUnauthenticatedUserConnection(void* self) {
+  steam_offline_log("ISteamGameServer", "CreateUnauthenticatedUserConnection");
   (void)self;
   return 0;
 }
 
 
 void TRT_GUEST_ABI st_gs_SendUserDisconnect_DEPRECATED(void* self, u64 steamIDUser) {
+  steam_offline_log("ISteamGameServer", "SendUserDisconnect_DEPRECATED");
   (void)self;
   (void)steamIDUser;
   return;
@@ -13199,6 +15768,7 @@ void TRT_GUEST_ABI st_gs_SendUserDisconnect_DEPRECATED(void* self, u64 steamIDUs
 
 
 int TRT_GUEST_ABI st_gs_BUpdateUserData(void* self, u64 steamIDUser, const char* pchPlayerName, u32 uScore) {
+  steam_offline_log("ISteamGameServer", "BUpdateUserData");
   (void)self;
   (void)steamIDUser;
   (void)pchPlayerName;
@@ -13208,6 +15778,7 @@ int TRT_GUEST_ABI st_gs_BUpdateUserData(void* self, u64 steamIDUser, const char*
 
 
 void TRT_GUEST_ABI st_gs_SetMasterServerHeartbeatInterval_DEPRECATED(void* self, i32 iHeartbeatInterval) {
+  steam_offline_log("ISteamGameServer", "SetMasterServerHeartbeatInterval_DEPRECATED");
   (void)self;
   (void)iHeartbeatInterval;
   return;
@@ -13215,12 +15786,14 @@ void TRT_GUEST_ABI st_gs_SetMasterServerHeartbeatInterval_DEPRECATED(void* self,
 
 
 void TRT_GUEST_ABI st_gs_ForceMasterServerHeartbeat_DEPRECATED(void* self) {
+  steam_offline_log("ISteamGameServer", "ForceMasterServerHeartbeat_DEPRECATED");
   (void)self;
   return;
 }
 
 
 u64 TRT_GUEST_ABI st_gsstats_RequestUserStats(void* self, u64 steamIDUser) {
+  steam_offline_log("ISteamGameServerStats", "RequestUserStats");
   (void)self;
   (void)steamIDUser;
   return 0;
@@ -13228,6 +15801,7 @@ u64 TRT_GUEST_ABI st_gsstats_RequestUserStats(void* self, u64 steamIDUser) {
 
 
 int TRT_GUEST_ABI st_gsstats_GetUserStat(void* self, u64 steamIDUser, const char* pchName, void* pData) {
+  steam_offline_log("ISteamGameServerStats", "GetUserStat");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13238,6 +15812,7 @@ int TRT_GUEST_ABI st_gsstats_GetUserStat(void* self, u64 steamIDUser, const char
 
 
 int TRT_GUEST_ABI st_gsstats_GetUserStat_2(void* self, u64 steamIDUser, const char* pchName, void* pData) {
+  steam_offline_log("ISteamGameServerStats", "GetUserStat_2");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13248,6 +15823,7 @@ int TRT_GUEST_ABI st_gsstats_GetUserStat_2(void* self, u64 steamIDUser, const ch
 
 
 int TRT_GUEST_ABI st_gsstats_GetUserAchievement(void* self, u64 steamIDUser, const char* pchName, void* pbAchieved) {
+  steam_offline_log("ISteamGameServerStats", "GetUserAchievement");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13258,6 +15834,7 @@ int TRT_GUEST_ABI st_gsstats_GetUserAchievement(void* self, u64 steamIDUser, con
 
 
 int TRT_GUEST_ABI st_gsstats_SetUserStat(void* self, u64 steamIDUser, const char* pchName, i32 nData) {
+  steam_offline_log("ISteamGameServerStats", "SetUserStat");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13267,6 +15844,7 @@ int TRT_GUEST_ABI st_gsstats_SetUserStat(void* self, u64 steamIDUser, const char
 
 
 int TRT_GUEST_ABI st_gsstats_SetUserStat_2(void* self, u64 steamIDUser, const char* pchName, float fData) {
+  steam_offline_log("ISteamGameServerStats", "SetUserStat_2");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13276,6 +15854,7 @@ int TRT_GUEST_ABI st_gsstats_SetUserStat_2(void* self, u64 steamIDUser, const ch
 
 
 int TRT_GUEST_ABI st_gsstats_UpdateUserAvgRateStat(void* self, u64 steamIDUser, const char* pchName, float flCountThisSession, double dSessionLength) {
+  steam_offline_log("ISteamGameServerStats", "UpdateUserAvgRateStat");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13286,6 +15865,7 @@ int TRT_GUEST_ABI st_gsstats_UpdateUserAvgRateStat(void* self, u64 steamIDUser, 
 
 
 int TRT_GUEST_ABI st_gsstats_SetUserAchievement(void* self, u64 steamIDUser, const char* pchName) {
+  steam_offline_log("ISteamGameServerStats", "SetUserAchievement");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13294,6 +15874,7 @@ int TRT_GUEST_ABI st_gsstats_SetUserAchievement(void* self, u64 steamIDUser, con
 
 
 int TRT_GUEST_ABI st_gsstats_ClearUserAchievement(void* self, u64 steamIDUser, const char* pchName) {
+  steam_offline_log("ISteamGameServerStats", "ClearUserAchievement");
   (void)self;
   (void)steamIDUser;
   (void)pchName;
@@ -13302,6 +15883,7 @@ int TRT_GUEST_ABI st_gsstats_ClearUserAchievement(void* self, u64 steamIDUser, c
 
 
 u64 TRT_GUEST_ABI st_gsstats_StoreUserStats(void* self, u64 steamIDUser) {
+  steam_offline_log("ISteamGameServerStats", "StoreUserStats");
   (void)self;
   (void)steamIDUser;
   return 0;
@@ -13309,6 +15891,7 @@ u64 TRT_GUEST_ABI st_gsstats_StoreUserStats(void* self, u64 steamIDUser) {
 
 
 int TRT_GUEST_ABI st_gamecoord_SendMessage(void* self, u32 unMsgType, const void* pubData, u32 cubData) {
+  steam_offline_log("ISteamGameCoordinator", "SendMessage");
   (void)self;
   (void)unMsgType;
   (void)pubData;
@@ -13318,6 +15901,7 @@ int TRT_GUEST_ABI st_gamecoord_SendMessage(void* self, u32 unMsgType, const void
 
 
 int TRT_GUEST_ABI st_gamecoord_IsMessageAvailable(void* self, void* pcubMsgSize) {
+  steam_offline_log("ISteamGameCoordinator", "IsMessageAvailable");
   (void)self;
   (void)pcubMsgSize;
   if (pcubMsgSize) *(u32*)pcubMsgSize = 0;
@@ -13326,6 +15910,7 @@ int TRT_GUEST_ABI st_gamecoord_IsMessageAvailable(void* self, void* pcubMsgSize)
 
 
 int TRT_GUEST_ABI st_gamecoord_RetrieveMessage(void* self, void* punMsgType, void* pubDest, u32 cubDest, void* pcubMsgSize) {
+  steam_offline_log("ISteamGameCoordinator", "RetrieveMessage");
   (void)self;
   (void)punMsgType;
   (void)pubDest;
@@ -13333,11 +15918,13 @@ int TRT_GUEST_ABI st_gamecoord_RetrieveMessage(void* self, void* punMsgType, voi
   (void)pcubMsgSize;
   if (punMsgType) *(u32*)punMsgType = 0;
   if (pcubMsgSize) *(u32*)pcubMsgSize = 0;
-  return 1;
+  // 0 = k_EResultFail: no game-coordinator message exists to retrieve.
+  return 0;
 }
 
 
 void TRT_GUEST_ABI st_mmserverlistresponse_ServerResponded(void* self, void* hRequest, i32 iServer) {
+  steam_offline_log("ISteamMatchmakingServers", "ServerResponded");
   if (!self || !*(void***)self || !(*(void***)self)[0]) {
     (void)hRequest;
     (void)iServer;
@@ -13349,6 +15936,7 @@ void TRT_GUEST_ABI st_mmserverlistresponse_ServerResponded(void* self, void* hRe
 
 
 void TRT_GUEST_ABI st_mmserverlistresponse_ServerFailedToRespond(void* self, void* hRequest, i32 iServer) {
+  steam_offline_log("ISteamMatchmakingServers", "ServerFailedToRespond");
   if (!self || !*(void***)self || !(*(void***)self)[1]) {
     (void)hRequest;
     (void)iServer;
@@ -13360,6 +15948,7 @@ void TRT_GUEST_ABI st_mmserverlistresponse_ServerFailedToRespond(void* self, voi
 
 
 void TRT_GUEST_ABI st_mmserverlistresponse_RefreshComplete(void* self, void* hRequest, int response) {
+  steam_offline_log("ISteamMatchmakingServers", "RefreshComplete");
   if (!self || !*(void***)self || !(*(void***)self)[2]) {
     (void)hRequest;
     (void)response;
@@ -13371,6 +15960,7 @@ void TRT_GUEST_ABI st_mmserverlistresponse_RefreshComplete(void* self, void* hRe
 
 
 void TRT_GUEST_ABI st_mmpingresponse_ServerResponded(void* self, void* server) {
+  steam_offline_log("ISteamMatchmakingServers", "ServerResponded");
   if (!self || !*(void***)self || !(*(void***)self)[0]) {
     (void)server;
     return;
@@ -13381,6 +15971,7 @@ void TRT_GUEST_ABI st_mmpingresponse_ServerResponded(void* self, void* server) {
 
 
 void TRT_GUEST_ABI st_mmpingresponse_ServerFailedToRespond(void* self) {
+  steam_offline_log("ISteamMatchmakingServers", "ServerFailedToRespond");
   if (!self || !*(void***)self || !(*(void***)self)[1]) {
     return;
   }
@@ -13390,6 +15981,7 @@ void TRT_GUEST_ABI st_mmpingresponse_ServerFailedToRespond(void* self) {
 
 
 void TRT_GUEST_ABI st_mmplayersresponse_AddPlayerToList(void* self, const char* pchName, i32 nScore, float flTimePlayed) {
+  steam_offline_log("ISteamMatchmakingServers", "AddPlayerToList");
   if (!self || !*(void***)self || !(*(void***)self)[0]) {
     (void)pchName;
     (void)nScore;
@@ -13402,6 +15994,7 @@ void TRT_GUEST_ABI st_mmplayersresponse_AddPlayerToList(void* self, const char* 
 
 
 void TRT_GUEST_ABI st_mmplayersresponse_PlayersFailedToRespond(void* self) {
+  steam_offline_log("ISteamMatchmakingServers", "PlayersFailedToRespond");
   if (!self || !*(void***)self || !(*(void***)self)[1]) {
     return;
   }
@@ -13411,6 +16004,7 @@ void TRT_GUEST_ABI st_mmplayersresponse_PlayersFailedToRespond(void* self) {
 
 
 void TRT_GUEST_ABI st_mmplayersresponse_PlayersRefreshComplete(void* self) {
+  steam_offline_log("ISteamMatchmakingServers", "PlayersRefreshComplete");
   if (!self || !*(void***)self || !(*(void***)self)[2]) {
     return;
   }
@@ -13420,6 +16014,7 @@ void TRT_GUEST_ABI st_mmplayersresponse_PlayersRefreshComplete(void* self) {
 
 
 void TRT_GUEST_ABI st_mmrulesresponse_RulesResponded(void* self, const char* pchRule, const char* pchValue) {
+  steam_offline_log("ISteamMatchmakingServers", "RulesResponded");
   if (!self || !*(void***)self || !(*(void***)self)[0]) {
     (void)pchRule;
     (void)pchValue;
@@ -13431,6 +16026,7 @@ void TRT_GUEST_ABI st_mmrulesresponse_RulesResponded(void* self, const char* pch
 
 
 void TRT_GUEST_ABI st_mmrulesresponse_RulesFailedToRespond(void* self) {
+  steam_offline_log("ISteamMatchmakingServers", "RulesFailedToRespond");
   if (!self || !*(void***)self || !(*(void***)self)[1]) {
     return;
   }
@@ -13440,6 +16036,7 @@ void TRT_GUEST_ABI st_mmrulesresponse_RulesFailedToRespond(void* self) {
 
 
 void TRT_GUEST_ABI st_mmrulesresponse_RulesRefreshComplete(void* self) {
+  steam_offline_log("ISteamMatchmakingServers", "RulesRefreshComplete");
   if (!self || !*(void***)self || !(*(void***)self)[2]) {
     return;
   }
@@ -13449,12 +16046,14 @@ void TRT_GUEST_ABI st_mmrulesresponse_RulesRefreshComplete(void* self) {
 
 
 void TRT_GUEST_ABI st_netutils_InitRelayNetworkAccess(void* self) {
+  steam_offline_log("ISteamNetworkingUtils", "InitRelayNetworkAccess");
   (void)self;
   return;
 }
 
 
 int TRT_GUEST_ABI st_netutils_IsFakeIPv4(void* self, u32 nIPv4) {
+  steam_offline_log("ISteamNetworkingUtils", "IsFakeIPv4");
   (void)self;
   (void)nIPv4;
   return 0;
@@ -13462,6 +16061,7 @@ int TRT_GUEST_ABI st_netutils_IsFakeIPv4(void* self, u32 nIPv4) {
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalConfigValueInt32(void* self, int eValue, i32 val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalConfigValueInt32");
   (void)self;
   (void)eValue;
   (void)val;
@@ -13470,6 +16070,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalConfigValueInt32(void* self, int eValue, 
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalConfigValueFloat(void* self, int eValue, float val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalConfigValueFloat");
   (void)self;
   (void)eValue;
   (void)val;
@@ -13478,6 +16079,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalConfigValueFloat(void* self, int eValue, 
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalConfigValueString(void* self, int eValue, const char* val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalConfigValueString");
   (void)self;
   (void)eValue;
   (void)val;
@@ -13486,6 +16088,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalConfigValueString(void* self, int eValue,
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalConfigValuePtr(void* self, int eValue, void* val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalConfigValuePtr");
   (void)self;
   (void)eValue;
   (void)val;
@@ -13494,6 +16097,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalConfigValuePtr(void* self, int eValue, vo
 
 
 int TRT_GUEST_ABI st_netutils_SetConnectionConfigValueInt32(void* self, u32 hConn, int eValue, i32 val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetConnectionConfigValueInt32");
   (void)self;
   (void)hConn;
   (void)eValue;
@@ -13503,6 +16107,7 @@ int TRT_GUEST_ABI st_netutils_SetConnectionConfigValueInt32(void* self, u32 hCon
 
 
 int TRT_GUEST_ABI st_netutils_SetConnectionConfigValueFloat(void* self, u32 hConn, int eValue, float val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetConnectionConfigValueFloat");
   (void)self;
   (void)hConn;
   (void)eValue;
@@ -13512,6 +16117,7 @@ int TRT_GUEST_ABI st_netutils_SetConnectionConfigValueFloat(void* self, u32 hCon
 
 
 int TRT_GUEST_ABI st_netutils_SetConnectionConfigValueString(void* self, u32 hConn, int eValue, const char* val) {
+  steam_offline_log("ISteamNetworkingUtils", "SetConnectionConfigValueString");
   (void)self;
   (void)hConn;
   (void)eValue;
@@ -13521,6 +16127,7 @@ int TRT_GUEST_ABI st_netutils_SetConnectionConfigValueString(void* self, u32 hCo
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalCallback_SteamNetConnectionStatusChanged(void* self, void* fnCallback) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalCallback_SteamNetConnectionStatusChanged");
   (void)self;
   (void)fnCallback;
   return 0;
@@ -13528,6 +16135,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalCallback_SteamNetConnectionStatusChanged(
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalCallback_SteamNetAuthenticationStatusChanged(void* self, void* fnCallback) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalCallback_SteamNetAuthenticationStatusChanged");
   (void)self;
   (void)fnCallback;
   return 0;
@@ -13535,6 +16143,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalCallback_SteamNetAuthenticationStatusChan
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalCallback_SteamRelayNetworkStatusChanged(void* self, void* fnCallback) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalCallback_SteamRelayNetworkStatusChanged");
   (void)self;
   (void)fnCallback;
   return 0;
@@ -13542,6 +16151,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalCallback_SteamRelayNetworkStatusChanged(v
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalCallback_FakeIPResult(void* self, void* fnCallback) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalCallback_FakeIPResult");
   (void)self;
   (void)fnCallback;
   return 0;
@@ -13549,6 +16159,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalCallback_FakeIPResult(void* self, void* f
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalCallback_MessagesSessionRequest(void* self, void* fnCallback) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalCallback_MessagesSessionRequest");
   (void)self;
   (void)fnCallback;
   return 0;
@@ -13556,6 +16167,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalCallback_MessagesSessionRequest(void* sel
 
 
 int TRT_GUEST_ABI st_netutils_SetGlobalCallback_MessagesSessionFailed(void* self, void* fnCallback) {
+  steam_offline_log("ISteamNetworkingUtils", "SetGlobalCallback_MessagesSessionFailed");
   (void)self;
   (void)fnCallback;
   return 0;
@@ -13563,6 +16175,7 @@ int TRT_GUEST_ABI st_netutils_SetGlobalCallback_MessagesSessionFailed(void* self
 
 
 int TRT_GUEST_ABI st_netutils_SetConfigValueStruct(void* self, void* opt, int eScopeType, i64 scopeObj) {
+  steam_offline_log("ISteamNetworkingUtils", "SetConfigValueStruct");
   (void)self;
   (void)opt;
   (void)eScopeType;
@@ -13572,6 +16185,7 @@ int TRT_GUEST_ABI st_netutils_SetConfigValueStruct(void* self, void* opt, int eS
 
 
 void TRT_GUEST_ABI st_fakeudpport_DestroyFakeUDPPort(void* self) {
+  steam_offline_log("ISteamNetworkingSockets", "DestroyFakeUDPPort");
   if (!self || !*(void***)self || !(*(void***)self)[0]) {
     return;
   }
@@ -13581,6 +16195,7 @@ void TRT_GUEST_ABI st_fakeudpport_DestroyFakeUDPPort(void* self) {
 
 
 int TRT_GUEST_ABI st_fakeudpport_SendMessageToFakeIP(void* self, void* remoteAddress, const void* pData, u32 cbData, i32 nSendFlags) {
+  steam_offline_log("ISteamNetworkingSockets", "SendMessageToFakeIP");
   if (!self || !*(void***)self || !(*(void***)self)[1]) {
     (void)remoteAddress;
     (void)pData;
@@ -13594,6 +16209,7 @@ int TRT_GUEST_ABI st_fakeudpport_SendMessageToFakeIP(void* self, void* remoteAdd
 
 
 i32 TRT_GUEST_ABI st_fakeudpport_ReceiveMessages(void* self, void* ppOutMessages, i32 nMaxMessages) {
+  steam_offline_log("ISteamNetworkingSockets", "ReceiveMessages");
   if (!self || !*(void***)self || !(*(void***)self)[2]) {
     (void)ppOutMessages;
     (void)nMaxMessages;
@@ -13605,6 +16221,7 @@ i32 TRT_GUEST_ABI st_fakeudpport_ReceiveMessages(void* self, void* ppOutMessages
 
 
 void TRT_GUEST_ABI st_fakeudpport_ScheduleCleanup(void* self, void* remoteAddress) {
+  steam_offline_log("ISteamNetworkingSockets", "ScheduleCleanup");
   if (!self || !*(void***)self || !(*(void***)self)[3]) {
     (void)remoteAddress;
     return;
@@ -13619,6 +16236,241 @@ void TRT_GUEST_ABI st_fakeudpport_ScheduleCleanup(void* self, void* remoteAddres
 // ISteamMatchmakingServers (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_mmservers_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_mmservers_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMatchmakingServers", 63);
+  return 0;
+}
+
 const void* g_steam_mmservers_vtbl[64] = {
     (const void*)&st_mmservers_RequestInternetServerList,  // 0 RequestInternetServerList
     (const void*)&st_mmservers_RequestLANServerList,  // 1 RequestLANServerList
@@ -13637,6 +16489,53 @@ const void* g_steam_mmservers_vtbl[64] = {
     (const void*)&st_mmservers_PlayerDetails,  // 14 PlayerDetails
     (const void*)&st_mmservers_ServerRules,  // 15 ServerRules
     (const void*)&st_mmservers_CancelServerQuery,  // 16 CancelServerQuery
+    (const void*)&steam_unset_mmservers_17,  // 17 unset
+    (const void*)&steam_unset_mmservers_18,  // 18 unset
+    (const void*)&steam_unset_mmservers_19,  // 19 unset
+    (const void*)&steam_unset_mmservers_20,  // 20 unset
+    (const void*)&steam_unset_mmservers_21,  // 21 unset
+    (const void*)&steam_unset_mmservers_22,  // 22 unset
+    (const void*)&steam_unset_mmservers_23,  // 23 unset
+    (const void*)&steam_unset_mmservers_24,  // 24 unset
+    (const void*)&steam_unset_mmservers_25,  // 25 unset
+    (const void*)&steam_unset_mmservers_26,  // 26 unset
+    (const void*)&steam_unset_mmservers_27,  // 27 unset
+    (const void*)&steam_unset_mmservers_28,  // 28 unset
+    (const void*)&steam_unset_mmservers_29,  // 29 unset
+    (const void*)&steam_unset_mmservers_30,  // 30 unset
+    (const void*)&steam_unset_mmservers_31,  // 31 unset
+    (const void*)&steam_unset_mmservers_32,  // 32 unset
+    (const void*)&steam_unset_mmservers_33,  // 33 unset
+    (const void*)&steam_unset_mmservers_34,  // 34 unset
+    (const void*)&steam_unset_mmservers_35,  // 35 unset
+    (const void*)&steam_unset_mmservers_36,  // 36 unset
+    (const void*)&steam_unset_mmservers_37,  // 37 unset
+    (const void*)&steam_unset_mmservers_38,  // 38 unset
+    (const void*)&steam_unset_mmservers_39,  // 39 unset
+    (const void*)&steam_unset_mmservers_40,  // 40 unset
+    (const void*)&steam_unset_mmservers_41,  // 41 unset
+    (const void*)&steam_unset_mmservers_42,  // 42 unset
+    (const void*)&steam_unset_mmservers_43,  // 43 unset
+    (const void*)&steam_unset_mmservers_44,  // 44 unset
+    (const void*)&steam_unset_mmservers_45,  // 45 unset
+    (const void*)&steam_unset_mmservers_46,  // 46 unset
+    (const void*)&steam_unset_mmservers_47,  // 47 unset
+    (const void*)&steam_unset_mmservers_48,  // 48 unset
+    (const void*)&steam_unset_mmservers_49,  // 49 unset
+    (const void*)&steam_unset_mmservers_50,  // 50 unset
+    (const void*)&steam_unset_mmservers_51,  // 51 unset
+    (const void*)&steam_unset_mmservers_52,  // 52 unset
+    (const void*)&steam_unset_mmservers_53,  // 53 unset
+    (const void*)&steam_unset_mmservers_54,  // 54 unset
+    (const void*)&steam_unset_mmservers_55,  // 55 unset
+    (const void*)&steam_unset_mmservers_56,  // 56 unset
+    (const void*)&steam_unset_mmservers_57,  // 57 unset
+    (const void*)&steam_unset_mmservers_58,  // 58 unset
+    (const void*)&steam_unset_mmservers_59,  // 59 unset
+    (const void*)&steam_unset_mmservers_60,  // 60 unset
+    (const void*)&steam_unset_mmservers_61,  // 61 unset
+    (const void*)&steam_unset_mmservers_62,  // 62 unset
+    (const void*)&steam_unset_mmservers_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_mmservers_obj = {g_steam_mmservers_vtbl};
@@ -13644,6 +16543,256 @@ fake_steam_iface g_steam_mmservers_obj = {g_steam_mmservers_vtbl};
 // ISteamGameSearch (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamesearch_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameSearch", 63);
+  return 0;
+}
+
 const void* g_steam_gamesearch_vtbl[64] = {
     (const void*)&st_gamesearch_AddGameSearchParams,  // 0 AddGameSearchParams
     (const void*)&st_gamesearch_SearchForGameWithLobby,  // 1 SearchForGameWithLobby
@@ -13659,6 +16808,56 @@ const void* g_steam_gamesearch_vtbl[64] = {
     (const void*)&st_gamesearch_CancelRequestPlayersForGame,  // 11 CancelRequestPlayersForGame
     (const void*)&st_gamesearch_SubmitPlayerResult,  // 12 SubmitPlayerResult
     (const void*)&st_gamesearch_EndGame,  // 13 EndGame
+    (const void*)&steam_unset_gamesearch_14,  // 14 unset
+    (const void*)&steam_unset_gamesearch_15,  // 15 unset
+    (const void*)&steam_unset_gamesearch_16,  // 16 unset
+    (const void*)&steam_unset_gamesearch_17,  // 17 unset
+    (const void*)&steam_unset_gamesearch_18,  // 18 unset
+    (const void*)&steam_unset_gamesearch_19,  // 19 unset
+    (const void*)&steam_unset_gamesearch_20,  // 20 unset
+    (const void*)&steam_unset_gamesearch_21,  // 21 unset
+    (const void*)&steam_unset_gamesearch_22,  // 22 unset
+    (const void*)&steam_unset_gamesearch_23,  // 23 unset
+    (const void*)&steam_unset_gamesearch_24,  // 24 unset
+    (const void*)&steam_unset_gamesearch_25,  // 25 unset
+    (const void*)&steam_unset_gamesearch_26,  // 26 unset
+    (const void*)&steam_unset_gamesearch_27,  // 27 unset
+    (const void*)&steam_unset_gamesearch_28,  // 28 unset
+    (const void*)&steam_unset_gamesearch_29,  // 29 unset
+    (const void*)&steam_unset_gamesearch_30,  // 30 unset
+    (const void*)&steam_unset_gamesearch_31,  // 31 unset
+    (const void*)&steam_unset_gamesearch_32,  // 32 unset
+    (const void*)&steam_unset_gamesearch_33,  // 33 unset
+    (const void*)&steam_unset_gamesearch_34,  // 34 unset
+    (const void*)&steam_unset_gamesearch_35,  // 35 unset
+    (const void*)&steam_unset_gamesearch_36,  // 36 unset
+    (const void*)&steam_unset_gamesearch_37,  // 37 unset
+    (const void*)&steam_unset_gamesearch_38,  // 38 unset
+    (const void*)&steam_unset_gamesearch_39,  // 39 unset
+    (const void*)&steam_unset_gamesearch_40,  // 40 unset
+    (const void*)&steam_unset_gamesearch_41,  // 41 unset
+    (const void*)&steam_unset_gamesearch_42,  // 42 unset
+    (const void*)&steam_unset_gamesearch_43,  // 43 unset
+    (const void*)&steam_unset_gamesearch_44,  // 44 unset
+    (const void*)&steam_unset_gamesearch_45,  // 45 unset
+    (const void*)&steam_unset_gamesearch_46,  // 46 unset
+    (const void*)&steam_unset_gamesearch_47,  // 47 unset
+    (const void*)&steam_unset_gamesearch_48,  // 48 unset
+    (const void*)&steam_unset_gamesearch_49,  // 49 unset
+    (const void*)&steam_unset_gamesearch_50,  // 50 unset
+    (const void*)&steam_unset_gamesearch_51,  // 51 unset
+    (const void*)&steam_unset_gamesearch_52,  // 52 unset
+    (const void*)&steam_unset_gamesearch_53,  // 53 unset
+    (const void*)&steam_unset_gamesearch_54,  // 54 unset
+    (const void*)&steam_unset_gamesearch_55,  // 55 unset
+    (const void*)&steam_unset_gamesearch_56,  // 56 unset
+    (const void*)&steam_unset_gamesearch_57,  // 57 unset
+    (const void*)&steam_unset_gamesearch_58,  // 58 unset
+    (const void*)&steam_unset_gamesearch_59,  // 59 unset
+    (const void*)&steam_unset_gamesearch_60,  // 60 unset
+    (const void*)&steam_unset_gamesearch_61,  // 61 unset
+    (const void*)&steam_unset_gamesearch_62,  // 62 unset
+    (const void*)&steam_unset_gamesearch_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_gamesearch_obj = {g_steam_gamesearch_vtbl};
@@ -13666,6 +16865,266 @@ fake_steam_iface g_steam_gamesearch_obj = {g_steam_gamesearch_vtbl};
 // ISteamParties (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_parties_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parties_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParties", 63);
+  return 0;
+}
+
 const void* g_steam_parties_vtbl[64] = {
     (const void*)&st_parties_GetNumActiveBeacons,  // 0 GetNumActiveBeacons
     (const void*)&st_parties_GetBeaconByIndex,  // 1 GetBeaconByIndex
@@ -13679,6 +17138,58 @@ const void* g_steam_parties_vtbl[64] = {
     (const void*)&st_parties_ChangeNumOpenSlots,  // 9 ChangeNumOpenSlots
     (const void*)&st_parties_DestroyBeacon,  // 10 DestroyBeacon
     (const void*)&st_parties_GetBeaconLocationData,  // 11 GetBeaconLocationData
+    (const void*)&steam_unset_parties_12,  // 12 unset
+    (const void*)&steam_unset_parties_13,  // 13 unset
+    (const void*)&steam_unset_parties_14,  // 14 unset
+    (const void*)&steam_unset_parties_15,  // 15 unset
+    (const void*)&steam_unset_parties_16,  // 16 unset
+    (const void*)&steam_unset_parties_17,  // 17 unset
+    (const void*)&steam_unset_parties_18,  // 18 unset
+    (const void*)&steam_unset_parties_19,  // 19 unset
+    (const void*)&steam_unset_parties_20,  // 20 unset
+    (const void*)&steam_unset_parties_21,  // 21 unset
+    (const void*)&steam_unset_parties_22,  // 22 unset
+    (const void*)&steam_unset_parties_23,  // 23 unset
+    (const void*)&steam_unset_parties_24,  // 24 unset
+    (const void*)&steam_unset_parties_25,  // 25 unset
+    (const void*)&steam_unset_parties_26,  // 26 unset
+    (const void*)&steam_unset_parties_27,  // 27 unset
+    (const void*)&steam_unset_parties_28,  // 28 unset
+    (const void*)&steam_unset_parties_29,  // 29 unset
+    (const void*)&steam_unset_parties_30,  // 30 unset
+    (const void*)&steam_unset_parties_31,  // 31 unset
+    (const void*)&steam_unset_parties_32,  // 32 unset
+    (const void*)&steam_unset_parties_33,  // 33 unset
+    (const void*)&steam_unset_parties_34,  // 34 unset
+    (const void*)&steam_unset_parties_35,  // 35 unset
+    (const void*)&steam_unset_parties_36,  // 36 unset
+    (const void*)&steam_unset_parties_37,  // 37 unset
+    (const void*)&steam_unset_parties_38,  // 38 unset
+    (const void*)&steam_unset_parties_39,  // 39 unset
+    (const void*)&steam_unset_parties_40,  // 40 unset
+    (const void*)&steam_unset_parties_41,  // 41 unset
+    (const void*)&steam_unset_parties_42,  // 42 unset
+    (const void*)&steam_unset_parties_43,  // 43 unset
+    (const void*)&steam_unset_parties_44,  // 44 unset
+    (const void*)&steam_unset_parties_45,  // 45 unset
+    (const void*)&steam_unset_parties_46,  // 46 unset
+    (const void*)&steam_unset_parties_47,  // 47 unset
+    (const void*)&steam_unset_parties_48,  // 48 unset
+    (const void*)&steam_unset_parties_49,  // 49 unset
+    (const void*)&steam_unset_parties_50,  // 50 unset
+    (const void*)&steam_unset_parties_51,  // 51 unset
+    (const void*)&steam_unset_parties_52,  // 52 unset
+    (const void*)&steam_unset_parties_53,  // 53 unset
+    (const void*)&steam_unset_parties_54,  // 54 unset
+    (const void*)&steam_unset_parties_55,  // 55 unset
+    (const void*)&steam_unset_parties_56,  // 56 unset
+    (const void*)&steam_unset_parties_57,  // 57 unset
+    (const void*)&steam_unset_parties_58,  // 58 unset
+    (const void*)&steam_unset_parties_59,  // 59 unset
+    (const void*)&steam_unset_parties_60,  // 60 unset
+    (const void*)&steam_unset_parties_61,  // 61 unset
+    (const void*)&steam_unset_parties_62,  // 62 unset
+    (const void*)&steam_unset_parties_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_parties_obj = {g_steam_parties_vtbl};
@@ -13686,6 +17197,281 @@ fake_steam_iface g_steam_parties_obj = {g_steam_parties_vtbl};
 // ISteamScreenshots (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_shots_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_shots_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamScreenshots", 63);
+  return 0;
+}
+
 const void* g_steam_shots_vtbl[64] = {
     (const void*)&st_shots_WriteScreenshot,  // 0 WriteScreenshot
     (const void*)&st_shots_AddScreenshotToLibrary,  // 1 AddScreenshotToLibrary
@@ -13696,6 +17482,61 @@ const void* g_steam_shots_vtbl[64] = {
     (const void*)&st_shots_TagPublishedFile,  // 6 TagPublishedFile
     (const void*)&st_shots_IsScreenshotsHooked,  // 7 IsScreenshotsHooked
     (const void*)&st_shots_AddVRScreenshotToLibrary,  // 8 AddVRScreenshotToLibrary
+    (const void*)&steam_unset_shots_9,  // 9 unset
+    (const void*)&steam_unset_shots_10,  // 10 unset
+    (const void*)&steam_unset_shots_11,  // 11 unset
+    (const void*)&steam_unset_shots_12,  // 12 unset
+    (const void*)&steam_unset_shots_13,  // 13 unset
+    (const void*)&steam_unset_shots_14,  // 14 unset
+    (const void*)&steam_unset_shots_15,  // 15 unset
+    (const void*)&steam_unset_shots_16,  // 16 unset
+    (const void*)&steam_unset_shots_17,  // 17 unset
+    (const void*)&steam_unset_shots_18,  // 18 unset
+    (const void*)&steam_unset_shots_19,  // 19 unset
+    (const void*)&steam_unset_shots_20,  // 20 unset
+    (const void*)&steam_unset_shots_21,  // 21 unset
+    (const void*)&steam_unset_shots_22,  // 22 unset
+    (const void*)&steam_unset_shots_23,  // 23 unset
+    (const void*)&steam_unset_shots_24,  // 24 unset
+    (const void*)&steam_unset_shots_25,  // 25 unset
+    (const void*)&steam_unset_shots_26,  // 26 unset
+    (const void*)&steam_unset_shots_27,  // 27 unset
+    (const void*)&steam_unset_shots_28,  // 28 unset
+    (const void*)&steam_unset_shots_29,  // 29 unset
+    (const void*)&steam_unset_shots_30,  // 30 unset
+    (const void*)&steam_unset_shots_31,  // 31 unset
+    (const void*)&steam_unset_shots_32,  // 32 unset
+    (const void*)&steam_unset_shots_33,  // 33 unset
+    (const void*)&steam_unset_shots_34,  // 34 unset
+    (const void*)&steam_unset_shots_35,  // 35 unset
+    (const void*)&steam_unset_shots_36,  // 36 unset
+    (const void*)&steam_unset_shots_37,  // 37 unset
+    (const void*)&steam_unset_shots_38,  // 38 unset
+    (const void*)&steam_unset_shots_39,  // 39 unset
+    (const void*)&steam_unset_shots_40,  // 40 unset
+    (const void*)&steam_unset_shots_41,  // 41 unset
+    (const void*)&steam_unset_shots_42,  // 42 unset
+    (const void*)&steam_unset_shots_43,  // 43 unset
+    (const void*)&steam_unset_shots_44,  // 44 unset
+    (const void*)&steam_unset_shots_45,  // 45 unset
+    (const void*)&steam_unset_shots_46,  // 46 unset
+    (const void*)&steam_unset_shots_47,  // 47 unset
+    (const void*)&steam_unset_shots_48,  // 48 unset
+    (const void*)&steam_unset_shots_49,  // 49 unset
+    (const void*)&steam_unset_shots_50,  // 50 unset
+    (const void*)&steam_unset_shots_51,  // 51 unset
+    (const void*)&steam_unset_shots_52,  // 52 unset
+    (const void*)&steam_unset_shots_53,  // 53 unset
+    (const void*)&steam_unset_shots_54,  // 54 unset
+    (const void*)&steam_unset_shots_55,  // 55 unset
+    (const void*)&steam_unset_shots_56,  // 56 unset
+    (const void*)&steam_unset_shots_57,  // 57 unset
+    (const void*)&steam_unset_shots_58,  // 58 unset
+    (const void*)&steam_unset_shots_59,  // 59 unset
+    (const void*)&steam_unset_shots_60,  // 60 unset
+    (const void*)&steam_unset_shots_61,  // 61 unset
+    (const void*)&steam_unset_shots_62,  // 62 unset
+    (const void*)&steam_unset_shots_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_shots_obj = {g_steam_shots_vtbl};
@@ -13703,6 +17544,281 @@ fake_steam_iface g_steam_shots_obj = {g_steam_shots_vtbl};
 // ISteamMusic (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_music_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_music_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusic", 63);
+  return 0;
+}
+
 const void* g_steam_music_vtbl[64] = {
     (const void*)&st_music_BIsEnabled,  // 0 BIsEnabled
     (const void*)&st_music_BIsPlaying,  // 1 BIsPlaying
@@ -13713,6 +17829,61 @@ const void* g_steam_music_vtbl[64] = {
     (const void*)&st_music_PlayNext,  // 6 PlayNext
     (const void*)&st_music_SetVolume,  // 7 SetVolume
     (const void*)&st_music_GetVolume,  // 8 GetVolume
+    (const void*)&steam_unset_music_9,  // 9 unset
+    (const void*)&steam_unset_music_10,  // 10 unset
+    (const void*)&steam_unset_music_11,  // 11 unset
+    (const void*)&steam_unset_music_12,  // 12 unset
+    (const void*)&steam_unset_music_13,  // 13 unset
+    (const void*)&steam_unset_music_14,  // 14 unset
+    (const void*)&steam_unset_music_15,  // 15 unset
+    (const void*)&steam_unset_music_16,  // 16 unset
+    (const void*)&steam_unset_music_17,  // 17 unset
+    (const void*)&steam_unset_music_18,  // 18 unset
+    (const void*)&steam_unset_music_19,  // 19 unset
+    (const void*)&steam_unset_music_20,  // 20 unset
+    (const void*)&steam_unset_music_21,  // 21 unset
+    (const void*)&steam_unset_music_22,  // 22 unset
+    (const void*)&steam_unset_music_23,  // 23 unset
+    (const void*)&steam_unset_music_24,  // 24 unset
+    (const void*)&steam_unset_music_25,  // 25 unset
+    (const void*)&steam_unset_music_26,  // 26 unset
+    (const void*)&steam_unset_music_27,  // 27 unset
+    (const void*)&steam_unset_music_28,  // 28 unset
+    (const void*)&steam_unset_music_29,  // 29 unset
+    (const void*)&steam_unset_music_30,  // 30 unset
+    (const void*)&steam_unset_music_31,  // 31 unset
+    (const void*)&steam_unset_music_32,  // 32 unset
+    (const void*)&steam_unset_music_33,  // 33 unset
+    (const void*)&steam_unset_music_34,  // 34 unset
+    (const void*)&steam_unset_music_35,  // 35 unset
+    (const void*)&steam_unset_music_36,  // 36 unset
+    (const void*)&steam_unset_music_37,  // 37 unset
+    (const void*)&steam_unset_music_38,  // 38 unset
+    (const void*)&steam_unset_music_39,  // 39 unset
+    (const void*)&steam_unset_music_40,  // 40 unset
+    (const void*)&steam_unset_music_41,  // 41 unset
+    (const void*)&steam_unset_music_42,  // 42 unset
+    (const void*)&steam_unset_music_43,  // 43 unset
+    (const void*)&steam_unset_music_44,  // 44 unset
+    (const void*)&steam_unset_music_45,  // 45 unset
+    (const void*)&steam_unset_music_46,  // 46 unset
+    (const void*)&steam_unset_music_47,  // 47 unset
+    (const void*)&steam_unset_music_48,  // 48 unset
+    (const void*)&steam_unset_music_49,  // 49 unset
+    (const void*)&steam_unset_music_50,  // 50 unset
+    (const void*)&steam_unset_music_51,  // 51 unset
+    (const void*)&steam_unset_music_52,  // 52 unset
+    (const void*)&steam_unset_music_53,  // 53 unset
+    (const void*)&steam_unset_music_54,  // 54 unset
+    (const void*)&steam_unset_music_55,  // 55 unset
+    (const void*)&steam_unset_music_56,  // 56 unset
+    (const void*)&steam_unset_music_57,  // 57 unset
+    (const void*)&steam_unset_music_58,  // 58 unset
+    (const void*)&steam_unset_music_59,  // 59 unset
+    (const void*)&steam_unset_music_60,  // 60 unset
+    (const void*)&steam_unset_music_61,  // 61 unset
+    (const void*)&steam_unset_music_62,  // 62 unset
+    (const void*)&steam_unset_music_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_music_obj = {g_steam_music_vtbl};
@@ -13720,6 +17891,166 @@ fake_steam_iface g_steam_music_obj = {g_steam_music_vtbl};
 // ISteamMusicRemote (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_musicremote_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_musicremote_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMusicRemote", 63);
+  return 0;
+}
+
 const void* g_steam_musicremote_vtbl[64] = {
     (const void*)&st_musicremote_RegisterSteamMusicRemote,  // 0 RegisterSteamMusicRemote
     (const void*)&st_musicremote_DeregisterSteamMusicRemote,  // 1 DeregisterSteamMusicRemote
@@ -13753,6 +18084,38 @@ const void* g_steam_musicremote_vtbl[64] = {
     (const void*)&st_musicremote_SetPlaylistEntry,  // 29 SetPlaylistEntry
     (const void*)&st_musicremote_SetCurrentPlaylistEntry,  // 30 SetCurrentPlaylistEntry
     (const void*)&st_musicremote_PlaylistDidChange,  // 31 PlaylistDidChange
+    (const void*)&steam_unset_musicremote_32,  // 32 unset
+    (const void*)&steam_unset_musicremote_33,  // 33 unset
+    (const void*)&steam_unset_musicremote_34,  // 34 unset
+    (const void*)&steam_unset_musicremote_35,  // 35 unset
+    (const void*)&steam_unset_musicremote_36,  // 36 unset
+    (const void*)&steam_unset_musicremote_37,  // 37 unset
+    (const void*)&steam_unset_musicremote_38,  // 38 unset
+    (const void*)&steam_unset_musicremote_39,  // 39 unset
+    (const void*)&steam_unset_musicremote_40,  // 40 unset
+    (const void*)&steam_unset_musicremote_41,  // 41 unset
+    (const void*)&steam_unset_musicremote_42,  // 42 unset
+    (const void*)&steam_unset_musicremote_43,  // 43 unset
+    (const void*)&steam_unset_musicremote_44,  // 44 unset
+    (const void*)&steam_unset_musicremote_45,  // 45 unset
+    (const void*)&steam_unset_musicremote_46,  // 46 unset
+    (const void*)&steam_unset_musicremote_47,  // 47 unset
+    (const void*)&steam_unset_musicremote_48,  // 48 unset
+    (const void*)&steam_unset_musicremote_49,  // 49 unset
+    (const void*)&steam_unset_musicremote_50,  // 50 unset
+    (const void*)&steam_unset_musicremote_51,  // 51 unset
+    (const void*)&steam_unset_musicremote_52,  // 52 unset
+    (const void*)&steam_unset_musicremote_53,  // 53 unset
+    (const void*)&steam_unset_musicremote_54,  // 54 unset
+    (const void*)&steam_unset_musicremote_55,  // 55 unset
+    (const void*)&steam_unset_musicremote_56,  // 56 unset
+    (const void*)&steam_unset_musicremote_57,  // 57 unset
+    (const void*)&steam_unset_musicremote_58,  // 58 unset
+    (const void*)&steam_unset_musicremote_59,  // 59 unset
+    (const void*)&steam_unset_musicremote_60,  // 60 unset
+    (const void*)&steam_unset_musicremote_61,  // 61 unset
+    (const void*)&steam_unset_musicremote_62,  // 62 unset
+    (const void*)&steam_unset_musicremote_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_musicremote_obj = {g_steam_musicremote_vtbl};
@@ -13760,6 +18123,201 @@ fake_steam_iface g_steam_musicremote_obj = {g_steam_musicremote_vtbl};
 // ISteamHTTP (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_http_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_http_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTTP", 63);
+  return 0;
+}
+
 const void* g_steam_http_vtbl[64] = {
     (const void*)&st_http_CreateHTTPRequest,  // 0 CreateHTTPRequest
     (const void*)&st_http_SetHTTPRequestContextValue,  // 1 SetHTTPRequestContextValue
@@ -13786,6 +18344,45 @@ const void* g_steam_http_vtbl[64] = {
     (const void*)&st_http_SetHTTPRequestRequiresVerifiedCertificate,  // 22 SetHTTPRequestRequiresVerifiedCertificate
     (const void*)&st_http_SetHTTPRequestAbsoluteTimeoutMS,  // 23 SetHTTPRequestAbsoluteTimeoutMS
     (const void*)&st_http_GetHTTPRequestWasTimedOut,  // 24 GetHTTPRequestWasTimedOut
+    (const void*)&steam_unset_http_25,  // 25 unset
+    (const void*)&steam_unset_http_26,  // 26 unset
+    (const void*)&steam_unset_http_27,  // 27 unset
+    (const void*)&steam_unset_http_28,  // 28 unset
+    (const void*)&steam_unset_http_29,  // 29 unset
+    (const void*)&steam_unset_http_30,  // 30 unset
+    (const void*)&steam_unset_http_31,  // 31 unset
+    (const void*)&steam_unset_http_32,  // 32 unset
+    (const void*)&steam_unset_http_33,  // 33 unset
+    (const void*)&steam_unset_http_34,  // 34 unset
+    (const void*)&steam_unset_http_35,  // 35 unset
+    (const void*)&steam_unset_http_36,  // 36 unset
+    (const void*)&steam_unset_http_37,  // 37 unset
+    (const void*)&steam_unset_http_38,  // 38 unset
+    (const void*)&steam_unset_http_39,  // 39 unset
+    (const void*)&steam_unset_http_40,  // 40 unset
+    (const void*)&steam_unset_http_41,  // 41 unset
+    (const void*)&steam_unset_http_42,  // 42 unset
+    (const void*)&steam_unset_http_43,  // 43 unset
+    (const void*)&steam_unset_http_44,  // 44 unset
+    (const void*)&steam_unset_http_45,  // 45 unset
+    (const void*)&steam_unset_http_46,  // 46 unset
+    (const void*)&steam_unset_http_47,  // 47 unset
+    (const void*)&steam_unset_http_48,  // 48 unset
+    (const void*)&steam_unset_http_49,  // 49 unset
+    (const void*)&steam_unset_http_50,  // 50 unset
+    (const void*)&steam_unset_http_51,  // 51 unset
+    (const void*)&steam_unset_http_52,  // 52 unset
+    (const void*)&steam_unset_http_53,  // 53 unset
+    (const void*)&steam_unset_http_54,  // 54 unset
+    (const void*)&steam_unset_http_55,  // 55 unset
+    (const void*)&steam_unset_http_56,  // 56 unset
+    (const void*)&steam_unset_http_57,  // 57 unset
+    (const void*)&steam_unset_http_58,  // 58 unset
+    (const void*)&steam_unset_http_59,  // 59 unset
+    (const void*)&steam_unset_http_60,  // 60 unset
+    (const void*)&steam_unset_http_61,  // 61 unset
+    (const void*)&steam_unset_http_62,  // 62 unset
+    (const void*)&steam_unset_http_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_http_obj = {g_steam_http_vtbl};
@@ -13793,6 +18390,156 @@ fake_steam_iface g_steam_http_obj = {g_steam_http_vtbl};
 // ISteamController (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_controller_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_controller_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamController", 63);
+  return 0;
+}
+
 const void* g_steam_controller_vtbl[64] = {
     (const void*)&st_controller_Init,  // 0 Init
     (const void*)&st_input_Shutdown,  // 1 Shutdown
@@ -13828,6 +18575,36 @@ const void* g_steam_controller_vtbl[64] = {
     (const void*)&st_input_GetActionOriginFromXboxOrigin,  // 31 GetActionOriginFromXboxOrigin
     (const void*)&st_input_TranslateActionOrigin,  // 32 TranslateActionOrigin
     (const void*)&st_controller_GetControllerBindingRevision,  // 33 GetControllerBindingRevision
+    (const void*)&steam_unset_controller_34,  // 34 unset
+    (const void*)&steam_unset_controller_35,  // 35 unset
+    (const void*)&steam_unset_controller_36,  // 36 unset
+    (const void*)&steam_unset_controller_37,  // 37 unset
+    (const void*)&steam_unset_controller_38,  // 38 unset
+    (const void*)&steam_unset_controller_39,  // 39 unset
+    (const void*)&steam_unset_controller_40,  // 40 unset
+    (const void*)&steam_unset_controller_41,  // 41 unset
+    (const void*)&steam_unset_controller_42,  // 42 unset
+    (const void*)&steam_unset_controller_43,  // 43 unset
+    (const void*)&steam_unset_controller_44,  // 44 unset
+    (const void*)&steam_unset_controller_45,  // 45 unset
+    (const void*)&steam_unset_controller_46,  // 46 unset
+    (const void*)&steam_unset_controller_47,  // 47 unset
+    (const void*)&steam_unset_controller_48,  // 48 unset
+    (const void*)&steam_unset_controller_49,  // 49 unset
+    (const void*)&steam_unset_controller_50,  // 50 unset
+    (const void*)&steam_unset_controller_51,  // 51 unset
+    (const void*)&steam_unset_controller_52,  // 52 unset
+    (const void*)&steam_unset_controller_53,  // 53 unset
+    (const void*)&steam_unset_controller_54,  // 54 unset
+    (const void*)&steam_unset_controller_55,  // 55 unset
+    (const void*)&steam_unset_controller_56,  // 56 unset
+    (const void*)&steam_unset_controller_57,  // 57 unset
+    (const void*)&steam_unset_controller_58,  // 58 unset
+    (const void*)&steam_unset_controller_59,  // 59 unset
+    (const void*)&steam_unset_controller_60,  // 60 unset
+    (const void*)&steam_unset_controller_61,  // 61 unset
+    (const void*)&steam_unset_controller_62,  // 62 unset
+    (const void*)&steam_unset_controller_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_controller_obj = {g_steam_controller_vtbl};
@@ -13835,6 +18612,166 @@ fake_steam_iface g_steam_controller_obj = {g_steam_controller_vtbl};
 // ISteamUGC (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_ugc_96(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 96);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_97(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 97);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_98(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 98);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_99(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 99);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_100(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 100);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_101(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 101);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_102(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 102);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_103(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 103);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_104(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 104);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_105(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 105);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_106(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 106);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_107(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 107);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_108(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 108);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_109(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 109);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_110(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 110);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_111(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 111);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_112(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 112);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_113(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 113);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_114(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 114);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_115(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 115);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_116(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 116);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_117(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 117);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_118(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 118);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_119(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 119);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_120(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 120);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_121(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 121);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_122(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 122);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_123(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 123);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_124(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 124);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_125(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 125);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_126(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 126);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_ugc_127(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamUGC", 127);
+  return 0;
+}
+
 const void* g_steam_ugc_vtbl[128] = {
     (const void*)&st_ugc_CreateQueryUserUGCRequest,  // 0 CreateQueryUserUGCRequest
     (const void*)&st_ugc_CreateQueryAllUGCRequest,  // 1 CreateQueryAllUGCRequest
@@ -13932,6 +18869,38 @@ const void* g_steam_ugc_vtbl[128] = {
     (const void*)&st_ugc_GetUserContentDescriptorPreferences,  // 93 GetUserContentDescriptorPreferences
     (const void*)&st_ugc_SetItemsDisabledLocally,  // 94 SetItemsDisabledLocally
     (const void*)&st_ugc_SetSubscriptionsLoadOrder,  // 95 SetSubscriptionsLoadOrder
+    (const void*)&steam_unset_ugc_96,  // 96 unset
+    (const void*)&steam_unset_ugc_97,  // 97 unset
+    (const void*)&steam_unset_ugc_98,  // 98 unset
+    (const void*)&steam_unset_ugc_99,  // 99 unset
+    (const void*)&steam_unset_ugc_100,  // 100 unset
+    (const void*)&steam_unset_ugc_101,  // 101 unset
+    (const void*)&steam_unset_ugc_102,  // 102 unset
+    (const void*)&steam_unset_ugc_103,  // 103 unset
+    (const void*)&steam_unset_ugc_104,  // 104 unset
+    (const void*)&steam_unset_ugc_105,  // 105 unset
+    (const void*)&steam_unset_ugc_106,  // 106 unset
+    (const void*)&steam_unset_ugc_107,  // 107 unset
+    (const void*)&steam_unset_ugc_108,  // 108 unset
+    (const void*)&steam_unset_ugc_109,  // 109 unset
+    (const void*)&steam_unset_ugc_110,  // 110 unset
+    (const void*)&steam_unset_ugc_111,  // 111 unset
+    (const void*)&steam_unset_ugc_112,  // 112 unset
+    (const void*)&steam_unset_ugc_113,  // 113 unset
+    (const void*)&steam_unset_ugc_114,  // 114 unset
+    (const void*)&steam_unset_ugc_115,  // 115 unset
+    (const void*)&steam_unset_ugc_116,  // 116 unset
+    (const void*)&steam_unset_ugc_117,  // 117 unset
+    (const void*)&steam_unset_ugc_118,  // 118 unset
+    (const void*)&steam_unset_ugc_119,  // 119 unset
+    (const void*)&steam_unset_ugc_120,  // 120 unset
+    (const void*)&steam_unset_ugc_121,  // 121 unset
+    (const void*)&steam_unset_ugc_122,  // 122 unset
+    (const void*)&steam_unset_ugc_123,  // 123 unset
+    (const void*)&steam_unset_ugc_124,  // 124 unset
+    (const void*)&steam_unset_ugc_125,  // 125 unset
+    (const void*)&steam_unset_ugc_126,  // 126 unset
+    (const void*)&steam_unset_ugc_127,  // 127 unset
 };
 
 fake_steam_iface g_steam_ugc_obj = {g_steam_ugc_vtbl};
@@ -13939,6 +18908,141 @@ fake_steam_iface g_steam_ugc_obj = {g_steam_ugc_vtbl};
 // ISteamHTMLSurface (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_html_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_html_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamHTMLSurface", 63);
+  return 0;
+}
+
 const void* g_steam_html_vtbl[64] = {
     (const void*)&st_html_Init,  // 0 Init
     (const void*)&st_html_Shutdown,  // 1 Shutdown
@@ -13977,6 +19081,33 @@ const void* g_steam_html_vtbl[64] = {
     (const void*)&st_html_AllowStartRequest,  // 34 AllowStartRequest
     (const void*)&st_html_JSDialogResponse,  // 35 JSDialogResponse
     (const void*)&st_html_FileLoadDialogResponse,  // 36 FileLoadDialogResponse
+    (const void*)&steam_unset_html_37,  // 37 unset
+    (const void*)&steam_unset_html_38,  // 38 unset
+    (const void*)&steam_unset_html_39,  // 39 unset
+    (const void*)&steam_unset_html_40,  // 40 unset
+    (const void*)&steam_unset_html_41,  // 41 unset
+    (const void*)&steam_unset_html_42,  // 42 unset
+    (const void*)&steam_unset_html_43,  // 43 unset
+    (const void*)&steam_unset_html_44,  // 44 unset
+    (const void*)&steam_unset_html_45,  // 45 unset
+    (const void*)&steam_unset_html_46,  // 46 unset
+    (const void*)&steam_unset_html_47,  // 47 unset
+    (const void*)&steam_unset_html_48,  // 48 unset
+    (const void*)&steam_unset_html_49,  // 49 unset
+    (const void*)&steam_unset_html_50,  // 50 unset
+    (const void*)&steam_unset_html_51,  // 51 unset
+    (const void*)&steam_unset_html_52,  // 52 unset
+    (const void*)&steam_unset_html_53,  // 53 unset
+    (const void*)&steam_unset_html_54,  // 54 unset
+    (const void*)&steam_unset_html_55,  // 55 unset
+    (const void*)&steam_unset_html_56,  // 56 unset
+    (const void*)&steam_unset_html_57,  // 57 unset
+    (const void*)&steam_unset_html_58,  // 58 unset
+    (const void*)&steam_unset_html_59,  // 59 unset
+    (const void*)&steam_unset_html_60,  // 60 unset
+    (const void*)&steam_unset_html_61,  // 61 unset
+    (const void*)&steam_unset_html_62,  // 62 unset
+    (const void*)&steam_unset_html_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_html_obj = {g_steam_html_vtbl};
@@ -13984,6 +19115,136 @@ fake_steam_iface g_steam_html_obj = {g_steam_html_vtbl};
 // ISteamInventory (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_inv_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_inv_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInventory", 63);
+  return 0;
+}
+
 const void* g_steam_inv_vtbl[64] = {
     (const void*)&st_inv_GetResultStatus,  // 0 GetResultStatus
     (const void*)&st_inv_GetResultItems,  // 1 GetResultItems
@@ -14023,6 +19284,32 @@ const void* g_steam_inv_vtbl[64] = {
     (const void*)&st_inv_SetProperty_4,  // 35 SetProperty
     (const void*)&st_inv_SubmitUpdateProperties,  // 36 SubmitUpdateProperties
     (const void*)&st_inv_InspectItem,  // 37 InspectItem
+    (const void*)&steam_unset_inv_38,  // 38 unset
+    (const void*)&steam_unset_inv_39,  // 39 unset
+    (const void*)&steam_unset_inv_40,  // 40 unset
+    (const void*)&steam_unset_inv_41,  // 41 unset
+    (const void*)&steam_unset_inv_42,  // 42 unset
+    (const void*)&steam_unset_inv_43,  // 43 unset
+    (const void*)&steam_unset_inv_44,  // 44 unset
+    (const void*)&steam_unset_inv_45,  // 45 unset
+    (const void*)&steam_unset_inv_46,  // 46 unset
+    (const void*)&steam_unset_inv_47,  // 47 unset
+    (const void*)&steam_unset_inv_48,  // 48 unset
+    (const void*)&steam_unset_inv_49,  // 49 unset
+    (const void*)&steam_unset_inv_50,  // 50 unset
+    (const void*)&steam_unset_inv_51,  // 51 unset
+    (const void*)&steam_unset_inv_52,  // 52 unset
+    (const void*)&steam_unset_inv_53,  // 53 unset
+    (const void*)&steam_unset_inv_54,  // 54 unset
+    (const void*)&steam_unset_inv_55,  // 55 unset
+    (const void*)&steam_unset_inv_56,  // 56 unset
+    (const void*)&steam_unset_inv_57,  // 57 unset
+    (const void*)&steam_unset_inv_58,  // 58 unset
+    (const void*)&steam_unset_inv_59,  // 59 unset
+    (const void*)&steam_unset_inv_60,  // 60 unset
+    (const void*)&steam_unset_inv_61,  // 61 unset
+    (const void*)&steam_unset_inv_62,  // 62 unset
+    (const void*)&steam_unset_inv_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_inv_obj = {g_steam_inv_vtbl};
@@ -14030,6 +19317,236 @@ fake_steam_iface g_steam_inv_obj = {g_steam_inv_vtbl};
 // ISteamTimeline (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_timeline_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_timeline_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTimeline", 63);
+  return 0;
+}
+
 const void* g_steam_timeline_vtbl[64] = {
     (const void*)&st_timeline_SetTimelineTooltip,  // 0 SetTimelineTooltip
     (const void*)&st_timeline_ClearTimelineTooltip,  // 1 ClearTimelineTooltip
@@ -14049,6 +19566,52 @@ const void* g_steam_timeline_vtbl[64] = {
     (const void*)&st_timeline_SetGamePhaseAttribute,  // 15 SetGamePhaseAttribute
     (const void*)&st_timeline_OpenOverlayToGamePhase,  // 16 OpenOverlayToGamePhase
     (const void*)&st_timeline_OpenOverlayToTimelineEvent,  // 17 OpenOverlayToTimelineEvent
+    (const void*)&steam_unset_timeline_18,  // 18 unset
+    (const void*)&steam_unset_timeline_19,  // 19 unset
+    (const void*)&steam_unset_timeline_20,  // 20 unset
+    (const void*)&steam_unset_timeline_21,  // 21 unset
+    (const void*)&steam_unset_timeline_22,  // 22 unset
+    (const void*)&steam_unset_timeline_23,  // 23 unset
+    (const void*)&steam_unset_timeline_24,  // 24 unset
+    (const void*)&steam_unset_timeline_25,  // 25 unset
+    (const void*)&steam_unset_timeline_26,  // 26 unset
+    (const void*)&steam_unset_timeline_27,  // 27 unset
+    (const void*)&steam_unset_timeline_28,  // 28 unset
+    (const void*)&steam_unset_timeline_29,  // 29 unset
+    (const void*)&steam_unset_timeline_30,  // 30 unset
+    (const void*)&steam_unset_timeline_31,  // 31 unset
+    (const void*)&steam_unset_timeline_32,  // 32 unset
+    (const void*)&steam_unset_timeline_33,  // 33 unset
+    (const void*)&steam_unset_timeline_34,  // 34 unset
+    (const void*)&steam_unset_timeline_35,  // 35 unset
+    (const void*)&steam_unset_timeline_36,  // 36 unset
+    (const void*)&steam_unset_timeline_37,  // 37 unset
+    (const void*)&steam_unset_timeline_38,  // 38 unset
+    (const void*)&steam_unset_timeline_39,  // 39 unset
+    (const void*)&steam_unset_timeline_40,  // 40 unset
+    (const void*)&steam_unset_timeline_41,  // 41 unset
+    (const void*)&steam_unset_timeline_42,  // 42 unset
+    (const void*)&steam_unset_timeline_43,  // 43 unset
+    (const void*)&steam_unset_timeline_44,  // 44 unset
+    (const void*)&steam_unset_timeline_45,  // 45 unset
+    (const void*)&steam_unset_timeline_46,  // 46 unset
+    (const void*)&steam_unset_timeline_47,  // 47 unset
+    (const void*)&steam_unset_timeline_48,  // 48 unset
+    (const void*)&steam_unset_timeline_49,  // 49 unset
+    (const void*)&steam_unset_timeline_50,  // 50 unset
+    (const void*)&steam_unset_timeline_51,  // 51 unset
+    (const void*)&steam_unset_timeline_52,  // 52 unset
+    (const void*)&steam_unset_timeline_53,  // 53 unset
+    (const void*)&steam_unset_timeline_54,  // 54 unset
+    (const void*)&steam_unset_timeline_55,  // 55 unset
+    (const void*)&steam_unset_timeline_56,  // 56 unset
+    (const void*)&steam_unset_timeline_57,  // 57 unset
+    (const void*)&steam_unset_timeline_58,  // 58 unset
+    (const void*)&steam_unset_timeline_59,  // 59 unset
+    (const void*)&steam_unset_timeline_60,  // 60 unset
+    (const void*)&steam_unset_timeline_61,  // 61 unset
+    (const void*)&steam_unset_timeline_62,  // 62 unset
+    (const void*)&steam_unset_timeline_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_timeline_obj = {g_steam_timeline_vtbl};
@@ -14056,11 +19619,371 @@ fake_steam_iface g_steam_timeline_obj = {g_steam_timeline_vtbl};
 // ISteamVideo (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_video_4(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 4);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_5(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 5);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_6(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 6);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_7(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 7);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_8(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 8);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_video_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamVideo", 63);
+  return 0;
+}
+
 const void* g_steam_video_vtbl[64] = {
     (const void*)&st_video_GetVideoURL,  // 0 GetVideoURL
     (const void*)&st_video_IsBroadcasting,  // 1 IsBroadcasting
     (const void*)&st_video_GetOPFSettings,  // 2 GetOPFSettings
     (const void*)&st_video_GetOPFStringForApp,  // 3 GetOPFStringForApp
+    (const void*)&steam_unset_video_4,  // 4 unset
+    (const void*)&steam_unset_video_5,  // 5 unset
+    (const void*)&steam_unset_video_6,  // 6 unset
+    (const void*)&steam_unset_video_7,  // 7 unset
+    (const void*)&steam_unset_video_8,  // 8 unset
+    (const void*)&steam_unset_video_9,  // 9 unset
+    (const void*)&steam_unset_video_10,  // 10 unset
+    (const void*)&steam_unset_video_11,  // 11 unset
+    (const void*)&steam_unset_video_12,  // 12 unset
+    (const void*)&steam_unset_video_13,  // 13 unset
+    (const void*)&steam_unset_video_14,  // 14 unset
+    (const void*)&steam_unset_video_15,  // 15 unset
+    (const void*)&steam_unset_video_16,  // 16 unset
+    (const void*)&steam_unset_video_17,  // 17 unset
+    (const void*)&steam_unset_video_18,  // 18 unset
+    (const void*)&steam_unset_video_19,  // 19 unset
+    (const void*)&steam_unset_video_20,  // 20 unset
+    (const void*)&steam_unset_video_21,  // 21 unset
+    (const void*)&steam_unset_video_22,  // 22 unset
+    (const void*)&steam_unset_video_23,  // 23 unset
+    (const void*)&steam_unset_video_24,  // 24 unset
+    (const void*)&steam_unset_video_25,  // 25 unset
+    (const void*)&steam_unset_video_26,  // 26 unset
+    (const void*)&steam_unset_video_27,  // 27 unset
+    (const void*)&steam_unset_video_28,  // 28 unset
+    (const void*)&steam_unset_video_29,  // 29 unset
+    (const void*)&steam_unset_video_30,  // 30 unset
+    (const void*)&steam_unset_video_31,  // 31 unset
+    (const void*)&steam_unset_video_32,  // 32 unset
+    (const void*)&steam_unset_video_33,  // 33 unset
+    (const void*)&steam_unset_video_34,  // 34 unset
+    (const void*)&steam_unset_video_35,  // 35 unset
+    (const void*)&steam_unset_video_36,  // 36 unset
+    (const void*)&steam_unset_video_37,  // 37 unset
+    (const void*)&steam_unset_video_38,  // 38 unset
+    (const void*)&steam_unset_video_39,  // 39 unset
+    (const void*)&steam_unset_video_40,  // 40 unset
+    (const void*)&steam_unset_video_41,  // 41 unset
+    (const void*)&steam_unset_video_42,  // 42 unset
+    (const void*)&steam_unset_video_43,  // 43 unset
+    (const void*)&steam_unset_video_44,  // 44 unset
+    (const void*)&steam_unset_video_45,  // 45 unset
+    (const void*)&steam_unset_video_46,  // 46 unset
+    (const void*)&steam_unset_video_47,  // 47 unset
+    (const void*)&steam_unset_video_48,  // 48 unset
+    (const void*)&steam_unset_video_49,  // 49 unset
+    (const void*)&steam_unset_video_50,  // 50 unset
+    (const void*)&steam_unset_video_51,  // 51 unset
+    (const void*)&steam_unset_video_52,  // 52 unset
+    (const void*)&steam_unset_video_53,  // 53 unset
+    (const void*)&steam_unset_video_54,  // 54 unset
+    (const void*)&steam_unset_video_55,  // 55 unset
+    (const void*)&steam_unset_video_56,  // 56 unset
+    (const void*)&steam_unset_video_57,  // 57 unset
+    (const void*)&steam_unset_video_58,  // 58 unset
+    (const void*)&steam_unset_video_59,  // 59 unset
+    (const void*)&steam_unset_video_60,  // 60 unset
+    (const void*)&steam_unset_video_61,  // 61 unset
+    (const void*)&steam_unset_video_62,  // 62 unset
+    (const void*)&steam_unset_video_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_video_obj = {g_steam_video_vtbl};
@@ -14068,6 +19991,296 @@ fake_steam_iface g_steam_video_obj = {g_steam_video_vtbl};
 // ISteamParentalSettings (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_parental_6(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 6);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_7(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 7);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_8(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 8);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_parental_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamParentalSettings", 63);
+  return 0;
+}
+
 const void* g_steam_parental_vtbl[64] = {
     (const void*)&st_parental_BIsParentalLockEnabled,  // 0 BIsParentalLockEnabled
     (const void*)&st_parental_BIsParentalLockLocked,  // 1 BIsParentalLockLocked
@@ -14075,6 +20288,64 @@ const void* g_steam_parental_vtbl[64] = {
     (const void*)&st_parental_BIsAppInBlockList,  // 3 BIsAppInBlockList
     (const void*)&st_parental_BIsFeatureBlocked,  // 4 BIsFeatureBlocked
     (const void*)&st_parental_BIsFeatureInBlockList,  // 5 BIsFeatureInBlockList
+    (const void*)&steam_unset_parental_6,  // 6 unset
+    (const void*)&steam_unset_parental_7,  // 7 unset
+    (const void*)&steam_unset_parental_8,  // 8 unset
+    (const void*)&steam_unset_parental_9,  // 9 unset
+    (const void*)&steam_unset_parental_10,  // 10 unset
+    (const void*)&steam_unset_parental_11,  // 11 unset
+    (const void*)&steam_unset_parental_12,  // 12 unset
+    (const void*)&steam_unset_parental_13,  // 13 unset
+    (const void*)&steam_unset_parental_14,  // 14 unset
+    (const void*)&steam_unset_parental_15,  // 15 unset
+    (const void*)&steam_unset_parental_16,  // 16 unset
+    (const void*)&steam_unset_parental_17,  // 17 unset
+    (const void*)&steam_unset_parental_18,  // 18 unset
+    (const void*)&steam_unset_parental_19,  // 19 unset
+    (const void*)&steam_unset_parental_20,  // 20 unset
+    (const void*)&steam_unset_parental_21,  // 21 unset
+    (const void*)&steam_unset_parental_22,  // 22 unset
+    (const void*)&steam_unset_parental_23,  // 23 unset
+    (const void*)&steam_unset_parental_24,  // 24 unset
+    (const void*)&steam_unset_parental_25,  // 25 unset
+    (const void*)&steam_unset_parental_26,  // 26 unset
+    (const void*)&steam_unset_parental_27,  // 27 unset
+    (const void*)&steam_unset_parental_28,  // 28 unset
+    (const void*)&steam_unset_parental_29,  // 29 unset
+    (const void*)&steam_unset_parental_30,  // 30 unset
+    (const void*)&steam_unset_parental_31,  // 31 unset
+    (const void*)&steam_unset_parental_32,  // 32 unset
+    (const void*)&steam_unset_parental_33,  // 33 unset
+    (const void*)&steam_unset_parental_34,  // 34 unset
+    (const void*)&steam_unset_parental_35,  // 35 unset
+    (const void*)&steam_unset_parental_36,  // 36 unset
+    (const void*)&steam_unset_parental_37,  // 37 unset
+    (const void*)&steam_unset_parental_38,  // 38 unset
+    (const void*)&steam_unset_parental_39,  // 39 unset
+    (const void*)&steam_unset_parental_40,  // 40 unset
+    (const void*)&steam_unset_parental_41,  // 41 unset
+    (const void*)&steam_unset_parental_42,  // 42 unset
+    (const void*)&steam_unset_parental_43,  // 43 unset
+    (const void*)&steam_unset_parental_44,  // 44 unset
+    (const void*)&steam_unset_parental_45,  // 45 unset
+    (const void*)&steam_unset_parental_46,  // 46 unset
+    (const void*)&steam_unset_parental_47,  // 47 unset
+    (const void*)&steam_unset_parental_48,  // 48 unset
+    (const void*)&steam_unset_parental_49,  // 49 unset
+    (const void*)&steam_unset_parental_50,  // 50 unset
+    (const void*)&steam_unset_parental_51,  // 51 unset
+    (const void*)&steam_unset_parental_52,  // 52 unset
+    (const void*)&steam_unset_parental_53,  // 53 unset
+    (const void*)&steam_unset_parental_54,  // 54 unset
+    (const void*)&steam_unset_parental_55,  // 55 unset
+    (const void*)&steam_unset_parental_56,  // 56 unset
+    (const void*)&steam_unset_parental_57,  // 57 unset
+    (const void*)&steam_unset_parental_58,  // 58 unset
+    (const void*)&steam_unset_parental_59,  // 59 unset
+    (const void*)&steam_unset_parental_60,  // 60 unset
+    (const void*)&steam_unset_parental_61,  // 61 unset
+    (const void*)&steam_unset_parental_62,  // 62 unset
+    (const void*)&steam_unset_parental_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_parental_obj = {g_steam_parental_vtbl};
@@ -14082,6 +20353,251 @@ fake_steam_iface g_steam_parental_obj = {g_steam_parental_vtbl};
 // ISteamRemotePlay (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_remoteplay_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamRemotePlay", 63);
+  return 0;
+}
+
 const void* g_steam_remoteplay_vtbl[64] = {
     (const void*)&st_remoteplay_GetSessionCount,  // 0 GetSessionCount
     (const void*)&st_remoteplay_GetSessionID,  // 1 GetSessionID
@@ -14098,6 +20614,55 @@ const void* g_steam_remoteplay_vtbl[64] = {
     (const void*)&st_remoteplay_SetMousePosition,  // 12 SetMousePosition
     (const void*)&st_remoteplay_CreateMouseCursor,  // 13 CreateMouseCursor
     (const void*)&st_remoteplay_SetMouseCursor,  // 14 SetMouseCursor
+    (const void*)&steam_unset_remoteplay_15,  // 15 unset
+    (const void*)&steam_unset_remoteplay_16,  // 16 unset
+    (const void*)&steam_unset_remoteplay_17,  // 17 unset
+    (const void*)&steam_unset_remoteplay_18,  // 18 unset
+    (const void*)&steam_unset_remoteplay_19,  // 19 unset
+    (const void*)&steam_unset_remoteplay_20,  // 20 unset
+    (const void*)&steam_unset_remoteplay_21,  // 21 unset
+    (const void*)&steam_unset_remoteplay_22,  // 22 unset
+    (const void*)&steam_unset_remoteplay_23,  // 23 unset
+    (const void*)&steam_unset_remoteplay_24,  // 24 unset
+    (const void*)&steam_unset_remoteplay_25,  // 25 unset
+    (const void*)&steam_unset_remoteplay_26,  // 26 unset
+    (const void*)&steam_unset_remoteplay_27,  // 27 unset
+    (const void*)&steam_unset_remoteplay_28,  // 28 unset
+    (const void*)&steam_unset_remoteplay_29,  // 29 unset
+    (const void*)&steam_unset_remoteplay_30,  // 30 unset
+    (const void*)&steam_unset_remoteplay_31,  // 31 unset
+    (const void*)&steam_unset_remoteplay_32,  // 32 unset
+    (const void*)&steam_unset_remoteplay_33,  // 33 unset
+    (const void*)&steam_unset_remoteplay_34,  // 34 unset
+    (const void*)&steam_unset_remoteplay_35,  // 35 unset
+    (const void*)&steam_unset_remoteplay_36,  // 36 unset
+    (const void*)&steam_unset_remoteplay_37,  // 37 unset
+    (const void*)&steam_unset_remoteplay_38,  // 38 unset
+    (const void*)&steam_unset_remoteplay_39,  // 39 unset
+    (const void*)&steam_unset_remoteplay_40,  // 40 unset
+    (const void*)&steam_unset_remoteplay_41,  // 41 unset
+    (const void*)&steam_unset_remoteplay_42,  // 42 unset
+    (const void*)&steam_unset_remoteplay_43,  // 43 unset
+    (const void*)&steam_unset_remoteplay_44,  // 44 unset
+    (const void*)&steam_unset_remoteplay_45,  // 45 unset
+    (const void*)&steam_unset_remoteplay_46,  // 46 unset
+    (const void*)&steam_unset_remoteplay_47,  // 47 unset
+    (const void*)&steam_unset_remoteplay_48,  // 48 unset
+    (const void*)&steam_unset_remoteplay_49,  // 49 unset
+    (const void*)&steam_unset_remoteplay_50,  // 50 unset
+    (const void*)&steam_unset_remoteplay_51,  // 51 unset
+    (const void*)&steam_unset_remoteplay_52,  // 52 unset
+    (const void*)&steam_unset_remoteplay_53,  // 53 unset
+    (const void*)&steam_unset_remoteplay_54,  // 54 unset
+    (const void*)&steam_unset_remoteplay_55,  // 55 unset
+    (const void*)&steam_unset_remoteplay_56,  // 56 unset
+    (const void*)&steam_unset_remoteplay_57,  // 57 unset
+    (const void*)&steam_unset_remoteplay_58,  // 58 unset
+    (const void*)&steam_unset_remoteplay_59,  // 59 unset
+    (const void*)&steam_unset_remoteplay_60,  // 60 unset
+    (const void*)&steam_unset_remoteplay_61,  // 61 unset
+    (const void*)&steam_unset_remoteplay_62,  // 62 unset
+    (const void*)&steam_unset_remoteplay_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_remoteplay_obj = {g_steam_remoteplay_vtbl};
@@ -14105,6 +20670,296 @@ fake_steam_iface g_steam_remoteplay_obj = {g_steam_remoteplay_vtbl};
 // ISteamNetworkingMessages (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_netmsg_6(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 6);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_7(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 7);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_8(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 8);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netmsg_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingMessages", 63);
+  return 0;
+}
+
 const void* g_steam_netmsg_vtbl[64] = {
     (const void*)&st_netmsg_SendMessageToUser,  // 0 SendMessageToUser
     (const void*)&st_netmsg_ReceiveMessagesOnChannel,  // 1 ReceiveMessagesOnChannel
@@ -14112,6 +20967,64 @@ const void* g_steam_netmsg_vtbl[64] = {
     (const void*)&st_netmsg_CloseSessionWithUser,  // 3 CloseSessionWithUser
     (const void*)&st_netmsg_CloseChannelWithUser,  // 4 CloseChannelWithUser
     (const void*)&st_netmsg_GetSessionConnectionInfo,  // 5 GetSessionConnectionInfo
+    (const void*)&steam_unset_netmsg_6,  // 6 unset
+    (const void*)&steam_unset_netmsg_7,  // 7 unset
+    (const void*)&steam_unset_netmsg_8,  // 8 unset
+    (const void*)&steam_unset_netmsg_9,  // 9 unset
+    (const void*)&steam_unset_netmsg_10,  // 10 unset
+    (const void*)&steam_unset_netmsg_11,  // 11 unset
+    (const void*)&steam_unset_netmsg_12,  // 12 unset
+    (const void*)&steam_unset_netmsg_13,  // 13 unset
+    (const void*)&steam_unset_netmsg_14,  // 14 unset
+    (const void*)&steam_unset_netmsg_15,  // 15 unset
+    (const void*)&steam_unset_netmsg_16,  // 16 unset
+    (const void*)&steam_unset_netmsg_17,  // 17 unset
+    (const void*)&steam_unset_netmsg_18,  // 18 unset
+    (const void*)&steam_unset_netmsg_19,  // 19 unset
+    (const void*)&steam_unset_netmsg_20,  // 20 unset
+    (const void*)&steam_unset_netmsg_21,  // 21 unset
+    (const void*)&steam_unset_netmsg_22,  // 22 unset
+    (const void*)&steam_unset_netmsg_23,  // 23 unset
+    (const void*)&steam_unset_netmsg_24,  // 24 unset
+    (const void*)&steam_unset_netmsg_25,  // 25 unset
+    (const void*)&steam_unset_netmsg_26,  // 26 unset
+    (const void*)&steam_unset_netmsg_27,  // 27 unset
+    (const void*)&steam_unset_netmsg_28,  // 28 unset
+    (const void*)&steam_unset_netmsg_29,  // 29 unset
+    (const void*)&steam_unset_netmsg_30,  // 30 unset
+    (const void*)&steam_unset_netmsg_31,  // 31 unset
+    (const void*)&steam_unset_netmsg_32,  // 32 unset
+    (const void*)&steam_unset_netmsg_33,  // 33 unset
+    (const void*)&steam_unset_netmsg_34,  // 34 unset
+    (const void*)&steam_unset_netmsg_35,  // 35 unset
+    (const void*)&steam_unset_netmsg_36,  // 36 unset
+    (const void*)&steam_unset_netmsg_37,  // 37 unset
+    (const void*)&steam_unset_netmsg_38,  // 38 unset
+    (const void*)&steam_unset_netmsg_39,  // 39 unset
+    (const void*)&steam_unset_netmsg_40,  // 40 unset
+    (const void*)&steam_unset_netmsg_41,  // 41 unset
+    (const void*)&steam_unset_netmsg_42,  // 42 unset
+    (const void*)&steam_unset_netmsg_43,  // 43 unset
+    (const void*)&steam_unset_netmsg_44,  // 44 unset
+    (const void*)&steam_unset_netmsg_45,  // 45 unset
+    (const void*)&steam_unset_netmsg_46,  // 46 unset
+    (const void*)&steam_unset_netmsg_47,  // 47 unset
+    (const void*)&steam_unset_netmsg_48,  // 48 unset
+    (const void*)&steam_unset_netmsg_49,  // 49 unset
+    (const void*)&steam_unset_netmsg_50,  // 50 unset
+    (const void*)&steam_unset_netmsg_51,  // 51 unset
+    (const void*)&steam_unset_netmsg_52,  // 52 unset
+    (const void*)&steam_unset_netmsg_53,  // 53 unset
+    (const void*)&steam_unset_netmsg_54,  // 54 unset
+    (const void*)&steam_unset_netmsg_55,  // 55 unset
+    (const void*)&steam_unset_netmsg_56,  // 56 unset
+    (const void*)&steam_unset_netmsg_57,  // 57 unset
+    (const void*)&steam_unset_netmsg_58,  // 58 unset
+    (const void*)&steam_unset_netmsg_59,  // 59 unset
+    (const void*)&steam_unset_netmsg_60,  // 60 unset
+    (const void*)&steam_unset_netmsg_61,  // 61 unset
+    (const void*)&steam_unset_netmsg_62,  // 62 unset
+    (const void*)&steam_unset_netmsg_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_netmsg_obj = {g_steam_netmsg_vtbl};
@@ -14119,6 +21032,91 @@ fake_steam_iface g_steam_netmsg_obj = {g_steam_netmsg_vtbl};
 // ISteamNetworkingSockets (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_netsock_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netsock_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingSockets", 63);
+  return 0;
+}
+
 const void* g_steam_netsock_vtbl[64] = {
     (const void*)&st_netsock_CreateListenSocketIP,  // 0 CreateListenSocketIP
     (const void*)&st_netsock_ConnectByIPAddress,  // 1 ConnectByIPAddress
@@ -14167,6 +21165,23 @@ const void* g_steam_netsock_vtbl[64] = {
     (const void*)&st_netsock_CreateListenSocketP2PFakeIP,  // 44 CreateListenSocketP2PFakeIP
     (const void*)&st_netsock_GetRemoteFakeIPForConnection,  // 45 GetRemoteFakeIPForConnection
     (const void*)&st_netsock_CreateFakeUDPPort,  // 46 CreateFakeUDPPort
+    (const void*)&steam_unset_netsock_47,  // 47 unset
+    (const void*)&steam_unset_netsock_48,  // 48 unset
+    (const void*)&steam_unset_netsock_49,  // 49 unset
+    (const void*)&steam_unset_netsock_50,  // 50 unset
+    (const void*)&steam_unset_netsock_51,  // 51 unset
+    (const void*)&steam_unset_netsock_52,  // 52 unset
+    (const void*)&steam_unset_netsock_53,  // 53 unset
+    (const void*)&steam_unset_netsock_54,  // 54 unset
+    (const void*)&steam_unset_netsock_55,  // 55 unset
+    (const void*)&steam_unset_netsock_56,  // 56 unset
+    (const void*)&steam_unset_netsock_57,  // 57 unset
+    (const void*)&steam_unset_netsock_58,  // 58 unset
+    (const void*)&steam_unset_netsock_59,  // 59 unset
+    (const void*)&steam_unset_netsock_60,  // 60 unset
+    (const void*)&steam_unset_netsock_61,  // 61 unset
+    (const void*)&steam_unset_netsock_62,  // 62 unset
+    (const void*)&steam_unset_netsock_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_netsock_obj = {g_steam_netsock_vtbl};
@@ -14174,6 +21189,201 @@ fake_steam_iface g_steam_netsock_obj = {g_steam_netsock_vtbl};
 // ISteamNetworkingUtils (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_netutils_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_netutils_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamNetworkingUtils", 63);
+  return 0;
+}
+
 const void* g_steam_netutils_vtbl[64] = {
     (const void*)&st_netutils_AllocateMessage,  // 0 AllocateMessage
     (const void*)&st_netutils_GetRelayNetworkStatus,  // 1 GetRelayNetworkStatus
@@ -14200,6 +21410,45 @@ const void* g_steam_netutils_vtbl[64] = {
     (const void*)&st_netutils_SteamNetworkingIPAddr_GetFakeIPType,  // 22 SteamNetworkingIPAddr_GetFakeIPType
     (const void*)&st_netutils_SteamNetworkingIdentity_ToString,  // 23 SteamNetworkingIdentity_ToString
     (const void*)&st_netutils_SteamNetworkingIdentity_ParseString,  // 24 SteamNetworkingIdentity_ParseString
+    (const void*)&steam_unset_netutils_25,  // 25 unset
+    (const void*)&steam_unset_netutils_26,  // 26 unset
+    (const void*)&steam_unset_netutils_27,  // 27 unset
+    (const void*)&steam_unset_netutils_28,  // 28 unset
+    (const void*)&steam_unset_netutils_29,  // 29 unset
+    (const void*)&steam_unset_netutils_30,  // 30 unset
+    (const void*)&steam_unset_netutils_31,  // 31 unset
+    (const void*)&steam_unset_netutils_32,  // 32 unset
+    (const void*)&steam_unset_netutils_33,  // 33 unset
+    (const void*)&steam_unset_netutils_34,  // 34 unset
+    (const void*)&steam_unset_netutils_35,  // 35 unset
+    (const void*)&steam_unset_netutils_36,  // 36 unset
+    (const void*)&steam_unset_netutils_37,  // 37 unset
+    (const void*)&steam_unset_netutils_38,  // 38 unset
+    (const void*)&steam_unset_netutils_39,  // 39 unset
+    (const void*)&steam_unset_netutils_40,  // 40 unset
+    (const void*)&steam_unset_netutils_41,  // 41 unset
+    (const void*)&steam_unset_netutils_42,  // 42 unset
+    (const void*)&steam_unset_netutils_43,  // 43 unset
+    (const void*)&steam_unset_netutils_44,  // 44 unset
+    (const void*)&steam_unset_netutils_45,  // 45 unset
+    (const void*)&steam_unset_netutils_46,  // 46 unset
+    (const void*)&steam_unset_netutils_47,  // 47 unset
+    (const void*)&steam_unset_netutils_48,  // 48 unset
+    (const void*)&steam_unset_netutils_49,  // 49 unset
+    (const void*)&steam_unset_netutils_50,  // 50 unset
+    (const void*)&steam_unset_netutils_51,  // 51 unset
+    (const void*)&steam_unset_netutils_52,  // 52 unset
+    (const void*)&steam_unset_netutils_53,  // 53 unset
+    (const void*)&steam_unset_netutils_54,  // 54 unset
+    (const void*)&steam_unset_netutils_55,  // 55 unset
+    (const void*)&steam_unset_netutils_56,  // 56 unset
+    (const void*)&steam_unset_netutils_57,  // 57 unset
+    (const void*)&steam_unset_netutils_58,  // 58 unset
+    (const void*)&steam_unset_netutils_59,  // 59 unset
+    (const void*)&steam_unset_netutils_60,  // 60 unset
+    (const void*)&steam_unset_netutils_61,  // 61 unset
+    (const void*)&steam_unset_netutils_62,  // 62 unset
+    (const void*)&steam_unset_netutils_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_netutils_obj = {g_steam_netutils_vtbl};
@@ -14207,6 +21456,276 @@ fake_steam_iface g_steam_netutils_obj = {g_steam_netutils_vtbl};
 // ISteamGameServerStats (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_gsstats_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gsstats_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameServerStats", 63);
+  return 0;
+}
+
 const void* g_steam_gsstats_vtbl[64] = {
     (const void*)&st_gsstats_RequestUserStats,  // 0 RequestUserStats
     (const void*)&st_gsstats_GetUserStat,  // 1 GetUserStat
@@ -14218,6 +21737,60 @@ const void* g_steam_gsstats_vtbl[64] = {
     (const void*)&st_gsstats_SetUserAchievement,  // 7 SetUserAchievement
     (const void*)&st_gsstats_ClearUserAchievement,  // 8 ClearUserAchievement
     (const void*)&st_gsstats_StoreUserStats,  // 9 StoreUserStats
+    (const void*)&steam_unset_gsstats_10,  // 10 unset
+    (const void*)&steam_unset_gsstats_11,  // 11 unset
+    (const void*)&steam_unset_gsstats_12,  // 12 unset
+    (const void*)&steam_unset_gsstats_13,  // 13 unset
+    (const void*)&steam_unset_gsstats_14,  // 14 unset
+    (const void*)&steam_unset_gsstats_15,  // 15 unset
+    (const void*)&steam_unset_gsstats_16,  // 16 unset
+    (const void*)&steam_unset_gsstats_17,  // 17 unset
+    (const void*)&steam_unset_gsstats_18,  // 18 unset
+    (const void*)&steam_unset_gsstats_19,  // 19 unset
+    (const void*)&steam_unset_gsstats_20,  // 20 unset
+    (const void*)&steam_unset_gsstats_21,  // 21 unset
+    (const void*)&steam_unset_gsstats_22,  // 22 unset
+    (const void*)&steam_unset_gsstats_23,  // 23 unset
+    (const void*)&steam_unset_gsstats_24,  // 24 unset
+    (const void*)&steam_unset_gsstats_25,  // 25 unset
+    (const void*)&steam_unset_gsstats_26,  // 26 unset
+    (const void*)&steam_unset_gsstats_27,  // 27 unset
+    (const void*)&steam_unset_gsstats_28,  // 28 unset
+    (const void*)&steam_unset_gsstats_29,  // 29 unset
+    (const void*)&steam_unset_gsstats_30,  // 30 unset
+    (const void*)&steam_unset_gsstats_31,  // 31 unset
+    (const void*)&steam_unset_gsstats_32,  // 32 unset
+    (const void*)&steam_unset_gsstats_33,  // 33 unset
+    (const void*)&steam_unset_gsstats_34,  // 34 unset
+    (const void*)&steam_unset_gsstats_35,  // 35 unset
+    (const void*)&steam_unset_gsstats_36,  // 36 unset
+    (const void*)&steam_unset_gsstats_37,  // 37 unset
+    (const void*)&steam_unset_gsstats_38,  // 38 unset
+    (const void*)&steam_unset_gsstats_39,  // 39 unset
+    (const void*)&steam_unset_gsstats_40,  // 40 unset
+    (const void*)&steam_unset_gsstats_41,  // 41 unset
+    (const void*)&steam_unset_gsstats_42,  // 42 unset
+    (const void*)&steam_unset_gsstats_43,  // 43 unset
+    (const void*)&steam_unset_gsstats_44,  // 44 unset
+    (const void*)&steam_unset_gsstats_45,  // 45 unset
+    (const void*)&steam_unset_gsstats_46,  // 46 unset
+    (const void*)&steam_unset_gsstats_47,  // 47 unset
+    (const void*)&steam_unset_gsstats_48,  // 48 unset
+    (const void*)&steam_unset_gsstats_49,  // 49 unset
+    (const void*)&steam_unset_gsstats_50,  // 50 unset
+    (const void*)&steam_unset_gsstats_51,  // 51 unset
+    (const void*)&steam_unset_gsstats_52,  // 52 unset
+    (const void*)&steam_unset_gsstats_53,  // 53 unset
+    (const void*)&steam_unset_gsstats_54,  // 54 unset
+    (const void*)&steam_unset_gsstats_55,  // 55 unset
+    (const void*)&steam_unset_gsstats_56,  // 56 unset
+    (const void*)&steam_unset_gsstats_57,  // 57 unset
+    (const void*)&steam_unset_gsstats_58,  // 58 unset
+    (const void*)&steam_unset_gsstats_59,  // 59 unset
+    (const void*)&steam_unset_gsstats_60,  // 60 unset
+    (const void*)&steam_unset_gsstats_61,  // 61 unset
+    (const void*)&steam_unset_gsstats_62,  // 62 unset
+    (const void*)&steam_unset_gsstats_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_gsstats_obj = {g_steam_gsstats_vtbl};
@@ -14225,10 +21798,376 @@ fake_steam_iface g_steam_gsstats_obj = {g_steam_gsstats_vtbl};
 // ISteamGameCoordinator (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_3(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 3);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_4(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 4);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_5(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 5);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_6(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 6);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_7(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 7);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_8(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 8);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_gamecoord_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamGameCoordinator", 63);
+  return 0;
+}
+
 const void* g_steam_gamecoord_vtbl[64] = {
     (const void*)&st_gamecoord_SendMessage,  // 0 SendMessage
     (const void*)&st_gamecoord_IsMessageAvailable,  // 1 IsMessageAvailable
     (const void*)&st_gamecoord_RetrieveMessage,  // 2 RetrieveMessage
+    (const void*)&steam_unset_gamecoord_3,  // 3 unset
+    (const void*)&steam_unset_gamecoord_4,  // 4 unset
+    (const void*)&steam_unset_gamecoord_5,  // 5 unset
+    (const void*)&steam_unset_gamecoord_6,  // 6 unset
+    (const void*)&steam_unset_gamecoord_7,  // 7 unset
+    (const void*)&steam_unset_gamecoord_8,  // 8 unset
+    (const void*)&steam_unset_gamecoord_9,  // 9 unset
+    (const void*)&steam_unset_gamecoord_10,  // 10 unset
+    (const void*)&steam_unset_gamecoord_11,  // 11 unset
+    (const void*)&steam_unset_gamecoord_12,  // 12 unset
+    (const void*)&steam_unset_gamecoord_13,  // 13 unset
+    (const void*)&steam_unset_gamecoord_14,  // 14 unset
+    (const void*)&steam_unset_gamecoord_15,  // 15 unset
+    (const void*)&steam_unset_gamecoord_16,  // 16 unset
+    (const void*)&steam_unset_gamecoord_17,  // 17 unset
+    (const void*)&steam_unset_gamecoord_18,  // 18 unset
+    (const void*)&steam_unset_gamecoord_19,  // 19 unset
+    (const void*)&steam_unset_gamecoord_20,  // 20 unset
+    (const void*)&steam_unset_gamecoord_21,  // 21 unset
+    (const void*)&steam_unset_gamecoord_22,  // 22 unset
+    (const void*)&steam_unset_gamecoord_23,  // 23 unset
+    (const void*)&steam_unset_gamecoord_24,  // 24 unset
+    (const void*)&steam_unset_gamecoord_25,  // 25 unset
+    (const void*)&steam_unset_gamecoord_26,  // 26 unset
+    (const void*)&steam_unset_gamecoord_27,  // 27 unset
+    (const void*)&steam_unset_gamecoord_28,  // 28 unset
+    (const void*)&steam_unset_gamecoord_29,  // 29 unset
+    (const void*)&steam_unset_gamecoord_30,  // 30 unset
+    (const void*)&steam_unset_gamecoord_31,  // 31 unset
+    (const void*)&steam_unset_gamecoord_32,  // 32 unset
+    (const void*)&steam_unset_gamecoord_33,  // 33 unset
+    (const void*)&steam_unset_gamecoord_34,  // 34 unset
+    (const void*)&steam_unset_gamecoord_35,  // 35 unset
+    (const void*)&steam_unset_gamecoord_36,  // 36 unset
+    (const void*)&steam_unset_gamecoord_37,  // 37 unset
+    (const void*)&steam_unset_gamecoord_38,  // 38 unset
+    (const void*)&steam_unset_gamecoord_39,  // 39 unset
+    (const void*)&steam_unset_gamecoord_40,  // 40 unset
+    (const void*)&steam_unset_gamecoord_41,  // 41 unset
+    (const void*)&steam_unset_gamecoord_42,  // 42 unset
+    (const void*)&steam_unset_gamecoord_43,  // 43 unset
+    (const void*)&steam_unset_gamecoord_44,  // 44 unset
+    (const void*)&steam_unset_gamecoord_45,  // 45 unset
+    (const void*)&steam_unset_gamecoord_46,  // 46 unset
+    (const void*)&steam_unset_gamecoord_47,  // 47 unset
+    (const void*)&steam_unset_gamecoord_48,  // 48 unset
+    (const void*)&steam_unset_gamecoord_49,  // 49 unset
+    (const void*)&steam_unset_gamecoord_50,  // 50 unset
+    (const void*)&steam_unset_gamecoord_51,  // 51 unset
+    (const void*)&steam_unset_gamecoord_52,  // 52 unset
+    (const void*)&steam_unset_gamecoord_53,  // 53 unset
+    (const void*)&steam_unset_gamecoord_54,  // 54 unset
+    (const void*)&steam_unset_gamecoord_55,  // 55 unset
+    (const void*)&steam_unset_gamecoord_56,  // 56 unset
+    (const void*)&steam_unset_gamecoord_57,  // 57 unset
+    (const void*)&steam_unset_gamecoord_58,  // 58 unset
+    (const void*)&steam_unset_gamecoord_59,  // 59 unset
+    (const void*)&steam_unset_gamecoord_60,  // 60 unset
+    (const void*)&steam_unset_gamecoord_61,  // 61 unset
+    (const void*)&steam_unset_gamecoord_62,  // 62 unset
+    (const void*)&steam_unset_gamecoord_63,  // 63 unset
 };
 
 fake_steam_iface g_steam_gamecoord_obj = {g_steam_gamecoord_vtbl};
@@ -14236,6 +22175,86 @@ fake_steam_iface g_steam_gamecoord_obj = {g_steam_gamecoord_vtbl};
 // ISteamInput (SDK 1.62, rebuilt). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_input_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_input_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamInput", 63);
+  return 0;
+}
+
 const void* g_steam_input_vtbl[64] = {
     (const void*)&st_input_Init,  // 0 Init
     (const void*)&st_input_Shutdown,  // 1 Shutdown
@@ -14285,11 +22304,272 @@ const void* g_steam_input_vtbl[64] = {
     (const void*)&st_input_GetRemotePlaySessionID,  // 45 GetRemotePlaySessionID
     (const void*)&st_input_GetSessionInputConfigurationSettings,  // 46 GetSessionInputConfigurationSettings
     (const void*)&st_input_SetDualSenseTriggerEffect,  // 47 SetDualSenseTriggerEffect
+    (const void*)&steam_unset_input_48,  // 48 unset
+    (const void*)&steam_unset_input_49,  // 49 unset
+    (const void*)&steam_unset_input_50,  // 50 unset
+    (const void*)&steam_unset_input_51,  // 51 unset
+    (const void*)&steam_unset_input_52,  // 52 unset
+    (const void*)&steam_unset_input_53,  // 53 unset
+    (const void*)&steam_unset_input_54,  // 54 unset
+    (const void*)&steam_unset_input_55,  // 55 unset
+    (const void*)&steam_unset_input_56,  // 56 unset
+    (const void*)&steam_unset_input_57,  // 57 unset
+    (const void*)&steam_unset_input_58,  // 58 unset
+    (const void*)&steam_unset_input_59,  // 59 unset
+    (const void*)&steam_unset_input_60,  // 60 unset
+    (const void*)&steam_unset_input_61,  // 61 unset
+    (const void*)&steam_unset_input_62,  // 62 unset
+    (const void*)&steam_unset_input_63,  // 63 unset
 };
 
 // ISteamFriends (SDK 1.62, 017 legacy (SetPersonaName at slot 1)). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest
 // 'not available' elsewhere. Never a stub that fakes success.
+static u64 TRT_GUEST_ABI steam_unset_friends017_79(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 79);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_80(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 80);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_81(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 81);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_82(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 82);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_83(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 83);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_84(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 84);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_85(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 85);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_86(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 86);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_87(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 87);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_88(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 88);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_89(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 89);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_90(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 90);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_91(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 91);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_92(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 92);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_93(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 93);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_94(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 94);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_95(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 95);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_96(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 96);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_97(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 97);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_98(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 98);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_99(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 99);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_100(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 100);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_101(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 101);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_102(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 102);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_103(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 103);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_104(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 104);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_105(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 105);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_106(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 106);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_107(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 107);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_108(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 108);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_109(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 109);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_110(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 110);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_111(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 111);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_112(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 112);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_113(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 113);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_114(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 114);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_115(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 115);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_116(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 116);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_117(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 117);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_118(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 118);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_119(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 119);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_120(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 120);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_121(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 121);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_122(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 122);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_123(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 123);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_124(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 124);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_125(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 125);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_126(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 126);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_friends017_127(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamFriends", 127);
+  return 0;
+}
+
 const void* g_steam_friends017_vtbl[128] = {
     (const void*)&st_friends_GetPersonaName,  // 0 GetPersonaName
     (const void*)&st_friends_SetPersonaName,  // 1 SetPersonaName
@@ -14370,7 +22650,870 @@ const void* g_steam_friends017_vtbl[128] = {
     (const void*)&st_friends_BHasEquippedProfileItem,  // 76 BHasEquippedProfileItem
     (const void*)&st_friends_GetProfileItemPropertyString,  // 77 GetProfileItemPropertyString
     (const void*)&st_friends_GetProfileItemPropertyUint,  // 78 GetProfileItemPropertyUint
+    (const void*)&steam_unset_friends017_79,  // 79 unset
+    (const void*)&steam_unset_friends017_80,  // 80 unset
+    (const void*)&steam_unset_friends017_81,  // 81 unset
+    (const void*)&steam_unset_friends017_82,  // 82 unset
+    (const void*)&steam_unset_friends017_83,  // 83 unset
+    (const void*)&steam_unset_friends017_84,  // 84 unset
+    (const void*)&steam_unset_friends017_85,  // 85 unset
+    (const void*)&steam_unset_friends017_86,  // 86 unset
+    (const void*)&steam_unset_friends017_87,  // 87 unset
+    (const void*)&steam_unset_friends017_88,  // 88 unset
+    (const void*)&steam_unset_friends017_89,  // 89 unset
+    (const void*)&steam_unset_friends017_90,  // 90 unset
+    (const void*)&steam_unset_friends017_91,  // 91 unset
+    (const void*)&steam_unset_friends017_92,  // 92 unset
+    (const void*)&steam_unset_friends017_93,  // 93 unset
+    (const void*)&steam_unset_friends017_94,  // 94 unset
+    (const void*)&steam_unset_friends017_95,  // 95 unset
+    (const void*)&steam_unset_friends017_96,  // 96 unset
+    (const void*)&steam_unset_friends017_97,  // 97 unset
+    (const void*)&steam_unset_friends017_98,  // 98 unset
+    (const void*)&steam_unset_friends017_99,  // 99 unset
+    (const void*)&steam_unset_friends017_100,  // 100 unset
+    (const void*)&steam_unset_friends017_101,  // 101 unset
+    (const void*)&steam_unset_friends017_102,  // 102 unset
+    (const void*)&steam_unset_friends017_103,  // 103 unset
+    (const void*)&steam_unset_friends017_104,  // 104 unset
+    (const void*)&steam_unset_friends017_105,  // 105 unset
+    (const void*)&steam_unset_friends017_106,  // 106 unset
+    (const void*)&steam_unset_friends017_107,  // 107 unset
+    (const void*)&steam_unset_friends017_108,  // 108 unset
+    (const void*)&steam_unset_friends017_109,  // 109 unset
+    (const void*)&steam_unset_friends017_110,  // 110 unset
+    (const void*)&steam_unset_friends017_111,  // 111 unset
+    (const void*)&steam_unset_friends017_112,  // 112 unset
+    (const void*)&steam_unset_friends017_113,  // 113 unset
+    (const void*)&steam_unset_friends017_114,  // 114 unset
+    (const void*)&steam_unset_friends017_115,  // 115 unset
+    (const void*)&steam_unset_friends017_116,  // 116 unset
+    (const void*)&steam_unset_friends017_117,  // 117 unset
+    (const void*)&steam_unset_friends017_118,  // 118 unset
+    (const void*)&steam_unset_friends017_119,  // 119 unset
+    (const void*)&steam_unset_friends017_120,  // 120 unset
+    (const void*)&steam_unset_friends017_121,  // 121 unset
+    (const void*)&steam_unset_friends017_122,  // 122 unset
+    (const void*)&steam_unset_friends017_123,  // 123 unset
+    (const void*)&steam_unset_friends017_124,  // 124 unset
+    (const void*)&steam_unset_friends017_125,  // 125 unset
+    (const void*)&steam_unset_friends017_126,  // 126 unset
+    (const void*)&steam_unset_friends017_127,  // 127 unset
 };
 
 fake_steam_iface g_steam_friends017_obj = {g_steam_friends017_vtbl};
+// ---- ISteamTV (SDK 1.3x, SteamTV001) ---------------------------------
+// No backend on this console: each method names itself and answers
+// with the documented offline value (0 / false / empty). Never a
+// fake success.
+
+static int TRT_GUEST_ABI st_tv_IsBroadcasting(void* self, int* pnNumViewers) {
+  (void)self;
+  (void)pnNumViewers;
+  trt_core_log("steam: ISteamTV::IsBroadcasting offline (no user)");
+  if (pnNumViewers) *pnNumViewers = 0;
+  return 0;
+}
+
+static void TRT_GUEST_ABI st_tv_AddBroadcastGameData(void* self, const char* key, const char* value) {
+  (void)self;
+  (void)key; (void)value;
+  trt_core_log("steam: ISteamTV::AddBroadcastGameData offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_tv_RemoveBroadcastGameData(void* self, const char* key) {
+  (void)self;
+  (void)key;
+  trt_core_log("steam: ISteamTV::RemoveBroadcastGameData offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_tv_AddTimelineMarker(void* self, const char* tmpl, int persistent, unsigned char r, unsigned char g, unsigned char b) {
+  (void)self;
+  (void)tmpl; (void)persistent; (void)r; (void)g; (void)b;
+  trt_core_log("steam: ISteamTV::AddTimelineMarker offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_tv_RemoveTimelineMarker(void* self) {
+  (void)self;
+  trt_core_log("steam: ISteamTV::RemoveTimelineMarker offline (no user)");
+}
+
+static u32 TRT_GUEST_ABI st_tv_AddRegion(void* self, const char* el, const char* data, const void* region, int beh) {
+  (void)self;
+  (void)el; (void)data; (void)region; (void)beh;
+  trt_core_log("steam: ISteamTV::AddRegion offline (no user)");
+  return 0;
+}
+
+static void TRT_GUEST_ABI st_tv_RemoveRegion(void* self, u32 handle) {
+  (void)self;
+  (void)handle;
+  trt_core_log("steam: ISteamTV::RemoveRegion offline (no user)");
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_7(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 7);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_8(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 8);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_9(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 9);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_10(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 10);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_11(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 11);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_12(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 12);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_13(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 13);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_tv_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamTV", 63);
+  return 0;
+}
+
+const void* g_steam_tv_vtbl[64] = {
+    (const void*)&st_tv_IsBroadcasting,  // 0 IsBroadcasting
+    (const void*)&st_tv_AddBroadcastGameData,  // 1 AddBroadcastGameData
+    (const void*)&st_tv_RemoveBroadcastGameData,  // 2 RemoveBroadcastGameData
+    (const void*)&st_tv_AddTimelineMarker,  // 3 AddTimelineMarker
+    (const void*)&st_tv_RemoveTimelineMarker,  // 4 RemoveTimelineMarker
+    (const void*)&st_tv_AddRegion,  // 5 AddRegion
+    (const void*)&st_tv_RemoveRegion,  // 6 RemoveRegion
+    (const void*)&steam_unset_tv_7,  // 7 unset
+    (const void*)&steam_unset_tv_8,  // 8 unset
+    (const void*)&steam_unset_tv_9,  // 9 unset
+    (const void*)&steam_unset_tv_10,  // 10 unset
+    (const void*)&steam_unset_tv_11,  // 11 unset
+    (const void*)&steam_unset_tv_12,  // 12 unset
+    (const void*)&steam_unset_tv_13,  // 13 unset
+    (const void*)&steam_unset_tv_14,  // 14 unset
+    (const void*)&steam_unset_tv_15,  // 15 unset
+    (const void*)&steam_unset_tv_16,  // 16 unset
+    (const void*)&steam_unset_tv_17,  // 17 unset
+    (const void*)&steam_unset_tv_18,  // 18 unset
+    (const void*)&steam_unset_tv_19,  // 19 unset
+    (const void*)&steam_unset_tv_20,  // 20 unset
+    (const void*)&steam_unset_tv_21,  // 21 unset
+    (const void*)&steam_unset_tv_22,  // 22 unset
+    (const void*)&steam_unset_tv_23,  // 23 unset
+    (const void*)&steam_unset_tv_24,  // 24 unset
+    (const void*)&steam_unset_tv_25,  // 25 unset
+    (const void*)&steam_unset_tv_26,  // 26 unset
+    (const void*)&steam_unset_tv_27,  // 27 unset
+    (const void*)&steam_unset_tv_28,  // 28 unset
+    (const void*)&steam_unset_tv_29,  // 29 unset
+    (const void*)&steam_unset_tv_30,  // 30 unset
+    (const void*)&steam_unset_tv_31,  // 31 unset
+    (const void*)&steam_unset_tv_32,  // 32 unset
+    (const void*)&steam_unset_tv_33,  // 33 unset
+    (const void*)&steam_unset_tv_34,  // 34 unset
+    (const void*)&steam_unset_tv_35,  // 35 unset
+    (const void*)&steam_unset_tv_36,  // 36 unset
+    (const void*)&steam_unset_tv_37,  // 37 unset
+    (const void*)&steam_unset_tv_38,  // 38 unset
+    (const void*)&steam_unset_tv_39,  // 39 unset
+    (const void*)&steam_unset_tv_40,  // 40 unset
+    (const void*)&steam_unset_tv_41,  // 41 unset
+    (const void*)&steam_unset_tv_42,  // 42 unset
+    (const void*)&steam_unset_tv_43,  // 43 unset
+    (const void*)&steam_unset_tv_44,  // 44 unset
+    (const void*)&steam_unset_tv_45,  // 45 unset
+    (const void*)&steam_unset_tv_46,  // 46 unset
+    (const void*)&steam_unset_tv_47,  // 47 unset
+    (const void*)&steam_unset_tv_48,  // 48 unset
+    (const void*)&steam_unset_tv_49,  // 49 unset
+    (const void*)&steam_unset_tv_50,  // 50 unset
+    (const void*)&steam_unset_tv_51,  // 51 unset
+    (const void*)&steam_unset_tv_52,  // 52 unset
+    (const void*)&steam_unset_tv_53,  // 53 unset
+    (const void*)&steam_unset_tv_54,  // 54 unset
+    (const void*)&steam_unset_tv_55,  // 55 unset
+    (const void*)&steam_unset_tv_56,  // 56 unset
+    (const void*)&steam_unset_tv_57,  // 57 unset
+    (const void*)&steam_unset_tv_58,  // 58 unset
+    (const void*)&steam_unset_tv_59,  // 59 unset
+    (const void*)&steam_unset_tv_60,  // 60 unset
+    (const void*)&steam_unset_tv_61,  // 61 unset
+    (const void*)&steam_unset_tv_62,  // 62 unset
+    (const void*)&steam_unset_tv_63,  // 63 unset
+};
+
+fake_steam_iface g_steam_tv_obj = {g_steam_tv_vtbl};
+// ---- ISteamMasterServerUpdater (SteamMasterserverUpdater001, legacy) ---------------------------------
+// No backend on this console: each method names itself and answers
+// with the documented offline value (0 / false / empty). Never a
+// fake success.
+
+static void TRT_GUEST_ABI st_msu_SetActive(void* self, int active) {
+  (void)self;
+  (void)active;
+  trt_core_log("steam: ISteamMasterServerUpdater::SetActive offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_msu_SetHeartbeatInterval(void* self, int interval) {
+  (void)self;
+  (void)interval;
+  trt_core_log("steam: ISteamMasterServerUpdater::SetHeartbeatInterval offline (no user)");
+}
+
+static int TRT_GUEST_ABI st_msu_HandleIncomingPacket(void* self, const void* data, int cb, u32 ip, u16 port) {
+  (void)self;
+  (void)data; (void)cb; (void)ip; (void)port;
+  trt_core_log("steam: ISteamMasterServerUpdater::HandleIncomingPacket offline (no user)");
+  return 0;
+}
+
+static int TRT_GUEST_ABI st_msu_GetNextOutgoingPacket(void* self, void* out, int cbmax, u32* ip, u16* port) {
+  (void)self;
+  (void)out; (void)cbmax; (void)ip; (void)port;
+  trt_core_log("steam: ISteamMasterServerUpdater::GetNextOutgoingPacket offline (no user)");
+  if (ip) *ip = 0;
+  if (port) *port = 0;
+  return 0;
+}
+
+static void TRT_GUEST_ABI st_msu_SetBasicServerData(void* self, u32 ip, u16 game_port, u16 query_port, u32 flags, u32 appid, const char* version) {
+  (void)self;
+  (void)ip; (void)game_port; (void)query_port; (void)flags; (void)appid; (void)version;
+  trt_core_log("steam: ISteamMasterServerUpdater::SetBasicServerData offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_msu_ClearAllKeyValues(void* self) {
+  (void)self;
+  trt_core_log("steam: ISteamMasterServerUpdater::ClearAllKeyValues offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_msu_SetKeyValue(void* self, const char* key, const char* value) {
+  (void)self;
+  (void)key; (void)value;
+  trt_core_log("steam: ISteamMasterServerUpdater::SetKeyValue offline (no user)");
+}
+
+static void TRT_GUEST_ABI st_msu_NotifyShutdown(void* self) {
+  (void)self;
+  trt_core_log("steam: ISteamMasterServerUpdater::NotifyShutdown offline (no user)");
+}
+
+static int TRT_GUEST_ABI st_msu_WasRestartRequested(void* self) {
+  (void)self;
+  trt_core_log("steam: ISteamMasterServerUpdater::WasRestartRequested offline (no user)");
+  return 0;
+}
+
+static void TRT_GUEST_ABI st_msu_ForceHeartbeat(void* self) {
+  (void)self;
+  trt_core_log("steam: ISteamMasterServerUpdater::ForceHeartbeat offline (no user)");
+}
+
+static int TRT_GUEST_ABI st_msu_AddMasterServer(void* self, const char* addr) {
+  (void)self;
+  (void)addr;
+  trt_core_log("steam: ISteamMasterServerUpdater::AddMasterServer offline (no user)");
+  return 0;
+}
+
+static int TRT_GUEST_ABI st_msu_RemoveMasterServer(void* self, const char* addr) {
+  (void)self;
+  (void)addr;
+  trt_core_log("steam: ISteamMasterServerUpdater::RemoveMasterServer offline (no user)");
+  return 0;
+}
+
+static int TRT_GUEST_ABI st_msu_GetNumMasterServers(void* self) {
+  (void)self;
+  trt_core_log("steam: ISteamMasterServerUpdater::GetNumMasterServers offline (no user)");
+  return 0;
+}
+
+static int TRT_GUEST_ABI st_msu_GetMasterServerAddress(void* self, int idx, char* out, int cap) {
+  (void)self;
+  (void)idx; (void)out; (void)cap;
+  trt_core_log("steam: ISteamMasterServerUpdater::GetMasterServerAddress offline (no user)");
+  if (out && cap > 0) out[0] = '\0';
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_14(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 14);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_15(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 15);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_16(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 16);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_17(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 17);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_18(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 18);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_19(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 19);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_20(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 20);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_21(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 21);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_22(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 22);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_23(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 23);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_24(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 24);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_25(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 25);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_26(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 26);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_27(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 27);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_28(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 28);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_29(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 29);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_30(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 30);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_31(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 31);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_32(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 32);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_33(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 33);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_34(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 34);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_35(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 35);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_36(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 36);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_37(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 37);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_38(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 38);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_39(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 39);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_40(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 40);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_41(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 41);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_42(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 42);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_43(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 43);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_44(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 44);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_45(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 45);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_46(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 46);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_47(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 47);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_48(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 48);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_49(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 49);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_50(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 50);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_51(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 51);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_52(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 52);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_53(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 53);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_54(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 54);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_55(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 55);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_56(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 56);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_57(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 57);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_58(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 58);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_59(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 59);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_60(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 60);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_61(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 61);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_62(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 62);
+  return 0;
+}
+
+static u64 TRT_GUEST_ABI steam_unset_msu_63(void*, u64, u64, u64) {
+  steam_unset_slot_log("ISteamMasterServerUpdater", 63);
+  return 0;
+}
+
+const void* g_steam_msu_vtbl[64] = {
+    (const void*)&st_msu_SetActive,  // 0 SetActive
+    (const void*)&st_msu_SetHeartbeatInterval,  // 1 SetHeartbeatInterval
+    (const void*)&st_msu_HandleIncomingPacket,  // 2 HandleIncomingPacket
+    (const void*)&st_msu_GetNextOutgoingPacket,  // 3 GetNextOutgoingPacket
+    (const void*)&st_msu_SetBasicServerData,  // 4 SetBasicServerData
+    (const void*)&st_msu_ClearAllKeyValues,  // 5 ClearAllKeyValues
+    (const void*)&st_msu_SetKeyValue,  // 6 SetKeyValue
+    (const void*)&st_msu_NotifyShutdown,  // 7 NotifyShutdown
+    (const void*)&st_msu_WasRestartRequested,  // 8 WasRestartRequested
+    (const void*)&st_msu_ForceHeartbeat,  // 9 ForceHeartbeat
+    (const void*)&st_msu_AddMasterServer,  // 10 AddMasterServer
+    (const void*)&st_msu_RemoveMasterServer,  // 11 RemoveMasterServer
+    (const void*)&st_msu_GetNumMasterServers,  // 12 GetNumMasterServers
+    (const void*)&st_msu_GetMasterServerAddress,  // 13 GetMasterServerAddress
+    (const void*)&steam_unset_msu_14,  // 14 unset
+    (const void*)&steam_unset_msu_15,  // 15 unset
+    (const void*)&steam_unset_msu_16,  // 16 unset
+    (const void*)&steam_unset_msu_17,  // 17 unset
+    (const void*)&steam_unset_msu_18,  // 18 unset
+    (const void*)&steam_unset_msu_19,  // 19 unset
+    (const void*)&steam_unset_msu_20,  // 20 unset
+    (const void*)&steam_unset_msu_21,  // 21 unset
+    (const void*)&steam_unset_msu_22,  // 22 unset
+    (const void*)&steam_unset_msu_23,  // 23 unset
+    (const void*)&steam_unset_msu_24,  // 24 unset
+    (const void*)&steam_unset_msu_25,  // 25 unset
+    (const void*)&steam_unset_msu_26,  // 26 unset
+    (const void*)&steam_unset_msu_27,  // 27 unset
+    (const void*)&steam_unset_msu_28,  // 28 unset
+    (const void*)&steam_unset_msu_29,  // 29 unset
+    (const void*)&steam_unset_msu_30,  // 30 unset
+    (const void*)&steam_unset_msu_31,  // 31 unset
+    (const void*)&steam_unset_msu_32,  // 32 unset
+    (const void*)&steam_unset_msu_33,  // 33 unset
+    (const void*)&steam_unset_msu_34,  // 34 unset
+    (const void*)&steam_unset_msu_35,  // 35 unset
+    (const void*)&steam_unset_msu_36,  // 36 unset
+    (const void*)&steam_unset_msu_37,  // 37 unset
+    (const void*)&steam_unset_msu_38,  // 38 unset
+    (const void*)&steam_unset_msu_39,  // 39 unset
+    (const void*)&steam_unset_msu_40,  // 40 unset
+    (const void*)&steam_unset_msu_41,  // 41 unset
+    (const void*)&steam_unset_msu_42,  // 42 unset
+    (const void*)&steam_unset_msu_43,  // 43 unset
+    (const void*)&steam_unset_msu_44,  // 44 unset
+    (const void*)&steam_unset_msu_45,  // 45 unset
+    (const void*)&steam_unset_msu_46,  // 46 unset
+    (const void*)&steam_unset_msu_47,  // 47 unset
+    (const void*)&steam_unset_msu_48,  // 48 unset
+    (const void*)&steam_unset_msu_49,  // 49 unset
+    (const void*)&steam_unset_msu_50,  // 50 unset
+    (const void*)&steam_unset_msu_51,  // 51 unset
+    (const void*)&steam_unset_msu_52,  // 52 unset
+    (const void*)&steam_unset_msu_53,  // 53 unset
+    (const void*)&steam_unset_msu_54,  // 54 unset
+    (const void*)&steam_unset_msu_55,  // 55 unset
+    (const void*)&steam_unset_msu_56,  // 56 unset
+    (const void*)&steam_unset_msu_57,  // 57 unset
+    (const void*)&steam_unset_msu_58,  // 58 unset
+    (const void*)&steam_unset_msu_59,  // 59 unset
+    (const void*)&steam_unset_msu_60,  // 60 unset
+    (const void*)&steam_unset_msu_61,  // 61 unset
+    (const void*)&steam_unset_msu_62,  // 62 unset
+    (const void*)&steam_unset_msu_63,  // 63 unset
+};
+
+fake_steam_iface g_steam_msu_obj = {g_steam_msu_vtbl};
 } // extern "C"

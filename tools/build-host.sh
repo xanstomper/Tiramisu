@@ -102,7 +102,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/trt/bridge_wininet.cpp src/trt/bridge_urlmon.cpp src/trt/net_http.cpp src/trt/bridge_winhttp.cpp src/trt/bridge_psapi.cpp src/trt/bridge_iphlpapi.cpp src/trt/bridge_imm32.cpp src/trt/bridge_crypt32.cpp src/trt/bridge_prng.cpp src/trt/bridge_dbghelp.cpp \
   src/trt/bridge_ntdll.cpp src/trt/bridge_opengl32.cpp src/trt/glsl_hlsl.cpp \
   src/trt/bridge_vulkan.cpp src/trt/spirv_hlsl.cpp src/trt/pc2xb_translator.cpp src/trt/spirv_cache.cpp src/trt/steam_auth.cpp src/trt/steam_library.cpp src/trt/universal_guest.cpp src/trt/bridge_hid.cpp \
-  src/trt/bridge_xinput.cpp src/trt/bridge_wasapi.cpp src/trt/bridge_winrt.cpp src/trt/bridge_ws2.cpp src/trt/bridge_msvcrt.cpp src/trt/bridge_console_pack.cpp \
+  src/trt/bridge_xinput.cpp src/trt/bridge_wasapi.cpp src/trt/bridge_winrt.cpp  src/trt/bridge_ws2.cpp src/trt/bridge_msvcrt.cpp src/trt/bridge_mscoree.cpp src/trt/bridge_comctl32.cpp src/trt/bridge_comdlg32.cpp src/trt/bridge_console_pack.cpp \
   src/trt/bridge_sys_extras.cpp src/trt/bridge_avifil32.cpp src/trt/bridge_msxml.cpp src/trt/bridge_dmusic.cpp src/trt/bridge_net_services.cpp src/trt/bridge_httpapi.cpp src/trt/bridge_mf.cpp src/trt/bridge_directshow.cpp src/trt/bridge_gameinput.cpp src/trt/bridge_mfc.cpp \
   src/trt/bridge_dstorage.cpp src/trt/bridge_eos.cpp src/trt/bridge_vivox_playfab.cpp src/trt/bridge_bink.cpp src/trt/bridge_oodle.cpp src/trt/bridge_wwise.cpp \
   src/trt/audio_codecs.cpp \
@@ -246,15 +246,9 @@ mkdir -p "$out/layout/mono" "$out/layout/etc/mono"
 # Version=4.0.0.0'") - exactly the Celeste regression shipped in v0.2.71.0.
 cp -rL "$MONO_FW/4.5" "$out/layout/mono/"
 [[ -d "$MONO_FW/gac" ]] && cp -rL "$MONO_FW/gac" "$out/layout/mono/"
-# Packaging gate: a linked-away facade must fail here, not on a user's console.
-for mono_asm in mscorlib System System.Core System.Xml; do
-  f="$out/layout/mono/4.5/$mono_asm.dll"
-  [[ -f "$f" && ! -L "$f" ]] \
-    || { echo "ERROR: mono/4.5/$mono_asm.dll missing or still a symlink (make sure cp -rL is in use)" >&2; exit 6; }
-  size=$(stat -c %s "$f")
-  [[ "$size" -gt 65536 ]] \
-    || { echo "ERROR: mono/4.5/$mono_asm.dll is $size bytes - truncated/dereferenced copy" >&2; exit 6; }
-done
+# Packaging gate (shared with pack.sh + proven by tools/test_mono_facade_gate.sh):
+# a linked-away or truncated facade must fail here, not on a user's console.
+bash "$here/tools/check_mono_layout.sh" "$out/layout/mono"
 [[ -f /etc/mono/config ]] && cp /etc/mono/config "$out/layout/etc/mono/config"
 # FNA substitutes for XNA 4.0 (Celeste and other managed XNA titles). The
 # offline gate sets mono_host.cfg.assemblies_path to third_party/fna/out;

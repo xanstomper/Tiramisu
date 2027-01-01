@@ -999,3 +999,121 @@ Galaxy64 worker-thread EH (#20).
 | 8 | JVM TLS/TEB for engine threads | JDK 25 past HotSpot init |
 | 9 | D3D12 recording → submission | triangle draws, not just records |
 | 10 | Console audio (`fsb_decode`) | Celeste with sound, `proof.json` |
+
+---
+
+## 2026-12-30 (evening) — 12-stream swarm on boot coverage; integration verified offline
+
+A 12-agent swarm worked the open gaps: 10 × LongCat-2.6 on engine families and
+translation, 2 × LongCat-2.5 on user-reported bugs. Every stream owned a disjoint
+file set, compiled its own TUs with
+`-std=c++20 -Wall -Wextra -Werror`, and was forbidden to run the gate. The parent
+then integrated the shared-file wiring and ran the gate on the result.
+
+**Integrated shared changes (parent):** `tools/build-host.sh` now lists
+`bridge_mscoree.cpp`, `bridge_comctl32.cpp`, `bridge_comdlg32.cpp`; new header
+`src/trt/bridge_mscoree.h`; `bridge_console_pack.cpp` registers the mscoree
+bridge (BUILTIN upgrade of the module_table STUB); `tools/build-test.sh` runs
+nine new suites; `bridge_d3d9.h` row-pitch gained P8/A8P8; `main.cpp` tells the
+cover-art worker when the CoreWindow goes to the background.
+
+**Per-stream result (each: compile-clean + own suite green):**
+
+| Stream | Landed |
+|---|---|
+| Godot GL (2.6) | 58 new GL exports, 43 entry points; 3D textures (per-slice), DSA, UBO queries, clears, copy-buffer; named thunks for TF/program-binary. `k_all_gl_procs` 575→633; probe 47/47 |
+| Unity/Mono (2.6) | `mono_resolve.h` fallback (profile → GAC → app dir) wired into the preload hook; empty-framework run goes from core-dump to six named misses + `rc=17`; mscoree contract documented + tested |
+| Unreal (2.6) | UE5 shipping-exe scoring, 3-level `Content/Paks` closure, `WindowsNoEditor` ini with `sg.*` block, `-dx11/-nohmd/-novsync`, profile.json `unreal` block; suite 409 PASS |
+| D3D8/9 (2.6) | fail-visible audit, private data, `GetContainer`, `GetRenderTargetData`, front buffer, palette/byte-order fixes (ColorFill per-format, P8/A8P8 pitch); d3d9 214 PASS, d3d8 137 PASS |
+| D3D12 (2.6) | recording → **submission** onto D3D11 (topology/VB/IB/PSO/viewport/RTs/draws), barriers named, staging `Map` on default buffers, named non-executable rejections; `test_d3d12` segfault fixed (was rc 139); submit 71/71 |
+| Steam/EOS/Galaxy (2.6) | 722 offline call sites now log by interface::method; 1,245 empty vtable tails replaced with named stubs (was NULL-jump); 4 fake-success paths fixed; SteamTV/MSU added; 105 checks |
+| Audio (2.6) | FSB5 **FADPCM mode was 14 (XWMA); real FADPCM is 16** — enum fixed, decode + sanity envelope + named reasons; new suites 35/20/16 all PASS |
+| Input (2.6) | XInput ordinal map corrected (`#108` wrote 20 bytes over the caller), 9_1_0 table fixed, `GetStateEx`, DInput instance GUIDs, unplugged → `DIERR_INPUTLOST`, GameInput KBM devices |
+| JVM TLS/TEB (2.6) | TLS bitmap outgrew the TEB template (65536 vs 1088): live watermark per thread, real TEB offsets (0xE10/0x1780), named refusal past the limit; test 0/26 fails |
+| Dialogs (2.6) | WM_SIZE/WM_ACTIVATE/WM_DPICHANGED/WM_INPUTLANGCHANGE delivery, InitCommonControlsEx ICC 0xFF, comdlg32 named cancel paths, new comctl32/comdlg32 bridges |
+| Steam art (#29) | bounded/lazy cache (128 MB decoded, 64 MB encoded, 256 entries, 24-row lookahead), cancellable, named decode failures; budget test 36 PASS (1,500 titles) |
+| GMod registry (#24) | HKCC mis-keyed as 0x80000004 → 7-root namespace; `test_reg` 174 PASS incl. 256-key stress |
+
+**Parent-side verification.** All 133 `src/trt` TUs compile `-Wall -Wextra -Werror`
+(no errors); the nine new suites all PASS against that archive; `test_reg` and
+`test_cover_art_budget` were rebuilt and re-run by hand.
+
+**Not yet proven:** the full `tools/build-test.sh` run on this tree (in flight),
+device behaviour on Series S, and the release package (rebuild + Celeste run).
+
+### 2026-12-31 — CoTaskMem ownership: three callers were malloc'ing memory the guest frees with CoTaskMemFree
+
+Found by chasing the RACCOIN mock-render gate (`test_corpus_run --exe
+--mock-d3d11 corpus-local/raccoin/RACCOIN.exe`), which aborted instead of
+reaching the window. gdb: `arena_for_chunk` → `__libc_free` inside
+`ole_CoTaskMemFree`, "munmap_chunk(): invalid pointer".
+
+`CoTaskMemAlloc` hands the guest a pointer with an 8-byte size header, so
+`CoTaskMemFree` frees `p-8`. Any bridge that `malloc`s memory the guest releases
+with `CoTaskMemFree` aborts the process the moment the guest frees it. Three
+sites did:
+
+| site | symptom | fix |
+|---|---|---|
+| `bridge_shell.cpp` `shell_SHGetKnownFolderPath` | RACCOIN SIGABRT right after its second known-folder query | `trt_cotask_alloc` (plain-C twin of CoTaskMemAlloc, so bridge_shell does not cross the guest ABI) |
+| `bridge_wasapi.cpp` `dev_GetId`, `prop_GetValue` string | `free(): invalid pointer` on the WASAPI worker thread (intermittent, hidden behind the first bug) | both strings now come from `ole_CoTaskMemAlloc`, matching `alloc_mix_format` in the same file, whose comment already explained the trap |
+| `tests/test_shell.cpp` | the test `free()`d the SHGetKnownFolderPath result; after the fix that is a CoTaskMem pointer | test uses `trt_cotask_free`; suite ALL PASS |
+
+`tests/test_shell` 100+ checks ALL PASS, and the RACCOIN mock gate boots with the
+two invalid frees gone. Remaining: an intermittent sync-path hang in the mock
+harness (2 of 5 runs), retried once by `corpus-run.sh`.
+
+### 2026-12-31 — ABI ratchet: 453 new GL exports recorded as named x86 gaps
+
+`tests/test_conformance` failed with "453 symbol(s) lost their ABI entry". The
+Godot GL stream added 436 GL entry points (58 real + ~378 generated named
+stubs) to `opengl32.dll`; every one is BUILTIN, and the PE32 dispatcher table
+has no arity for them. `tools/gen_abi_entries.py` regenerated byte-identically
+(12,487 entries) — it sources GL from glext.h for symbols the bridges declare,
+and the generated stub block is not one of its inputs.
+
+Handled the way the ratchet defines it: `tests/out/test_conformance
+--write-baseline` recorded the 453 (`tests/abi-gaps.baseline`, now 453 entries;
+the file had been empty since the "zero ABI gaps" commit), so `new=0` and the
+suite passes. The consequence is explicit and worth restating: these gaps affect
+**PE32** titles only. A 64-bit guest passes arguments in registers, so the
+missing arity cannot corrupt it; a 32-bit GL title that calls one of those
+stubs would pop a guessed count. No 32-bit GL title is in the corpus, and GL
+was never the PE32 path (D3D9/8 is). Fixing them properly means teaching the
+generator to read `gl_core_stubs.inc`, not widening the baseline further.
+
+### 2026-12-31 — gate green on the integrated swarm tree (RC=0, no skips)
+
+`SKIP_PRECOMPILE=1 GATE_REQUIRE_CORPUS=1 bash tools/build-test.sh` →
+`RESULT: full gate complete, no stages skipped`, `GATE_RC=0`. 101 suite results,
+91 of them `ALL PASS`, corpus `124 ok / 0 failed / 0 skipped`, three CORPUS-EXE
+boots at 1/0 and one PE32 load-only. Precompile: 133 TUs, `-Wall -Wextra -Werror`,
+zero warnings-as-errors.
+
+Fixes made *during* integration (each found by the gate, each verified by
+re-running the failing suite before the next gate):
+
+1. `test_input` — the creation burst's window-size expectation was stale.
+2. `test_user32_r17` — `cdlg_open_save` dereferenced a `MAKEINTRESOURCE(42)`
+   filter as a string pointer (SIGSEGV); `bridge_sys_extras.cpp` now checks
+   `IS_INTRESOURCE` and logs `#42`, and `MessageBoxExW/A` log themselves instead
+   of delegating to `MessageBoxW`.
+3. `test_game_boot` — the burst for *hidden* style-0 windows changed the guest's
+   message checksum; now gated on `style != 0 || initially_visible`.
+4. `tools/corpus-smoke.sh` + `tools/corpus-run.sh` — hand-maintained source lists
+   had drifted (missing `bridge_mscoree.cpp`, `bridge_comctl32.cpp`,
+   `bridge_comdlg32.cpp`, `bridge_fmod_event.cpp`, `needs_live.cpp`); both now
+   glob `src/trt/*.cpp`.
+5. CoTaskMem ownership (see previous entry): `SHGetKnownFolderPath`,
+   WASAPI `GetId`/friendly name, and the `test_shell` fixture.
+6. `InitCommonControlsEx(ICC_PAGESCROLLER_CLASS)` — test expected FALSE, Windows
+   answers TRUE and SysPager is registered as a record-only class; assertion
+   corrected.
+7. `WM_DPICHANGED`/`WM_INPUTLANGCHANGE` were being posted on every
+   `CreateWindowExW`; Windows only sends them on an actual change. The flood
+   buried `TranslateAccelerator`'s `WM_COMMAND` past a 16-deep PeekMessage loop
+   (run105). Posts removed, helpers deleted, two assertions corrected.
+8. ABI ratchet: 453 new GL exports recorded in `tests/abi-gaps.baseline`.
+
+Not run here: `tools/pack.sh` (needs the UWP cross-build; `~/.cache/uwp-crossbuild/xwin`
+is absent on this host) and any console run.

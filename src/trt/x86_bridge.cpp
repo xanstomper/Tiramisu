@@ -2275,6 +2275,10 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"opengl32","wglGetProcAddress",1},{"opengl32","wglCreateContext",1},
         {"opengl32","wglDeleteContext",1},{"opengl32","wglMakeCurrent",2},
         {"opengl32","wglSwapBuffers",1},
+        // 3D texture entry points (issue #31: Godot 3 called NULL at pc=0):
+        // the 32-bit ABI table needs the arity as much as the x64 export.
+        {"opengl32","glTexImage3D",10},{"opengl32","glTexSubImage3D",11},
+        {"opengl32","glTexStorage3D",6},{"opengl32","glCopyTexSubImage3D",9},
         {"opengl32","glFogiv",2},{"opengl32","glLightModeliv",2},
         {"opengl32","glLightiv",3},{"opengl32","glMaterialiv",3},
         {"opengl32","glTexGeniv",3},{"opengl32","glTexEnviv",3},

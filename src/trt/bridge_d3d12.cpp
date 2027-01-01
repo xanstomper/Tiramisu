@@ -184,6 +184,8 @@ static bool is_live_alloc(const void* p);
 static d3d12_desc_heap* resolve_gpu_handle(u64 h, u32* out_idx,
                                            const char* api, char* reason,
                                            size_t reason_sz);
+static d3d12_desc_heap* resolve_cpu_handle(u64 h, u32* out_idx, const char* api,
+                                           char* reason, size_t reason_sz);
 static void view_fail(const char* api, const char* reason);
 
 // ---- ABI POD layouts matching xwin d3d12.h on x86_64 -----------------------
@@ -1523,7 +1525,15 @@ struct d3d12_resource : com_base {
   std::unordered_map<u32, u32> map_counts;
   std::unordered_map<u32, d3d12_range_t> last_read_range;
   std::unordered_map<u32, d3d12_range_t> last_written_range;
+  // Linear CPU shadow used for Map/Unmap. On a DEFAULT-heap buffer this is the
+  // D3D11 staging path: Map writes land here, Unmap marks it dirty and the
+  // D3D11 submission uploads it with UpdateSubresource.
   std::vector<u8> backing;
+  bool staging_dirty = false;   // written through Map and not yet submitted
+  bool staging_logged = false;  // the staging-path line was logged once
+  u32 staging_maps = 0;
+  u32 staging_unmaps = 0;
+  u64 staging_bytes = 0;        // bytes last uploaded
 };
 
 static u32 resource_subresource_count(const d3d12_resource_desc_t& d) {
@@ -1551,6 +1561,12 @@ size_t estimate_res_bytes(const d3d12_resource_desc_t& d) {
   return (size_t)bytes;
 }
 
+// D3D12_HEAP_TYPE values (SDK-verbatim).
+constexpr u32 k_heap_type_default = 1;
+// The linear staging shadow is capped here: a bigger DEFAULT-heap buffer would
+// silently give the guest a too-small CPU pointer, so it fails by name instead.
+constexpr size_t k_staging_shadow_max = 16u * 1024u * 1024u;
+
 int TRT_GUEST_ABI res_map(void* self, u32 subres, const void* read_range, void** ppData) {
   auto* r = (d3d12_resource*)self;
   if (!ppData) {
@@ -1573,13 +1589,56 @@ int TRT_GUEST_ABI res_map(void* self, u32 subres, const void* read_range, void**
       return k_e_invalidarg;
     }
   }
+  // Map on a DEFAULT-heap resource has no CPU-visible backing in D3D11. The
+  // bridge answers with a staging shadow: buffers go through a linear copy
+  // that Unmap marks dirty for UpdateSubresource, textures have no staging
+  // descriptor translation here and fail BY NAME rather than hand back a
+  // pointer the real layout does not describe.
+  const bool is_default = (r->heap_props.type == k_heap_type_default);
+  if (is_default && r->desc.dimension != 1) {
+    char line[192];
+    snprintf(line, sizeof(line),
+             "d3d12: Map(default-heap texture subresource %u) not executable on "
+             "D3D11 (a staging texture with the resource's row pitch is "
+             "required; only default-heap buffers stage here)",
+             subres);
+    trt_core_log(line);
+    return k_e_notimpl;
+  }
   std::lock_guard<std::mutex> lk(r->map_mu);
   if (r->backing.empty()) {
     const size_t sz = estimate_res_bytes(r->desc);
+    if (is_default && (u64)sz > (u64)k_staging_shadow_max) {
+      char line[192];
+      snprintf(line, sizeof(line),
+               "d3d12: Map(default-heap buffer) not executable on D3D11 staging "
+               "path (%zu bytes exceeds the %zu-byte staging shadow)",
+               sz, k_staging_shadow_max);
+      trt_core_log(line);
+      return k_e_notimpl;
+    }
     r->backing.resize(sz ? sz : 256);
   }
   ++r->map_counts[subres];
   r->last_read_range[subres] = rr;
+  if (is_default) {
+    ++r->staging_maps;
+    if (!r->staging_logged) {
+      r->staging_logged = true;
+      char line[192];
+      snprintf(line, sizeof(line),
+               "d3d12: Map(default-heap buffer, %zu bytes) -> D3D11 staging "
+               "shadow (D3D12 staging path; flush at Unmap)",
+               r->backing.size());
+      trt_core_log(line);
+    }
+  } else if (r->staging_maps == 0 && r->staging_unmaps == 0) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d12: Map(heap type %u, CPU-visible) -> direct CPU mapping",
+             r->heap_props.type);
+    d3d12_log_once(28, line);
+  }
   *ppData = r->backing.data();
   return k_s_ok;
 }
@@ -1596,11 +1655,33 @@ void TRT_GUEST_ABI res_unmap(void* self, u32 subres, const void* written_range) 
     r->last_written_range[subres] = wr;
     auto it = r->map_counts.find(subres);
     if (it != r->map_counts.end() && it->second > 0) --it->second;
+    if (r->heap_props.type == k_heap_type_default && r->desc.dimension == 1) {
+      ++r->staging_unmaps;
+      r->staging_dirty = true;
+      r->staging_bytes = r->backing.size();
+      char line[160];
+      snprintf(line, sizeof(line),
+               "d3d12: Unmap(default-heap buffer, %zu bytes) -> D3D11 staging "
+               "upload queued (UpdateSubresource)",
+               r->backing.size());
+      trt_core_log(line);
+    }
     return;
   }
   std::lock_guard<std::mutex> lk(r->map_mu);
   auto it = r->map_counts.find(subres);
   if (it != r->map_counts.end() && it->second > 0) --it->second;
+  if (r->heap_props.type == k_heap_type_default && r->desc.dimension == 1) {
+    ++r->staging_unmaps;
+    r->staging_dirty = true;
+    r->staging_bytes = r->backing.size();
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d12: Unmap(default-heap buffer, %zu bytes) -> D3D11 staging "
+             "upload queued (UpdateSubresource)",
+             r->backing.size());
+    trt_core_log(line);
+  }
 }
 
 d3d12_resource_desc_t* TRT_GUEST_ABI res_get_desc(void* self, d3d12_resource_desc_t* ret) {
@@ -2014,17 +2095,90 @@ struct d3d12_rect_t {
   i32 bottom;
 };
 
+// ---- D3D11 submission vocabulary -------------------------------------------
+// The bridge's host device is a UWP D3D11 device: an offline D3D12 command
+// list can only be submitted where D3D11 can express the same operation. These
+// constants are the D3D11 limits that decide that question, and every
+// rejection goes through d3d11_unsupported() so it is NAMED in the log.
+constexpr u32 k_d3d11_max_vb_slots = 16;
+constexpr u32 k_d3d11_max_rtvs = 8;
+constexpr u32 k_d3d11_max_viewports = 16;
+constexpr u32 k_d3d11_max_viewport_extent = 16384;
+constexpr u32 k_dxgi_format_r32_uint = 42;
+constexpr u32 k_dxgi_format_r16_uint = 57;
+
+// D3D_PRIMITIVE_TOPOLOGY values D3D11 accepts (0 = UNDEFINED, the initial IA
+// state; 1-6 lists/strips/fan, 10-13 adjacent, 33-64 patch lists of 1..32
+// control points). 7-9 and 14-32 are D3D12 reservations with no D3D11
+// counterpart.
+static bool d3d11_topology_supported(u32 topo) {
+  if (topo == 0) return true;  // D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED
+  if (topo >= 1 && topo <= 6) return true;
+  if (topo >= 10 && topo <= 13) return true;
+  if (topo >= 33 && topo <= 64) return true;
+  return false;
+}
+
+static void d3d11_unsupported(const char* op, const char* reason) {
+  char line[256];
+  snprintf(line, sizeof(line), "d3d12: %s not executable on D3D11 (%s)", op,
+           reason);
+  trt_core_log(line);
+}
+
+// The pipeline state that was bound when a draw was recorded. D3D11 has no
+// command lists: a draw can only be replayed with the state that surrounded
+// it, so every recorded draw carries (a deduped id of) this snapshot.
+struct d3d12_draw_state {
+  u32 topology = 0;
+  u64 vb_va[16] = {};
+  u32 vb_stride[16] = {};
+  u32 vb_size[16] = {};
+  u32 vb_valid_mask = 0;
+  bool ib_bound = false;
+  u64 ib_va = 0;
+  u32 ib_size = 0;
+  u32 ib_format = 0;
+  void* pso = nullptr;
+  void* gfx_rootsig = nullptr;
+  u32 viewport_count = 0;
+  d3d12_viewport_t viewport0{};
+  u32 scissor_count = 0;
+  d3d12_rect_t scissor0{};
+  u32 rtv_count = 0;
+  bool dsv_bound = false;
+  u32 root_tables = 0;
+  u32 root_cbvs = 0;
+};
+
 struct d3d12_cmd_list : com_base {
   u32 type = 0;
   bool closed = false;
   u32 draws = 0;
-  struct draw_rec { u32 verts, insts, sv, siv; u32 is_indexed; i32 base_vertex; };
+  struct draw_rec {
+    u32 verts, insts, sv, siv;
+    u32 is_indexed;
+    i32 base_vertex;
+    u32 state_id;  // index into draw_states: the state bound at this draw
+  };
   std::vector<draw_rec> recorded_draws;  // submission replay payload
+  // Deduped pipeline states captured at each draw (see d3d12_draw_state).
+  std::vector<d3d12_draw_state> draw_states;
   u32 dispatches = 0;
   u32 clears = 0;
   u32 barriers = 0;
   u32 copies = 0;
   u32 resolves = 0;
+  // Bind operations D3D11 could not express, counted at record time (the
+  // rejection is logged by name where it happens).
+  u32 state_ops_rejected = 0;
+  // Barriers as recorded, translated at submission (transition -> implicit
+  // ordering, split/aliasing -> named failure).
+  struct barrier_rec {
+    u32 type;
+    u32 flags;
+  };
+  std::vector<barrier_rec> barrier_log;
   // SetDescriptorHeaps: the heaps currently bound to the list (replaced on
   // every call, like the real API).
   std::vector<void*> bound_heaps;
@@ -2071,6 +2225,8 @@ struct d3d12_cmd_list : com_base {
   u32 root_srv_uav_binds = 0;
   u32 vb_binds = 0;
   d3d12_vb_view_t vb0{};
+  d3d12_vb_view_t vbs[16]{};  // per-slot vertex buffer views (D3D11 IA)
+  u32 vb_valid_mask = 0;      // slot n is bound and D3D11-expressible
   bool ib_bound = false;
   d3d12_ib_view_t ib{};
   u32 rtv_count = 0;
@@ -2101,6 +2257,9 @@ static void cmdlist_clear_recorded_state(d3d12_cmd_list* cl, void* pso) {
   cl->draws = cl->dispatches = cl->clears = cl->barriers = 0;
   cl->copies = cl->resolves = 0;
   cl->recorded_draws.clear();
+  cl->draw_states.clear();
+  cl->state_ops_rejected = 0;
+  cl->barrier_log.clear();
   cl->bound_heaps.clear();
   cl->root_tables.clear();
   cl->root_cbvs.clear();
@@ -2132,6 +2291,8 @@ static void cmdlist_clear_recorded_state(d3d12_cmd_list* cl, void* pso) {
   cl->root_srv_uav_binds = 0;
   cl->vb_binds = 0;
   cl->vb0 = {};
+  for (int i = 0; i < 16; ++i) cl->vbs[i] = {};
+  cl->vb_valid_mask = 0;
   cl->ib_bound = false;
   cl->ib = {};
   cl->rtv_count = 0;
@@ -2162,11 +2323,46 @@ int TRT_GUEST_ABI cmd_reset(void* self, void* alloc, void* pso) {
 void TRT_GUEST_ABI cmd_clear_state(void* self, void* pso) {
   cmdlist_clear_recorded_state((d3d12_cmd_list*)self, pso);
 }
+// Snapshot the pipeline state currently bound on the list, then return the id
+// of an identical stored snapshot (states are deduped so a UE5-class list with
+// thousands of draws over a handful of state changes stays small).
+static u32 cmdlist_state_id(d3d12_cmd_list* cl) {
+  d3d12_draw_state st;
+  memset(&st, 0, sizeof(st));  // zero padding so states compare byte-clean
+  st.topology = cl->topology;
+  for (int i = 0; i < 16; ++i) {
+    if ((cl->vb_valid_mask & (1u << i)) == 0) continue;
+    st.vb_va[i] = cl->vbs[i].buffer_location;
+    st.vb_stride[i] = cl->vbs[i].stride_in_bytes;
+    st.vb_size[i] = cl->vbs[i].size_in_bytes;
+    st.vb_valid_mask |= 1u << i;
+  }
+  st.ib_bound = cl->ib_bound;
+  st.ib_va = cl->ib.buffer_location;
+  st.ib_size = cl->ib.size_in_bytes;
+  st.ib_format = cl->ib.format;
+  st.pso = cl->bound_pso;
+  st.gfx_rootsig = cl->gfx_rootsig;
+  st.viewport_count = cl->viewport_count;
+  st.viewport0 = cl->viewport0;
+  st.scissor_count = cl->scissor_count;
+  st.scissor0 = cl->scissor0;
+  st.rtv_count = cl->rtv_count;
+  st.dsv_bound = cl->dsv_bound;
+  st.root_tables = (u32)cl->root_tables.size();
+  st.root_cbvs = (u32)cl->root_cbvs.size();
+  for (size_t i = 0; i < cl->draw_states.size(); ++i) {
+    if (memcmp(&cl->draw_states[i], &st, sizeof(st)) == 0) return (u32)i;
+  }
+  cl->draw_states.push_back(st);
+  return (u32)cl->draw_states.size() - 1;
+}
+
 void TRT_GUEST_ABI cmd_draw_inst(void* self, u32 verts, u32 insts, u32 sv,
                                  u32 siv) {
   auto* cl = (d3d12_cmd_list*)self;
   ++cl->draws;
-  cl->recorded_draws.push_back({verts, insts, sv, siv, 0, 0});
+  cl->recorded_draws.push_back({verts, insts, sv, siv, 0, 0, cmdlist_state_id(cl)});
   // fail-visible: the draw is RECORDED into the list (offline never renders);
   // the TRIANGLE GATE asserts this line exists in the host log.
   char line[96];
@@ -2179,7 +2375,8 @@ void TRT_GUEST_ABI cmd_draw_idx(void* self, u32 count, u32 insts, u32 start_idx,
                                 i32 base_vert, u32 start_inst) {
   auto* cl = (d3d12_cmd_list*)self;
   ++cl->draws;
-  cl->recorded_draws.push_back({count, insts, start_idx, start_inst, 1, base_vert});
+  cl->recorded_draws.push_back(
+      {count, insts, start_idx, start_inst, 1, base_vert, cmdlist_state_id(cl)});
   char line[96];
   snprintf(line, sizeof(line),
            "d3d12: cl DrawIndexedInstanced(%u,%u,%u,%d,%u) recorded (draws=%u)",
@@ -2259,19 +2456,60 @@ void TRT_GUEST_ABI cmd_barrier(void* self, u32 n, const void* barriers) {
       auto* res = (d3d12_resource*)b[i].p0;
       res->current_state = b[i].s0;
     }
+    cl->barrier_log.push_back({b[i].type, b[i].flags});
   }
   cl->barriers += n;
 }
 void TRT_GUEST_ABI cmd_clear_rtv(void* self, u64, const void*, u32, const void*) { ++((d3d12_cmd_list*)self)->clears; }
 void TRT_GUEST_ABI cmd_clear_dsv(void* self, u64, u32, float, u8, u32, const void*) { ++((d3d12_cmd_list*)self)->clears; }
 void TRT_GUEST_ABI cmd_ia_set_topo(void* self, u32 topo) {
-  ((d3d12_cmd_list*)self)->topology = topo;
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!d3d11_topology_supported(topo)) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "D3D_PRIMITIVE_TOPOLOGY value %u is outside the D3D11 set "
+             "(1-6, 10-13, 33-64)",
+             topo);
+    d3d11_unsupported("IASetPrimitiveTopology", reason);
+    ++cl->state_ops_rejected;
+    cl->topology = 0;
+    return;
+  }
+  cl->topology = topo;
 }
 void TRT_GUEST_ABI cmd_rs_set_viewports(void* self, u32 n, const d3d12_viewport_t* vps) {
   auto* cl = (d3d12_cmd_list*)self;
   if (n > 16u || (n > 0 && !vps)) {
     view_fail("cl RSSetViewports", n > 16u ? "NumViewports > 16" : "pViewports is null");
     return;
+  }
+  if (n > k_d3d11_max_viewports) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "NumViewports %u exceeds the %u viewports D3D11 binds", n,
+             k_d3d11_max_viewports);
+    d3d11_unsupported("RSSetViewports", reason);
+    ++cl->state_ops_rejected;
+    return;
+  }
+  // D3D11 requires 0 <= MinDepth <= MaxDepth <= 1 and extents inside the
+  // device limit; anything else cannot be expressed as an RSSetViewports call.
+  for (u32 i = 0; i < n; ++i) {
+    const d3d12_viewport_t& v = vps[i];
+    if (!(v.width >= 0.0f) || !(v.height >= 0.0f) || v.min_depth < 0.0f ||
+        v.max_depth > 1.0f || v.min_depth > v.max_depth ||
+        v.width > (float)k_d3d11_max_viewport_extent ||
+        v.height > (float)k_d3d11_max_viewport_extent) {
+      char reason[192];
+      snprintf(reason, sizeof(reason),
+               "viewport %u (%gx%g, depth %g..%g) is outside D3D11's valid "
+               "RSSetViewports range",
+               i, (double)v.width, (double)v.height, (double)v.min_depth,
+               (double)v.max_depth);
+      d3d11_unsupported("RSSetViewports", reason);
+      ++cl->state_ops_rejected;
+      return;
+    }
   }
   cl->viewport_count = n;
   if (n && vps) {
@@ -2283,6 +2521,15 @@ void TRT_GUEST_ABI cmd_rs_set_scissors(void* self, u32 n, const d3d12_rect_t* re
   auto* cl = (d3d12_cmd_list*)self;
   if (n > 16u || (n > 0 && !rects)) {
     view_fail("cl RSSetScissorRects", n > 16u ? "NumRects > 16" : "pRects is null");
+    return;
+  }
+  if (n > k_d3d11_max_viewports) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "NumRects %u exceeds the %u scissor rects D3D11 binds", n,
+             k_d3d11_max_viewports);
+    d3d11_unsupported("RSSetScissorRects", reason);
+    ++cl->state_ops_rejected;
     return;
   }
   cl->scissor_count = n;
@@ -2362,6 +2609,27 @@ void TRT_GUEST_ABI cmd_set_gfx_root_uav(void* self, u32, u64) {
 void TRT_GUEST_ABI cmd_ia_set_ib(void* self, const d3d12_ib_view_t* view) {
   auto* cl = (d3d12_cmd_list*)self;
   if (view) {
+    char reason[160];
+    if (view->format != k_dxgi_format_r32_uint &&
+        view->format != k_dxgi_format_r16_uint) {
+      snprintf(reason, sizeof(reason),
+               "index buffer format %u is not R16_UINT(%u)/R32_UINT(%u)",
+               view->format, k_dxgi_format_r16_uint, k_dxgi_format_r32_uint);
+      d3d11_unsupported("IASetIndexBuffer", reason);
+      ++cl->state_ops_rejected;
+      cl->ib_bound = false;
+      cl->ib = {};
+      return;
+    }
+    if (view->buffer_location == 0 || view->size_in_bytes == 0) {
+      snprintf(reason, sizeof(reason), "%s is 0",
+               view->buffer_location == 0 ? "BufferLocation" : "SizeInBytes");
+      d3d11_unsupported("IASetIndexBuffer", reason);
+      ++cl->state_ops_rejected;
+      cl->ib_bound = false;
+      cl->ib = {};
+      return;
+    }
     cl->ib_bound = true;
     cl->ib = *view;
   } else {
@@ -2369,16 +2637,97 @@ void TRT_GUEST_ABI cmd_ia_set_ib(void* self, const d3d12_ib_view_t* view) {
     cl->ib = {};
   }
 }
-void TRT_GUEST_ABI cmd_ia_set_vbs(void* self, u32, u32 n, const d3d12_vb_view_t* views) {
+void TRT_GUEST_ABI cmd_ia_set_vbs(void* self, u32 start, u32 n, const d3d12_vb_view_t* views) {
   auto* cl = (d3d12_cmd_list*)self;
+  if (n == 0) return;  // a zero-slot bind is a legal clear
+  if (!views) {
+    d3d11_unsupported("IASetVertexBuffers", "pViews is null with NumViews > 0");
+    ++cl->state_ops_rejected;
+    return;
+  }
+  if (start >= k_d3d11_max_vb_slots || n > k_d3d11_max_vb_slots - start) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "slot range %u..%u exceeds the %u vertex-buffer slots D3D11 "
+             "exposes", start, (unsigned)(start + n - 1), k_d3d11_max_vb_slots);
+    d3d11_unsupported("IASetVertexBuffers", reason);
+    ++cl->state_ops_rejected;
+    return;
+  }
   cl->vb_binds += n;
-  if (n && views) cl->vb0 = views[0];
+  for (u32 i = 0; i < n; ++i) {
+    const u32 slot = start + i;
+    const d3d12_vb_view_t& v = views[i];
+    char reason[192];
+    if (v.stride_in_bytes == 0) {
+      snprintf(reason, sizeof(reason),
+               "slot %u StrideInBytes is 0 (D3D11 requires a non-zero stride)",
+               slot);
+      d3d11_unsupported("IASetVertexBuffers", reason);
+      ++cl->state_ops_rejected;
+      cl->vbs[slot] = {};
+      cl->vb_valid_mask &= ~(1u << slot);
+      continue;
+    }
+    if (v.buffer_location == 0) {
+      snprintf(reason, sizeof(reason), "slot %u BufferLocation is 0", slot);
+      d3d11_unsupported("IASetVertexBuffers", reason);
+      ++cl->state_ops_rejected;
+      cl->vbs[slot] = {};
+      cl->vb_valid_mask &= ~(1u << slot);
+      continue;
+    }
+    // A view smaller than one stride is bound as-is (D3D11 accepts the call);
+    // any draw that reads it is rejected at submission with the byte range.
+    cl->vbs[slot] = v;
+    cl->vb_valid_mask |= 1u << slot;
+    if (slot == 0) cl->vb0 = v;
+  }
 }
 void TRT_GUEST_ABI cmd_so_set_targets(void* self, u32, u32, const void*) {
   (void)self;
 }
-void TRT_GUEST_ABI cmd_om_set_rtvs(void* self, u32 n, const void*, int, const void* dsv) {
+void TRT_GUEST_ABI cmd_om_set_rtvs(void* self, u32 n, const void* rtvs, int single,
+                                   const void* dsv) {
   auto* cl = (d3d12_cmd_list*)self;
+  (void)single;
+  if (n > k_d3d11_max_rtvs) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "NumRenderTargetViews %u exceeds the %u render targets D3D11 "
+             "binds", n, k_d3d11_max_rtvs);
+    d3d11_unsupported("OMSetRenderTargets", reason);
+    ++cl->state_ops_rejected;
+    return;
+  }
+  // Every non-null RTV/DSV handle must name a slot this bridge created; D3D11
+  // binds views, not raw descriptor handles, so an unknown handle cannot be
+  // translated.
+  if (rtvs) {
+    const u64* handles = (const u64*)rtvs;
+    for (u32 i = 0; i < n; ++i) {
+      if (handles[i] == 0) continue;
+      u32 idx = 0;
+      char reason[192];
+      d3d12_desc_heap* heap =
+          resolve_cpu_handle(handles[i], &idx, "OMSetRenderTargets", reason,
+                             sizeof(reason));
+      if (!heap) {
+        d3d11_unsupported("OMSetRenderTargets", reason);
+        ++cl->state_ops_rejected;
+        return;
+      }
+      if (idx < heap->records.size() && heap->records[idx].kind != 3) {
+        snprintf(reason, sizeof(reason),
+                 "pRenderTargetViews[%u] 0x%llx is descriptor kind %d, not an "
+                 "RTV (3)", i, (unsigned long long)handles[i],
+                 (int)heap->records[idx].kind);
+        d3d11_unsupported("OMSetRenderTargets", reason);
+        ++cl->state_ops_rejected;
+        return;
+      }
+    }
+  }
   cl->rtv_count = n;
   cl->dsv_bound = (dsv != nullptr);
 }
@@ -2925,6 +3274,301 @@ const void* g_cmdlist_vtbl[84] = {
 static_assert(sizeof(g_cmdlist_vtbl) / sizeof(g_cmdlist_vtbl[0]) == 84,
               "ID3D12GraphicsCommandList1..9 vtbl must stay 84 slots (Win64 ABI)");
 
+// ---- D3D11 submission translation ------------------------------------------
+// ExecuteCommandLists hands each recorded list to the host device. The host is
+// a UWP D3D11 device, so this section decides, per recorded command, whether
+// D3D11 can express it:
+//   * expressible  -> a D3D11-equivalent draw descriptor (topology + stream
+//                     + viewports + RTVs + indexed/instanced draw parameters)
+//   * not expressible -> a NAMED log line "d3d12: <op> not executable on
+//                     D3D11 (<reason>)" plus a counter; the draw is not sent.
+// Nothing is dropped silently.
+
+// POD mirror handed to host-side tests (declared in the test because the
+// public header is frozen for this change; see /tmp/swarm/conflicts.md).
+struct trt_d3d12_d3d11_info {
+  u32 draw_calls;          // draws translated to D3D11 Draw*/DrawIndexed*
+  u32 draws_rejected;      // draws D3D11 cannot express (named)
+  u32 ops_rejected;        // state/bind ops rejected at record or submit time
+  u32 barriers_translated; // barriers expressed as implicit D3D11 ordering
+  u32 barriers_rejected;   // split/aliasing barriers with no D3D11 form
+  u32 staging_uploads;     // Map/Unmap staging buffers flushed to the device
+  u32 staging_bytes;
+  u32 topology;
+  u32 vb_count;
+  u32 vb_stride0;
+  u32 ib_format;
+  u32 viewport_count;
+  u32 rtv_count;
+  u32 pso_bound;  // 1 when a pipeline state was bound at the draws
+};
+
+struct d3d11_submission_record {
+  trt_d3d12_d3d11_info info{};
+  char first_failure[160]{};
+};
+
+namespace {
+
+struct xlat_ctx {
+  trt_d3d12_d3d11_info info{};
+  char first_failure[160]{};
+  bool has_failure = false;
+  bool warned_undefined_topology = false;
+};
+
+// Record a named, non-expressible operation. `draw` selects which counter
+// moves; both are also kept in the list-wide record.
+void xlat_fail(xlat_ctx* c, bool draw, const char* op, const char* reason) {
+  if (draw) ++c->info.draws_rejected;
+  else ++c->info.ops_rejected;
+  d3d11_unsupported(op, reason);
+  if (!c->has_failure) {
+    c->has_failure = true;
+    snprintf(c->first_failure, sizeof(c->first_failure), "%s: %s", op, reason);
+  }
+}
+
+}  // namespace
+
+// Resolve a GPU virtual address to the live resource that owns it, so the D3D11
+// submission can bind the backing resource (D3D11 has no GPU VAs).
+static d3d12_resource* resource_at_gpu_va(u64 va) {
+  std::lock_guard<std::mutex> lk(g_live_mu);
+  for (void* p : g_live_resources) {
+    auto* r = (d3d12_resource*)p;
+    const u64 base = r->gpu_va;
+    const u64 end = base + (u64)estimate_res_bytes(r->desc);
+    if (va >= base && va <= end) return r;
+  }
+  return nullptr;
+}
+
+// Consume a pending staging upload (Map -> Unmap on a DEFAULT-heap buffer).
+// Returns true and the uploaded byte count when the resource had one.
+static bool consume_staging_upload(d3d12_resource* r, u64* out_bytes) {
+  std::lock_guard<std::mutex> lk(r->map_mu);
+  if (!r->staging_dirty) return false;
+  r->staging_dirty = false;
+  *out_bytes = (u64)r->backing.size();
+  return true;
+}
+
+static const d3d12_draw_state* draw_state_at(const d3d12_cmd_list* cl,
+                                             u32 state_id) {
+  if (state_id >= cl->draw_states.size()) return nullptr;
+  return &cl->draw_states[state_id];
+}
+
+// Translate one recorded draw, or reject it by name. Returns true when
+// `out` holds a D3D11-equivalent draw descriptor.
+static bool translate_draw(const d3d12_cmd_list* cl,
+                           const d3d12_cmd_list::draw_rec& dr, xlat_ctx* ctx,
+                           std::vector<trt_d3d12_draw_desc>* out) {
+  const d3d12_draw_state* st = draw_state_at(cl, dr.state_id);
+  if (!st) {
+    xlat_fail(ctx, true, "Draw",
+              "the draw carries no recorded pipeline-state snapshot");
+    return false;
+  }
+  if (!d3d11_topology_supported(st->topology)) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "recorded topology %u is outside the D3D11 primitive topologies "
+             "(0-6, 10-13, 33-64)",
+             st->topology);
+    xlat_fail(ctx, true, "IASetPrimitiveTopology", reason);
+    return false;
+  }
+  if (st->topology == 0 && !ctx->warned_undefined_topology) {
+    ctx->warned_undefined_topology = true;
+    trt_core_log("d3d12: Draw: D3D_PRIMITIVE_TOPOLOGY_UNDEFINED is the D3D11 "
+                 "initial state (the submission emits no primitives)");
+  }
+  if (dr.insts == 0) {
+    xlat_fail(ctx, true, dr.is_indexed ? "DrawIndexedInstanced"
+                                       : "DrawInstanced",
+              "InstanceCount is 0");
+    return false;
+  }
+  if (dr.is_indexed) {
+    if (!st->ib_bound) {
+      xlat_fail(ctx, true, "DrawIndexedInstanced",
+                "an indexed draw has no index buffer bound");
+      return false;
+    }
+    const u32 idx_bytes = (st->ib_format == k_dxgi_format_r16_uint) ? 2u : 4u;
+    const u64 idx_end = ((u64)dr.sv + (u64)dr.verts) * (u64)idx_bytes;
+    if (idx_end > (u64)st->ib_size) {
+      char reason[160];
+      snprintf(reason, sizeof(reason),
+               "the index buffer holds %u bytes but the draw reads through "
+               "byte %llu",
+               st->ib_size, (unsigned long long)idx_end);
+      xlat_fail(ctx, true, "DrawIndexedInstanced", reason);
+      return false;
+    }
+  } else if ((st->vb_valid_mask & 1u) != 0) {
+    // Non-indexed slot-0 range check: the draw reads verts consecutive
+    // vertices starting at StartVertex. (For indexed draws the index values
+    // live in the buffer, so only the index read range is checked above.)
+    const u64 needed = ((u64)dr.sv + (u64)dr.verts) * (u64)st->vb_stride[0];
+    if (needed > (u64)st->vb_size[0]) {
+      char reason[160];
+      snprintf(reason, sizeof(reason),
+               "vertex buffer slot 0 holds %u bytes but the draw reads through "
+               "byte %llu",
+               st->vb_size[0], (unsigned long long)needed);
+      xlat_fail(ctx, true, "DrawInstanced", reason);
+      return false;
+    }
+  }
+  trt_d3d12_draw_desc d{};
+  d.topology = st->topology;
+  d.vertices = dr.verts;
+  d.instances = dr.insts;
+  d.start_vertex = dr.sv;
+  d.start_instance = dr.siv;
+  d.is_indexed = dr.is_indexed;
+  d.base_vertex = dr.base_vertex;
+  out->push_back(d);
+  ++ctx->info.draw_calls;
+  return true;
+}
+
+// Snapshot the translated D3D11 state (one summary per submitted list).
+static void capture_translated_state(const d3d12_cmd_list* cl,
+                                     const d3d12_cmd_list::draw_rec* last_draw,
+                                     trt_d3d12_d3d11_info* info) {
+  const d3d12_draw_state* st =
+      last_draw ? draw_state_at(cl, last_draw->state_id) : nullptr;
+  if (!st) {
+    info->topology = cl->topology;
+    info->ib_format = cl->ib.format;
+    info->viewport_count = cl->viewport_count;
+    info->rtv_count = cl->rtv_count;
+    info->pso_bound = cl->bound_pso ? 1u : 0u;
+    return;
+  }
+  info->topology = st->topology;
+  u32 n = 0;
+  for (u32 i = 0; i < 16; ++i)
+    if (st->vb_valid_mask & (1u << i)) ++n;
+  info->vb_count = n;
+  info->vb_stride0 = st->vb_stride[0];
+  info->ib_format = st->ib_format;
+  info->viewport_count = st->viewport_count;
+  info->rtv_count = st->rtv_count;
+  info->pso_bound = st->pso ? 1u : 0u;
+}
+
+// Translate a whole recorded list onto the host D3D11 device. Fills `draws`
+// with the descriptors that D3D11 can actually execute.
+static void translate_command_list(const d3d12_cmd_list* cl, xlat_ctx* ctx,
+                                   std::vector<trt_d3d12_draw_desc>* draws) {
+  ctx->info.ops_rejected += cl->state_ops_rejected;
+  if (cl->state_ops_rejected) {
+    char reason[128];
+    snprintf(reason, sizeof(reason), "%u recorded bind(s) were rejected",
+             cl->state_ops_rejected);
+    if (!ctx->has_failure) {
+      ctx->has_failure = true;
+      snprintf(ctx->first_failure, sizeof(ctx->first_failure),
+               "command-list state: %s", reason);
+    }
+  }
+
+  // Barriers: D3D11 has no resource states. Transitions and UAV barriers are
+  // implicit ordering there (a named no-op); split barriers and aliasing
+  // barriers have no D3D11 form at all.
+  u32 implicit_barriers = 0;
+  for (const auto& b : cl->barrier_log) {
+    if (b.type == 1) {  // D3D12_RESOURCE_BARRIER_TYPE_ALIASING
+      ++ctx->info.barriers_rejected;
+      xlat_fail(ctx, false, "ResourceBarrier ALIASING",
+                "D3D11 has no aliasing barriers");
+      continue;
+    }
+    if (b.flags & 1u) {  // D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY
+      ++ctx->info.barriers_rejected;
+      xlat_fail(ctx, false, "ResourceBarrier BEGIN_ONLY split barrier",
+                "D3D11 cannot split a barrier across record time");
+      continue;
+    }
+    if (b.flags & 2u) {  // D3D12_RESOURCE_BARRIER_FLAG_END_ONLY
+      ++ctx->info.barriers_rejected;
+      xlat_fail(ctx, false, "ResourceBarrier END_ONLY split barrier",
+                "D3D11 cannot split a barrier across record time");
+      continue;
+    }
+    ++implicit_barriers;
+  }
+  ctx->info.barriers_translated += implicit_barriers;
+  if (implicit_barriers) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d12: ResourceBarrier: %u transition/UAV barrier(s) -> D3D11 "
+             "implicit ordering (no explicit resource states)",
+             implicit_barriers);
+    trt_core_log(line);
+  }
+
+  for (const auto& dr : cl->recorded_draws) {
+    translate_draw(cl, dr, ctx, draws);
+  }
+
+  // A draw only reaches the D3D11 device after its staging writes are flushed:
+  // a Map/Unmap pair on a DEFAULT-heap vertex or index buffer becomes a
+  // UpdateSubresource upload attributed to the draw that binds it.
+  std::unordered_set<d3d12_resource*> flushed;
+  for (const auto& dr : cl->recorded_draws) {
+    const d3d12_draw_state* st = draw_state_at(cl, dr.state_id);
+    if (!st) continue;
+    for (u32 slot = 0; slot < 16; ++slot) {
+      if ((st->vb_valid_mask & (1u << slot)) == 0) continue;
+      d3d12_resource* r = resource_at_gpu_va(st->vb_va[slot]);
+      if (!r || flushed.count(r)) continue;
+      u64 bytes = 0;
+      if (consume_staging_upload(r, &bytes)) {
+        flushed.insert(r);
+        ++ctx->info.staging_uploads;
+        ctx->info.staging_bytes += (u32)bytes;
+        char line[160];
+        snprintf(line, sizeof(line),
+                 "d3d12: submit: D3D11 UpdateSubresource staging upload of %llu "
+                 "byte(s) for the vertex buffer at slot %u",
+                 (unsigned long long)bytes, slot);
+        trt_core_log(line);
+      }
+    }
+    if (st->ib_bound) {
+      d3d12_resource* r = resource_at_gpu_va(st->ib_va);
+      if (r && !flushed.count(r)) {
+        u64 bytes = 0;
+        if (consume_staging_upload(r, &bytes)) {
+          flushed.insert(r);
+          ++ctx->info.staging_uploads;
+          ctx->info.staging_bytes += (u32)bytes;
+          char line[160];
+          snprintf(line, sizeof(line),
+                   "d3d12: submit: D3D11 UpdateSubresource staging upload of "
+                   "%llu byte(s) for the index buffer",
+                   (unsigned long long)bytes);
+          trt_core_log(line);
+        }
+      }
+    }
+  }
+
+  const d3d12_cmd_list::draw_rec* last =
+      cl->recorded_draws.empty() ? nullptr : &cl->recorded_draws.back();
+  capture_translated_state(cl, last, &ctx->info);
+  if (ctx->info.pso_bound) {
+    trt_core_log("d3d12: SetPipelineState -> D3D11 VS/PS stage bind "
+                 "(monolithic D3D12 PSO split at submission)");
+  }
+}
+
 // ---- ID3D12CommandQueue ----------------------------------------------------
 // Real ABI: ID3D12CommandQueue has exactly 13 vtable slots (0-12).
 //   0-2  IUnknown (QueryInterface, AddRef, Release)
@@ -2941,6 +3585,9 @@ static_assert(sizeof(g_cmdlist_vtbl) / sizeof(g_cmdlist_vtbl[0]) == 84,
 struct d3d12_submission {
   u32 topology = 0;
   std::vector<d3d12_cmd_list::draw_rec> draws;
+  // The host-side translation of this list: counters, translated state and the
+  // first named failure (empty when every recorded draw reached D3D11).
+  d3d11_submission_record d3d11;
 };
 
 struct d3d12_queue : com_base {
@@ -2951,6 +3598,8 @@ struct d3d12_queue : com_base {
   std::mutex mu;
   std::vector<void*> recorded_lists;
   std::vector<d3d12_submission> submissions;  // replay payload per ECL list
+  std::atomic<u64> draws_submitted{0};   // draws handed to the host device
+  std::atomic<u64> draws_rejected{0};    // draws D3D11 cannot express
 };
 
 void queue_destroy(com_base* b) {
@@ -2978,6 +3627,7 @@ void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
   if (!count || !lists) return;
   q->executed_lists += count;
   std::vector<trt_d3d12_draw_desc> batch_draws;
+  u32 batch_rejected = 0;
   {
     std::lock_guard<std::mutex> lk(q->mu);
     constexpr size_t k_max_queue_history = 4096;
@@ -2999,30 +3649,66 @@ void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
         q->recorded_lists.erase(q->recorded_lists.begin());
       }
       q->recorded_lists.push_back(lists[i]);
-      // Snapshot the list's recorded draws as a D3D11-equivalent submission.
-      d3d12_submission sub;
       auto* cl = (d3d12_cmd_list*)lists[i];
+      // Translate this list onto the host D3D11 device: the snapshot keeps the
+      // recorded draws (compat: the gate asserts them), while `d3d11` carries
+      // the translation result and `batch_draws` only the executable draws.
+      d3d12_submission sub;
       sub.topology = cl->topology;
       sub.draws = cl->recorded_draws;
-      for (const auto& dr : sub.draws) {
-        batch_draws.push_back({sub.topology, dr.verts, dr.insts, dr.sv, dr.siv,
-                               dr.is_indexed, dr.base_vertex});
-      }
+      xlat_ctx ctx;
+      std::vector<trt_d3d12_draw_desc> translated;
+      translate_command_list(cl, &ctx, &translated);
+      sub.d3d11.info = ctx.info;
+      memcpy(sub.d3d11.first_failure, ctx.first_failure,
+             sizeof(sub.d3d11.first_failure));
+      for (const trt_d3d12_draw_desc& d : translated) batch_draws.push_back(d);
+      batch_rejected += ctx.info.draws_rejected + ctx.info.ops_rejected;
       if (q->submissions.size() >= k_max_queue_history) {
         q->submissions.erase(q->submissions.begin());
       }
       q->submissions.push_back(std::move(sub));
+      char line[224];
+      snprintf(line, sizeof(line),
+               "d3d12: submit list %u: %u draw(s) -> D3D11, %u rejected, "
+               "%u barrier(s) implicit, %u rejected, %u staging upload(s), "
+               "state(topo=%u vb=%u stride0=%u ib_fmt=%u vp=%u rtv=%u pso=%u)",
+               i, ctx.info.draw_calls, ctx.info.draws_rejected,
+               ctx.info.barriers_translated, ctx.info.barriers_rejected,
+               ctx.info.staging_uploads, ctx.info.topology, ctx.info.vb_count,
+               ctx.info.vb_stride0, ctx.info.ib_format,
+               ctx.info.viewport_count, ctx.info.rtv_count,
+               ctx.info.pso_bound);
+      trt_core_log(line);
+      if (ctx.has_failure) {
+        char fail_line[224];
+        snprintf(fail_line, sizeof(fail_line),
+                 "d3d12: submit list %u: first non-executable op: %s", i,
+                 ctx.first_failure);
+        trt_core_log(fail_line);
+      }
     }
   }
+  q->draws_submitted += batch_draws.size();
+  q->draws_rejected += batch_rejected;
+
   // fail-visible: submission landed; the TRIANGLE GATE asserts this line.
-  char line[80];
+  char line[96];
   snprintf(line, sizeof(line),
            "d3d12: queue ExecuteCommandLists(%u) recorded (total=%llu)", count,
            (unsigned long long)q->executed_lists.load());
   trt_core_log(line);
 
-  // Hand only this call's newly submitted draws to the host GPU path.
+  // Hand only this call's newly submitted, D3D11-expressible draws to the host
+  // GPU path. Rejected draws are named above and never reach the device.
   const trt_d3d12_hooks* hooks = trt_d3d12_hooks_get();
+  if (batch_draws.empty()) {
+    snprintf(line, sizeof(line),
+             "d3d12: host submit skipped (0 executable draw(s), %u rejected)",
+             batch_rejected);
+    trt_core_log(line);
+    return;
+  }
   if (hooks && hooks->submit) {
     trt_d3d12_submit_desc sd{(u32)batch_draws.size(), batch_draws.data()};
     const int hr = hooks->submit(&sd);
@@ -4720,7 +5406,10 @@ int TRT_GUEST_ABI dev_create_placed(void* self, void*, u64,
   return dev_create_resource(self, &p, 0, desc, 0, nullptr, riid, out_res);
 }
 
-int TRT_GUEST_ABI dev_unimpl(void*) { return k_e_notimpl; }
+// Legacy anonymous stub: still exported for any caller that referenced it
+// before the slots 30-55 named their own rejections (see
+// TRT_D3D12_NAMED_DEVICE_UNIMPL below).
+[[maybe_unused]] int TRT_GUEST_ABI dev_unimpl(void*) { return k_e_notimpl; }
 
 int TRT_GUEST_ABI dev_create_fence(void* self, u64 init_val, u32 flags,
                                    const void*, void** out_fence) {
@@ -4930,6 +5619,21 @@ int TRT_GUEST_ABI dev_unimpl_named(void*, const char* name) {
   trt_core_log(line);
   return k_e_notimpl;
 }
+
+// Device vtbl slots 30-55 that used to return E_NOTIMPL through a single
+// anonymous dev_unimpl with no trace. Every one of them now NAMES itself in
+// the log, so "unimplemented" is never silent in a shipped trace.
+#define TRT_D3D12_NAMED_DEVICE_UNIMPL(fn, api) \
+  int TRT_GUEST_ABI fn(void*) { return dev_unimpl_named(nullptr, api); }
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_create_reserved, "ID3D12Device::CreateReservedResource")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_create_shared_handle, "ID3D12Device::CreateSharedHandle")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_open_shared_handle, "ID3D12Device::OpenSharedHandle")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_open_shared_handle_by_name, "ID3D12Device::OpenSharedHandleByName")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_create_pipeline_library, "ID3D12Device::CreatePipelineLibrary")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_open_heap_from_address, "ID3D12Device4::OpenExistingHeapFromAddress")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_open_heap_from_file_mapping, "ID3D12Device4::OpenExistingHeapFromFileMapping")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_create_prot_session, "ID3D12Device5::CreateProtectedResourceSession")
+TRT_D3D12_NAMED_DEVICE_UNIMPL(dev_create_reserved1, "ID3D12Device::CreateReservedResource1")
 int TRT_GUEST_ABI dev_create_lifetime_tracker(void*, void*, const void*, void**) {
   return dev_unimpl_named(nullptr, "ID3D12Device5::CreateLifetimeTracker");
 }
@@ -5055,10 +5759,10 @@ const void* g_device_vtbl[76] = {
     (const void*)&dev_create_resource,  // 27 CreateCommittedResource
     (const void*)&dev_create_heap,      // 28 CreateHeap
     (const void*)&dev_create_placed,    // 29 CreatePlacedResource
-    (const void*)&dev_unimpl,           // 30 CreateReservedResource
-    (const void*)&dev_unimpl,           // 31 CreateSharedHandle
-    (const void*)&dev_unimpl,           // 32 OpenSharedHandle
-    (const void*)&dev_unimpl,           // 33 OpenSharedHandleByName
+    (const void*)&dev_create_reserved,     // 30 CreateReservedResource
+    (const void*)&dev_create_shared_handle,  // 31 CreateSharedHandle
+    (const void*)&dev_open_shared_handle,   // 32 OpenSharedHandle
+    (const void*)&dev_open_shared_handle_by_name, // 33 OpenSharedHandleByName
     (const void*)&dev_residency,        // 34 MakeResident
     (const void*)&dev_residency,        // 35 Evict
     (const void*)&dev_create_fence,     // 36 CreateFence
@@ -5069,18 +5773,18 @@ const void* g_device_vtbl[76] = {
     (const void*)&dev_create_cmdsig,    // 41 CreateCommandSignature
     (const void*)&dev_get_resource_tiling, // 42 GetResourceTiling
     (const void*)&dev_get_luid,         // 43 GetAdapterLuid
-    (const void*)&dev_unimpl,           // 44 CreatePipelineLibrary
+    (const void*)&dev_create_pipeline_library, // 44 CreatePipelineLibrary
     (const void*)&dev_set_event_multi_fence, // 45 SetEventOnMultipleFenceCompletion
     (const void*)&dev_ok,               // 46 SetResidencyPriority
     (const void*)&dev_create_pso_stream,  // 47 CreatePipelineState
-    (const void*)&dev_unimpl,           // 48 OpenExistingHeapFromAddress
-    (const void*)&dev_unimpl,           // 49 OpenExistingHeapFromFileMapping
+    (const void*)&dev_open_heap_from_address, // 48 OpenExistingHeapFromAddress
+    (const void*)&dev_open_heap_from_file_mapping, // 49 OpenExistingHeapFromFileMapping
     (const void*)&dev_enqueue_make_resident, // 50 EnqueueMakeResident
     (const void*)&dev_create_cmdlist1,  // 51 CreateCommandList1
-    (const void*)&dev_unimpl,           // 52 CreateProtectedResourceSession
+    (const void*)&dev_create_prot_session,  // 52 CreateProtectedResourceSession
     (const void*)&dev_create_resource1, // 53 CreateCommittedResource1
     (const void*)&dev_create_heap1,     // 54 CreateHeap1
-    (const void*)&dev_unimpl,           // 55 CreateReservedResource1
+    (const void*)&dev_create_reserved1,      // 55 CreateReservedResource1
     (const void*)&dev_alloc_info1,      // 56 GetResourceAllocationInfo1
     // ---- ID3D12Device5..9 (slots 57-75) ----------------------------------
     (const void*)&dev_create_lifetime_tracker,     // 57 Device5 CreateLifetimeTracker
@@ -5206,6 +5910,33 @@ unsigned trt_d3d12_submission_instances(void* obj, int index, int draw) {
   const auto* s = d3d12_submission_at(obj, index);
   if (!s || draw < 0 || draw >= (int)s->draws.size()) return 0;
   return s->draws[(size_t)draw].insts;
+}
+
+// D3D11 translation result for one submitted list (host-side introspection).
+// Returns 0 and fills `out` on success, -1 for a bad queue/index.
+int trt_d3d12_d3d11_submission_info(void* obj, int index,
+                                    trt_d3d12_d3d11_info* out) {
+  if (!obj || !out || index < 0) return -1;
+  std::lock_guard<std::mutex> lk(g_track_mu);
+  if (g_queues.count(obj) == 0) return -1;
+  auto* q = (d3d12_queue*)obj;
+  std::lock_guard<std::mutex> lk2(q->mu);
+  if (index >= (int)q->submissions.size()) return -1;
+  *out = q->submissions[(size_t)index].d3d11.info;
+  return 0;
+}
+
+// The first named non-executable operation of a submitted list, copied into
+// `out` (cap bytes). Returns 0 on success, -1 for a bad queue/index.
+int trt_d3d12_d3d11_submission_failure(void* obj, int index, char* out, u32 cap) {
+  if (!obj || !out || cap == 0 || index < 0) return -1;
+  std::lock_guard<std::mutex> lk(g_track_mu);
+  if (g_queues.count(obj) == 0) return -1;
+  auto* q = (d3d12_queue*)obj;
+  std::lock_guard<std::mutex> lk2(q->mu);
+  if (index >= (int)q->submissions.size()) return -1;
+  snprintf(out, cap, "%s", q->submissions[(size_t)index].d3d11.first_failure);
+  return 0;
 }
 
 // ---- D3D11-equivalent submission descriptors ------------------------------
@@ -5463,10 +6194,29 @@ int TRT_GUEST_ABI trt_D3D12GetInterface(const void* rclsid, const void* riid,
 int TRT_GUEST_ABI trt_D3D12EnableExperimentalFeatures(u32 num, const void* iids,
                                                       void* cfg, const u32* sizes) {
   if (g_hooks.enable_experimental) return g_hooks.enable_experimental(num, iids, cfg, sizes);
+  char line[160];
+  snprintf(line, sizeof(line),
+           "d3d12: D3D12EnableExperimentalFeatures(%u feature(s)) -> E_NOTIMPL "
+           "(no experimental feature appears in the bridge's feature list)",
+           num);
+  trt_core_log(line);
   return k_e_notimpl;
 }
 
-int TRT_GUEST_ABI trt_D3D12Core_unimpl(void) { return k_e_notimpl; }
+// The three d3d12core.dll layered-device exports used to share one anonymous
+// E_NOTIMPL. Each now names itself in the log.
+int TRT_GUEST_ABI trt_D3D12CoreCreateLayeredDevice(void) {
+  trt_core_log("d3d12: D3D12CoreCreateLayeredDevice -> E_NOTIMPL (layered devices are not implemented)");
+  return k_e_notimpl;
+}
+int TRT_GUEST_ABI trt_D3D12CoreGetLayeredDeviceSize(void) {
+  trt_core_log("d3d12: D3D12CoreGetLayeredDeviceSize -> E_NOTIMPL (layered devices are not implemented)");
+  return k_e_notimpl;
+}
+int TRT_GUEST_ABI trt_D3D12CoreRegisterLayers(void) {
+  trt_core_log("d3d12: D3D12CoreRegisterLayers -> E_NOTIMPL (layered devices are not implemented)");
+  return k_e_notimpl;
+}
 void TRT_GUEST_ABI trt_D3D12PIX_noop(void) {}
 int TRT_GUEST_ABI trt_D3D12Ord_noiface(void) { return k_e_nointerface; }
 
@@ -5479,9 +6229,9 @@ const trt_named_fn k_d3d12_fns[] = {
     {"D3D12CreateVersionedRootSignatureDeserializer", (void*)&trt_D3D12CreateVersionedRootSignatureDeserializer},
     {"D3D12GetInterface", (void*)&trt_D3D12GetInterface},
     {"D3D12EnableExperimentalFeatures", (void*)&trt_D3D12EnableExperimentalFeatures},
-    {"D3D12CoreCreateLayeredDevice", (void*)&trt_D3D12Core_unimpl},
-    {"D3D12CoreGetLayeredDeviceSize", (void*)&trt_D3D12Core_unimpl},
-    {"D3D12CoreRegisterLayers", (void*)&trt_D3D12Core_unimpl},
+    {"D3D12CoreCreateLayeredDevice", (void*)&trt_D3D12CoreCreateLayeredDevice},
+    {"D3D12CoreGetLayeredDeviceSize", (void*)&trt_D3D12CoreGetLayeredDeviceSize},
+    {"D3D12CoreRegisterLayers", (void*)&trt_D3D12CoreRegisterLayers},
     {"D3D12PIXEventsReplaceBlock", (void*)&trt_D3D12PIX_noop},
     {"D3D12PIXGetThreadInfo", (void*)&trt_D3D12PIX_noop},
     {"D3D12PIXNotifyWakeFromFenceSignal", (void*)&trt_D3D12PIX_noop},

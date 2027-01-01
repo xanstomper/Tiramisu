@@ -33,6 +33,24 @@ python3 tools/gen_tfx_fg_embedded.py --check
 clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie   tests/test_tfx_fg_dxbc.cpp -o "$out/test_tfx_fg_dxbc"
 "$out/test_tfx_fg_dxbc"
 
+# --- 0b. GL core coverage: every core name resolves ------------------------
+# The bridge advertises GL 4.3, so a core entry point that answers NULL makes
+# a guest which calls it jump to pc=0. Measured on Godot 3 / Brotato Legacy
+# Demo (issue #31): 250 of 252 lookups NULL, then a call through NULL.
+python3 tools/gen_gl_core_stubs.py --check
+
+# --- 0c. packaging gate: the packaged Mono framework must hold real DLLs ---
+# v0.2.71.0 shipped mono/4.5 as Debian's symlink farm; makemsix dropped the
+# links and Celeste died with BadImageFormatException on device (issue #27).
+# No offline gate covered the package contents, so it shipped broken.
+bash tools/test_mono_facade_gate.sh
+
+# Stages that did not run are collected here and reported at the end: a gate
+# must never be able to call itself green while a section was silently
+# skipped (that is how the corpus stage hid the C++17/C++20 break).
+gate_skips_file="$out/gate-skips.txt"
+: > "$gate_skips_file"
+
 # --- 0. Precompile src/trt/*.cpp + miniz_tinfl.c in parallel into libtrt.a ---
 objdir="$out/trt_objs"
 mkdir -p "$objdir"
@@ -211,17 +229,27 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 "$out/test_real_load" "$out/guest_realload.exe"
 
 # --- 6b. real-game corpus load matrix (hardware-free) -----------------------
-if [[ -d corpus-local ]] && [[ -n "$(find corpus-local -maxdepth 2 -type f 2>/dev/null)" ]]; then
+have_corpus=0
+if [[ -d corpus-local ]]; then
+  if [[ -n "$(find corpus-local -maxdepth 2 -type f 2>/dev/null)" ]]; then
+    have_corpus=1
+  elif [[ "${TIRAMISU_ALLOW_EMPTY_CORPUS:-0}" != 1 ]]; then
+    echo "FAIL: corpus-local/ exists but is empty - a corpus stage cannot run" >&2
+    echo "      (unset the directory, or set TIRAMISU_ALLOW_EMPTY_CORPUS=1 to accept a named skip)" >&2
+    exit 1
+  fi
+fi
+if [[ "$have_corpus" -eq 1 ]]; then
   bash tools/corpus-smoke.sh
 else
-  echo "SKIP corpus load matrix: corpus-local/ absent or empty"
+  echo "GATE-SKIP corpus load matrix: corpus-local/ absent or empty" | tee -a "$gate_skips_file"
 fi
 
 # --- 6c. STAGE 6 run-depth: EXECUTE real DllMain code on the corpus --------
-if [[ -d corpus-local ]] && [[ -n "$(find corpus-local -maxdepth 2 -type f 2>/dev/null)" ]]; then
+if [[ "$have_corpus" -eq 1 ]]; then
   bash tools/corpus-run.sh
 else
-  echo "SKIP corpus run-depth: corpus-local/ absent or empty"
+  echo "GATE-SKIP corpus run-depth: corpus-local/ absent or empty" | tee -a "$gate_skips_file"
 fi
 
 # --- 6d. disc images: ISO9660+Joliet / UDF / raw 2352 -> a mounted drive ---
@@ -1891,3 +1919,41 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_https_streaming.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_https_streaming"
 "$out/test_https_streaming"
+
+# --- Final: never report green while a stage was skipped ------------------
+# GATE_REQUIRE_CORPUS=1 turns any named skip into a failure: the verification
+# host had no corpus, printed "SKIP corpus load matrix: ...", and the run still
+# ended GATE_RC=0. That green hid the -std=c++17 corpus compile break.
+# --- Wave 2026-12-30 (swarm): art budget, D3D12 submission, audio decode,
+#     Mono resolution, mscoree shim, Steam offline, TLS/TEB, Godot GL ---
+# Standalone (no libtrt): pure host policy, header-only resolver, and the
+# mscoree bridge compiled as its own TU.
+clang++ -std=c++20 -O2 -Wall -no-pie tests/test_cover_art_budget.cpp \
+  -o "$out/test_cover_art_budget"
+"$out/test_cover_art_budget"
+clang++ -std=c++20 -O2 -Wall -no-pie tests/test_mono_resolve.cpp \
+  -o "$out/test_mono_resolve"
+"$out/test_mono_resolve"
+clang++ -std=c++20 -O2 -Wall -no-pie -Isrc/trt tests/test_mscoree_shim.cpp \
+  src/trt/bridge_mscoree.cpp -o "$out/test_mscoree_shim"
+"$out/test_mscoree_shim"
+# Link against the precompiled runtime.
+for swarm_test in test_d3d12_submit test_fmod_audio test_fmod_studio_audio \
+                  test_wwise_audio test_steam_offline test_tls; do
+  clang++ -std=c++20 -O2 -Wall -no-pie "tests/$swarm_test.cpp" \
+    "$out/libtrt.a" -lpthread -o "$out/$swarm_test"
+  "$out/$swarm_test"
+done
+
+echo
+if [[ -s "$gate_skips_file" ]]; then
+  echo "GATE COMPLETED WITH NAMED SKIPS (not a full gate):"
+  sed 's/^/  - /' "$gate_skips_file"
+  if [[ "${GATE_REQUIRE_CORPUS:-0}" == 1 ]]; then
+    echo "FAIL: GATE_REQUIRE_CORPUS=1 and a corpus stage was skipped" >&2
+    exit 1
+  fi
+  echo "gate-partial (skips recorded in $gate_skips_file)"
+else
+  echo "RESULT: full gate complete, no stages skipped"
+fi

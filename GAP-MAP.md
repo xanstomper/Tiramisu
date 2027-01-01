@@ -720,6 +720,12 @@ at 3958 names all nine. `df_exp` (:4241) and
 `D3DERR_NOTIMPL_`, no log. b13-t3 is adding markers at these 22 sites with
 behaviour unchanged.
 
+*(Superseded 2026-12-30: the 8 early-outs above and the nine silent D3D12
+device slots now log named lines, and three of them changed return values
+(`RegisterSoftwareDevice` → `D3DERR_INVALIDCALL`, private data implemented,
+`CheckResourceResidency` → `D3D_OK` with all-resident). See
+dated entry in `docs/work-log.md`.)*
+
 **Build-gate timings.** libtrt.a precompile 211.97 s (88 TUs, `-P4`,
 `-Werror`); 11 test links 11.13 s total (0.53–4.49 each); 11 runs 0.41 s
 total; sweep wall 225 s including the precompile. Precompile is load-dependent
