@@ -1187,6 +1187,12 @@ clang++ -std=c++20 -O2 -Wall -Werror -no-pie -Isrc/host \
 "$out/test_ui_controller"
 "$out/test_overlay"
 
+# --- 34e. Cover-art decoded memory budget (issue #29) -----------------------
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie -Isrc/host \
+  tests/test_cover_art.cpp \
+  -o "$out/test_cover_art"
+"$out/test_cover_art"
+
 # --- 34d. Update check: version parse/compare, release-feed extraction,
 #          show decision, release-notes markdown strip ---
 clang++ -std=c++20 -O2 -Wall -no-pie \

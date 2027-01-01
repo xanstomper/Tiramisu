@@ -969,7 +969,10 @@ Celeste title screen.
 2. Guest-fault containment. The ~624-launch exit-127 class ends in the whole
    app closing (#24, #20, #27 all share the shape). A named, contained failure
    returns to the dashboard and tells the user which call killed the guest.
-3. Steam art cache at 1k+ titles (#29) — lazy fetch, not eager prefetch.
+3. Steam art cache at 1k+ titles (#29) — **fixed in tree:** decoded cover,
+   hero, portrait, and wordmark caches are byte-budgeted with LRU eviction and
+   disk reload; art is fetched only for visible library/store rows. Offline
+   regression test added; device run on a 1,200+ title library still pending.
 4. Internal-drive install path (#28/#21) — wired offline: LAN/portal/USB installs now target the selected internal D: Dev Drive root (or U: fallback) with same-volume staging and target validation; console proof pending.
 5. Godot 3/4 family GL imports (#31) — `glTexImage3D` returns NULL and the
    guest calls through a null pointer (250/252 `GetProcAddress` misses).

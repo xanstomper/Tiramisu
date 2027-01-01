@@ -1927,11 +1927,8 @@ void draw_steam_screen() {
     s_relink_saw_qr = false;
   }
 
-  // Queue cover + portrait art requests for library items
-  for (const auto& item : g_steam_library) {
-    queue_steam_item_art(item.app_id, wstring_to_utf8(item.title),
-                         wstring_to_utf8(item.install_dir), true);
-  }
+  // Art is queued for visible library rows only. A 1000+ title Steam library
+  // must not download a card, portrait and hero for every game up front.
 
   draw_surface(l.sb_x, l.sb_y, l.sb_w, l.sb_h, 16);
 
@@ -2096,6 +2093,8 @@ void draw_steam_screen() {
         const int c = i % l.lib_cols;
         if (r >= l.lib_vis_rows) break;
         const auto& it = g_steam_library[i];
+        queue_steam_item_art(it.app_id, wstring_to_utf8(it.title),
+                             wstring_to_utf8(it.install_dir), true);
         const float cx = l.cnt_x + c * (l.lib_card_w + l.lib_gap);
         const float cy = l.cnt_y + r * l.lib_row_pitch;
         const bool sel = (i == sel_clamped) && content_foc;
@@ -2208,7 +2207,6 @@ void draw_steam_screen() {
     }
     for (auto& si : items) {
       sync_store_item_with_library(si);
-      queue_steam_item_art(si.app_id, si.title, {}, false);
     }
 
     if (loading && items.empty()) {
@@ -2240,6 +2238,7 @@ void draw_steam_screen() {
           (g_steam_focus == steam_focus_zone::content && g_store_row >= 0);
       for (int i = start_row; i < total && (i - start_row) < l.store_vis_rows; ++i) {
         const auto& si = items[i];
+        queue_steam_item_art(si.app_id, si.title, {}, false);
         const float ry = l.store_y0 + (i - start_row) * l.store_pitch;
         const bool sel = row_foc && (i == sel_clamped);
         const bool hov = !sel && !g_detail_open &&
