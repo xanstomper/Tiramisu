@@ -112,7 +112,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/trt/bridge_wldap32.cpp src/trt/bridge_directplay.cpp src/trt/bridge_ktmw32.cpp \
   src/trt/bridge_fmod_studio.cpp \
   src/trt/x86_exec.cpp src/trt/x86_bridge.cpp src/trt/x86_image.cpp src/trt/x86_32.cpp src/trt/x86_jit.cpp src/trt/x86_heap.cpp \
-  src/trt/bridge_membudget.cpp src/trt/bridge_esram.cpp src/trt/mono_host.cpp src/trt/fna_platform.cpp \
+  src/trt/bridge_membudget.cpp src/trt/bridge_esram.cpp src/trt/mesa_backend.cpp src/trt/mono_host.cpp src/trt/fna_platform.cpp \
   src/trt/trt_trace.cpp \
   third_party/mono-bridges/mono_steam_door.cpp \
   src/trt/bridge_system_native.cpp \
