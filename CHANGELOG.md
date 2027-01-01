@@ -133,6 +133,17 @@
   checks): valid minimal unwind still restores rbp/rsp correctly, and malformed
   metadata, stale RSP, wild base, truncated header/slot table, unmapped
   SAVE_NONVOL frame and chained self-loop all stop cleanly with no signal.
+
+- **XInput (SDL2 controller path):** route every desktop XInput spelling
+  (`xinput1_4.dll`, `xinput1_3.dll`, `xinput9_1_0.dll`, plus the 1.1/1.2/UAP
+  variants) through Tiramisu's BUILTIN bridge by default, and resolve the
+  guide/bus ordinals `#100`–`#103` and `#108` for PE64 and PE32. PE32 ordinal
+  traps that leave the symbol buffer empty now synthesize the registered
+  `#<ordinal>` name instead of missing the lookup. `tests/test_xinput.cpp`
+  pins the name/ordinal/alias matrix, the dynamic `GetProcAddress(#100)` path,
+  and the x86 dispatcher arities. Offline-verified only; console hardware was
+  not re-tested for this change.
+
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and calls the shared `tools/check_mono_layout.sh`, which requires

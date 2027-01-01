@@ -3,6 +3,7 @@
 // ordinal aliases, multi-pad disconnect behaviour.
 #include "../src/trt/trt.h"
 #include "../src/trt/input.h"
+#include "../src/trt/images.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +21,9 @@ u32 TRT_GUEST_ABI trt_XInputGetAudioDeviceIds(u32 user_index, u16* render_id, u3
                                               u16* capture_id, u32* capture_count);
 u32 TRT_GUEST_ABI trt_XInputGetBaseBusInformation(u32 user_index, void* bus_info);
 u32 TRT_GUEST_ABI trt_XInputPowerOffController(u32 user_index);
+
+void* TRT_STDCALL trt_GetProcAddress(void* handle, const char* name);
+int x86_arg_count(const char* module, const char* symbol);
 }
 
 // XINPUT_STATE: dwPacketNumber(4) + XINPUT_GAMEPAD (wButtons 2, triggers 2,
@@ -49,11 +53,155 @@ int failures = 0;
     else { printf("  FAIL %s\n", msg); ++failures; }                 \
   } while (0)
 
+
+// SDL2 resolves the XInput surface by DLL name and by ordinal: it probes
+// xinput1_4.dll first, then xinput1_3.dll, then xinput9_1_0.dll, calling
+// GetProcAddress(hMod, (LPCSTR)100) for XInputGetStateEx. PE32 traps carry
+// the ordinal in a separate field and leave the symbol empty, so the matrix
+// below exercises both the named and the empty-symbol ordinal lookup, plus
+// the x86 dispatcher's arity answer for each spelling.
+static void test_alias_ordinal_matrix() {
+  static const char* const k_mods[] = {
+      "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"};
+  using get_state_fn = u32(TRT_GUEST_ABI*)(u32, void*);
+  using set_state_fn = u32(TRT_GUEST_ABI*)(u32, const void*);
+  using get_caps_fn = u32(TRT_GUEST_ABI*)(u32, u32, void*);
+  using wait_guide_fn = u32(TRT_GUEST_ABI*)(u32, u32, void*);
+  using cancel_guide_fn = u32(TRT_GUEST_ABI*)(u32);
+  using power_off_fn = u32(TRT_GUEST_ABI*)(u32);
+  using bus_info_fn = u32(TRT_GUEST_ABI*)(u32, void*);
+
+  // A fresh connected pad 0 sample for the calls made through each spelling.
+  trt_input_pad_state_n(0, true, 1234, -4321, 567, -765, 0x1000u /*A*/,
+                        180u, 40u);
+
+  for (size_t mi = 0; mi < sizeof(k_mods) / sizeof(k_mods[0]); ++mi) {
+    const char* mod = k_mods[mi];
+    char msg[256];
+    snprintf(msg, sizeof(msg), "%s routes BUILTIN", mod);
+    CHECK(trt_module_route(mod) == TRT_ROUTE_BUILTIN, msg);
+    snprintf(msg, sizeof(msg), "%s is serviceable", mod);
+    CHECK(trt_module_serviceable(mod), msg);
+
+    void* p_get_state =
+        trt_resolve_module(nullptr, mod, "XInputGetState", 0);
+    void* p_set_state =
+        trt_resolve_module(nullptr, mod, "XInputSetState", 0);
+    void* p_caps =
+        trt_resolve_module(nullptr, mod, "XInputGetCapabilities", 0);
+    void* p_ord100 = trt_resolve_module(nullptr, mod, nullptr, 100);
+    // PE32 pe_loader stores "" for an ordinal-only trap; x86_image passes
+    // that empty string through to the resolver.
+    void* p_ord100_empty = trt_resolve_module(nullptr, mod, "", 100);
+    void* p_ord101 = trt_resolve_module(nullptr, mod, nullptr, 101);
+    void* p_ord102 = trt_resolve_module(nullptr, mod, nullptr, 102);
+    void* p_ord103 = trt_resolve_module(nullptr, mod, nullptr, 103);
+    void* p_bus =
+        trt_resolve_module(nullptr, mod, "XInputGetBaseBusInformation", 0);
+    void* p_ord108 = trt_resolve_module(nullptr, mod, nullptr, 108);
+
+    snprintf(msg, sizeof(msg),
+             "%s resolves GetState/SetState/GetCapabilities by name", mod);
+    CHECK(p_get_state && p_set_state && p_caps, msg);
+    snprintf(msg, sizeof(msg),
+             "%s resolves #100 by NULL and by PE32 empty symbol", mod);
+    CHECK(p_ord100 && p_ord100 == p_get_state && p_ord100_empty == p_ord100,
+          msg);
+    snprintf(msg, sizeof(msg),
+             "%s resolves #101/#102/#103 guide ordinals", mod);
+    CHECK(p_ord101 && p_ord102 && p_ord103, msg);
+    snprintf(msg, sizeof(msg),
+             "%s #108 equals the named BaseBusInformation export", mod);
+    CHECK(p_bus && p_ord108 && p_ord108 == p_bus, msg);
+
+    snprintf(msg, sizeof(msg), "%s module query accepts the surface", mod);
+    CHECK(trt_module_query(mod, "XInputGetState") &&
+              trt_module_query(mod, "XInputSetState") &&
+              trt_module_query(mod, "XInputGetCapabilities") &&
+              trt_module_query_ordinal(mod, 100) &&
+              trt_module_query_ordinal(mod, 101) &&
+              trt_module_query_ordinal(mod, 102) &&
+              trt_module_query_ordinal(mod, 103) &&
+              trt_module_query_ordinal(mod, 108),
+          msg);
+
+    // PE32 dispatcher: same arity for every spelling, both lookups.
+    snprintf(msg, sizeof(msg), "%s PE32 ABI arities are correct", mod);
+    CHECK(trt_abi_arg_count(mod, "XInputGetState") == 2 &&
+              trt_abi_arg_count(mod, "XInputSetState") == 2 &&
+              trt_abi_arg_count(mod, "XInputGetCapabilities") == 3 &&
+              trt_abi_arg_count(mod, "#100") == 2 &&
+              trt_abi_arg_count(mod, "#101") == 3 &&
+              trt_abi_arg_count(mod, "#102") == 1 &&
+              trt_abi_arg_count(mod, "#103") == 1 &&
+              trt_abi_arg_count(mod, "#108") == 2 &&
+              x86_arg_count(mod, "#100") == 2 &&
+              x86_arg_count(mod, "#108") == 2,
+          msg);
+
+    // The dynamic path SDL2 uses: GetProcAddress(hMod, (LPCSTR)100) on the
+    // synthetic module handle must hand back the same GetStateEx bridge.
+    void* h = trt_images_synthetic_handle(mod);
+    auto dynamic_ex = (get_state_fn)trt_GetProcAddress(
+        h, reinterpret_cast<const char*>(static_cast<uintptr_t>(100)));
+    snprintf(msg, sizeof(msg),
+             "%s GetProcAddress(#100) reaches XInputGetStateEx", mod);
+    CHECK(h && dynamic_ex == (get_state_fn)p_ord100, msg);
+
+    xstate st{};
+    auto get_state = (get_state_fn)p_get_state;
+    snprintf(msg, sizeof(msg), "%s XInputGetState reads live pad state", mod);
+    CHECK(get_state && get_state(0, &st) == 0 && st.buttons == 0x1000u,
+          msg);
+
+    // Vary the levels per DLL: trt_pad_get_vibration reports the dirty flag,
+    // which is only set when the stored levels actually change, so reusing one
+    // pair across the loop would read back "not dirty" on the second spelling.
+    u16 vib[2] = {(u16)(0x1100u + mi), (u16)(0x2200u + mi)};
+    auto set_state = (set_state_fn)p_set_state;
+    snprintf(msg, sizeof(msg), "%s XInputSetState stores vibration", mod);
+    CHECK(set_state && set_state(0, vib) == 0, msg);
+    u16 vl = 0, vr = 0;
+    snprintf(msg, sizeof(msg), "%s vibration levels read back", mod);
+    CHECK(trt_pad_get_vibration(0, &vl, &vr) && vl == vib[0] && vr == vib[1],
+          msg);
+
+    xcaps caps{};
+    auto get_caps = (get_caps_fn)p_caps;
+    snprintf(msg, sizeof(msg), "%s XInputGetCapabilities reports a gamepad",
+             mod);
+    CHECK(get_caps && get_caps(0, 0, &caps) == 0 && caps.type == 1 &&
+              caps.buttons == 0xF7FFu,
+          msg);
+
+    auto wait_guide = (wait_guide_fn)p_ord101;
+    auto cancel_guide = (cancel_guide_fn)p_ord102;
+    auto power_off = (power_off_fn)p_ord103;
+    snprintf(msg, sizeof(msg), "%s guide ordinals call the bridge", mod);
+    CHECK(wait_guide && wait_guide(0, 0, nullptr) == 0 && cancel_guide &&
+              cancel_guide(0) == 0 && power_off && power_off(0) == 0,
+          msg);
+
+    auto bus_info = (bus_info_fn)p_ord108;
+    u8 bus[24] = {};
+    u16 vid = 0, pid = 0;
+    if (bus_info && bus_info(0, bus) == 0) {
+      memcpy(&vid, bus, 2);
+      memcpy(&pid, bus + 2, 2);
+    }
+    snprintf(msg, sizeof(msg),
+             "%s #108 reports Microsoft VID / Xbox One PID", mod);
+    CHECK(vid == 0x045Eu && pid == 0x02FFu, msg);
+  }
+}
+
 int main() {
   trt_backend be{nullptr, nullptr, nullptr, nullptr, nullptr};
   trt_bridge_boot(&be);
   trt_bridge_register_xinput();
   printf("tiramisu xinput test\n");
+
+  test_alias_ordinal_matrix();
 
   // Pad 0 is connected by default (conn_known == false -> connected).
   trt_input_pad_state_n(0, true, 1000, -2000, 3000, -4000, 0x1001u /*A + DPadUp*/, 200u, 30u);

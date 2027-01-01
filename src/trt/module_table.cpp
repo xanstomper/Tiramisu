@@ -463,7 +463,15 @@ void* try_native_override(const char* module, const char* symbol,
 
 void* resolve_module_export(const char* module, const char* symbol,
                             u16 ordinal, bool allow_placeholder) {
-  if (!module || (!symbol && !ordinal)) return nullptr;
+  if (!module) return nullptr;
+  // PE32 traps carry the ordinal in a separate field and leave the symbol
+  // buffer EMPTY (not NULL): pe_loader stores "" and the interpreter's
+  // resolver passes it through. Treating only NULL as "ordinal-only" made
+  // every such import miss the "#<ordinal>" synthesis below, so the bridge
+  // lookup fell through to a NULL file-handle export. A symbol and an
+  // ordinal are both required to identify an export; neither means a miss.
+  const bool has_symbol = symbol && symbol[0];
+  if (!has_symbol && !ordinal) return nullptr;
   load_shims_if_needed();
   // Xbox UWP forwards some Win32 APIs via kernel32legacy.dll; route it onto
   // our handle-guarded kernel32 table so synthetic handles never leak to OS.
@@ -499,7 +507,9 @@ void* resolve_module_export(const char* module, const char* symbol,
   // A game-shipped DLL shadows our builtin bridge for overridable API
   // modules (dxvk's d3d9.dll, cnc-ddraw, dgVoodoo, ...). Proton's
   // WINEDLLOVERRIDES=native equivalent.
-  if (void* fn = try_native_override(module, symbol, ordinal)) return fn;
+  if (void* fn = try_native_override(module, has_symbol ? symbol : nullptr,
+                                     ordinal))
+    return fn;
   // Keep a guest-supplied VC10 runtime's state and allocator together.
   // An absent export on an already loaded provider must not bind to a
   // second provider with independently owned heap and initializer state.
@@ -510,7 +520,7 @@ void* resolve_module_export(const char* module, const char* symbol,
   // COMCTL32 bare hint/ord 380): synthesize the "#<ordinal>" name the
   // builtin tables register so a BUILTIN route can bind it.
   char ord_name[16];
-  if (!symbol && ordinal) {
+  if (!has_symbol && ordinal) {
     snprintf(ord_name, sizeof(ord_name), "#%u", (unsigned)ordinal);
     symbol = ord_name;
   }
@@ -1277,12 +1287,14 @@ bool trt_has_system_runtime(const char* module, bool allow_load) {
 
 void* trt_resolve_system_export(const char* module, const char* symbol, u16 ordinal) {
   if (!g_system_load || !module) return nullptr;
+  const bool has_symbol = symbol && symbol[0];
+  if (!has_symbol && !ordinal) return nullptr;
   char ordinal_name[16];
-  if (!symbol && ordinal) {
+  if (!has_symbol && ordinal) {
     snprintf(ordinal_name, sizeof(ordinal_name), "#%u", unsigned(ordinal));
     symbol = ordinal_name;
   }
-  return symbol ? g_system_load(module, symbol) : nullptr;
+  return g_system_load(module, symbol);
 }
 
 void trt_resolver_default(trt_resolver* out) {
@@ -1510,8 +1522,19 @@ const mod_default k_defaults[] = {
     {"directxmath.dll", TRT_ROUTE_BUILTIN},
     {"tbs.dll", TRT_ROUTE_BUILTIN},
 
-    // ---- input: XInput (console = XINPUTUAP) ----
-    {"xinput1_4.dll", TRT_ROUTE_SYSTEM},
+    // ---- input: XInput ----
+    // Every desktop XInput spelling is a BUILTIN route: bridge_xinput owns
+    // the state/vibration/guide ordinal surface so xinput1_3/1_4/9_1_0 all
+    // answer the same calls (SDL2 probes them in that order). The console's
+    // real XINPUTUAP.dll remains the fallback for a symbol the bridge does
+    // not implement (module_table's alias map below), so a BUILTIN default
+    // never hides a host export the way a STUB route would.
+    {"xinput1_4.dll", TRT_ROUTE_BUILTIN},
+    {"xinput1_3.dll", TRT_ROUTE_BUILTIN},
+    {"xinput9_1_0.dll", TRT_ROUTE_BUILTIN},
+    {"xinput1_2.dll", TRT_ROUTE_BUILTIN},
+    {"xinput1_1.dll", TRT_ROUTE_BUILTIN},
+    {"xinputuap.dll", TRT_ROUTE_BUILTIN},
 
     // ---- no console equivalent: fail-visible work items ----
     // (d3d9/d3d9core default to STUB here; trt_bridge_boot upgrades them
