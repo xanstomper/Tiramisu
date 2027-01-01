@@ -417,6 +417,12 @@ int main() {
     std::string sfpa_ini = longan::settings_title_preset_ini(668210, "Super Fancy Pants Adventure");
     CHECK(sfpa_ini.find("default_input=controller") != std::string::npos, "SFPA preset sets controller");
 
+    std::string gd_ini = longan::settings_title_preset_ini(322170, "Geometry Dash");
+    CHECK(gd_ini.find("default_input=controller") != std::string::npos, "Geometry Dash preset sets controller");
+    CHECK(gd_ini.find("frame_rate_cap=60") != std::string::npos, "Geometry Dash preset sets 60 fps cap");
+    CHECK(longan::settings_title_preset_ini(322170, "") == gd_ini,
+          "Geometry Dash AppID 322170 resolves by id without a title name");
+
     // Test automatic profile layering for a title directory
     std::string title_dir = root + "/FactorioGame";
 #ifdef _WIN32

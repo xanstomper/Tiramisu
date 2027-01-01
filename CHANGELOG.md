@@ -2,6 +2,15 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Geometry Dash 2.206/2.207 (AppID 322170):** added a built-in title preset
+  (`default_input=controller`, `frame_rate_cap=60`) and offline coverage for the
+  stock Cocos2d-x 2.x GLSL 1.20 shader set (`PositionTextureColor`,
+  `PositionColor`, `PositionTextureColorAlphaTest` with `discard`), plus the
+  OpenGL 2.1 / GLEW extension surface (`GL_ARB_framebuffer_object`,
+  `GL_EXT_framebuffer_object`, `GL_ARB_vertex_buffer_object`,
+  `GL_ARB_shader_objects`, `GL_ARB_vertex_shader`, `GL_ARB_fragment_shader`,
+  `GL_ARB_texture_non_power_of_two`). Verified offline only; not yet run on
+  Xbox hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

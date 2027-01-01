@@ -1184,6 +1184,12 @@ std::string settings_title_preset_ini(uint32_t app_id, const std::string& title_
            "resolution_scale=100\n";
   }
 
+  // 25. Geometry Dash (AppID 322170, Cocos2d-x x64 / OpenGL 2.1)
+  if (app_id == 322170 || contains("geometry dash")) {
+    return "default_input=controller\n"
+           "frame_rate_cap=60\n";
+  }
+
   return "";
 }
 

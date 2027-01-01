@@ -255,6 +255,121 @@ int main(int argc, char** argv) {
           "GLSL 430 CS emits [numthreads(8, 4, 1)]");
     CHECK(rcs.hlsl.find("register(u0)") != std::string::npos,
           "GLSL 430 CS binds image2D at register(u0)");
+
+    // Cocos2d-x 2.x (Geometry Dash 2.206/2.207 x64) GLSL 1.20 shader set.
+    // Geometry Dash ships the stock Cocos2d-x ccShader_* sources: no explicit
+    // #version, precision guarded by #ifdef GL_ES, attribute/varying, and
+    // texture2D/gl_FragColor/discard in the alpha-test pass.
+    {
+      const char* ptc_vs = R"(
+#ifdef GL_ES
+precision highp float;
+#endif
+attribute vec4 a_position;
+attribute vec4 a_color;
+attribute vec2 a_texCoord;
+uniform mat4 u_MVPMatrix;
+varying vec4 v_fragmentColor;
+varying vec2 v_texCoord;
+void main()
+{
+    gl_Position = u_MVPMatrix * a_position;
+    v_fragmentColor = a_color;
+    v_texCoord = a_texCoord;
+}
+)";
+      const char* ptc_fs = R"(
+#ifdef GL_ES
+precision mediump float;
+#endif
+uniform sampler2D CC_Texture0;
+varying vec4 v_fragmentColor;
+varying vec2 v_texCoord;
+void main()
+{
+    gl_FragColor = texture2D(CC_Texture0, v_texCoord) * v_fragmentColor;
+}
+)";
+      glsl_compile_result ptcv = glsl_to_hlsl(ptc_vs, (u32)strlen(ptc_vs), GLSL_STAGE_VERTEX);
+      glsl_compile_result ptcf = glsl_to_hlsl(ptc_fs, (u32)strlen(ptc_fs), GLSL_STAGE_FRAGMENT);
+      CHECK(ptcv.ok && ptcf.ok,
+            "Cocos2d-x PositionTextureColor GLSL 1.20 pair compiles");
+      CHECK(ptcv.cb0_bytes >= 64,
+            "Cocos2d-x PositionTextureColor u_MVPMatrix lands in b0");
+      bool ptc_tex_t0 = false;
+      for (const auto& u : ptcf.uniforms)
+        if (u.name == "CC_Texture0" && u.tex_slot == 0) ptc_tex_t0 = true;
+      CHECK(ptc_tex_t0, "Cocos2d-x PositionTextureColor binds CC_Texture0 at t0");
+
+      glsl_link_bindings ptc_link{};
+      for (const auto& ov : ptcv.outputs)
+        if (!ov.is_builtin) ptc_link.varying_locs.push_back({ov.name.c_str(), ov.location});
+      glsl_compile_result ptc_linked =
+          glsl_to_hlsl(ptc_fs, (u32)strlen(ptc_fs), GLSL_STAGE_FRAGMENT, &ptc_link);
+      bool varyings_match = ptc_linked.ok && ptc_linked.inputs.size() == 2;
+      for (const auto& in : ptc_linked.inputs) {
+        bool found = false;
+        for (const auto& ov : ptcv.outputs)
+          if (ov.name == in.name && ov.location == in.location) found = true;
+        if (!found) varyings_match = false;
+      }
+      CHECK(varyings_match,
+            "Cocos2d-x PositionTextureColor varyings share TEXCOORD slots");
+
+      const char* pc_vs = R"(
+attribute vec4 a_position;
+attribute vec4 a_color;
+uniform mat4 u_MVPMatrix;
+varying vec4 v_fragmentColor;
+void main() { gl_Position = u_MVPMatrix * a_position; v_fragmentColor = a_color; }
+)";
+      const char* pc_fs = R"(
+varying vec4 v_fragmentColor;
+void main() { gl_FragColor = v_fragmentColor; }
+)";
+      glsl_compile_result pcv = glsl_to_hlsl(pc_vs, (u32)strlen(pc_vs), GLSL_STAGE_VERTEX);
+      glsl_compile_result pcf = glsl_to_hlsl(pc_fs, (u32)strlen(pc_fs), GLSL_STAGE_FRAGMENT);
+      CHECK(pcv.ok && pcf.ok && pcf.uniforms.empty(),
+            "Cocos2d-x PositionColor GLSL 1.20 pair compiles without samplers");
+
+      const char* alpha_fs = R"(
+#ifdef GL_ES
+precision mediump float;
+#endif
+uniform sampler2D CC_Texture0;
+uniform float u_alphaValue;
+varying vec4 v_fragmentColor;
+varying vec2 v_texCoord;
+void main()
+{
+    vec4 texColor = texture2D(CC_Texture0, v_texCoord);
+    if( texColor.a < u_alphaValue ) {
+        discard;
+    }
+    gl_FragColor = texColor * v_fragmentColor;
+}
+)";
+      glsl_compile_result alpha = glsl_to_hlsl(alpha_fs, (u32)strlen(alpha_fs), GLSL_STAGE_FRAGMENT);
+      CHECK(alpha.ok && alpha.hlsl.find("clip(-1)") != std::string::npos,
+            "Cocos2d-x PositionTextureColorAlphaTest discard lowers to clip(-1)");
+      bool alpha_tex_t0 = false, alpha_value = false;
+      for (const auto& u : alpha.uniforms) {
+        if (u.name == "CC_Texture0" && u.tex_slot == 0) alpha_tex_t0 = true;
+        if (u.name == "u_alphaValue") alpha_value = true;
+      }
+      CHECK(alpha_tex_t0 && alpha_value,
+            "Cocos2d-x alpha-test uniforms reflect sampler t0 + alpha threshold");
+
+      const char* es_fs = R"(#version 100 es
+precision mediump float;
+uniform sampler2D u_tex;
+varying vec2 v_uv;
+void main() { gl_FragColor = texture2D(u_tex, v_uv); }
+)";
+      glsl_compile_result esf = glsl_to_hlsl(es_fs, (u32)strlen(es_fs), GLSL_STAGE_FRAGMENT);
+      CHECK(esf.ok && esf.is_es,
+            "Cocos2d-x GL_ES precision branch parses under ESSL 100");
+    }
   }
 
   // 2. Boot runtime & attach OpenGL observer hooks
@@ -667,6 +782,32 @@ int main(int argc, char** argv) {
               gpa("glGetQueryObjectui64v") != nullptr &&
               gpa("glGetQueryObjectui64vEXT") != nullptr,
           "GL_ARB_timer_query & glGetQueryObjectui64v procs resolve");
+
+    // Geometry Dash / Cocos2d-x 2.2 needs a GL 2.1 compatibility context and
+    // the GLEW-visible extension set that cocos2d-x's CCConfiguration probes.
+    {
+      const u8* ver = gl_str ? gl_str(0x1F02u /*GL_VERSION*/) : nullptr;
+      int vmaj = 0, vmin = 0;
+      if (ver) sscanf((const char*)ver, "%d.%d", &vmaj, &vmin);
+      CHECK(ver && (vmaj > 2 || (vmaj == 2 && vmin >= 1)),
+            "GL_VERSION advertises >= 2.1 for Cocos2d-x");
+      const char* required[] = {
+          "GL_ARB_framebuffer_object",
+          "GL_EXT_framebuffer_object",
+          "GL_ARB_vertex_buffer_object",
+          "GL_ARB_shader_objects",
+          "GL_ARB_vertex_shader",
+          "GL_ARB_fragment_shader",
+          "GL_ARB_texture_non_power_of_two",
+          "GL_ARB_multitexture",
+      };
+      for (const char* ext : required)
+        CHECK(exts && strstr((const char*)exts, ext) != nullptr, ext);
+      CHECK(gpa("glBindAttribLocation") && gpa("glVertexAttribPointer") &&
+                gpa("glActiveTexture") && gpa("glClientActiveTexture") &&
+                gpa("glBlendFuncSeparate") && gpa("glScissor"),
+            "Cocos2d-x 2.x GL 2.1 procs resolve");
+    }
 
     const char* vs120 =
         "#version 120\n"
