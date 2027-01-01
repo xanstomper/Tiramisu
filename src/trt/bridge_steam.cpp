@@ -1235,13 +1235,23 @@ void TRT_GUEST_ABI trt_SteamAPI_ManualDispatch_RunFrame(int pipe) {
     }
   }
   if (requeue) {
+    // Alternate Pack8 (sid@16) / Pack4 (sid@12) layouts: Steamworks.NET
+    // Packsize is compile-time (8 Windows / 4 Unix) and a title whose
+    // handler rejects every delivery may be reading the other layout.
+    int pack4 = 0;
+    { std::lock_guard<std::mutex> lk(g_steam_evt_mu); pack4 = g_stats_recv_tries & 1; }
     unsigned char ev[24] = {};
     u64 gid = (u64)g_app_id;
     memcpy(ev + 0, &gid, 8);
     *(i32*)(ev + 8) = result;
-    memcpy(ev + 16, &sid, 8);
+    memcpy(ev + (pack4 ? 12 : 16), &sid, 8);
     steam_queue_event(1101, ev, sizeof(ev));
-    trt_core_log("steam: re-queued UserStatsReceived (1101, awaiting stats read)");
+    char l[160];
+    snprintf(l, sizeof(l),
+             "steam: re-queued UserStatsReceived gid=%llu result=%d sid=%llu pack%d",
+             (unsigned long long)gid, result, (unsigned long long)sid,
+             pack4 ? 4 : 8);
+    trt_core_log(l);
   }
 }
 // CallbackMsg_t (Windows x64): int m_hSteamUser @0; int m_iCallback @4;
