@@ -5579,7 +5579,15 @@ struct tiramisu_host
     const wchar_t* graphics_step = SUCCEEDED(m_graphics_status)
         ? L"Direct3D 11 ready" : L"Display unavailable; check LAN dashboard logs";
     longan::webxfer_set_package_games_dir(g_package_games_dir);
-    const std::string url = longan::webxfer_start(g_local_state, 1920);
+    // Dev Mode D: drive (issue #21): uploads/downloads install into the
+    // resolved root and stage on the same volume, so a game larger than the
+    // LocalState (U:) pool does not fail before it reaches D:.
+    const std::string dev_incoming =
+        !g_dev_games_dir.empty() && g_games_dir == g_dev_games_dir
+            ? longan::dev_drive_incoming_dir()
+            : std::string();
+    const std::string url = longan::webxfer_start_with_install(
+        g_local_state, 1920, g_games_dir, dev_incoming);
     snprintf(line, sizeof(line), "transfer: %s (QR on TV)", url.c_str());
     longan::log_line(line);
     longan::ui_set_qr(url);

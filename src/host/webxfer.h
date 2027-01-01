@@ -91,6 +91,19 @@ std::string webxfer_start(const std::string& local_state, int display_w);
 // Start listener on a specific port (0 = OS ephemeral port for tests).
 std::string webxfer_start_port(const std::string& local_state, unsigned short port);
 
+// Same listener, but install into games_root and stage temporary upload
+// bytes in incoming_dir. An empty games_root keeps LocalState\games; an
+// empty incoming_dir keeps LocalState\incoming. The host passes the resolved
+// Dev Mode D: root (issue #21) so large transfers do not fill U:.
+std::string webxfer_start_port_with_install(const std::string& local_state,
+                                            unsigned short port,
+                                            const std::string& games_root,
+                                            const std::string& incoming_dir);
+std::string webxfer_start_with_install(const std::string& local_state,
+                                       int display_w,
+                                       const std::string& games_root,
+                                       const std::string& incoming_dir);
+
 // Poll from the host loop: consume launch / stop / rescan requests.
 bool webxfer_poll_launch(std::string* out_name);
 // Find an uploaded game by folder name using the webxfer's OWN enumeration

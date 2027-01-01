@@ -1154,6 +1154,31 @@ int main() {
           "POST /api/settings?game=... forces FG off per game");
   }
 
+  // Dev Mode D: install root (issue #21): the listener installs into the
+  // caller-supplied games root and stages in the supplied sibling directory,
+  // so a transfer larger than LocalState (U:) never fills the wrong volume.
+  {
+    longan::webxfer_shutdown();
+    const std::string dev_games = root + "/dev_games";
+    const std::string dev_incoming = root + "/dev_incoming";
+    const std::string dev_url = longan::webxfer_start_port_with_install(
+        root, 0, dev_games, dev_incoming);
+    const unsigned short dev_port = longan::webxfer_port();
+    CHECK(!dev_url.empty() && dev_port > 0,
+          "webxfer_start_port_with_install binds with a custom install root");
+    std::string up = http_req(dev_port, "PUT",
+                              "/api/upload-file?game=DevGame&rel=DevGame.exe",
+                              "MZ_DEV_DRIVE");
+    CHECK(up.find("200 OK") != std::string::npos &&
+              read_str_file(dev_games + "/DevGame/DevGame.exe") ==
+                  "MZ_DEV_DRIVE",
+          "LAN upload installs into the custom games root, not LocalState");
+    CHECK(file_exists(dev_incoming),
+          "custom install root stages in the supplied sibling directory");
+    CHECK(!file_exists(root + "/games/DevGame/DevGame.exe"),
+          "the LocalState games folder is untouched by a custom-root install");
+  }
+
   longan::webxfer_shutdown();
   std::string cmd = "rm -rf " + root;
   (void)system(cmd.c_str());

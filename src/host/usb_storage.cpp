@@ -4,6 +4,7 @@
 #include "usb_storage.h"
 #include "usb_volume_filter.h"
 
+#include "dev_drive.h"
 #include "game_library.h"
 #include "host_log.h"
 #include "ui.h"
@@ -903,7 +904,15 @@ void usb_install_worker(webxfer_usb_item item, std::string target_name,
                         winrt::Windows::Storage::StorageFile bfile) {
   try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
   const std::string dst_base = g_games_dir + "\\" + target_name;
-  const std::string stage = g_local_state + "\\incoming\\usb-" + std::to_string(GetTickCount64());
+  // Dev Mode D: drive (issue #21): stage on the same volume as the resolved
+  // games root. Copying/extracting a large USB game into LocalState\incoming
+  // would fill U: before the final move to D: could happen.
+  const std::string stage_root = under_dev_drive(g_games_dir)
+      ? dev_drive_incoming_dir()
+      : g_local_state + "\\incoming";
+  const std::string stage =
+      stage_root + "\\usb-" + std::to_string(GetTickCount64());
+  CreateDirectoryW(host_u82ws(stage_root).c_str(), nullptr);
   CreateDirectoryW(host_u82ws(stage).c_str(), nullptr);
   std::string err;
   uint64_t done = 0;
@@ -936,7 +945,7 @@ void usb_install_worker(webxfer_usb_item item, std::string target_name,
       if (!MoveFileExW(host_u82ws(stage_game).c_str(), host_u82ws(dst_base).c_str(),
                        MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING)) {
         ok = false;
-        err = "Cannot finalize install folder in LocalState\\games";
+        err = "Cannot finalize install folder in the games root";
       }
     }
   } else if (item.kind == "zip") {

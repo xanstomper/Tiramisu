@@ -4929,7 +4929,10 @@ void webxfer_set_network_games_dir(const std::string& path) {
 #endif
 }
 
-std::string webxfer_start_port(const std::string& local_state, unsigned short port) {
+namespace {
+std::string start_port_impl(const std::string& local_state, unsigned short port,
+                            const std::string& games_root,
+                            const std::string& incoming_dir) {
   webxfer_shutdown();
 #ifdef _WIN32
   WSADATA wsa{};
@@ -4945,8 +4948,13 @@ std::string webxfer_start_port(const std::string& local_state, unsigned short po
     reset_web_controls();
     g_local_state_dir = local_state;
     const std::string sep(1, XFER_SEP);
-    g_games_dir = local_state + sep + "games";
-    g_incoming = local_state + sep + "incoming";
+    // The install root can be the Dev Mode D: partition (issue #21). Stage
+    // temporary upload bytes beside it so a large transfer never fills the
+    // small LocalState (U:) pool. Callers that pass no root keep the old
+    // LocalState\games + LocalState\incoming layout.
+    g_games_dir = games_root.empty() ? local_state + sep + "games" : games_root;
+    g_incoming = incoming_dir.empty() ? local_state + sep + "incoming"
+                                      : incoming_dir;
     mkdirs(g_games_dir);
     mkdirs(local_state + sep + kPortalGamesFolder);
     mkdirs(g_incoming);
@@ -5003,10 +5011,31 @@ std::string webxfer_start_port(const std::string& local_state, unsigned short po
   log_line(line);
   return url;
 }
+}  // namespace
+
+std::string webxfer_start_port(const std::string& local_state, unsigned short port) {
+  return start_port_impl(local_state, port, {}, {});
+}
+
+std::string webxfer_start_port_with_install(const std::string& local_state,
+                                            unsigned short port,
+                                            const std::string& games_root,
+                                            const std::string& incoming_dir) {
+  return start_port_impl(local_state, port, games_root, incoming_dir);
+}
 
 std::string webxfer_start(const std::string& local_state, int display_w) {
   (void)display_w;
   return webxfer_start_port(local_state, 9127);
+}
+
+std::string webxfer_start_with_install(const std::string& local_state,
+                                       int display_w,
+                                       const std::string& games_root,
+                                       const std::string& incoming_dir) {
+  (void)display_w;
+  return webxfer_start_port_with_install(local_state, 9127, games_root,
+                                         incoming_dir);
 }
 
 bool webxfer_find_game(const char* name, char* out_exe, size_t cap,
