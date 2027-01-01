@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **GetWriteWatch fallback (Linux gate):** kernels built without
+  `CONFIG_MEM_SOFT_DIRTY` (and unprivileged readers whose pagemap soft-dirty
+  bit is stripped) now get an `mprotect` + `SIGSEGV` first-write-fault
+  tracker armed at `VirtualAlloc(MEM_WRITE_WATCH)` time instead of a named
+  failure that pushed bdwgc onto its slower MPROTECT_VDB. `GetWriteWatch`
+  reports the dirty pages, `WRITE_WATCH_FLAG_RESET` and `ResetWriteWatch`
+  reset per range, and the small-buffer path still returns
+  `ERROR_INSUFFICIENT_BUFFER` with the required count. The `_WIN32` console
+  path is unchanged (real kernel32 passthrough). Verified offline by
+  `test_wave1` Wave 6G and the memory regression suites; not exercised on a
+  real console.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
