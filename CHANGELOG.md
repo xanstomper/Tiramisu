@@ -11,6 +11,29 @@
 - **Docs:** added the 2026-12-30 entry to `docs/work-log.md` and
   corrected the README/known-issues claims that still described Celeste as
   playable on 0.2.71.0.
+- **PE32 DirectDraw 7 / DirectSound 8 / WinMM (`x86_pe32_media.cpp`, new):**
+  end-to-end 32-bit COM thunking for the PopCap SexyAppFramework and
+  Clickteam Fusion 2.5 surface/audio paths. Guest `IDirectDraw7`,
+  `IDirectDrawSurface7`, `IDirectDrawClipper`, `IDirectDrawPalette`,
+  `IDirectDrawGammaControl`, `IDirectSound8`, `IDirectSoundBuffer8` and
+  `waveOut*` vtables are marshaled through the existing 64-bit bridges, with
+  the 32-bit `DDSURFACEDESC2` (124 B), `DSBUFFERDESC` (36 B), `WAVEFORMATEX`,
+  `RECT` and `WAVEHDR` layouts translated at the boundary and returned
+  surfaces/buffers wrapped as guest proxies with shadow lock buffers.
+  Corrected three SDK vtable argument counts (DirectDraw7 `StartModeTest`,
+  DirectDrawSurface7 `Initialize`, DirectDrawPalette `Initialize`) that would
+  have unbalanced the guest stack on a real call.
+- **PE32 interpreter:** the `0x81`/`0x83` immediate-ALU groups and the
+  accumulator forms now honour the `0x66` operand-size prefix, so a 16-bit
+  `cmp`/`add`/`and`/… reads and writes 16 bits (with 16-bit flags) instead of
+  silently widening to 32. `test_x86_exec` covers `cmp word [mem],imm8`,
+  `add word [mem],imm8`, `cmp word [mem],imm16` and `cmp ax,imm16`.
+- **PE32 media test:** new `guest_media32.exe` probe (built and run by
+  `tools/build-test.sh`) exercises DDraw7 `CreateSurface`/`Lock`/`Unlock`/
+  `Blt`/`BltFast`/`Flip`, DSound8 `CreateSoundBuffer`/`Lock`/`Unlock`/`Play`/
+  `GetCurrentPosition`/`GetFormat` and waveOut PCM streaming, asserting the
+  framed pixels reach the D3D9 present hooks and the PCM reaches the audio
+  sink. No Xbox hardware proof — offline marshaling only.
 
 ## [0.2.5.12] — Cuphead rendering and input
 

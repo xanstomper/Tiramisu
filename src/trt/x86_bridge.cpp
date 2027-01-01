@@ -89,6 +89,11 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
                                 const char* symbol, const uint32_t* args,
                                 int nargs);
 
+extern "C" int x86_pe32_media_arg_count(const char* module, const char* symbol);
+extern "C" int x86_pe32_media_import(x86_context* ctx, const char* module,
+                                     const char* symbol, const uint32_t* args,
+                                     uint32_t* out);
+
 struct x86_sync_name_spec {
     const char* symbol;
     int name_arg;
@@ -1623,6 +1628,7 @@ static int x86_msvcp_math_arg_count(const char* module, const char* symbol) {
 }
 
 static int lookup_arg_count(const char* module, const char* symbol) {
+    if (const int media = x86_pe32_media_arg_count(module, symbol); media >= 0) return media;
     if (int words = trt_legacy_slots(module, symbol); words >= 0) return words;
     if (x86_msvcp_clock(module, symbol)) return 0;
     if (module && mod_eq(module, "msvcr100"))
@@ -13841,6 +13847,7 @@ static bool x86_gl_get_proc(x86_context* ctx, const char* module, const char* sy
 
 static int special_import(x86_context* ctx, const char* module, const char* symbol,
                           const uint32_t* args, uint32_t* out) {
+    if (x86_pe32_media_import(ctx, module, symbol, args, out)) return 1;
     // The 32-bit guest needs its OWN runtime loader and allocator semantics;
     // both are answered before any 64-bit bridge sees the call.
     if (x86_create_process(ctx, module, symbol, args, out)) return 1;

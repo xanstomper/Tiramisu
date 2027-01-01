@@ -18,6 +18,11 @@
 #include "../src/trt/x86_32.h"
 #include "../src/trt/pe_exports.h"
 #include "../src/trt/delay_load.h"
+#include "../src/trt/bridge_ddraw.h"
+#include "../src/trt/bridge_dsound.h"
+#include "../src/trt/bridge_winmm.h"
+#include "../src/trt/bridge_d3d9.h"
+#include "../src/trt/bridge_audio.h"
 extern "C" void* trt_pe32_trap_host_fn(int index);
 
 #include <stdio.h>
@@ -383,6 +388,141 @@ int find_trap(const char* mod, const char* sym, u32* out_va) {
   return 0;
 }
 
+int g_media_presents = 0;
+u32* g_media_tex = nullptr;
+u32 g_media_px0[8];
+u32 g_media_px8[8];
+int g_media_npx = 0;
+u32 g_media_w = 0, g_media_h = 0;
+int g_media_ds_submits = 0;
+u32 g_media_ds_bytes = 0, g_media_ds_rate = 0, g_media_ds_ch = 0,
+    g_media_ds_bps = 0;
+u8 g_media_ds_head[8];
+int g_media_wm_submits = 0;
+u32 g_media_wm_bytes = 0, g_media_wm_rate = 0, g_media_wm_ch = 0,
+    g_media_wm_bps = 0;
+u8 g_media_wm_head[8];
+
+int media_ds_sink(const void* pcm, u32 bytes, u32 rate, u32 channels,
+                  u32 bps, void* user) {
+  (void)user;
+  ++g_media_ds_submits;
+  g_media_ds_bytes = bytes;
+  g_media_ds_rate = rate;
+  g_media_ds_ch = channels;
+  g_media_ds_bps = bps;
+  if (pcm && bytes >= sizeof(g_media_ds_head))
+    memcpy(g_media_ds_head, pcm, sizeof(g_media_ds_head));
+  return 0;
+}
+
+int media_wm_sink(const void* pcm, u32 bytes, u32 rate, u32 channels,
+                  u32 bps, void* user) {
+  (void)user;
+  ++g_media_wm_submits;
+  g_media_wm_bytes = bytes;
+  g_media_wm_rate = rate;
+  g_media_wm_ch = channels;
+  g_media_wm_bps = bps;
+  if (pcm && bytes >= sizeof(g_media_wm_head))
+    memcpy(g_media_wm_head, pcm, sizeof(g_media_wm_head));
+  return 0;
+}
+
+int run_pe32_media_case(const trt_backend& be, const char* media_path) {
+  size_t media_size = 0;
+  u8* media_file = read_file(media_path, &media_size);
+  if (!media_file) {
+    printf("cannot read media guest %s\n", media_path);
+    ++failures;
+    return 0;
+  }
+  d3d9_hooks hk{};
+  hk.width = 64;
+  hk.height = 64;
+  hk.user = nullptr;
+  hk.create_tex = [](u32 w, u32 h, u32, u32, u32, void*) -> d3d9_handle {
+    free(g_media_tex);
+    g_media_tex = (u32*)calloc((size_t)w * h, 4);
+    g_media_w = w;
+    g_media_h = h;
+    return g_media_tex ? 1 : 0;
+  };
+  hk.lock = [](d3d9_handle, u32, u32, u32, void*) -> void* {
+    return g_media_tex;
+  };
+  hk.unlock = [](d3d9_handle, void*) {};
+  hk.release = [](d3d9_handle, void*) {
+    free(g_media_tex);
+    g_media_tex = nullptr;
+  };
+  hk.draw_up = [](u32, const void*, u32, u32, const void*, u32, u32, u32,
+                  void*) {};
+  hk.present = [](void*) {
+    ++g_media_presents;
+    if (g_media_tex && g_media_h == 32 && g_media_w == 32) {
+      if (g_media_npx < 8) {
+        g_media_px0[g_media_npx] = g_media_tex[0];
+        g_media_px8[g_media_npx] = g_media_tex[8 * 32 + 8];
+        ++g_media_npx;
+      }
+    }
+  };
+  trt_d3d9_set_hooks(&hk);
+  trt_dsound_bind_sink(&media_ds_sink, nullptr);
+  trt_audio_set_hooks(&media_wm_sink, nullptr);
+
+  trt_bridge_register_ddraw();
+  trt_bridge_register_dsound();
+  trt_bridge_register_winmm();
+
+  const std::string media_s(media_path);
+  const auto sep = media_s.find_last_of('/');
+  const std::string dir = sep == std::string::npos ? "." : media_s.substr(0, sep + 1);
+  trt_runtime_init(&be, dir.c_str());
+  trt_image* mimg = nullptr;
+  int rc = trt_map_pe(&be, trt_runtime_resolver(), media_file, media_size, &mimg);
+  CHECK(rc == TRT_OK && mimg != nullptr, "PE32 media guest maps");
+  if (rc == TRT_OK && mimg) {
+    x86_context mctx{};
+    mctx.log = &linux_log;
+    const int r = x86_run_pe32(&mctx, mimg->base, mimg->size_of_image,
+                               mimg->guest_base, mimg->entry_rva, 0x00100000,
+                               0x00100000, mimg);
+    printf("  info media rc=%d eax=0x%08x eip=0x%08x\n", r, mctx.regs.eax,
+           mctx.regs.eip);
+    CHECK(r == X86_EXEC_OK && mctx.regs.eax == 0x3FFFFFFFu,
+          "PE32 DDraw7/DSound8/waveOut guest bitmask exact");
+    CHECK(mimg->entry_rva != 0, "media guest entry present");
+    x86_mem_free(&mctx);
+    trt_unmap(&be, mimg);
+  }
+  trt_images_reset();
+
+  CHECK(g_media_presents == 2, "ddraw PE32: Unlock + Flip presented twice");
+  CHECK(g_media_npx == 2 && g_media_px0[0] == 0xFF102030u &&
+            g_media_px0[1] == 0xFF0000FFu,
+        "ddraw PE32: Lock/Unlock and Blt COLORFILL pixels presented");
+  CHECK(g_media_npx == 2 && g_media_px8[1] == 0xFF00FF00u,
+        "ddraw PE32: BltFast/Blt offscreen pixels presented");
+  CHECK(g_media_ds_submits >= 1 && g_media_ds_rate == 44100 &&
+            g_media_ds_ch == 2 && g_media_ds_bps == 2 &&
+            g_media_ds_bytes >= 1024 && g_media_ds_head[0] == 3 &&
+            g_media_ds_head[1] == 10,
+        "dsound PE32: Lock/Unlock/Play PCM reached the sink");
+  CHECK(g_media_wm_submits >= 1 && g_media_wm_rate == 48000 &&
+            g_media_wm_ch == 2 && g_media_wm_bps == 2 &&
+            g_media_wm_bytes == 2400 && g_media_wm_head[0] == 1,
+        "winmm PE32: waveOut WAVEHDR32 PCM reached the sink");
+
+  d3d9_hooks none{};
+  trt_d3d9_set_hooks(&none);
+  trt_dsound_bind_sink(nullptr, nullptr);
+  trt_audio_set_hooks(nullptr, nullptr);
+  free(media_file);
+  return 0;
+}
+
 }  // namespace
 
 extern "C" uint32_t x86_dispatch_import(x86_context* ctx, int trap_index,
@@ -392,7 +532,10 @@ extern "C" uint32_t x86_dispatch_import(x86_context* ctx, int trap_index,
 int main(int argc, char** argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   if (argc < 4) {
-    fprintf(stderr, "usage: %s <guest_hello32.exe> <guest_lib32.dll> <guest_libcaller32.exe>\n", argv[0]);
+    fprintf(stderr,
+            "usage: %s <guest_hello32.exe> <guest_lib32.dll> "
+            "<guest_libcaller32.exe> [guest_media32.exe]\n",
+            argv[0]);
     return 2;
   }
   size_t exe_size = 0, lib_size = 0;
@@ -1015,6 +1158,11 @@ int main(int argc, char** argv) {
     printf("  info rc=%d eax=%x trap=%s\n", rc, eax, trap_name);
     CHECK(rc == 1 && eax != 0x1234 && strstr(trap_name, "unresolved import") != nullptr,
           "reaching a missing PE32 import stops the guest and names it (no fake EAX=0 success)");
+  }
+
+  if (argc >= 5) {
+    printf("case: PE32 DDraw7/DSound8/waveOut marshaling\n");
+    run_pe32_media_case(be, argv[4]);
   }
 
   free(exe_file);

@@ -120,7 +120,20 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 "$LLD_LINK" "$out/guest_libcaller32.obj" "$out/guest_lib32.lib" \
   /NODEFAULTLIB /ENTRY:libcaller32_main /SUBSYSTEM:WINDOWS /MACHINE:X86 \
   /DYNAMICBASE /BASE:0x20000000 /OUT:"$out/guest_libcaller32.exe"
-"$out/test_pe32" "$out/guest_hello32.exe" "$out/guest_lib32.dll" "$out/guest_libcaller32.exe"
+# PE32 media probe: DDraw7 + DSound8 COM vtables and winmm waveOut. Exercises
+# the 32-bit DDSURFACEDESC2 (124 B) / DSBUFFERDESC (36 B) / WAVEHDR32 layouts
+# end-to-end through the guest->64-bit bridge marshaling.
+"$LLD_LINK" /lib /def:src/guest/ddraw.def /out:"$out/ddraw_32.lib" /machine:x86 /noentry
+"$LLD_LINK" /lib /def:src/guest/dsound.def /out:"$out/dsound_32.lib" /machine:x86 /noentry
+"$LLD_LINK" /lib /def:src/guest/winmm.def /out:"$out/winmm_32.lib" /machine:x86 /noentry
+"$CLANG" --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin \
+  -c src/guest/guest_media32.c -o "$out/guest_media32.obj"
+"$LLD_LINK" "$out/guest_media32.obj" "$out/ddraw_32.lib" "$out/dsound_32.lib" \
+  "$out/winmm_32.lib" /NODEFAULTLIB /ENTRY:guest_media32_main \
+  /SUBSYSTEM:WINDOWS /MACHINE:X86 /DYNAMICBASE /BASE:0x10000000 \
+  /OUT:"$out/guest_media32.exe"
+"$out/test_pe32" "$out/guest_hello32.exe" "$out/guest_lib32.dll" \
+  "$out/guest_libcaller32.exe" "$out/guest_media32.exe"
 
 # --- 3e. Phase 3: PC->Xbox API translator -----------------------------------
 clang++ -std=c++20 -O2 -Wall -no-pie \
