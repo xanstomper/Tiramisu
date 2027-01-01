@@ -10,6 +10,17 @@
   so parallel Source/Steam threads cannot collide on a handle slot. Adds
   regression coverage in `tests/test_reg.cpp` for every predefined HKEY in both
   forms, HKCC subkeys, and concurrent open/close.
+- **Unity module-walk handles:** `K32EnumProcessModules` now returns the
+  loader's real module handle (`trt_images_handle`) instead of the raw host
+  mapping. PE32 Unity titles receive guest-VA `HMODULE`s they can dereference,
+  matching what the Toolhelp snapshot already publishes, instead of a host
+  pointer that faults when the engine touches it. Added a full offline
+  regression for the Unity 2021+ startup handle/module-walk sequence:
+  unsuffixed ANSI `CreateToolhelp32Snapshot`/`Module32First`/`Module32Next`,
+  the `(HANDLE)-1`/`(HANDLE)-2` pseudo-handles, a `DuplicateHandle` result,
+  and the psapi + dbghelp module queries, checking that `UnityPlayer.dll`,
+  `GameAssembly.dll`, and `mono-2.0-bdwgc.dll` appear with their registered
+  bases and sizes and that a closed snapshot answers `ERROR_INVALID_HANDLE`.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

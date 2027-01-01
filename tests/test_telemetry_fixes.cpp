@@ -31,6 +31,8 @@
 #include "../src/trt/engine_synthesizer.h"
 #include "../src/trt/images.h"
 #include "../src/trt/input.h"
+#include "../src/trt/bridge_psapi.h"
+#include "../src/trt/bridge_dbghelp.h"
 
 #include <atomic>
 #include <memory>
@@ -2090,6 +2092,238 @@ static void test_toolhelp_module_walk() {
             x86_mem_read16(&ctx, buffer + 32) == 's', "PE32 wide Module32First uses a 1064-byte output");
   close(snapshot32);
   x86_mem_free(&ctx);
+  trt_images_reset();
+}
+
+// Unity 2021+ startup handle/module-walk sequence. The engine resolves the
+// UNSUFFIXED ANSI Toolhelp names (CreateToolhelp32Snapshot / Module32First /
+// Module32Next), passes the process pseudo-handles (HANDLE)-1 and (HANDLE)-2
+// around, and expects the module list to include UnityPlayer.dll,
+// GameAssembly.dll and mono-2.0-bdwgc.dll with guest-VA bases. This drives the
+// same registries the bridge serves so a routing/validation regression fails
+// the gate instead of an Xbox crash at ntdll+0x1642aa.
+static void test_unity_invalid_handle_and_module_walk() {
+  trt_bridge_register_psapi();
+  trt_bridge_register_dbghelp();
+
+  using walk_fn = int (TRT_STDCALL*)(void*, void*);
+  auto create = resolve_fn<void*(TRT_STDCALL*)(u32, u32)>(
+      "kernel32.dll", "CreateToolhelp32Snapshot");
+  auto first_a = resolve_fn<walk_fn>("kernel32.dll", "Module32First");
+  auto next_a = resolve_fn<walk_fn>("kernel32.dll", "Module32Next");
+  auto first_w = resolve_fn<walk_fn>("kernel32.dll", "Module32FirstW");
+  auto next_w = resolve_fn<walk_fn>("kernel32.dll", "Module32NextW");
+  auto close = resolve_fn<int(TRT_STDCALL*)(void*)>("kernel32.dll", "CloseHandle");
+  auto last_error = resolve_fn<u32(TRT_STDCALL*)()>("kernel32.dll", "GetLastError");
+  check(create && first_a && next_a && first_w && next_w && close && last_error,
+        "unity: unsuffixed Toolhelp + CloseHandle primitives resolve");
+  if (!create || !first_a || !next_a || !first_w || !next_w || !close || !last_error)
+    return;
+
+  struct fake_mod {
+    trt_image img;
+    u8* base;
+    u64 size;
+    const char* name;
+  };
+  fake_mod mods[4] = {};
+  const char* names[4] = {"Game.exe", "UnityPlayer.dll", "GameAssembly.dll",
+                          "mono-2.0-bdwgc.dll"};
+  const u64 bases[4] = {0x140000000ull, 0x180000000ull, 0x1C0000000ull,
+                        0x200000000ull};
+  const u64 sizes[4] = {0x200000ull, 0x400000ull, 0x300000ull, 0x100000ull};
+  mods[0].base = reinterpret_cast<u8*>(bases[0]);
+  mods[0].size = sizes[0];
+  mods[0].img.base = mods[0].base;
+  mods[0].img.size_of_image = sizes[0];
+  trt_images_register_main(&mods[0].img, names[0]);
+  for (int i = 1; i < 4; ++i) {
+    mods[i].base = reinterpret_cast<u8*>(bases[i]);
+    mods[i].size = sizes[i];
+    mods[i].img.base = mods[i].base;
+    mods[i].img.size_of_image = sizes[i];
+    trt_images_register_alias(&mods[i].img, names[i]);
+  }
+
+  const auto snapshot = create(0x8u, 0);
+  check(snapshot && snapshot != reinterpret_cast<void*>(uintptr_t(-1)),
+        "unity: CreateToolhelp32Snapshot records the guest module list");
+  if (!snapshot || snapshot == reinterpret_cast<void*>(uintptr_t(-1))) {
+    trt_images_reset();
+    return;
+  }
+
+  // PE64 wide walk: every Unity module is present with its real base/size.
+  const auto wide_eq = [](const u8* p, const char* ascii) {
+    for (size_t i = 0;; ++i) {
+      u16 c = 0;
+      memcpy(&c, p + i * 2, sizeof(c));
+      const u16 a = (u16)(unsigned char)ascii[i];
+      if (c != a) return false;
+      if (a == 0) return true;
+    }
+  };
+  u8 wide[1080] = {};
+  *reinterpret_cast<u32*>(wide) = sizeof(wide);
+  bool saw[4] = {};
+  int ok = first_w(snapshot, wide);
+  while (ok) {
+    u64 base = 0, image_size = 0;
+    memcpy(&base, wide + 24, sizeof(base));
+    memcpy(&image_size, wide + 32, sizeof(image_size));
+    for (int i = 0; i < 4; ++i) {
+      if (wide_eq(wide + 48, names[i])) {
+        saw[i] = true;
+        check(base == bases[i] && image_size == sizes[i],
+              "unity: wide Module32 walk reports the registered base and size");
+      }
+    }
+    ok = next_w(snapshot, wide);
+  }
+  check(saw[0] && saw[1] && saw[2] && saw[3] && last_error() == 18,
+        "unity: module walk sees exe + UnityPlayer/GameAssembly/mono, then ERROR_NO_MORE_FILES");
+
+  // Unsuffixed ANSI export: 568-byte MODULEENTRY32A with the exe first.
+  u8 ansi[568] = {};
+  *reinterpret_cast<u32*>(ansi) = sizeof(ansi);
+  check(first_a(snapshot, ansi) == 1 &&
+            strcmp(reinterpret_cast<const char*>(ansi + 48), "Game.exe") == 0,
+        "unity: unsuffixed Module32First fills the 568-byte ANSI layout");
+
+  check(close(snapshot) == 1 &&
+            first_w(snapshot, wide) == 0 && last_error() == 6,
+        "unity: CloseHandle retires the snapshot and later walks are ERROR_INVALID_HANDLE");
+
+  // PSAPI consumes the same registry: pseudo process handles are accepted and
+  // the handles it hands back are the real module handles.
+  auto enum_mods = resolve_fn<int(TRT_GUEST_ABI*)(void*, void**, u32, u32*)>(
+      "psapi.dll", "K32EnumProcessModules");
+  auto base_name_w = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*, u16*, u32)>(
+      "psapi.dll", "K32GetModuleBaseNameW");
+  auto file_name_w = resolve_fn<int(TRT_GUEST_ABI*)(void*, void*, u16*, u32)>(
+      "psapi.dll", "K32GetModuleFileNameExW");
+  check(enum_mods && base_name_w && file_name_w,
+        "unity: psapi module enumeration resolves");
+  if (enum_mods && base_name_w && file_name_w) {
+    void* handles[8] = {};
+    u32 needed = 0;
+    const int n = enum_mods(reinterpret_cast<void*>(uintptr_t(-1)), handles,
+                            sizeof(handles), &needed);
+    check(n == 1 && needed == 4u * 8u &&
+              handles[0] == mods[0].base && handles[1] == mods[1].base &&
+              handles[2] == mods[2].base && handles[3] == mods[3].base,
+          "unity: K32EnumProcessModules returns the guest module handles");
+    u16 wname[64] = {};
+    const int nlen = base_name_w(reinterpret_cast<void*>(uintptr_t(-2)),
+                                 handles[1], wname, 64);
+    check(nlen == (int)strlen("UnityPlayer.dll") && wname[0] == 'U' &&
+              wname[2] == 'i',
+          "unity: (HANDLE)-2 base-name lookup resolves a Unity module handle");
+    u16 fname[64] = {};
+    const int flen = file_name_w(reinterpret_cast<void*>(uintptr_t(-1)),
+                                 handles[2], fname, 64);
+    check(flen == (int)strlen("GameAssembly.dll") && fname[0] == 'G' &&
+              fname[3] == 'e',
+          "unity: (HANDLE)-1 file-name lookup resolves a Unity module handle");
+  }
+
+  // (HANDLE)-1 / (HANDLE)-2 and DuplicateHandle results accepted uniformly.
+  auto ideal = resolve_fn<int(TRT_STDCALL*)(void*, void*)>(
+      "kernel32.dll", "GetThreadIdealProcessorEx");
+  auto dup = resolve_fn<int(TRT_STDCALL*)(void*, void*, void*, void**, u32, int,
+                                          u32)>("kernel32.dll", "DuplicateHandle");
+  check(ideal && dup, "unity: process/thread handle queries resolve");
+  if (ideal && dup) {
+    u8 pnum[8] = {};
+    check(ideal(reinterpret_cast<void*>(uintptr_t(-1)), pnum) != 0,
+          "unity: (HANDLE)-1 accepted by thread queries");
+    check(ideal(reinterpret_cast<void*>(uintptr_t(-2)), pnum) != 0,
+          "unity: (HANDLE)-2 accepted by thread queries");
+    void* dup_proc = nullptr;
+    check(dup(reinterpret_cast<void*>(uintptr_t(-1)),
+              reinterpret_cast<void*>(uintptr_t(-1)),
+              reinterpret_cast<void*>(uintptr_t(-1)), &dup_proc, 0, 0, 0) == 1 &&
+              dup_proc == reinterpret_cast<void*>(uintptr_t(-1)),
+          "unity: DuplicateHandle of the process pseudo-handle stays usable");
+    void* dup_thread = nullptr;
+    check(dup(reinterpret_cast<void*>(uintptr_t(-1)),
+              reinterpret_cast<void*>(uintptr_t(-2)),
+              reinterpret_cast<void*>(uintptr_t(-1)), &dup_thread, 0, 0, 0) == 1 &&
+              dup_thread != nullptr && ideal(dup_thread, pnum) != 0,
+          "unity: DuplicateHandle result is accepted by handle-taking APIs");
+  }
+
+  // dbghelp uses the same process pseudo-handle for symbol/module queries.
+  auto sym_init = resolve_fn<int(TRT_GUEST_ABI*)(void*, const u16*, int)>(
+      "dbghelp.dll", "SymInitializeW");
+  auto sym_cleanup = resolve_fn<int(TRT_GUEST_ABI*)(void*)>(
+      "dbghelp.dll", "SymCleanup");
+  auto sym_set_path = resolve_fn<int(TRT_GUEST_ABI*)(void*, const u16*)>(
+      "dbghelp.dll", "SymSetSearchPathW");
+  auto sym_get_path = resolve_fn<int(TRT_GUEST_ABI*)(void*, u16*, u32)>(
+      "dbghelp.dll", "SymGetSearchPathW");
+  auto sym_mod_info = resolve_fn<int(TRT_GUEST_ABI*)(void*, u64, void*)>(
+      "dbghelp.dll", "SymGetModuleInfoW64");
+  auto sym_mod_base = resolve_fn<u64(TRT_GUEST_ABI*)(void*, u64)>(
+      "dbghelp.dll", "SymGetModuleBase64");
+  check(sym_init && sym_cleanup && sym_set_path && sym_get_path &&
+            sym_mod_info && sym_mod_base,
+        "unity: dbghelp symbol/module surface resolves");
+  if (sym_init && sym_cleanup && sym_set_path && sym_get_path &&
+      sym_mod_info && sym_mod_base) {
+    const u16 search[] = {'s','r','v','*','C',':','\\','s','y','m',0};
+    const void* proc = reinterpret_cast<void*>(uintptr_t(-1));
+    check(sym_init(const_cast<void*>(proc), nullptr, 1) != 0,
+          "unity: SymInitialize accepts (HANDLE)-1");
+    check(sym_set_path(const_cast<void*>(proc), search) == 1,
+          "unity: SymSetSearchPathW accepts (HANDLE)-1");
+    u16 got_path[32] = {};
+    check(sym_get_path(const_cast<void*>(proc), got_path, 32) == 1 &&
+              got_path[0] == 's' && got_path[3] == '*',
+          "unity: SymGetSearchPathW round-trips under (HANDLE)-1");
+    struct {
+      u32 size;
+      u8 body[600];
+    } mod_info = {};
+    mod_info.size = sizeof(mod_info);
+    const u64 addr = bases[1] + 0x1234ull;
+    check(sym_mod_info(const_cast<void*>(proc), addr, &mod_info) == 1,
+          "unity: SymGetModuleInfoW64 accepts (HANDLE)-1 for a Unity address");
+    u64 mod_base = 0;
+    memcpy(&mod_base, mod_info.body + 4, sizeof(mod_base));
+    const u16* mod_name =
+        reinterpret_cast<const u16*>(mod_info.body + 4 + 24);
+    check(mod_base == bases[1] && mod_name[0] == 'U' && mod_name[1] == 'n',
+          "unity: dbghelp module info reports UnityPlayer.dll and its base");
+    check(sym_mod_base(const_cast<void*>(proc), addr) == 0,
+          "unity: SymGetModuleBase64 stays honest with no symbol table");
+    check(sym_cleanup(const_cast<void*>(proc)) == 1,
+          "unity: SymCleanup accepts (HANDLE)-1");
+  }
+  trt_images_reset();
+
+  // PE32 guest: the registry handle is the guest VA, not the host mapping, so
+  // a 32-bit Unity engine can dereference every handle EnumProcessModules
+  // returns. This is the same value the Toolhelp walk publishes.
+  trt_image pe32 = {};
+  pe32.base = reinterpret_cast<u8*>(uintptr_t(0x7f0000000000ull));
+  pe32.guest_base = 0x00400000u;
+  pe32.size_of_image = 0x10000;
+  pe32.is_pe32 = 1;
+  trt_images_register_main(&pe32, "UnityPE32.exe");
+  if (enum_mods && base_name_w) {
+    void* handles[1] = {};
+    u32 needed = 0;
+    const int n = enum_mods(reinterpret_cast<void*>(uintptr_t(-1)), handles,
+                            sizeof(handles), &needed);
+    check(n == 1 && needed == 8u &&
+              handles[0] == reinterpret_cast<void*>(uintptr_t(pe32.guest_base)),
+          "unity: PE32 K32EnumProcessModules returns the guest-VA module handle");
+    u16 wname[64] = {};
+    check(base_name_w(reinterpret_cast<void*>(uintptr_t(-1)), handles[0], wname,
+                      64) > 0 && wname[0] == 'U',
+          "unity: PE32 module handle resolves back to its name");
+  }
   trt_images_reset();
 }
 
@@ -17625,6 +17859,7 @@ int main(int argc, char** argv) {
   test_abi_and_pe32_crt();
   test_pe32_ansi_strings();
   test_toolhelp_module_walk();
+  test_unity_invalid_handle_and_module_walk();
   test_pe32_ordinal_dispatch();
   test_game_api_resolutions();
   test_geometry_dash_crt();
