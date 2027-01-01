@@ -140,6 +140,35 @@ struct trt_vk_dispatch_cmd {
   u32 binding_count;
 };
 
+// One image-side operation forwarded to the host backend. Covers
+// vkCmdCopyImage, vkCmdBlitImage, vkCmdResolveImage, vkCmdCopyImageToBuffer
+// and their VK_KHR_copy_commands2 (Vulkan 1.3) *2 forms, which the ICD
+// advertised via VK_KHR_synchronization2 but previously dropped.
+struct trt_vk_image_op {
+  u64 src_img;
+  u64 dst_img;
+  u64 dst_buf;
+  u32 src_mip;
+  u32 src_layer;
+  u32 dst_mip;
+  u32 dst_layer;
+  u32 src_x, src_y, src_z;
+  u32 dst_x, dst_y, dst_z;
+  u32 w, h, d;
+  u32 buf_off;
+  u32 buf_row_length;
+  u32 buf_image_height;
+  u32 op;     // TRT_VK_IMAGE_OP_*
+  u32 filter; // VkFilter for BLIT (0=nearest, 1=linear)
+};
+
+enum {
+  TRT_VK_IMAGE_OP_COPY = 0,
+  TRT_VK_IMAGE_OP_BLIT = 1,
+  TRT_VK_IMAGE_OP_RESOLVE = 2,
+  TRT_VK_IMAGE_OP_TO_BUFFER = 3,
+};
+
 struct trt_vk_hooks {
   void* user;
   u32 (*create_pipeline)(const trt_vk_pipeline_desc* desc, void* user);
@@ -158,6 +187,13 @@ struct trt_vk_hooks {
   void (*copy_buf_to_img)(u64 src_buf, u64 dst_img, u64 buf_off, u32 w, u32 h,
                           u32 mip, u32 layer, const void* cpu_bytes,
                           u64 byte_len, void* user);
+  // Image-side operations the bridge cannot perform itself (image copy,
+  // blit, resolve, and image->buffer readback). The bridge forwards each
+  // requested region to this hook; a null hook means the ICD has no
+  // backend and the operation is dropped with a one-shot named log.
+  // VK_KHR_copy_commands2 reuses it (the *2 commands carry the same
+  // subresource/extent data). op is TRT_VK_IMAGE_OP_*.
+  void (*image_op)(const trt_vk_image_op* op, void* user);
   // Returns nonzero only when a frame was actually presented to the host
   // swapchain; vkQueuePresentKHR counts/reports success from this, never
   // from the guest call alone.

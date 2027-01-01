@@ -92,6 +92,22 @@ EXPORTS
     vkCmdDispatch
     vkCmdCopyBuffer
     vkCmdCopyBufferToImage
+    vkCmdCopyImage
+    vkCmdCopyImageToBuffer
+    vkCmdBlitImage
+    vkCmdResolveImage
+    vkCmdCopyBuffer2
+    vkCmdCopyBufferToImage2
+    vkCmdCopyImage2
+    vkCmdCopyImageToBuffer2
+    vkCmdBlitImage2
+    vkCmdResolveImage2
+    vkCmdCopyBuffer2KHR
+    vkCmdCopyBufferToImage2KHR
+    vkCmdCopyImage2KHR
+    vkCmdCopyImageToBuffer2KHR
+    vkCmdBlitImage2KHR
+    vkCmdResolveImage2KHR
     vkCmdPipelineBarrier
     vkQueueSubmit
     vkDeviceWaitIdle
@@ -145,7 +161,6 @@ EXPORTS
     vkCmdFillBuffer
     vkCmdClearDepthStencilImage
     vkCmdClearAttachments
-    vkCmdResolveImage
     vkCmdSetEvent
     vkCmdResetEvent
     vkCmdWaitEvents

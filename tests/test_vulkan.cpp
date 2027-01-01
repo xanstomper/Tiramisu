@@ -161,6 +161,14 @@ struct obs_state {
   int draws = 0;
   int dispatches = 0;
   int copies_b2i = 0;
+  int copies_buf = 0;
+  int copy_img_calls = 0;
+  int blit_calls = 0;
+  int resolve_calls = 0;
+  int img_to_buf_calls = 0;
+  u32 last_img_buf_off = 0;
+  u32 last_blit_w = 0, last_blit_h = 0;
+  float last_blend[4] = {};
   int presents = 0;
   u32 last_push_bytes = 0;
   u32 last_binding_count = 0;
@@ -197,6 +205,7 @@ void vk_draw(const trt_vk_draw_cmd* c, void*) {
   g_obs.last_push_bytes = c->push_bytes;
   g_obs.last_binding_count = c->binding_count;
   g_obs.last_draw_verts = c->vtx_count;
+  memcpy(g_obs.last_blend, c->blend_const, sizeof(g_obs.last_blend));
   g_obs.last_has_sampler = false;
   for (u32 i = 0; i < c->binding_count; ++i) {
     if (c->bindings[i].has_sampler) {
@@ -211,6 +220,22 @@ void vk_dispatch(const trt_vk_dispatch_cmd* c, void*) {
 }
 void vk_copy_b2i(u64, u64, u64, u32, u32, u32, u32, const void*, u64, void*) {
   ++g_obs.copies_b2i;
+}
+void vk_copy_buf(u64, u64, u64, u64, u64, void*) { ++g_obs.copies_buf; }
+void vk_image_op(const trt_vk_image_op* op, void*) {
+  switch (op->op) {
+    case TRT_VK_IMAGE_OP_COPY: ++g_obs.copy_img_calls; break;
+    case TRT_VK_IMAGE_OP_BLIT:
+      ++g_obs.blit_calls;
+      g_obs.last_blit_w = op->w; g_obs.last_blit_h = op->h;
+      break;
+    case TRT_VK_IMAGE_OP_RESOLVE: ++g_obs.resolve_calls; break;
+    case TRT_VK_IMAGE_OP_TO_BUFFER:
+      ++g_obs.img_to_buf_calls;
+      g_obs.last_img_buf_off = op->buf_off;
+      break;
+    default: break;
+  }
 }
 bool g_present_ok = true;
 u32 vk_present(u64, u32, void*) {
@@ -401,7 +426,9 @@ int main(int argc, char** argv) {
   hk.end_render_pass = &vk_end_rp;
   hk.draw = &vk_draw;
   hk.dispatch = &vk_dispatch;
+  hk.copy_buffer = &vk_copy_buf;
   hk.copy_buf_to_img = &vk_copy_b2i;
+  hk.image_op = &vk_image_op;
   hk.present = &vk_present;
   trt_vk_set_hooks(&hk);
 
@@ -1462,6 +1489,120 @@ int main(int argc, char** argv) {
       CHECK(p12.driverName[0] == 'T' && p12.conformanceVersion.major == 1,
             "Properties2: Vulkan12 properties filled, not garbage");
 #endif
+    }
+
+    // --- 2f. VK_KHR_copy_commands2 / Vulkan 1.3 *2 copy surface + dynamic
+    // blend constants. The ICD advertises VK_KHR_synchronization2 and API
+    // 1.3, but the *2 copy/blit/resolve entrypoints used to resolve to
+    // NULL (any guest on the sync2 path crashed) and vkCmdBlitImage /
+    // vkCmdCopyImage / vkCmdCopyImageToBuffer / vkCmdResolveImage were
+    // silent no-ops. They now record and reach the host image_op hook. ---
+    {
+      const char* sync2_procs[] = {
+          "vkCmdCopyBuffer2", "vkCmdCopyBuffer2KHR",
+          "vkCmdCopyBufferToImage2", "vkCmdCopyBufferToImage2KHR",
+          "vkCmdCopyImage2", "vkCmdCopyImage2KHR",
+          "vkCmdBlitImage2", "vkCmdBlitImage2KHR",
+          "vkCmdResolveImage2", "vkCmdResolveImage2KHR",
+          "vkCmdCopyImageToBuffer2", "vkCmdCopyImageToBuffer2KHR",
+          "vkCmdCopyImage", "vkCmdCopyImageToBuffer",
+          "vkCmdBlitImage", "vkCmdResolveImage"};
+      bool all_sync2 = true;
+      for (const char* p : sync2_procs) {
+        if (!gipa(inst, p) || !gdpa(dev, p)) {
+          printf("    missing sync2 proc: %s\n", p);
+          all_sync2 = false;
+        }
+      }
+      CHECK(all_sync2, "VK_KHR_copy_commands2 *2 copy/blit/resolve procs resolve non-NULL");
+
+      using CopyBuf2_t = void(TRT_GUEST_ABI*)(void*, const void*);
+      using CopyB2I2_t = void(TRT_GUEST_ABI*)(void*, const void*);
+      using CopyImg2_t = void(TRT_GUEST_ABI*)(void*, const void*);
+      using BlitImg2_t = void(TRT_GUEST_ABI*)(void*, const void*);
+      using ResolveImg2_t = void(TRT_GUEST_ABI*)(void*, const void*);
+      using CopyI2B2_t = void(TRT_GUEST_ABI*)(void*, const void*);
+      using SetBlend_t = void(TRT_GUEST_ABI*)(void*, const float*);
+
+      struct buf_copy2 { u32 sType; const void* pNext; u64 srcOffset, dstOffset, size; };
+      struct copy_buffer_info2 { u32 sType; const void* pNext; u64 srcBuffer, dstBuffer;
+                                 u32 regionCount; const buf_copy2* pRegions; };
+      struct buf_img_copy2 { u32 sType; const void* pNext; u64 bufferOffset;
+                             u32 rowLength, imageHeight; u32 aspect, mip, base, layers;
+                             i32 ox, oy, oz; u32 ew, eh, ed; };
+      struct copy_buf_img_info2 { u32 sType; const void* pNext; u64 srcBuffer, dstImage;
+                                  u32 dstLayout; u32 regionCount; const buf_img_copy2* pRegions; };
+      struct copy_img_buf_info2 { u32 sType; const void* pNext; u64 srcImage; u32 srcLayout;
+                                  u64 dstBuffer; u32 regionCount; const buf_img_copy2* pRegions; };
+      struct img_copy2 { u32 sType; const void* pNext; u32 ssAspect, ssMip, ssBase, ssLayers;
+                         i32 sx, sy, sz; u32 dsAspect, dsMip, dsBase, dsLayers;
+                         i32 dx, dy, dz; u32 ew, eh, ed; };
+      struct copy_image_info2 { u32 sType; const void* pNext; u64 srcImage; u32 srcLayout;
+                                u64 dstImage; u32 dstLayout; u32 regionCount; const img_copy2* pRegions; };
+      struct img_blit2 { u32 sType; const void* pNext; u32 ssAspect, ssMip, ssBase, ssLayers;
+                         i32 s0x, s0y, s0z, s1x, s1y, s1z;
+                         u32 dsAspect, dsMip, dsBase, dsLayers;
+                         i32 d0x, d0y, d0z, d1x, d1y, d1z; };
+      struct blit_image_info2 { u32 sType; const void* pNext; u64 srcImage; u32 srcLayout;
+                                u64 dstImage; u32 dstLayout; u32 regionCount;
+                                const img_blit2* pRegions; u32 filter; };
+      struct img_resolve2 { u32 sType; const void* pNext; u32 ssAspect, ssMip, ssBase, ssLayers;
+                            i32 sx, sy, sz; u32 dsAspect, dsMip, dsBase, dsLayers;
+                            i32 dx, dy, dz; u32 ew, eh, ed; };
+      struct resolve_image_info2 { u32 sType; const void* pNext; u64 srcImage; u32 srcLayout;
+                                   u64 dstImage; u32 dstLayout; u32 regionCount;
+                                   const img_resolve2* pRegions; };
+
+      buf_copy2 cb2r{1000337006u, nullptr, 0u, 0u, 64u};
+      copy_buffer_info2 cb2i{1000337000u, nullptr, stg, stg, 1u, &cb2r};
+      buf_img_copy2 b2i2r{1000337009u, nullptr, 0u, 0u, 0u, 1u, 0u, 0u, 1u, 0, 0, 0, 64u, 64u, 1u};
+      copy_buf_img_info2 b2i2{1000337002u, nullptr, stg, img, 1u, 1u, &b2i2r};
+      buf_img_copy2 i2b2r{1000337009u, nullptr, 0u, 0u, 0u, 1u, 0u, 0u, 1u, 0, 0, 0, 64u, 64u, 1u};
+      copy_img_buf_info2 i2b2{1000337003u, nullptr, img, 1u, stg, 1u, &i2b2r};
+      img_copy2 ic2r{1000337007u, nullptr, 1u, 0u, 0u, 1u, 0, 0, 0, 1u, 0u, 0u, 1u, 0, 0, 0, 64u, 64u, 1u};
+      copy_image_info2 ic2{1000337001u, nullptr, img, 1u, img, 1u, 1u, &ic2r};
+      img_blit2 ib2r{1000337008u, nullptr, 1u, 0u, 0u, 1u, 0, 0, 0, 64, 64, 1,
+                     1u, 0u, 0u, 1u, 0, 0, 0, 128, 64, 1};
+      blit_image_info2 ib2{1000337004u, nullptr, img, 1u, img, 1u, 1u, &ib2r, 1u};
+      img_resolve2 ir2r{1000337010u, nullptr, 1u, 0u, 0u, 1u, 0, 0, 0, 1u, 0u, 0u, 1u, 0, 0, 0, 64u, 64u, 1u};
+      resolve_image_info2 ir2{1000337005u, nullptr, img, 1u, img, 1u, 1u, &ir2r};
+
+      int copies_buf_before = g_obs.copies_buf;
+      int copies_b2i_before = g_obs.copies_b2i;
+      int copy_img_before = g_obs.copy_img_calls;
+      int blit_before = g_obs.blit_calls;
+      int resolve_before = g_obs.resolve_calls;
+      int i2b_before = g_obs.img_to_buf_calls;
+      ((VkBeginCb_t)fn("vkBeginCommandBuffer"))(cb, &cbbi);
+      ((CopyBuf2_t)gdpa(dev, "vkCmdCopyBuffer2"))(cb, &cb2i);
+      ((CopyB2I2_t)gdpa(dev, "vkCmdCopyBufferToImage2"))(cb, &b2i2);
+      ((CopyImg2_t)gdpa(dev, "vkCmdCopyImage2"))(cb, &ic2);
+      ((BlitImg2_t)gdpa(dev, "vkCmdBlitImage2"))(cb, &ib2);
+      ((ResolveImg2_t)gdpa(dev, "vkCmdResolveImage2"))(cb, &ir2);
+      ((CopyI2B2_t)gdpa(dev, "vkCmdCopyImageToBuffer2"))(cb, &i2b2);
+      const float dyn_blend[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+      ((SetBlend_t)gdpa(dev, "vkCmdSetBlendConstants"))(cb, dyn_blend);
+      ((VkBindPipe_t)fn("vkCmdBindPipeline"))(cb, 0u, push_pipe);
+      ((VkDraw_t)fn("vkCmdDraw"))(cb, 3u, 1u, 0u, 0u);
+      ((VkEndCb_t)fn("vkEndCommandBuffer"))(cb);
+      ((VkSubmit_t)fn("vkQueueSubmit"))(q, 1, &subi, 0);
+
+      CHECK(g_obs.copies_buf == copies_buf_before + 1,
+            "vkCmdCopyBuffer2 routed through the copy_buffer hook");
+      CHECK(g_obs.copies_b2i == copies_b2i_before + 1,
+            "vkCmdCopyBufferToImage2 routed through the copy_buf_to_img hook");
+      CHECK(g_obs.copy_img_calls == copy_img_before + 1,
+            "vkCmdCopyImage2 routed through the image_op COPY hook");
+      CHECK(g_obs.blit_calls == blit_before + 1 &&
+                g_obs.last_blit_w == 128u && g_obs.last_blit_h == 64u,
+            "vkCmdBlitImage2 routed through the image_op BLIT hook with scaled extent");
+      CHECK(g_obs.resolve_calls == resolve_before + 1,
+            "vkCmdResolveImage2 routed through the image_op RESOLVE hook");
+      CHECK(g_obs.img_to_buf_calls == i2b_before + 1,
+            "vkCmdCopyImageToBuffer2 routed through the image_op TO_BUFFER hook");
+      CHECK(g_obs.last_blend[0] == 0.25f && g_obs.last_blend[1] == 0.5f &&
+                g_obs.last_blend[2] == 0.75f && g_obs.last_blend[3] == 1.0f,
+            "vkCmdSetBlendConstants overrides pipeline blend constants on the next draw");
     }
 
     ((VkDestroyDev_t)fn("vkDestroyDevice"))(dev, nullptr);

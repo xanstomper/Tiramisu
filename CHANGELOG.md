@@ -240,6 +240,11 @@ AppxManifest `Version` field (`Major.Minor.Patch.Build`).
   `tiramisu.profile.ini`), pushed from `main.cpp` via `trt_fsb5_set_console_decode`.
 - `game-stage.py --set KEY=VALUE` for per-game ini + `settings` in `staging.json`.
 - `docs/known-issues.md`, `docs/troubleshooting.md`, `docs/crash-reporting-plan.md`.
+- Vulkan ICD: implemented `vkCmdCopyImage`, `vkCmdCopyImageToBuffer`,
+  `vkCmdBlitImage`, `vkCmdResolveImage`, and the `VK_KHR_copy_commands2` /
+  Vulkan 1.3 `vkCmd*2`/`vkCmd*2KHR` copy entrypoints, all routed through a
+  new host `image_op` hook (plus `vkCmdSetBlendConstants` dynamic state).
+  Covered offline by `tests/test_vulkan.cpp`.
 
 ### Fixed
 - `console.py` now prints `ERROR: …` on connect failure instead of a traceback.

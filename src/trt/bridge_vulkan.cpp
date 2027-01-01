@@ -611,6 +611,84 @@ struct vk_buf_img_copy {
   u64 bufferOffset; u32 bufferRowLength; u32 bufferImageHeight;
   vk_img_subres_layers imageSubresource; vk_offset3d imageOffset; vk_extent3d imageExtent;
 };
+// Non-2 VkImageCopy / VkImageBlit / VkImageResolve regions (also the body
+// shape of the *2 variants after their sType/pNext header).
+struct vk_img_copy {
+  vk_img_subres_layers srcSubresource; vk_offset3d srcOffset;
+  vk_img_subres_layers dstSubresource; vk_offset3d dstOffset; vk_extent3d extent;
+};
+struct vk_img_blit {
+  vk_img_subres_layers srcSubresource; vk_offset3d srcOffsets[2];
+  vk_img_subres_layers dstSubresource; vk_offset3d dstOffsets[2];
+};
+struct vk_img_resolve {
+  vk_img_subres_layers srcSubresource; vk_offset3d srcOffset;
+  vk_img_subres_layers dstSubresource; vk_offset3d dstOffset; vk_extent3d extent;
+};
+// VK_KHR_copy_commands2 / Vulkan 1.3 *2 forms. The region structs embed
+// sType/pNext exactly like the real header; the mirror layout is pinned by
+// the static_asserts below the struct block.
+struct vk_buf_copy2 {
+  u32 sType; const void* pNext; u64 srcOffset, dstOffset, size;
+};
+struct vk_buf_img_copy2 {
+  u32 sType; const void* pNext;
+  u64 bufferOffset; u32 bufferRowLength; u32 bufferImageHeight;
+  vk_img_subres_layers imageSubresource; vk_offset3d imageOffset; vk_extent3d imageExtent;
+};
+struct vk_img_copy2 {
+  u32 sType; const void* pNext;
+  vk_img_subres_layers srcSubresource; vk_offset3d srcOffset;
+  vk_img_subres_layers dstSubresource; vk_offset3d dstOffset; vk_extent3d extent;
+};
+struct vk_img_blit2 {
+  u32 sType; const void* pNext;
+  vk_img_subres_layers srcSubresource; vk_offset3d srcOffsets[2];
+  vk_img_subres_layers dstSubresource; vk_offset3d dstOffsets[2];
+};
+struct vk_img_resolve2 {
+  u32 sType; const void* pNext;
+  vk_img_subres_layers srcSubresource; vk_offset3d srcOffset;
+  vk_img_subres_layers dstSubresource; vk_offset3d dstOffset; vk_extent3d extent;
+};
+struct vk_copy_buffer_info2 {
+  u32 sType; const void* pNext; u64 srcBuffer, dstBuffer;
+  u32 regionCount; const vk_buf_copy2* pRegions;
+};
+struct vk_copy_buf_img_info2 {
+  u32 sType; const void* pNext; u64 srcBuffer, dstImage; u32 dstImageLayout;
+  u32 regionCount; const vk_buf_img_copy2* pRegions;
+};
+struct vk_copy_img_buf_info2 {
+  u32 sType; const void* pNext; u64 srcImage; u32 srcImageLayout; u64 dstBuffer;
+  u32 regionCount; const vk_buf_img_copy2* pRegions;
+};
+struct vk_copy_image_info2 {
+  u32 sType; const void* pNext; u64 srcImage; u32 srcImageLayout;
+  u64 dstImage; u32 dstImageLayout;
+  u32 regionCount; const vk_img_copy2* pRegions;
+};
+struct vk_blit_image_info2 {
+  u32 sType; const void* pNext; u64 srcImage; u32 srcImageLayout;
+  u64 dstImage; u32 dstImageLayout;
+  u32 regionCount; const vk_img_blit2* pRegions; u32 filter;
+};
+struct vk_resolve_image_info2 {
+  u32 sType; const void* pNext; u64 srcImage; u32 srcImageLayout;
+  u64 dstImage; u32 dstImageLayout;
+  u32 regionCount; const vk_img_resolve2* pRegions;
+};
+static_assert(sizeof(vk_buf_copy2) == 40, "VkBufferCopy2 layout drift");
+static_assert(offsetof(vk_buf_copy2, size) == 32, "VkBufferCopy2::size offset");
+static_assert(sizeof(vk_buf_img_copy2) == 72, "VkBufferImageCopy2 layout drift");
+static_assert(offsetof(vk_buf_img_copy2, imageExtent) == 60,
+              "VkBufferImageCopy2::imageExtent offset");
+static_assert(sizeof(vk_copy_buffer_info2) == 48, "VkCopyBufferInfo2 layout drift");
+static_assert(sizeof(vk_copy_buf_img_info2) == 48, "VkCopyBufferToImageInfo2 layout drift");
+static_assert(sizeof(vk_copy_img_buf_info2) == 56, "VkCopyImageToBufferInfo2 layout drift");
+static_assert(sizeof(vk_copy_image_info2) == 56, "VkCopyImageInfo2 layout drift");
+static_assert(sizeof(vk_blit_image_info2) == 64, "VkBlitImageInfo2 layout drift");
+static_assert(sizeof(vk_resolve_image_info2) == 56, "VkResolveImageInfo2 layout drift");
 
 struct vk_img_fmt_props {
   vk_extent3d maxExtent; u32 maxMipLevels; u32 maxArrayLayers; u32 sampleCounts; u64 maxResourceSize;
@@ -774,7 +852,7 @@ struct vk_cmd_op {
     OP_DRAW_IDX_INDIRECT_COUNT = 20, OP_DISPATCH_INDIRECT = 21,
     OP_UPDATE_BUF = 22, OP_FILL_BUF = 23, OP_SET_EVENT = 24, OP_RESET_EVENT = 25,
     OP_EXEC_CMDS = 26, OP_PUSH_DS = 27, OP_WRITE_TIMESTAMP = 28,
-    OP_RESET_QUERY = 29, OP_COPY_QUERY = 30,
+    OP_RESET_QUERY = 29, OP_COPY_QUERY = 30, OP_IMAGE_OP = 31, OP_SET_BLEND_CONST = 32,
   } kind{};
   trt_vk_rp_begin rp{};
   u32 bind_point = 0;
@@ -797,6 +875,7 @@ struct vk_cmd_op {
   vk_buf_img_copy bic{};
   std::vector<u8> inline_bytes;
   std::vector<void*> sec_cbs;
+  trt_vk_image_op img_op{};
 };
 
 struct vk_cmdbuf_obj {
@@ -970,6 +1049,10 @@ struct vk_exec_state {
   vk_viewport cur_vp{0, 0, 1280, 720, 0, 1};
   vk_rect2d cur_sc{{0, 0}, {1280, 720}};
   bool has_vp = false, has_sc = false;
+  // VK_DYNAMIC_STATE_BLEND_CONSTANTS: vkCmdSetBlendConstants overrides the
+  // pipeline's static blend constants for every draw until the next set.
+  bool has_dyn_blend = false;
+  float dyn_blend[4] = {};
 };
 
 static void exec_cmdbuf_state(vk_device_obj* d, const vk_cmdbuf_obj* cb,
@@ -1045,6 +1128,7 @@ static void exec_cmdbuf_state(vk_device_obj* d, const vk_cmdbuf_obj* cb,
     cmd.sc_x = st.cur_sc.offset.x; cmd.sc_y = st.cur_sc.offset.y;
     cmd.sc_w = st.cur_sc.extent.width; cmd.sc_h = st.cur_sc.extent.height;
     memcpy(cmd.blend_const, pit->second.blend_const, 16);
+    if (st.has_dyn_blend) memcpy(cmd.blend_const, st.dyn_blend, 16);
     cmd.push_data = st.push_sz ? st.push_buf : nullptr;
     cmd.push_bytes = st.push_sz;
     cmd.push_reg = pit->second.push_reg;
@@ -1281,6 +1365,24 @@ static void exec_cmdbuf_state(vk_device_obj* d, const vk_cmdbuf_obj* cb,
           sync_buf_mem(d, op.dst_handle);
         }
       } break;
+      case vk_cmd_op::OP_IMAGE_OP:
+        if (g_vk_hooks_set && g_vk_hooks.image_op) {
+          g_vk_hooks.image_op(&op.img_op, g_vk_hooks.user);
+        } else {
+          static bool s_logged = false;
+          if (!s_logged) {
+            s_logged = true;
+            vk_logf("vulkan: image op %u (src=%llu dst=%llu) dropped - no host "
+                    "image_op hook", op.img_op.op,
+                    (unsigned long long)op.img_op.src_img,
+                    (unsigned long long)op.img_op.dst_img);
+          }
+        }
+        break;
+      case vk_cmd_op::OP_SET_BLEND_CONST:
+        memcpy(st.dyn_blend, op.push_bytes, 16);
+        st.has_dyn_blend = true;
+        break;
       case vk_cmd_op::OP_EXEC_CMDS:
         for (void* scb : op.sec_cbs) {
           exec_cmdbuf_state(d, (const vk_cmdbuf_obj*)scb, st, depth + 1);
@@ -4132,16 +4234,168 @@ void TRT_GUEST_ABI trt_vkCmdClearColorImage(void*, u64 img, u32, const void*, u3
   static bool s_logged = false;
   if (!s_logged) { s_logged = true; vk_logf("vulkan: vkCmdClearColorImage(img=%llu)", (unsigned long long)img); }
 }
-void TRT_GUEST_ABI trt_vkCmdBlitImage(void*, u64 src, u32, u64 dst, u32, u32, const void*, u32) {
-  static bool s_logged = false;
-  if (!s_logged) { s_logged = true; vk_logf("vulkan: vkCmdBlitImage(src=%llu -> dst=%llu)", (unsigned long long)src, (unsigned long long)dst); }
+
+// ---- Image-side operations (copy / blit / resolve / image->buffer) ----------
+// Recorded as command-buffer ops and executed through the optional host
+// `image_op` hook. Both the Vulkan 1.0 forms and the VK_KHR_copy_commands2 /
+// Vulkan 1.3 *2 forms funnel through these so the backend sees one shape.
+static void vk_record_image_op(void* cb_v, const trt_vk_image_op& op) {
+  if (!cb_v) return;
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_cmd_op cmd{}; cmd.kind = vk_cmd_op::OP_IMAGE_OP; cmd.img_op = op;
+  ((vk_cmdbuf_obj*)cb_v)->ops.push_back(cmd);
 }
-void TRT_GUEST_ABI trt_vkCmdCopyImage(void*, u64 src, u32, u64 dst, u32, u32, const void*) {
-  static bool s_logged = false;
-  if (!s_logged) { s_logged = true; vk_logf("vulkan: vkCmdCopyImage(src=%llu -> dst=%llu)", (unsigned long long)src, (unsigned long long)dst); }
+static trt_vk_image_op vk_img_op_base(u32 kind, u64 src, u64 dst) {
+  trt_vk_image_op o{};
+  o.op = kind; o.src_img = src; o.dst_img = dst;
+  return o;
 }
-void TRT_GUEST_ABI trt_vkCmdCopyImageToBuffer(void*, u64, u32, u64, u32, const void*) {}
-void TRT_GUEST_ABI trt_vkCmdSetBlendConstants(void*, const float*) {}
+static void vk_record_copy_region(void* cb, u32 kind, u64 src, u64 dst,
+                                  const vk_img_subres_layers& ss, const vk_offset3d& so,
+                                  const vk_img_subres_layers& ds, const vk_offset3d& dof,
+                                  const vk_extent3d& ex) {
+  trt_vk_image_op o = vk_img_op_base(kind, src, dst);
+  o.src_mip = ss.mipLevel; o.src_layer = ss.baseArrayLayer;
+  o.dst_mip = ds.mipLevel; o.dst_layer = ds.baseArrayLayer;
+  o.src_x = (u32)so.x; o.src_y = (u32)so.y; o.src_z = (u32)so.z;
+  o.dst_x = (u32)dof.x; o.dst_y = (u32)dof.y; o.dst_z = (u32)dof.z;
+  o.w = ex.width; o.h = ex.height; o.d = ex.depth;
+  vk_record_image_op(cb, o);
+}
+static void vk_record_blit_region(void* cb, u64 src, u64 dst,
+                                  const vk_img_subres_layers& ss, const vk_offset3d* so,
+                                  const vk_img_subres_layers& ds, const vk_offset3d* dof,
+                                  u32 filter) {
+  trt_vk_image_op o = vk_img_op_base(TRT_VK_IMAGE_OP_BLIT, src, dst);
+  o.src_mip = ss.mipLevel; o.src_layer = ss.baseArrayLayer;
+  o.dst_mip = ds.mipLevel; o.dst_layer = ds.baseArrayLayer;
+  o.src_x = (u32)so[0].x; o.src_y = (u32)so[0].y; o.src_z = (u32)so[0].z;
+  o.dst_x = (u32)dof[0].x; o.dst_y = (u32)dof[0].y; o.dst_z = (u32)dof[0].z;
+  o.w = (u32)(dof[1].x - dof[0].x);
+  o.h = (u32)(dof[1].y - dof[0].y);
+  o.d = (u32)(dof[1].z - dof[0].z);
+  o.filter = filter;
+  vk_record_image_op(cb, o);
+}
+static void vk_record_img_to_buf(void* cb, u64 src, u64 dst_buf, u64 buf_off,
+                                 u32 row_length, u32 image_height,
+                                 const vk_img_subres_layers& ss, const vk_offset3d& so,
+                                 const vk_extent3d& ex) {
+  trt_vk_image_op o = vk_img_op_base(TRT_VK_IMAGE_OP_TO_BUFFER, src, 0);
+  o.dst_buf = dst_buf;
+  o.src_mip = ss.mipLevel; o.src_layer = ss.baseArrayLayer;
+  o.src_x = (u32)so.x; o.src_y = (u32)so.y; o.src_z = (u32)so.z;
+  o.w = ex.width; o.h = ex.height; o.d = ex.depth;
+  o.buf_off = (u32)buf_off; o.buf_row_length = row_length; o.buf_image_height = image_height;
+  vk_record_image_op(cb, o);
+}
+void TRT_GUEST_ABI trt_vkCmdBlitImage(void* cb_v, u64 src, u32, u64 dst, u32,
+                                      u32 regionCount, const void* regions, u32 filter) {
+  if (!cb_v || !regions) return;
+  const vk_img_blit* regs = (const vk_img_blit*)regions;
+  for (u32 i = 0; i < regionCount; ++i)
+    vk_record_blit_region(cb_v, src, dst, regs[i].srcSubresource, regs[i].srcOffsets,
+                          regs[i].dstSubresource, regs[i].dstOffsets, filter);
+}
+void TRT_GUEST_ABI trt_vkCmdCopyImage(void* cb_v, u64 src, u32, u64 dst, u32,
+                                      u32 regionCount, const void* regions) {
+  if (!cb_v || !regions) return;
+  const vk_img_copy* regs = (const vk_img_copy*)regions;
+  for (u32 i = 0; i < regionCount; ++i)
+    vk_record_copy_region(cb_v, TRT_VK_IMAGE_OP_COPY, src, dst,
+                          regs[i].srcSubresource, regs[i].srcOffset,
+                          regs[i].dstSubresource, regs[i].dstOffset, regs[i].extent);
+}
+void TRT_GUEST_ABI trt_vkCmdCopyImageToBuffer(void* cb_v, u64 src, u32, u64 dst,
+                                              u32 regionCount, const void* regions) {
+  if (!cb_v || !regions) return;
+  const vk_buf_img_copy* regs = (const vk_buf_img_copy*)regions;
+  for (u32 i = 0; i < regionCount; ++i)
+    vk_record_img_to_buf(cb_v, src, dst, regs[i].bufferOffset,
+                         regs[i].bufferRowLength, regs[i].bufferImageHeight,
+                         regs[i].imageSubresource, regs[i].imageOffset,
+                         regs[i].imageExtent);
+}
+void TRT_GUEST_ABI trt_vkCmdResolveImage(void* cb_v, u64 src, u32, u64 dst, u32,
+                                         u32 regionCount, const void* regions) {
+  if (!cb_v || !regions) return;
+  const vk_img_resolve* regs = (const vk_img_resolve*)regions;
+  for (u32 i = 0; i < regionCount; ++i)
+    vk_record_copy_region(cb_v, TRT_VK_IMAGE_OP_RESOLVE, src, dst,
+                          regs[i].srcSubresource, regs[i].srcOffset,
+                          regs[i].dstSubresource, regs[i].dstOffset, regs[i].extent);
+}
+// ---- VK_KHR_copy_commands2 / Vulkan 1.3 *2 forms ---------------------------
+void TRT_GUEST_ABI trt_vkCmdCopyBuffer2(void* cb_v, const vk_copy_buffer_info2* info) {
+  if (!cb_v || !info || !info->regionCount || !info->pRegions) return;
+  std::vector<vk_buf_copy> regs(info->regionCount);
+  for (u32 i = 0; i < info->regionCount; ++i) {
+    regs[i].srcOffset = info->pRegions[i].srcOffset;
+    regs[i].dstOffset = info->pRegions[i].dstOffset;
+    regs[i].size = info->pRegions[i].size;
+  }
+  trt_vkCmdCopyBuffer(cb_v, info->srcBuffer, info->dstBuffer, info->regionCount,
+                      regs.data());
+}
+void TRT_GUEST_ABI trt_vkCmdCopyBufferToImage2(void* cb_v,
+                                               const vk_copy_buf_img_info2* info) {
+  if (!cb_v || !info || !info->regionCount || !info->pRegions) return;
+  std::vector<vk_buf_img_copy> regs(info->regionCount);
+  for (u32 i = 0; i < info->regionCount; ++i) {
+    const auto& r = info->pRegions[i];
+    regs[i].bufferOffset = r.bufferOffset;
+    regs[i].bufferRowLength = r.bufferRowLength;
+    regs[i].bufferImageHeight = r.bufferImageHeight;
+    regs[i].imageSubresource = r.imageSubresource;
+    regs[i].imageOffset = r.imageOffset;
+    regs[i].imageExtent = r.imageExtent;
+  }
+  trt_vkCmdCopyBufferToImage(cb_v, info->srcBuffer, info->dstImage, 0,
+                             info->regionCount, regs.data());
+}
+void TRT_GUEST_ABI trt_vkCmdCopyImageToBuffer2(void* cb_v,
+                                               const vk_copy_img_buf_info2* info) {
+  if (!cb_v || !info || !info->regionCount || !info->pRegions) return;
+  for (u32 i = 0; i < info->regionCount; ++i) {
+    const auto& r = info->pRegions[i];
+    vk_record_img_to_buf(cb_v, info->srcImage, info->dstBuffer, r.bufferOffset,
+                         r.bufferRowLength, r.bufferImageHeight,
+                         r.imageSubresource, r.imageOffset, r.imageExtent);
+  }
+}
+void TRT_GUEST_ABI trt_vkCmdCopyImage2(void* cb_v, const vk_copy_image_info2* info) {
+  if (!cb_v || !info || !info->regionCount || !info->pRegions) return;
+  for (u32 i = 0; i < info->regionCount; ++i) {
+    const auto& r = info->pRegions[i];
+    vk_record_copy_region(cb_v, TRT_VK_IMAGE_OP_COPY, info->srcImage, info->dstImage,
+                          r.srcSubresource, r.srcOffset, r.dstSubresource,
+                          r.dstOffset, r.extent);
+  }
+}
+void TRT_GUEST_ABI trt_vkCmdBlitImage2(void* cb_v, const vk_blit_image_info2* info) {
+  if (!cb_v || !info || !info->regionCount || !info->pRegions) return;
+  for (u32 i = 0; i < info->regionCount; ++i) {
+    const auto& r = info->pRegions[i];
+    vk_record_blit_region(cb_v, info->srcImage, info->dstImage, r.srcSubresource,
+                          r.srcOffsets, r.dstSubresource, r.dstOffsets, info->filter);
+  }
+}
+void TRT_GUEST_ABI trt_vkCmdResolveImage2(void* cb_v, const vk_resolve_image_info2* info) {
+  if (!cb_v || !info || !info->regionCount || !info->pRegions) return;
+  for (u32 i = 0; i < info->regionCount; ++i) {
+    const auto& r = info->pRegions[i];
+    vk_record_copy_region(cb_v, TRT_VK_IMAGE_OP_RESOLVE, info->srcImage, info->dstImage,
+                          r.srcSubresource, r.srcOffset, r.dstSubresource,
+                          r.dstOffset, r.extent);
+  }
+}
+void TRT_GUEST_ABI trt_vkCmdSetBlendConstants(void* cb_v, const float* blend) {
+  if (!cb_v || !blend) return;
+  std::lock_guard<std::mutex> lk(g_vk_mu);
+  vk_cmd_op op{}; op.kind = vk_cmd_op::OP_SET_BLEND_CONST;
+  memcpy(op.push_bytes, blend, 16);
+  ((vk_cmdbuf_obj*)cb_v)->ops.push_back(op);
+}
 void TRT_GUEST_ABI trt_vkCmdSetDepthBias(void*, float, float, float) {}
 void TRT_GUEST_ABI trt_vkCmdSetLineWidth(void*, float) {}
 void TRT_GUEST_ABI trt_vkCmdSetDepthBounds(void*, float, float) {}
@@ -4151,7 +4405,6 @@ void TRT_GUEST_ABI trt_vkCmdSetStencilReference(void*, u32, u32) {}
 void TRT_GUEST_ABI trt_vkCmdSetDeviceMask(void*, u32) {}
 void TRT_GUEST_ABI trt_vkCmdClearDepthStencilImage(void*, u64, u32, const void*, u32, const void*) {}
 void TRT_GUEST_ABI trt_vkCmdClearAttachments(void*, u32, const void*, u32, const void*) {}
-void TRT_GUEST_ABI trt_vkCmdResolveImage(void*, u64, u32, u64, u32, u32, const void*) {}
 void TRT_GUEST_ABI trt_vkCmdSetEvent(void* cb_v, u64 ev, u32) {
   std::lock_guard<std::mutex> lk(g_vk_mu);
   if (vk_cmdbuf_obj* cb = (vk_cmdbuf_obj*)cb_v) {
@@ -4619,6 +4872,18 @@ const vk_proc_entry k_vk_procs[] = {
     {"vkCmdCopyImageToBuffer", (void*)&trt_vkCmdCopyImageToBuffer},
     {"vkCmdCopyImage", (void*)&trt_vkCmdCopyImage},
     {"vkCmdBlitImage", (void*)&trt_vkCmdBlitImage},
+    {"vkCmdCopyBuffer2", (void*)&trt_vkCmdCopyBuffer2},
+    {"vkCmdCopyBuffer2KHR", (void*)&trt_vkCmdCopyBuffer2},
+    {"vkCmdCopyBufferToImage2", (void*)&trt_vkCmdCopyBufferToImage2},
+    {"vkCmdCopyBufferToImage2KHR", (void*)&trt_vkCmdCopyBufferToImage2},
+    {"vkCmdCopyImageToBuffer2", (void*)&trt_vkCmdCopyImageToBuffer2},
+    {"vkCmdCopyImageToBuffer2KHR", (void*)&trt_vkCmdCopyImageToBuffer2},
+    {"vkCmdCopyImage2", (void*)&trt_vkCmdCopyImage2},
+    {"vkCmdCopyImage2KHR", (void*)&trt_vkCmdCopyImage2},
+    {"vkCmdBlitImage2", (void*)&trt_vkCmdBlitImage2},
+    {"vkCmdBlitImage2KHR", (void*)&trt_vkCmdBlitImage2},
+    {"vkCmdResolveImage2", (void*)&trt_vkCmdResolveImage2},
+    {"vkCmdResolveImage2KHR", (void*)&trt_vkCmdResolveImage2},
     {"vkCmdUpdateBuffer", (void*)&trt_vkCmdUpdateBuffer},
     {"vkCmdFillBuffer", (void*)&trt_vkCmdFillBuffer},
     {"vkCmdClearColorImage", (void*)&trt_vkCmdClearColorImage},
