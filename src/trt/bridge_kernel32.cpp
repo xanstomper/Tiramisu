@@ -847,9 +847,12 @@ extern "C" int trt_va_try_promote_rx(u64 fault_addr) {
 //     GWW_VDB and cost frame hitches for nothing. Prototypes come from the
 //     SDK's memoryapi.h (WINAPI_PARTITION_APP) — do NOT redeclare them here
 //     (conflicting types = compile error); resolve via GetProcAddress.
-//   * Linux gate: /proc/self/pagemap soft-dirty emulation (bit 55; survives
-//     the unprivileged PFN masking — the bit is what GWW needs). Reset via
-//     /proc/self/clear_refs "4".
+//   * Linux gate, kernels with CONFIG_MEM_SOFT_DIRTY: /proc/self/pagemap
+//     soft-dirty emulation (bit 55; survives the unprivileged PFN masking —
+//     the bit is what GWW needs). Reset via /proc/self/clear_refs "4".
+//   * Linux gate, kernels WITHOUT soft-dirty (or with the bit stripped): a
+//     mprotect + SIGSEGV first-write-fault tracker armed at
+//     VirtualAlloc(MEM_WRITE_WATCH) time. Per-range reset, no privilege.
 // Anything else fails named (never a lying success = GC mis-mark = corruption).
 // TRUE only when the real kernel32 GetWriteWatch succeeded. NOTE the return
 // convention: the API returns 0 on success and a nonzero value on failure
@@ -910,6 +913,261 @@ static bool ww_softdirty_works() {
   }();
   return works;
 }
+
+// ---- write-watch fallback: mprotect + SIGSEGV first-write faults ----
+// Kernels built without CONFIG_MEM_SOFT_DIRTY (or with the pagemap bit
+// stripped) leave the soft-dirty emulation above unable to answer honestly.
+// Instead of failing the GC probe (which pushes bdwgc onto its slower
+// MPROTECT_VDB), track write-watch allocations ourselves: arm the pages
+// read-only, and on the first write to a page mark it dirty and restore its
+// real protection. This is the same write-protect scheme bdwgc's MPROTECT_VDB
+// uses, kept local to the write-watch surface so normal memory is untouched.
+// Linux gate only: _WIN32 keeps the real kernel32 passthrough above.
+#if !defined(_WIN32)
+static constexpr size_t k_ww_page = 4096;
+static constexpr size_t k_ww_max_regions = 64;
+
+struct WwRegion {
+  uintptr_t base = 0;
+  uintptr_t end = 0;
+  unsigned prot = 0;  // backend protection bits to restore on a fault
+  std::atomic<bool> active{false};
+  std::atomic<u64>* dirty = nullptr;  // one bit per page
+  size_t words = 0;
+};
+
+static std::atomic<WwRegion*> g_ww_slots[k_ww_max_regions];
+static struct sigaction g_ww_prev_segv;
+static bool g_ww_prev_valid = false;
+static bool g_ww_handler_ok = false;
+static std::once_flag g_ww_handler_once;
+static thread_local int t_ww_fault_depth = 0;
+
+// Returns 1 when this fault was a write to a tracked page and has been
+// resolved (page marked dirty + protection restored), 0 otherwise.
+static int ww_note_write_fault(uintptr_t addr) {
+  if (t_ww_fault_depth >= 4) return 0;
+  ++t_ww_fault_depth;
+  for (size_t i = 0; i < k_ww_max_regions; ++i) {
+    WwRegion* r = g_ww_slots[i].load(std::memory_order_acquire);
+    if (!r || !r->active.load(std::memory_order_acquire)) continue;
+    if (addr < r->base || addr >= r->end) continue;
+    const size_t idx = (addr - r->base) / k_ww_page;
+    const size_t word = idx / 64;
+    if (word >= r->words) continue;
+    r->dirty[word].fetch_or(1ull << (idx % 64), std::memory_order_relaxed);
+    if (g_be.protect)
+      g_be.protect((void*)(r->base + idx * k_ww_page), k_ww_page, r->prot);
+    --t_ww_fault_depth;
+    return 1;
+  }
+  --t_ww_fault_depth;
+  return 0;
+}
+
+static void ww_sigsegv_handler(int sig, siginfo_t* si, void* uc_v) {
+  if (sig == SIGSEGV && si && uc_v) {
+    ucontext_t* uc = (ucontext_t*)uc_v;
+    // Bit 1 of the page-fault error code is 1 for a write; read/execute
+    // faults are not ours (a watched page is only ever PROT_READ).
+    if ((uc->uc_mcontext.gregs[REG_ERR] & 2u) != 0 &&
+        ww_note_write_fault((uintptr_t)si->si_addr))
+      return;
+  }
+  // Not a write-watch fault: let the guest exception dispatcher try first
+  // (the handler we replaced may have been the only route), then chain to
+  // whatever was installed before us. Never swallow a foreign fault.
+  if (sig == SIGSEGV && trt_dispatch_hw_fault(sig, si, uc_v)) return;
+  if (g_ww_prev_valid) {
+    if (g_ww_prev_segv.sa_flags & SA_SIGINFO) {
+      if (g_ww_prev_segv.sa_sigaction) {
+        g_ww_prev_segv.sa_sigaction(sig, si, uc_v);
+        return;
+      }
+    } else if (g_ww_prev_segv.sa_handler &&
+               g_ww_prev_segv.sa_handler != SIG_DFL &&
+               g_ww_prev_segv.sa_handler != SIG_IGN) {
+      g_ww_prev_segv.sa_handler(sig);
+      return;
+    }
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static bool ww_install_handler() {
+  std::call_once(g_ww_handler_once, [] {
+    struct sigaction sa = {};
+    sa.sa_sigaction = &ww_sigsegv_handler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    struct sigaction old = {};
+    if (sigaction(SIGSEGV, &sa, &old) == 0) {
+      g_ww_prev_segv = old;
+      g_ww_prev_valid = true;
+      g_ww_handler_ok = true;
+    } else {
+      trt_core_log("kernel32: write-watch fallback could not install SIGSEGV handler");
+    }
+  });
+  return g_ww_handler_ok;
+}
+
+// Register a committed region as write-watch and arm it read-only. Returns
+// false (named, via the caller's GetWriteWatch) when the region cannot be
+// tracked; the allocation itself still succeeds, but GetWriteWatch over it
+// fails named instead of under-reporting.
+static bool ww_track_region(uintptr_t base, size_t size, unsigned prot) {
+  if (!g_be.protect) return false;
+  const size_t pages = (size + k_ww_page - 1) / k_ww_page;
+  const size_t words = (pages + 63) / 64;
+  WwRegion* r = new (std::nothrow) WwRegion();
+  if (!r) return false;
+  std::atomic<u64>* dirty = new (std::nothrow) std::atomic<u64>[words];
+  if (!dirty) {
+    delete r;
+    return false;
+  }
+  for (size_t i = 0; i < words; ++i) dirty[i].store(0, std::memory_order_relaxed);
+  r->base = base;
+  r->end = base + pages * k_ww_page;
+  r->prot = prot;
+  r->dirty = dirty;
+  r->words = words;
+
+  if (!ww_install_handler()) {
+    delete[] dirty;
+    delete r;
+    return false;
+  }
+  for (size_t i = 0; i < k_ww_max_regions; ++i) {
+    WwRegion* expected = nullptr;
+    if (!g_ww_slots[i].compare_exchange_strong(expected, r,
+            std::memory_order_release, std::memory_order_acquire))
+      continue;
+    r->active.store(true, std::memory_order_release);
+    // Arm AFTER publishing: the handler already knows the range, so a fault
+    // in the publish->arm window is resolved instead of falling through.
+    if (g_be.protect((void*)base, pages * k_ww_page, TRT_PROT_R) != 0) {
+      r->active.store(false, std::memory_order_release);
+      g_ww_slots[i].store(nullptr, std::memory_order_release);
+      trt_core_log("kernel32: write-watch fallback could not arm a region read-only");
+      return false;
+    }
+    return true;
+  }
+  r->active.store(false, std::memory_order_release);
+  return false;
+}
+
+static WwRegion* ww_find_covering(uintptr_t start, uintptr_t end) {
+  for (size_t i = 0; i < k_ww_max_regions; ++i) {
+    WwRegion* r = g_ww_slots[i].load(std::memory_order_acquire);
+    if (!r || !r->active.load(std::memory_order_acquire)) continue;
+    if (start >= r->base && end <= r->end) return r;
+  }
+  return nullptr;
+}
+
+static void ww_forget_region(uintptr_t base) {
+  for (size_t i = 0; i < k_ww_max_regions; ++i) {
+    WwRegion* r = g_ww_slots[i].load(std::memory_order_acquire);
+    if (r && r->base == base) {
+      r->active.store(false, std::memory_order_release);
+      g_ww_slots[i].store(nullptr, std::memory_order_release);
+    }
+  }
+}
+
+static void ww_forget_range(uintptr_t start, uintptr_t end) {
+  if (start >= end) return;
+  for (size_t i = 0; i < k_ww_max_regions; ++i) {
+    WwRegion* r = g_ww_slots[i].load(std::memory_order_acquire);
+    if (r && r->active.load(std::memory_order_acquire) &&
+        start < r->end && r->base < end) {
+      r->active.store(false, std::memory_order_release);
+      g_ww_slots[i].store(nullptr, std::memory_order_release);
+    }
+  }
+}
+
+static bool ww_use_mprotect_fallback() {
+  return !ww_softdirty_works();
+}
+
+static u32 ww_get_write_watch_mprotect(u32 flags, void* addr, u64 bytes,
+                                       void** addrs, u64* count) {
+  const uintptr_t start = (uintptr_t)addr & ~(uintptr_t)4095ULL;
+  const uintptr_t end =
+      ((uintptr_t)addr + bytes + 4095ULL) & ~(uintptr_t)4095ULL;
+  WwRegion* r = ww_find_covering(start, end);
+  if (!r) {
+    trt_core_log(
+        "kernel32: GetWriteWatch -> ERROR_INVALID_PARAMETER (range is not a "
+        "tracked write-watch region; GC falls back to MPROTECT_VDB)");
+    if (count) *count = 0;
+    set_err_for_current_thread(87);
+    return (u32)-1;
+  }
+  const size_t pages = (size_t)((end - start) / k_ww_page);
+  const size_t base_idx = (size_t)((start - r->base) / k_ww_page);
+  u64 cap = count ? *count : 0;
+  u64 n = 0;
+  bool overflow = false;
+  for (size_t i = 0; i < pages; ++i) {
+    const size_t idx = base_idx + i;
+    const bool dirty =
+        ((r->dirty[idx / 64].load(std::memory_order_relaxed) >>
+          (idx % 64)) & 1u) != 0;
+    if (!dirty) continue;
+    if (n < cap) {
+      addrs[n] = (void*)(start + i * k_ww_page);
+    } else {
+      overflow = true;
+    }
+    ++n;
+  }
+  if (overflow) {
+    // Buffer too small: fail with ERROR_INSUFFICIENT_BUFFER and report the
+    // required count so the caller can retry (bdwgc does exactly that). The
+    // reset flag is NOT applied on failure — nothing was reported.
+    if (count) *count = n;
+    set_err_for_current_thread(122);
+    return (u32)-1;
+  }
+  if (count) *count = n;
+  if ((flags & 1u /*WRITE_WATCH_FLAG_RESET*/) && n > 0) {
+    for (size_t i = 0; i < pages; ++i) {
+      const size_t idx = base_idx + i;
+      r->dirty[idx / 64].fetch_and(~(1ull << (idx % 64)),
+                                   std::memory_order_relaxed);
+      g_be.protect((void*)(start + i * k_ww_page), k_ww_page, TRT_PROT_R);
+    }
+  }
+  return 0;
+}
+
+static u32 ww_reset_write_watch_mprotect(void* addr, u64 bytes) {
+  const uintptr_t start = (uintptr_t)addr & ~(uintptr_t)4095ULL;
+  const uintptr_t end =
+      ((uintptr_t)addr + bytes + 4095ULL) & ~(uintptr_t)4095ULL;
+  WwRegion* r = ww_find_covering(start, end);
+  if (!r) {
+    set_err_for_current_thread(87);
+    return 87;
+  }
+  const size_t pages = (size_t)((end - start) / k_ww_page);
+  const size_t base_idx = (size_t)((start - r->base) / k_ww_page);
+  for (size_t i = 0; i < pages; ++i) {
+    const size_t idx = base_idx + i;
+    r->dirty[idx / 64].fetch_and(~(1ull << (idx % 64)),
+                                 std::memory_order_relaxed);
+    g_be.protect((void*)(start + i * k_ww_page), k_ww_page, TRT_PROT_R);
+  }
+  return 0;
+}
+#endif  // !defined(_WIN32)
+
 u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs,
                                   u64* count, u32* gran) {
   if (!addr || !count || !gran || !addrs || (flags & ~1u)) {
@@ -944,20 +1202,17 @@ u32 TRT_STDCALL trt_GetWriteWatch(u32 flags, void* addr, u64 bytes, void** addrs
     return (u32)-1;
   }
 #if !defined(_WIN32)
+  // Kernels without CONFIG_MEM_SOFT_DIRTY (or with the pagemap bit stripped)
+  // cannot answer from /proc/self/pagemap. Use the mprotect + write-fault
+  // tracker armed at VirtualAlloc(MEM_WRITE_WATCH) time instead. It is
+  // per-range, unlike clear_refs "4" below, and needs no privilege.
+  if (ww_use_mprotect_fallback())
+    return ww_get_write_watch_mprotect(flags, addr, bytes, addrs, count);
   // soft-dirty emulation: /proc/self/pagemap, one u64 per 4K page.
   // ONLY if the kernel actually honors the bit (probed once — several 6.x
   // kernels strip it unprivileged; a dead bit silently answering "clean"
-  // would corrupt a trusting GC). Otherwise fail named: bdwgc falls back
-  // to MPROTECT_VDB, which needs only VirtualProtect + fault routing.
-  if (!ww_softdirty_works()) {
-    trt_core_log(
-        "kernel32: GetWriteWatch -> ERROR_INVALID_PARAMETER (soft-dirty dead on "
-        "this kernel; GC falls back to MPROTECT_VDB)");
-    if (count) *count = 0;
-    set_err_for_current_thread(87);
-    return (u32)-1;
-  }
-  // soft-dirty emulation: /proc/self/pagemap, one u64 per 4K page
+  // would corrupt a trusting GC). The mprotect fallback above covers the
+  // dead-bit case, so reaching here means the probe succeeded.
   const uintptr_t start = (uintptr_t)addr & ~(uintptr_t)4095ULL;
   const uintptr_t end =
       ((uintptr_t)addr + bytes + 4095ULL) & ~(uintptr_t)4095ULL;
@@ -1026,6 +1281,15 @@ u32 TRT_STDCALL trt_ResetWriteWatch(void* addr, u64 bytes) {
   if (fn) return fn(addr, bytes);
 #endif
 #if !defined(_WIN32)
+  // mprotect fallback: reset is per-range (exactly Win32 semantics) and
+  // re-arms the pages so later writes fault again.
+  if (ww_use_mprotect_fallback()) {
+    if (!addr || !bytes) {
+      set_err_for_current_thread(87);
+      return 87;
+    }
+    return ww_reset_write_watch_mprotect(addr, bytes);
+  }
   // LIMITATION (named): Linux clear_refs "4" clears soft-dirty PROCESS-WIDE,
   // not just [addr, addr+bytes) — broader than Win32 semantics. Harmless for
   // bdwgc (it resets once per GC cycle after scanning everything) and the
@@ -1233,8 +1497,10 @@ void* TRT_STDCALL trt_VirtualAlloc(void* addr, u64 bytes, u32 type, u32 prot) {
   }
 
   // reserve+commit: the bytes are both reserved VA and committed memory
-  // Demand-commit path for large anonymous allocations (>= 16 MB)
-  if (want_commit && !addr && sz >= (16ULL * 1024ULL * 1024ULL)) {
+  // Demand-commit path for large anonymous allocations (>= 16 MB).
+  // Write-watch regions stay on the eager path below so the mprotect
+  // fallback can arm the whole allocation before returning it.
+  if (want_commit && !addr && !write_watch && sz >= (16ULL * 1024ULL * 1024ULL)) {
     trt_vmem_reserve_fn rfn = nullptr;
     trt_vmem_commit_fn cfn = nullptr;
     {
@@ -1330,6 +1596,12 @@ void* TRT_STDCALL trt_VirtualAlloc(void* addr, u64 bytes, u32 type, u32 prot) {
     }
   }
   va_record_add((uintptr_t)p, sz, pclean, eff_prot, 0x1000u, pending_rx);
+#if !defined(_WIN32)
+  // Arm the write-watch fallback before handing the region to the caller:
+  // from here on the pages are read-only until the first write faults.
+  if (write_watch && (tprot & TRT_PROT_W) && ww_use_mprotect_fallback())
+    (void)ww_track_region((uintptr_t)p, sz, va_prot_bits(eff_prot));
+#endif
   return p;
 }
 
@@ -1376,6 +1648,11 @@ int TRT_STDCALL trt_VirtualFree(void* addr, u64 bytes, u32 type) {
       // VA is unchanged: the reservation survives the decommit
       if (committed_here)
         trt_mem_budget_discharge_commit((u64)committed_here);
+#if !defined(_WIN32)
+      // A decommitted write-watch region is no longer tracked; GetWriteWatch
+      // over it fails named instead of under-reporting.
+      ww_forget_range(s, e);
+#endif
       return 1;
     }
     return 0;
@@ -1400,6 +1677,9 @@ int TRT_STDCALL trt_VirtualFree(void* addr, u64 bytes, u32 type) {
   }
   if (release_committed) trt_mem_budget_discharge_commit(release_committed);
   if (release_va) trt_mem_budget_discharge_va(release_va);
+#if !defined(_WIN32)
+  ww_forget_region((uintptr_t)addr);
+#endif
   g_be.release(addr, r_size);
   return 1;
 }

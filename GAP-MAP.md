@@ -823,11 +823,14 @@ hardening, ARM64, D3D12 hardware verification, and real Bink/Wwise/Miles decode
      soft-dirty emulation via `/proc/self/pagemap` gated behind a one-time
      liveness probe (bit 55, and bit 63 present required — this 6.14 kernel
      marks fresh absent pages dirty; a dead bit or clear_refs wipe would
-     silently lie "clean" to a GC = heap corruption, so it fails named →
-     bdwgc falls back to MPROTECT_VDB). Known limitation: Linux
-     `ResetWriteWatch` clear_refs "4" is process-wide (console: real
-     per-range API). Gate: `test_wave1` Wave 6G (GC probe exact-shape,
-     2-page dirty report, reset-clean).
+     silently lie "clean" to a GC = heap corruption). When that probe is
+     dead (kernels built without `CONFIG_MEM_SOFT_DIRTY`, or unprivileged
+     readers whose bit is stripped), a fallback arms each
+     `VirtualAlloc(MEM_WRITE_WATCH)` region read-only and records
+     first-write faults via a SIGSEGV handler (`mprotect` scheme); reset is
+     per-range, not process-wide. Anything that still cannot be tracked
+     fails named (never a lying success). Gate: `test_wave1` Wave 6G (GC
+     probe exact-shape, 2-page dirty report, reset-clean, overflow count).
 2. **`dwmapi.dll`** (UnityPlayer: `DwmGetWindowAttribute`,
    `DwmSetWindowAttribute`) — honest record / fail-visible.
 3. After W2: run the **C++-resolver audit** (`tests/audit_boot.cpp`) over all
@@ -878,7 +881,7 @@ No console claim without a TV screenshot + the log pull.
 |---|---|---|---|
 | 1 | Streaming/windowed `MapViewOfFile`, unmap reclamation, >64 maps | **IN FLIGHT** (test_wave1.cpp) | — |
 | 2 | `DispatcherQueue` passthrough | **DONE 2026-11-15** (offline DQC/DQ factories + QI in bridge_winrt.cpp; test_console_pack §9) | UnityPlayer calls it early; on console combase is REAL — passthrough first |
-| 3 | GetWriteWatch honest impl (W2) | **DONE 2026-11-15** (dual-surface honest: console passthrough / Linux soft-dirty+probe; test_wave1 Wave 6G) | frame hitches / GC assert in log |
+| 3 | GetWriteWatch honest impl (W2) | **DONE** (console passthrough / Linux soft-dirty with mprotect+SIGSEGV fallback when the kernel bit is dead; test_wave1 Wave 6G) | frame hitches / GC assert in log |
 | 4 | IOCP/OVERLAPPED async + dstorage | dstorage DllMain already runs | streaming asserts |
 | 5 | Memory ceiling (5 GB game budget) | partly in flight (streaming maps) | any real game OOM |
 | 6 | Perf: pump/present pacing, guest-on-render-thread | session-2 Wave-1 plan | first-frame stutter |
