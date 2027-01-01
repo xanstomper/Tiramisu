@@ -6106,6 +6106,8 @@ EXPORTS
   SteamAPI_GetHSteamPipe=GetHSteamPipe_
   SteamAPI_GetHSteamUser=GetHSteamUser_
   SteamInternal_CreateInterface=SteamInternal_CreateInterface_
+  SteamInternal_FindOrCreateUserInterface
+  SteamInternal_FindOrCreateGameServerInterface
   ISteamClient_GetISteamGameSearch
   SteamAPI_ISteamClient_GetISteamGameSearch
   ISteamClient_GetISteamParties

@@ -124,6 +124,21 @@ int GetHSteamPipe_(void) { return trt_SteamAPI_GetHSteamPipe(); }
 int GetHSteamUser_(void) { return trt_SteamAPI_GetHSteamUser(); }
 void GameServer_RunCallbacks(void) { trt_SteamAPI_RunCallbacks(); }
 void* SteamClient_(void) { return steam_client(); }
+void* SteamInternal_FindOrCreateUserInterface(int user, const char* ver) {
+  void* r = trt_SteamInternal_FindOrCreateUserInterface(user, ver);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: FindOrCreateUserInterface ver=%.60s -> %s", ver ? ver : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r ? r : steam_client();
+}
+void* SteamInternal_FindOrCreateGameServerInterface(int user, const char* ver) {
+  void* r = trt_SteamInternal_FindOrCreateGameServerInterface(user, ver);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: FindOrCreateGameServerInterface ver=%.60s -> %s", ver ? ver : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r ? r : steam_client();
+}
+void* SteamInternal_CreateInterface_(const char* ver) {
+  void* r = trt_SteamInternal_CreateInterface(ver);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: CreateInterface ver=%.60s -> %s", ver ? ver : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r ? r : steam_client();
+}
 
 // ---- ISteamApps ----
 int ISteamApps_BIsSubscribed(void) { int r = st_apps_BIsSubscribed(steam_apps()); trt_core_log(r ? "steam-door: BIsSubscribed -> 1" : "steam-door: BIsSubscribed -> 0"); return r; }
