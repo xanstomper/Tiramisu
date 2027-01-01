@@ -51,6 +51,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 // g_pSteamClientGameServer is a DATA export: the loader writes the address of
 // this variable into the guest's import table, so the guest dereferences it the
@@ -291,8 +294,22 @@ static void steam_publish_appid_env(u32 app_id) {
   char text[16];
   snprintf(text, sizeof(text), "%u", app_id);
 #ifdef _WIN32
-  _putenv_s("SteamAppId", text);
-  _putenv_s("SteamGameId", text);
+  // The UWP CRT has no _putenv_s/setenv in the APP partition; Win32 env
+  // vars work in the AppContainer and are what mono_host.cpp uses too.
+  auto set_ascii_env = [](const char* name, const char* value) {
+    wchar_t wname[64], wvalue[64];
+    size_t i = 0;
+    for (; name[i] && i + 1 < sizeof(wname) / sizeof(wname[0]); ++i)
+      wname[i] = (wchar_t)(unsigned char)name[i];
+    wname[i] = L'\0';
+    i = 0;
+    for (; value[i] && i + 1 < sizeof(wvalue) / sizeof(wvalue[0]); ++i)
+      wvalue[i] = (wchar_t)(unsigned char)value[i];
+    wvalue[i] = L'\0';
+    SetEnvironmentVariableW(wname, wvalue);
+  };
+  set_ascii_env("SteamAppId", text);
+  set_ascii_env("SteamGameId", text);
 #else
   setenv("SteamAppId", text, 1);
   setenv("SteamGameId", text, 1);
