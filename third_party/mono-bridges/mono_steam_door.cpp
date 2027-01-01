@@ -124,6 +124,21 @@ int GetHSteamPipe_(void) { return trt_SteamAPI_GetHSteamPipe(); }
 int GetHSteamUser_(void) { return trt_SteamAPI_GetHSteamUser(); }
 void GameServer_RunCallbacks(void) { trt_SteamAPI_RunCallbacks(); }
 void* SteamClient_(void) { return steam_client(); }
+void SteamAPI_ManualDispatch_Init(void) { trt_core_log("steam-door: ManualDispatch_Init"); trt_SteamAPI_ManualDispatch_Init(); }
+void SteamAPI_ManualDispatch_RunFrame(int pipe) { trt_SteamAPI_ManualDispatch_RunFrame(pipe); }
+int SteamAPI_ManualDispatch_GetNextCallback(int pipe, void* msg) { return trt_SteamAPI_ManualDispatch_GetNextCallback(pipe, msg); }
+void SteamAPI_ManualDispatch_FreeLastCallback(int pipe) { trt_SteamAPI_ManualDispatch_FreeLastCallback(pipe); }
+int SteamAPI_ManualDispatch_GetAPICallResult(int pipe, unsigned long long call, void* buf, int buf_sz, int expected_cb, int* failed) {
+  (void)pipe;
+  return trt_SteamAPI_GetAPICallResult(call, buf, buf_sz, expected_cb, failed);
+}
+void SteamAPI_RegisterCallback(void* cb, int callback_id);
+void SteamAPI_UnregisterCallback(void* cb);
+void SteamAPI_RegisterCallResult(void* cb, unsigned long long call_id) { trt_SteamAPI_RegisterCallResult(cb, call_id); }
+void SteamAPI_UnregisterCallResult(void* cb, unsigned long long call_id) { trt_SteamAPI_UnregisterCallResult(cb, call_id); }
+int SteamAPI_IsAPICallCompleted(unsigned long long handle, int* failed) { return trt_SteamAPI_IsAPICallCompleted(handle, failed); }
+int SteamAPI_GetAPICallResult(unsigned long long handle, void* buf, int buf_sz, int expected_cb, int* failed) { return trt_SteamAPI_GetAPICallResult(handle, buf, buf_sz, expected_cb, failed); }
+int SteamAPI_GetAPICallFailureReason(unsigned long long handle) { return trt_SteamAPI_GetAPICallFailureReason(handle); }
 void* SteamInternal_FindOrCreateUserInterface(int user, const char* ver) {
   void* r = trt_SteamInternal_FindOrCreateUserInterface(user, ver);
   char l[160]; std::snprintf(l,sizeof(l),"steam-door: FindOrCreateUserInterface ver=%.60s -> %s", ver ? ver : "(null)", r ? "ok" : "NULL"); trt_core_log(l);

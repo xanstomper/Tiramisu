@@ -6108,6 +6108,16 @@ EXPORTS
   SteamInternal_CreateInterface=SteamInternal_CreateInterface_
   SteamInternal_FindOrCreateUserInterface
   SteamInternal_FindOrCreateGameServerInterface
+  SteamAPI_ManualDispatch_Init
+  SteamAPI_ManualDispatch_RunFrame
+  SteamAPI_ManualDispatch_GetNextCallback
+  SteamAPI_ManualDispatch_FreeLastCallback
+  SteamAPI_ManualDispatch_GetAPICallResult
+  SteamAPI_RegisterCallResult
+  SteamAPI_UnregisterCallResult
+  SteamAPI_IsAPICallCompleted
+  SteamAPI_GetAPICallResult
+  SteamAPI_GetAPICallFailureReason
   ISteamClient_GetISteamGameSearch
   SteamAPI_ISteamClient_GetISteamGameSearch
   ISteamClient_GetISteamParties
