@@ -308,7 +308,7 @@ int main() {
         // GetData round-trip on the same report.
         u32 max_data = trt_HidP_MaxDataListLength(0, pp);
         CHECK(max_data > 0, "HidP_MaxDataListLength is positive for the mouse");
-      } else if (attr.pid == 0x0B12u) {
+      } else if (attr.pid == 0x02EAu) {
         ++pad_found;
         CHECK(caps.usage_page == 0x01 && caps.usage == 0x05,
               "gamepad caps: Generic Desktop / Game Pad");
@@ -390,12 +390,12 @@ int main() {
     u32 dn = 0;
     CHECK(CM_Locate(&dn, "PCI\\VEN_10DE&DEV_2684\\4&1234&0&0008", 0) == 0x0D,
           "CM_Locate_DevNodeA refuses an absent PCI device (CR_NO_SUCH_DEVNODE)");
-    CHECK(CM_Locate(&dn, "HID\\VID_045E&PID_0B12\\6&2&0&0000", 0) == 0 && dn != 0,
+    CHECK(CM_Locate(&dn, "HID\\VID_045E&PID_02EA&IG_00\\6&2&0&0000", 0) == 0 && dn != 0,
           "CM_Locate_DevNodeA locates the present pad (case-insensitive ID)");
     u32 pad_dn = dn;
     char idbuf[128] = {};
     CHECK(CM_GetID(pad_dn, idbuf, sizeof(idbuf), 0) == 0 &&
-              strcmp(idbuf, "HID\\VID_045E&PID_0B12\\6&2&0&0000") == 0,
+              strcmp(idbuf, "HID\\VID_045E&PID_02EA&IG_00\\6&2&0&0000") == 0,
           "CM_Get_Device_IDA round-trips the pad instance ID");
     CHECK(CM_GetID(0xDEADBEEF, idbuf, sizeof(idbuf), 0) == 0x05,
           "CM_Get_Device_IDA refuses an invented devinst (CR_INVALID_DEVINST)");
@@ -486,7 +486,7 @@ int main() {
     *(u32*)detail_a = 5;
     CHECK(DetailA && DetailA(list3, &ifs[2], detail_a, sizeof(detail_a),
                              nullptr, nullptr) == 1 &&
-              strstr((const char*)detail_a + 4, "PID_0B12") != nullptr,
+              strstr((const char*)detail_a + 4, "PID_02EA&IG_00") != nullptr,
           "SetupDiGetDeviceInterfaceDetailA returns the pad path for interface 2");
     trt_SetupDiDestroyDeviceInfoList(list3);
 

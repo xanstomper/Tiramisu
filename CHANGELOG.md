@@ -144,6 +144,16 @@
   and the x86 dispatcher arities. Offline-verified only; console hardware was
   not re-tested for this change.
 
+- **Input (controller discovery):** RawInput HID, HID/SetupAPI and DirectInput 8
+  now describe one Xbox controller identity (Microsoft `045E:02EA` plus the
+  `IG_00` XInput correlation marker) and expose `RIDI_PREPARSEDDATA` and
+  DirectInput `DIPROP_GUIDANDPATH` / `DIPROP_VIDPID` / `DIPROP_PRODUCTNAME` /
+  `DIPROP_INSTANCENAME` / `DIPROP_TYPENAME`, the `PIDVID` product GUID, and
+  `c_dfDIJoystick2` polling. SDL2/Rewired/InControl/InputSystem can correlate
+  the HID node with XInput instead of double-enumerating or ignoring the pad.
+  Offline regression: `tests/test_unity_controller.cpp` (not yet verified on
+  Xbox hardware).
+
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and calls the shared `tools/check_mono_layout.sh`, which requires

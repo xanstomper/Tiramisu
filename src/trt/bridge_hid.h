@@ -11,6 +11,8 @@
 #ifndef TIRAMISU_BRIDGE_HID_H
 #define TIRAMISU_BRIDGE_HID_H
 
+#include "trt.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,6 +24,11 @@ int trt_bridge_register_hid(void);
 // device handle, or INVALID_HANDLE_VALUE with the last error set), 0 when
 // the path is not HID-shaped at all.
 int trt_hid_try_open(const unsigned short* path, void** handle_out);
+
+// RawInput RIDI_PREPARSEDDATA support: the synthesized HID preparsed blob
+// for one of bridge_hid's device slots (0 keyboard, 1 mouse, 2..5 pads).
+u32 trt_hid_preparsed_blob_size(void);
+int trt_hid_copy_preparsed_blob(u32 device_index, void* out);
 
 #ifdef __cplusplus
 }
