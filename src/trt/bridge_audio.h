@@ -11,6 +11,12 @@ extern "C" {
 
 int trt_bridge_register_audio(void);
 
+// XAudio 2.7 COM factory (CLSID_XAudio2 / CLSID_XAudio2_Debug). The factory
+// lives with the IXAudio2 vtables in bridge_audio.cpp; trt_bridge_register_ole
+// registers it as an OLE personality so CoCreateInstance resolves the 2.7
+// interface even before the audio module tables are touched.
+int trt_xaudio27_com_factory(const void* iid, void** out, void* user);
+
 // the console host publishes its real audio sink here
 void trt_audio_set_hooks(int (*submit)(const void* pcm, u32 bytes, u32 rate,
                                        u32 channels, u32 bytes_per_sample,

@@ -556,31 +556,110 @@ int main(int argc, char** argv) {
     static const u8 k_clsid_xa27[16] = {
         0x85, 0x86, 0x50, 0x5A, 0x54, 0xA2, 0xBA, 0x4F,
         0x9B, 0x82, 0x9A, 0x24, 0xB0, 0x03, 0x06, 0xAF};
+    static const u8 k_clsid_xa27_dbg[16] = {
+        0x35, 0xEA, 0x05, 0xDB, 0x29, 0x03, 0x4B, 0x4D,
+        0xA5, 0x3A, 0x6D, 0xEA, 0xD0, 0x3D, 0x38, 0x52};
+    static const u8 k_iid_iunknown[16] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+    // IID_IXAudio2 (XAudio 2.7): {8bcf1f58-9fe7-4583-8ac6-e2adc465c8bb}
+    static const u8 k_iid_ixaudio2[16] = {
+        0x58, 0x1F, 0xCF, 0x8B, 0xE7, 0x9F, 0x83, 0x45,
+        0x8A, 0xC6, 0xE2, 0xAD, 0xC4, 0x65, 0xC8, 0xBB};
+    static const u8 k_iid_bogus[16] = {
+        0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11,
+        0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99};
+    constexpr int k_e_nointerface = (int)0x80004002u;
+    constexpr int k_e_pointer = (int)0x80004003u;
+    constexpr int k_xa_invalid_call = (int)0x88960001u;
     if (pCoInit) pCoInit(nullptr, 0);
+
+    // An unknown IID must fail E_NOINTERFACE, never hand back a typed pointer.
+    void* bad = nullptr;
+    const int hr_bad =
+        pCoCreate ? pCoCreate(k_clsid_xa27, nullptr, 1, k_iid_bogus, &bad) : -1;
+    // Retail CLSID with the 2.7 IXAudio2 IID.
     void* xa27 = nullptr;
-    const int cchr = pCoCreate ? pCoCreate(k_clsid_xa27, nullptr, 1, k_clsid_xa27, &xa27) : -1;
+    const int cchr = pCoCreate
+                         ? pCoCreate(k_clsid_xa27, nullptr, 1, k_iid_ixaudio2, &xa27)
+                         : -1;
+    // Debug CLSID with IID_IUnknown exercises the second personality.
+    void* xa27_dbg = nullptr;
+    const int cchr_dbg = pCoCreate
+                             ? pCoCreate(k_clsid_xa27_dbg, nullptr, 1,
+                                         k_iid_iunknown, &xa27_dbg)
+                             : -1;
+
     u32 dev_cnt = 0;
-    u16 dev_name[64] = {};
     u8 dev_details[1100] = {};
     void* mv27 = nullptr;
-    int init_hr = -1, gdd_hr = -1, mv_hr = -1;
+    void* sv27 = nullptr;
+    void* qi27 = nullptr;
+    void* qi_bad = nullptr;
+    int qi_hr = -1, qi_bad_hr = -1, gcd_null_hr = -1, gcd_hr = -1;
+    int gdd_hr = -1, gdd_bad_hr = -1, init_hr = -1, mv_hr = -1, sv_hr = -1;
+    int start_hr = -1;
     if (cchr == 0 && xa27) {
       void** vt = *(void***)xa27;
+      using QI_t = int(TRT_GUEST_ABI*)(void*, const u8*, void**);
       using GetCnt_t = int(TRT_GUEST_ABI*)(void*, u32*);
       using GetDet_t = int(TRT_GUEST_ABI*)(void*, u32, void*);
       using Init_t = int(TRT_GUEST_ABI*)(void*, u32, u32);
       using CrtMv_t = int(TRT_GUEST_ABI*)(void*, void**, u32, u32, u32, u32, const void*);
-      using Rel_t = u32(TRT_GUEST_ABI*)(void*);
-      ((GetCnt_t)vt[3])(xa27, &dev_cnt);
+      using CrtSv_t = int(TRT_GUEST_ABI*)(void*, void**, const void*, u32,
+                                         float, void*, const void*, const void*);
+      using Start_t = int(TRT_GUEST_ABI*)(void*, u32, u32);
+      using Stop_t = void(TRT_GUEST_ABI*)(void*);
+      qi_hr = ((QI_t)vt[0])(xa27, k_iid_ixaudio2, &qi27);
+      qi_bad_hr = ((QI_t)vt[0])(xa27, k_iid_bogus, &qi_bad);
+      gcd_null_hr = ((GetCnt_t)vt[3])(xa27, nullptr);
+      gcd_hr = ((GetCnt_t)vt[3])(xa27, &dev_cnt);
       gdd_hr = ((GetDet_t)vt[4])(xa27, 0, dev_details);
-      memcpy(dev_name, dev_details + 4, 64);
+      gdd_bad_hr = ((GetDet_t)vt[4])(xa27, 1, dev_details);
       init_hr = ((Init_t)vt[5])(xa27, 0, 1);
+      start_hr = ((Start_t)vt[11])(xa27, 0, 0);
       mv_hr = ((CrtMv_t)vt[10])(xa27, &mv27, 2, 48000, 0, 0, nullptr);
-      ((Rel_t)vt[2])(xa27);
+      // WAVEFORMATEX PCM 2ch 48kHz 16-bit (little-endian byte layout).
+      const u8 wave[18] = {1, 0, 2, 0, 0x80, 0xBB, 0, 0,
+                           0x00, 0xEE, 0x02, 0, 4, 0, 16, 0, 0, 0};
+      sv_hr = ((CrtSv_t)vt[8])(xa27, &sv27, wave, 0, 1.0f, nullptr, nullptr,
+                              nullptr);
+      ((Stop_t)vt[12])(xa27);
     }
-    CHECK(cchr == 0 && xa27 != nullptr && dev_cnt >= 1 && gdd_hr == 0 &&
-              dev_name[0] != 0 && init_hr == 0 && mv_hr == 0 && mv27 != nullptr,
-          "XAudio2.7 COM CLSID_XAudio2 Initialize/GetDeviceDetails/CreateMasteringVoice works");
+
+    u32 role = 0, rate = 0, subfmt0 = 0;
+    u16 channels = 0, bits = 0, display0 = 0;
+    memcpy(&role, dev_details + 1024, 4);
+    memcpy(&channels, dev_details + 1030, 2);
+    memcpy(&rate, dev_details + 1032, 4);
+    memcpy(&bits, dev_details + 1042, 2);
+    memcpy(&subfmt0, dev_details + 1052, 4);
+    memcpy(&display0, dev_details + 512, 2);
+    const bool dev_ok = role == 0xFu && channels == 2 && rate == 48000 &&
+                        bits == 32 && subfmt0 == 3u && dev_details[0] != 0 &&
+                        display0 != 0;
+    CHECK(hr_bad == k_e_nointerface && bad == nullptr && cchr == 0 &&
+              xa27 != nullptr && cchr_dbg == 0 && xa27_dbg == xa27 &&
+              qi_hr == 0 && qi27 == xa27 && qi_bad_hr == k_e_nointerface &&
+              qi_bad == nullptr && gcd_null_hr == k_e_pointer && gcd_hr == 0 &&
+              dev_cnt == 1 && gdd_hr == 0 && gdd_bad_hr == k_xa_invalid_call &&
+              dev_ok && init_hr == 0 && start_hr == 0 && mv_hr == 0 &&
+              mv27 != nullptr && sv_hr == 0 && sv27 != nullptr,
+          "XAudio2.7 COM CLSID_XAudio2 IID/QueryInterface/device/voice lifecycle works");
+    // Release the singleton back to zero; a later activation starts clean.
+    if (xa27) {
+      void** vt = *(void***)xa27;
+      using Rel_t = u32(TRT_GUEST_ABI*)(void*);
+      ((Rel_t)vt[2])(xa27);  // QueryInterface ref
+      ((Rel_t)vt[2])(xa27);  // retail activation
+      ((Rel_t)vt[2])(xa27);  // debug activation
+      void* again = nullptr;
+      const int cchr_again =
+          pCoCreate ? pCoCreate(k_clsid_xa27, nullptr, 1, k_iid_ixaudio2, &again)
+                    : -1;
+      CHECK(cchr_again == 0 && again == xa27,
+            "XAudio2.7 engine is reusable after the last Release");
+      if (again) ((Rel_t)vt[2])(again);
+    }
 
     using X3DInit_t = int(TRT_GUEST_ABI*)(u32, float, u8*);
     using X3DCalc_t = void(TRT_GUEST_ABI*)(const u8*, const void*, const void*, u32, void*);

@@ -32,7 +32,18 @@
 namespace {
 
 constexpr int k_xa_e_notimpl = static_cast<int>(0x80004001u);
+constexpr int k_xa_e_nointerface = static_cast<int>(0x80004002u);
+constexpr int k_xa_e_pointer = static_cast<int>(0x80004003u);
 constexpr int S_OK_ = 0;
+
+// COM identity GUIDs in memory order (Data1/2/3 little-endian).
+// IID_IXAudio2 for the DirectX SDK (XAudio 2.7) interface, distinct from the
+// CLSID: CoCreateInstance(CLSID_XAudio2, ..., IID_IXAudio2) asks for this.
+const u8 k_iid_iunknown[16] = {0, 0, 0, 0, 0, 0, 0, 0,
+                               0xC0, 0, 0, 0, 0, 0, 0, 0x46};
+const u8 k_iid_ixaudio2_27[16] = {0x58, 0x1F, 0xCF, 0x8B, 0xE7, 0x9F,
+                                  0x83, 0x45, 0x8A, 0xC6, 0xE2, 0xAD,
+                                  0xC4, 0x65, 0xC8, 0xBB};
 
 int xa_notimpl(const char* fn) {
   // Never log from per-buffer hot path (SubmitSourceBuffer arg guard).
@@ -244,6 +255,20 @@ int TRT_GUEST_ABI xq_QueryInterface(void* self, const u8* riid, void** out) {
   return S_OK_;
 }
 
+// The 2.7 object exposes exactly IUnknown and IXAudio2. An unknown IID is
+// E_NOINTERFACE rather than a silent success with the wrong interface pointer.
+int TRT_GUEST_ABI xe27_QueryInterface(void* self, const u8* riid, void** out) {
+  if (!out) return k_xa_e_pointer;
+  *out = nullptr;
+  if (!riid || memcmp(riid, k_iid_iunknown, 16) == 0 ||
+      memcmp(riid, k_iid_ixaudio2_27, 16) == 0) {
+    if (self) ((xaudio_engine*)self)->refcount++;
+    *out = self;
+    return S_OK_;
+  }
+  return k_xa_e_nointerface;
+}
+
 // ---- IXAudio2 (slots 3..12 for 2.8/2.9, slots 3..15 for 2.7 COM) ----
 int TRT_GUEST_ABI xe_RegisterForCallbacks(void*, void*) { return S_OK_; }
 void TRT_GUEST_ABI xe_UnregisterForCallbacks(void*, void*) {}
@@ -304,12 +329,13 @@ int TRT_GUEST_ABI xe27_CreateMasteringVoice(void* self, void** out_voice,
                                  nullptr, effects, 0);
 }
 int TRT_GUEST_ABI xe27_GetDeviceCount(void*, u32* count) {
-  if (!count) return E_NOTIMPL_;
+  if (!count) return k_xa_e_pointer;
   *count = 1u;
   return S_OK_;
 }
 int TRT_GUEST_ABI xe27_GetDeviceDetails(void*, u32 index, void* details) {
-  if (index != 0 || !details) return E_NOTIMPL_;
+  if (!details) return k_xa_e_pointer;
+  if (index != 0) return (int)0x88960001u;  // XAUDIO2_E_INVALID_CALL
   // XAUDIO2_DEVICE_DETAILS: DeviceID[256] (512B), DisplayName[256] (512B),
   // Role (u32 @1024), WAVEFORMATEXTENSIBLE OutputFormat (40B @1028)
   memset(details, 0, 1068);
@@ -320,6 +346,8 @@ int TRT_GUEST_ABI xe27_GetDeviceDetails(void*, u32 index, void* details) {
   for (int i = 0; id[i]; ++i) wid[i] = (u16)(u8)id[i];
   for (int i = 0; name[i]; ++i) wname[i] = (u16)(u8)name[i];
   *(u32*)((u8*)details + 1024) = 0xFu;  // GlobalDefaultDevice
+  // WAVEFORMATEXTENSIBLE @1028: WAVEFORMATEX (18B), Samples (2B),
+  // dwChannelMask (4B @1048), SubFormat GUID (16B @1052).
   u16* wf = (u16*)((u8*)details + 1028);
   wf[0] = 0xFFFEu;  // WAVE_FORMAT_EXTENSIBLE
   wf[1] = 2u;       // channels
@@ -328,7 +356,12 @@ int TRT_GUEST_ABI xe27_GetDeviceDetails(void*, u32 index, void* details) {
   wf[6] = 8u;       // nBlockAlign
   wf[7] = 32u;      // wBitsPerSample
   wf[8] = 22u;      // cbSize
+  wf[9] = 32u;      // wValidBitsPerSample
   *(u32*)((u8*)details + 1048) = 0x3u;  // SPEAKER_FRONT_LEFT | RIGHT
+  // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {00000003-0000-0010-8000-00AA00389B71}
+  static const u8 k_ieee_float[16] = {0x03, 0, 0, 0, 0, 0, 0x10, 0,
+                                      0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
+  memcpy((u8*)details + 1052, k_ieee_float, 16);
   return S_OK_;
 }
 int TRT_GUEST_ABI xe27_Initialize(void*, u32, u32) { return S_OK_; }
@@ -362,7 +395,7 @@ const void* g_xaudio2_vtbl[13] = {
 };
 
 const void* g_xaudio27_vtbl[16] = {
-    (const void*)&xq_QueryInterface,
+    (const void*)&xe27_QueryInterface,
     (const void*)&xq_AddRef,
     (const void*)&xq_Release,
     (const void*)&xe27_GetDeviceCount,
@@ -1014,12 +1047,22 @@ int TRT_GUEST_ABI xe_CreateSourceVoice(void* self, void** out_voice,
 }
 
 // ---- CLSID_XAudio2 COM factory (XAudio 2.7 / DirectX June 2010) ----
-int xaudio27_com_factory(const void* iid, void** out, void* user) {
-  (void)iid; (void)user;
-  if (!out) return E_NOTIMPL_;
-  memset(&g_engine27_obj, 0, sizeof(g_engine27_obj));
-  g_engine27_obj.vtbl = g_xaudio27_vtbl;
-  g_engine27_obj.refcount = 1;
+// Only IID_IUnknown and the 2.7 IID_IXAudio2 are valid. The engine is a
+// process-wide singleton (like the XAudio2Create path) but activations share
+// it without resetting live state: repeated CoCreateInstance calls bump the
+// refcount, and the first Release back to zero resets it for the next one.
+int xaudio27_com_create(const void* iid, void** out, void* user) {
+  (void)user;
+  if (!out) return k_xa_e_pointer;
+  *out = nullptr;
+  if (!iid || (memcmp(iid, k_iid_iunknown, 16) != 0 &&
+               memcmp(iid, k_iid_ixaudio2_27, 16) != 0))
+    return k_xa_e_nointerface;
+  if (g_engine27_obj.refcount == 0) {
+    g_engine27_obj.vtbl = g_xaudio27_vtbl;
+    g_engine27_obj.started = 0;
+  }
+  g_engine27_obj.refcount++;
   *out = &g_engine27_obj;
   return S_OK_;
 }
@@ -1212,6 +1255,13 @@ int TRT_GUEST_ABI trt_CreateAudioVolumeMeter(void** out) {
 
 extern "C" {
 
+// CLSID_XAudio2 / CLSID_XAudio2_Debug personality. The CLSIDs are registered
+// by trt_bridge_register_ole (bridge_ole.cpp), which is provisioned during
+// boot alongside the audio bridge.
+int trt_xaudio27_com_factory(const void* iid, void** out, void* user) {
+  return xaudio27_com_create(iid, out, user);
+}
+
 // XAudio2Create(out_engine, flags, processor)
 int TRT_GUEST_ABI trt_XAudio2Create(void** out_engine, u32 flags, u32 processor) {
   (void)flags; (void)processor;
@@ -1237,16 +1287,6 @@ u32 TRT_GUEST_ABI trt_audio_note_submit(u32 bytes) {
 void TRT_GUEST_ABI trt_audio_note_start(void) {}
 
 int trt_bridge_register_audio(void) {
-  // XAudio 2.7 COM CLSIDs ({5a508685-a254-4fba-9b82-9a24b00306af} & debug)
-  static const u8 k_clsid_xaudio2[16] = {
-      0x85, 0x86, 0x50, 0x5A, 0x54, 0xA2, 0xBA, 0x4F,
-      0x9B, 0x82, 0x9A, 0x24, 0xB0, 0x03, 0x06, 0xAF};
-  static const u8 k_clsid_xaudio2_dbg[16] = {
-      0x35, 0xEA, 0x05, 0xDB, 0x29, 0x03, 0x4B, 0x4D,
-      0xA5, 0x3A, 0x6D, 0xEA, 0xD0, 0x3D, 0x38, 0x52};
-  trt_ole_register_class(k_clsid_xaudio2, &xaudio27_com_factory, nullptr);
-  trt_ole_register_class(k_clsid_xaudio2_dbg, &xaudio27_com_factory, nullptr);
-
   static const trt_named_fn k_fns[] = {
       {"XAudio2Create", (void*)&trt_XAudio2Create},
       // Ordinal 1 is XAudio2Create in xaudio2_9.dll and in the

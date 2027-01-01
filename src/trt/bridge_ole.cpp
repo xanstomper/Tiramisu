@@ -6,6 +6,7 @@
 // the fail-visible rule. That log line is how we discover which COM
 // classes a game actually needs on console.
 #include "bridge_ole.h"
+#include "bridge_audio.h"
 #include "bridge_wasapi.h"
 #include "images.h"
 #include "thunk.h"
@@ -5389,6 +5390,21 @@ int trt_bridge_register_ole(void) {
   // CLSID_InProcFreeMarshaler personality: generic IMarshal unmarshal
   // (GetUnmarshalClass -> CoCreateInstance) lands on our FTM.
   trt_ole_register_class(k_clsid_ftm, &ole_ftm_factory, nullptr);
+
+  // XAudio 2.7 COM activation (DirectX June 2010 SDK): legacy XNA/Unity/
+  // Unreal titles call CoCreateInstance(CLSID_XAudio2, ..., IID_IXAudio2)
+  // instead of the newer XAudio2Create export. The factory and the 2.7
+  // vtable live with the audio bridge; register the CLSIDs here so the
+  // personality is available even when only the OLE bridge was provisioned.
+  static const u8 k_clsid_xaudio2[16] = {
+      0x85, 0x86, 0x50, 0x5A, 0x54, 0xA2, 0xBA, 0x4F,
+      0x9B, 0x82, 0x9A, 0x24, 0xB0, 0x03, 0x06, 0xAF};
+  static const u8 k_clsid_xaudio2_dbg[16] = {
+      0x35, 0xEA, 0x05, 0xDB, 0x29, 0x03, 0x4B, 0x4D,
+      0xA5, 0x3A, 0x6D, 0xEA, 0xD0, 0x3D, 0x38, 0x52};
+  trt_ole_register_class(k_clsid_xaudio2, &trt_xaudio27_com_factory, nullptr);
+  trt_ole_register_class(k_clsid_xaudio2_dbg, &trt_xaudio27_com_factory,
+                         nullptr);
 
   static const trt_named_fn k_oleaut[] = {
       {"SysAllocString", (void*)&ole_SysAllocString},

@@ -58,6 +58,16 @@
   navigation is broken in ULTRAKILL, so the pad must drive the cursor-locked
   raw-mouse look — and caps the guest at 60 FPS. Also matches the
   `ULTRAKILL Demo` folder name.
+- **XAudio2 2.7 COM activation:** `CoCreateInstance(CLSID_XAudio2)` and
+  `CLSID_XAudio2_Debug` now resolve through the OLE personality table in
+  `bridge_ole.cpp` to a dedicated 2.7 `IXAudio2` vtable (`GetDeviceCount`,
+  `GetDeviceDetails`, `Initialize`, and
+  `CreateMasteringVoice(pp, channels, rate, flags, deviceIndex, effects)`),
+  so legacy DirectX SDK / XNA / Unreal / Unity titles that activate the engine
+  by CLSID no longer fail with `REGDB_E_CLASSNOTREG` and start muted. Activation
+  validates `IID_IXAudio2`/`IID_IUnknown` (unknown IIDs return `E_NOINTERFACE`),
+  reports a default stereo 48 kHz device, and `tests/test_audio.cpp` exercises
+  the full COM lifecycle plus its error paths.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
