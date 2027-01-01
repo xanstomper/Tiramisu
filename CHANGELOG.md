@@ -3,9 +3,13 @@
 ## [Unreleased] — 0.2.72.0 candidate
 
 - **Steam library (#29):** bound decoded cover, hero, portrait, and wordmark
-  caches with byte budgets and LRU eviction, cap decode sizes, and fetch art
-  only for visible library/store rows instead of prefetching every title.
-  Added `tests/test_cover_art.cpp` covering cache trimming and disk reload.
+  caches with byte budgets and LRU eviction, cap cache metadata entries and
+  decode sizes, and fetch art only for the visible library/store page plus one
+  margin row. Pending fetch jobs now use a bounded priority queue, and UI
+  request keys fall out of a fixed-size window, so a 20,000-title library
+  cannot flood the worker queue or retain one key per title. Expanded
+  `tests/test_cover_art.cpp` to simulate 20,000 entries with covers, heroes,
+  portraits and wordmarks and to verify the viewport window and queue bounds.
 - **Kernel32 / W^X JIT write-back demotion:** added thread-safe, 4 KB
   page-granular RX -> RW demotion on write faults (`trt_va_try_demote_rw_at`)
   for pages originally requested as RWX (`PAGE_EXECUTE_READWRITE` /

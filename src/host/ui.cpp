@@ -20,6 +20,7 @@
 #include "cursor_art.h"
 #include "boot_anim.h"
 #include "cover_art.h"
+#include "cover_art_cache.h"
 #include "launch_failure.h"
 #include "launch_stage.h"
 #include "launch_verdict.h"
@@ -1892,20 +1893,22 @@ void draw_steam_scrollbar(float x, float y, float h, int start, int vis, int tot
 
 void queue_steam_item_art(uint32_t app_id, const std::string& title_u8,
                           const std::string& install_dir_u8, bool want_portrait) {
-  static std::unordered_set<std::string> s_art_req;
+  // Remember only the recent request window. A 20,000-title library must not
+  // accumulate one UI key per title as the user scrolls.
+  static cover_art_request_guard s_art_req{cover_art_max_request_keys};
   if (app_id > 0 && app_id != 480) {
     const std::string ckey = "steam_" + std::to_string(app_id);
-    if (s_art_req.insert(ckey).second) {
+    if (s_art_req.first_request(ckey)) {
       cover_art_request(ckey, install_dir_u8, app_id);
     }
     if (want_portrait) {
       const std::string pkey = "steam_portrait_" + std::to_string(app_id);
-      if (s_art_req.insert(pkey).second) {
+      if (s_art_req.first_request(pkey)) {
         cover_art_request_portrait(pkey, app_id);
       }
     }
   } else if (!title_u8.empty()) {
-    if (s_art_req.insert("nonsteam_" + title_u8).second) {
+    if (s_art_req.first_request("nonsteam_" + title_u8)) {
       cover_art_request(title_u8, install_dir_u8, 0);
     }
   }
@@ -2088,13 +2091,20 @@ void draw_steam_screen() {
                                total_rows - l.lib_vis_rows);
       }
       const bool content_foc = (g_steam_focus == steam_focus_zone::content);
+      // Paginate artwork to the visible page plus one margin row. Even a
+      // 20,000-title library only queues a bounded window.
+      const cover_art_viewport_window art_window = cover_art_paginated_window(
+          sel_clamped, total, l.lib_cols, l.lib_vis_rows, 1);
+      for (int i = art_window.first_item(); i < art_window.end_item(total); ++i) {
+        const auto& it = g_steam_library[i];
+        queue_steam_item_art(it.app_id, wstring_to_utf8(it.title),
+                             wstring_to_utf8(it.install_dir), true);
+      }
       for (int i = start_row * l.lib_cols; i < total; ++i) {
         const int r = (i / l.lib_cols) - start_row;
         const int c = i % l.lib_cols;
         if (r >= l.lib_vis_rows) break;
         const auto& it = g_steam_library[i];
-        queue_steam_item_art(it.app_id, wstring_to_utf8(it.title),
-                             wstring_to_utf8(it.install_dir), true);
         const float cx = l.cnt_x + c * (l.lib_card_w + l.lib_gap);
         const float cy = l.cnt_y + r * l.lib_row_pitch;
         const bool sel = (i == sel_clamped) && content_foc;
@@ -2236,9 +2246,14 @@ void draw_steam_screen() {
       }
       const bool row_foc =
           (g_steam_focus == steam_focus_zone::content && g_store_row >= 0);
+      // Keep store art inside the centered page plus one margin row.
+      const cover_art_viewport_window art_window = cover_art_paginated_window(
+          sel_clamped, total, 1, l.store_vis_rows, 1, true);
+      for (int i = art_window.first_item(); i < art_window.end_item(total); ++i) {
+        queue_steam_item_art(items[i].app_id, items[i].title, {}, false);
+      }
       for (int i = start_row; i < total && (i - start_row) < l.store_vis_rows; ++i) {
         const auto& si = items[i];
-        queue_steam_item_art(si.app_id, si.title, {}, false);
         const float ry = l.store_y0 + (i - start_row) * l.store_pitch;
         const bool sel = row_foc && (i == sel_clamped);
         const bool hov = !sel && !g_detail_open &&

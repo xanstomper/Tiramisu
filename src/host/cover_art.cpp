@@ -65,7 +65,7 @@ uint64_t g_title_version = 0;
 std::set<std::string> g_queued;
 std::set<std::string> g_portrait_queued;
 std::set<std::string> g_hero_queued;
-std::deque<fetch_job> g_jobs;
+cover_art_fetch_queue<fetch_job> g_jobs(cover_art_max_pending_jobs);
 std::atomic<bool> g_worker_started{false};
 
 std::string lower_key(const std::string& s) {
@@ -277,7 +277,8 @@ bool store_decoded_entry(std::unordered_map<std::string, cover_entry>& cache,
   e.version++;
   e.last_used = ++g_art_clock;
   if (!disk_path.empty()) e.disk_path = disk_path;
-  trim_cover_art_cache(cache, budget_bytes, key, release_cover_pixels);
+  trim_cover_art_cache(cache, budget_bytes, key, release_cover_pixels,
+                       g_art_budget.cache_entries);
   return true;
 }
 
@@ -318,7 +319,8 @@ bool reload_decoded_entry(std::unordered_map<std::string, cover_entry>& cache,
     entry.h = h;
     entry.version++;
     entry.last_used = ++g_art_clock;
-    trim_cover_art_cache(cache, budget_bytes, key, release_cover_pixels);
+    trim_cover_art_cache(cache, budget_bytes, key, release_cover_pixels,
+                         g_art_budget.cache_entries);
     return true;
   } catch (...) {
     return false;
@@ -400,6 +402,83 @@ bool try_load_local_hero(const std::string& game_name,
   return false;
 }
 
+// Box-filter premultiplied pixels so thin logo strokes survive reduction to
+// the 768x384 dashboard logo box. The result is small enough for the wordmark
+// byte budget to keep several titles resident without any unbounded growth.
+bool decode_wordmark_bgra(const uint8_t* data, size_t len,
+                          std::vector<uint8_t>* out_bgra, unsigned* out_w,
+                          unsigned* out_h) {
+  std::vector<uint8_t> pixels;
+  unsigned w = 0, h = 0;
+  if (!decode_to_bgra(data, len, &pixels, &w, &h) || !w || !h) return false;
+  const unsigned stride = std::max({1u, (w + 767) / 768, (h + 383) / 384});
+  const unsigned dw = (w + stride - 1) / stride, dh = (h + stride - 1) / stride;
+  if (stride > 1) {
+    for (unsigned y = 0; y < dh; ++y) {
+      for (unsigned x = 0; x < dw; ++x) {
+        unsigned sum[4]{}, n = 0;
+        for (unsigned v = y * stride; v < std::min(h, (y + 1) * stride); ++v) {
+          for (unsigned u = x * stride; u < std::min(w, (x + 1) * stride); ++u) {
+            for (int k = 0; k < 4; ++k) sum[k] += pixels[4 * (v * w + u) + k];
+            ++n;
+          }
+        }
+        for (int k = 0; k < 4; ++k)
+          pixels[4 * (y * dw + x) + k] = static_cast<uint8_t>((sum[k] + n/2) / n);
+      }
+    }
+    pixels.resize(4 * dw * dh);
+    pixels.shrink_to_fit();
+  }
+  if (pixels.size() > g_art_budget.wordmarks) return false;
+  *out_bgra = std::move(pixels);
+  *out_w = dw;
+  *out_h = dh;
+  return true;
+}
+
+// Must be called with g_mu held.
+bool store_wordmark(const std::string& game_name, const std::string& source,
+                    std::vector<uint8_t> pixels, unsigned w, unsigned h,
+                    bool require_source) {
+  const auto key = lower_key(game_name);
+  if (require_source && !g_title_sources.count(key)) return false;
+  auto& logo = g_wordmarks[key];
+  logo.bgra = std::move(pixels);
+  logo.w = w;
+  logo.h = h;
+  logo.disk_path = source;
+  logo.version = ++g_title_version;
+  logo.last_used = ++g_art_clock;
+  trim_cover_art_cache(g_wordmarks, g_art_budget.wordmarks, key,
+                       release_cover_pixels, g_art_budget.cache_entries);
+  return true;
+}
+
+// Rehydrate a wordmark whose pixels were reclaimed by the byte budget. Must be
+// called with g_mu held.
+bool reload_wordmark(const std::string& key, cover_entry& entry) {
+  if (entry.disk_path.empty()) return false;
+  try {
+    std::vector<uint8_t> raw;
+    if (!read_file_bytes(entry.disk_path, &raw)) return false;
+    std::vector<uint8_t> pixels;
+    unsigned w = 0, h = 0;
+    if (!decode_wordmark_bgra(raw.data(), raw.size(), &pixels, &w, &h))
+      return false;
+    entry.bgra = std::move(pixels);
+    entry.w = w;
+    entry.h = h;
+    entry.version = ++g_title_version;
+    entry.last_used = ++g_art_clock;
+    trim_cover_art_cache(g_wordmarks, g_art_budget.wordmarks, key,
+                         release_cover_pixels, g_art_budget.cache_entries);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 // Optional transparent title art. Never search by title just to get a logo.
 // Disk I/O, decoding and network requests all run on the existing art worker.
 void load_wordmark(const fetch_job& job) {
@@ -413,43 +492,10 @@ void load_wordmark(const fetch_job& job) {
   const auto decode = [&](const std::string& source) {
     std::vector<uint8_t> pixels;
     unsigned w = 0, h = 0;
-    if (!decode_to_bgra(raw.data(), raw.size(), &pixels, &w, &h) || !w || !h) return false;
-    // Box-filter premultiplied pixels so thin logo strokes survive reduction.
-    const unsigned stride = std::max({1u, (w + 767) / 768, (h + 383) / 384});
-    const unsigned dw = (w + stride - 1) / stride, dh = (h + stride - 1) / stride;
-    if (stride > 1) {
-      for (unsigned y = 0; y < dh; ++y) {
-        for (unsigned x = 0; x < dw; ++x) {
-          unsigned sum[4]{}, n = 0;
-          for (unsigned v = y * stride; v < std::min(h, (y + 1) * stride); ++v) {
-            for (unsigned u = x * stride; u < std::min(w, (x + 1) * stride); ++u) {
-              for (int k = 0; k < 4; ++k) sum[k] += pixels[4 * (v * w + u) + k];
-              ++n;
-            }
-          }
-          for (int k = 0; k < 4; ++k)
-            pixels[4 * (y * dw + x) + k] = static_cast<uint8_t>((sum[k] + n/2) / n);
-        }
-      }
-      pixels.resize(4 * dw * dh);
-      pixels.shrink_to_fit();
-    }
+    if (!decode_wordmark_bgra(raw.data(), raw.size(), &pixels, &w, &h))
+      return false;
     std::lock_guard<std::mutex> lk(g_mu);
-    const auto key = lower_key(job.game_name);
-    if (!g_title_sources.count(key)) return false;
-    if (g_wordmarks.size() >= 8 && !g_wordmarks.count(key)) {
-      auto oldest = std::min_element(g_wordmarks.begin(), g_wordmarks.end(),
-          [](const auto& a, const auto& b) { return a.second.version < b.second.version; });
-      g_requested_titles.erase(oldest->first);
-      g_wordmarks.erase(oldest);
-    }
-    auto& logo = g_wordmarks[key];
-    logo.bgra = std::move(pixels);
-    logo.w = dw;
-    logo.h = dh;
-    logo.disk_path = source;
-    logo.version = ++g_title_version;
-    return true;
+    return store_wordmark(job.game_name, source, std::move(pixels), w, h, true);
   };
   if (!job.game_dir.empty()) {
     for (auto suffix : {"\\.tiramisu\\logo.png", "\\logo.png"}) {
@@ -607,12 +653,10 @@ void cover_worker_loop() {
     fetch_job job;
     {
       std::lock_guard<std::mutex> lk(g_mu);
-      if (g_jobs.empty()) {
+      if (!g_jobs.pop(nullptr, &job)) {
         g_worker_started = false;
         return;
       }
-      job = std::move(g_jobs.front());
-      g_jobs.pop_front();
     }
 
     try {
@@ -863,6 +907,7 @@ void cover_art_reset_queue() {
   g_queued.clear();
   g_portrait_queued.clear();
   g_hero_queued.clear();
+  g_jobs.clear();
   g_cache.clear();
   g_hero_cache.clear();
   g_wordmarks.clear();
@@ -908,7 +953,8 @@ void cover_art_request(const std::string& game_name,
   if (!enqueue) return;
   {
     std::lock_guard<std::mutex> lk(g_mu);
-    g_jobs.push_back({game_name, game_dir, steam_appid, false});
+    g_jobs.push(key, fetch_job{game_name, game_dir, steam_appid, false},
+                [](const std::string& dropped) { g_queued.erase(dropped); });
   }
   if (!g_worker_started.exchange(true)) {
     std::thread(cover_worker_loop).detach();
@@ -928,7 +974,10 @@ void cover_art_request_portrait(const std::string& key_in, uint32_t steam_appid)
   if (try_load_local_portrait(key_in)) return;
   {
     std::lock_guard<std::mutex> lk(g_mu);
-    g_jobs.push_back({key_in, {}, steam_appid, true});
+    g_jobs.push(key, fetch_job{key_in, {}, steam_appid, true},
+                [](const std::string& dropped) {
+                  g_portrait_queued.erase(dropped);
+                });
   }
   if (!g_worker_started.exchange(true)) {
     std::thread(cover_worker_loop).detach();
@@ -978,7 +1027,7 @@ bool cover_art_save_bytes(const std::string& game_name, const uint8_t* data,
     e.last_used = ++g_art_clock;
     if (!save_path.empty()) e.disk_path = save_path;
     trim_cover_art_cache(g_cache, g_art_budget.covers, key,
-                         release_cover_pixels);
+                         release_cover_pixels, g_art_budget.cache_entries);
   }
   return true;
 }
@@ -1039,9 +1088,12 @@ void cover_art_request_gallery(uint32_t appid) {
     gallery_id = appid;
     gallery_frames.clear();
     gallery_loading = true;
-    for (auto it=g_jobs.begin();it!=g_jobs.end();)
-      if (it->gallery) it = g_jobs.erase(it); else ++it;
-    g_jobs.push_front({{}, {}, appid, false, false, true});
+    g_jobs.cancel([](const std::string&, const fetch_job& job) {
+                    return job.gallery;
+                  },
+                  [](const std::string&) {});
+    g_jobs.push("", fetch_job{{}, {}, appid, false, false, true},
+                [](const std::string&) {}, true, true);
   }
   if (!g_worker_started.exchange(true)) std::thread(cover_worker_loop).detach();
 }
@@ -1082,14 +1134,20 @@ void cover_art_request_wordmark(const std::string& game_name) {
   {
     std::lock_guard<std::mutex> lk(g_mu);
     auto it = g_title_sources.find(key);
-    if (it == g_title_sources.end() || !g_requested_titles.insert(key).second) return;
+    if (it == g_title_sources.end() || g_requested_titles.count(key)) return;
     // Collapse stale work if the user is scrolling faster than the network.
-    for (auto q = g_jobs.begin(); q != g_jobs.end();) {
-      if (!q->logo) { ++q; continue; }
-      g_requested_titles.erase(lower_key(q->game_name));
-      q = g_jobs.erase(q);
-    }
-    g_jobs.push_front(it->second);
+    g_jobs.cancel([](const std::string&, const fetch_job& job) {
+                    return job.logo;
+                  },
+                  [](const std::string& dropped) {
+                    g_requested_titles.erase(dropped);
+                  });
+    g_requested_titles.insert(key);
+    g_jobs.push(key, it->second,
+                [](const std::string& dropped) {
+                  g_requested_titles.erase(dropped);
+                },
+                true, true);
   }
   if (!g_worker_started.exchange(true)) std::thread(cover_worker_loop).detach();
 }
@@ -1101,12 +1159,16 @@ bool cover_art_get_wordmark_bgra(const std::string& game_name,
     std::lock_guard<std::mutex> lk(g_mu);
     const std::string key = lower_key(game_name);
     auto hit = g_wordmarks.find(key);
-    if (hit != g_wordmarks.end() && !hit->second.bgra.empty()) {
-      if (out_version) *out_version = hit->second.version;
-      if (out_w) *out_w = hit->second.w;
-      if (out_h) *out_h = hit->second.h;
-      if (out_bgra) *out_bgra = hit->second.bgra;
-      return true;
+    if (hit != g_wordmarks.end()) {
+      if (hit->second.bgra.empty()) reload_wordmark(key, hit->second);
+      if (!hit->second.bgra.empty()) {
+        hit->second.last_used = ++g_art_clock;
+        if (out_version) *out_version = hit->second.version;
+        if (out_w) *out_w = hit->second.w;
+        if (out_h) *out_h = hit->second.h;
+        if (out_bgra) *out_bgra = hit->second.bgra;
+        return true;
+      }
     }
     return false;
   } catch (...) {
@@ -1147,7 +1209,10 @@ bool cover_art_get_hero_bgra(const std::string& game_name,
         job.gallery = false;
         job.hero_only = true;
         g_hero_queued.insert(key);
-        g_jobs.push_back(std::move(job));
+        g_jobs.push(key, std::move(job),
+                    [](const std::string& dropped) {
+                      g_hero_queued.erase(dropped);
+                    });
         start_worker = !g_worker_started.exchange(true);
       }
       auto it = g_cache.find(key);
