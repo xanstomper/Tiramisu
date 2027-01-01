@@ -261,6 +261,8 @@ int TRT_GUEST_ABI st_input_Init(void*, int bExplicitlyCallRunFrame);
 int TRT_GUEST_ABI st_input_Shutdown(void*);
 void TRT_GUEST_ABI st_input_RunFrame(void*, int bReserved);
 int TRT_GUEST_ABI st_input_GetConnectedControllers(void*, u64* handles_out);
+int TRT_GUEST_ABI st_input_BWaitForData(void*, int wait_forever, u32 timeout_ms);
+int TRT_GUEST_ABI st_input_BNewDataAvailable(void*);
 u64 TRT_GUEST_ABI st_input_GetControllerForGamepadIndex(void*, int index);
 int TRT_GUEST_ABI st_input_GetGamepadIndexForController(void*, u64 handle);
 int TRT_GUEST_ABI st_input_GetInputTypeForHandle(void*, u64 handle);

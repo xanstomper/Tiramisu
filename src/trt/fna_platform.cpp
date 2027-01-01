@@ -95,6 +95,15 @@ extern "C" void trt_telemetry_funnel_input(void) __attribute__((weak));
 int32_t TiramisuFNA_PollEvent(int32_t* message, int64_t* wparam,
                               int64_t* lparam) {
   fna_trace("PollEvent");
+  {  // hang diag: prove the FNA event loop is turning (first 3, /600)
+    static std::atomic<unsigned long long> polls{0};
+    unsigned long long n = polls.fetch_add(1) + 1;
+    if (n <= 3 || (n % 600) == 0) {
+      char line[128];
+      std::snprintf(line, sizeof(line), "TRACE fna-native: PollEvent count=%llu", n);
+      trt_trace(line);
+    }
+  }
   if (!message || !wparam || !lparam) return 0;
   trt_msg m;
   if (!trt_msg_peek(&m, true)) return 0;

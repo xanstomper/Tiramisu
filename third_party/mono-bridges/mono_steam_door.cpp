@@ -33,6 +33,7 @@
 #include "../../src/trt/thunk.h"
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 
 #include "../../src/trt/bridge_steam.h"
 #include "../../src/trt/trt.h"
@@ -42,6 +43,27 @@
 #else
 #define MONO_DOOR_EXPORT
 #endif
+
+// ---- hang diagnostics (0.2.99): rate-limited counters on the callback /
+// input-frame paths. Terraria hangs after ISteamInput_Init with no further
+// logged door call; these counters prove whether it is spinning in
+// RunCallbacks/ManualDispatch/BWaitForData or stuck in managed/FNA code
+// (no counter lines at all). Log first 3, then every 600th.
+namespace {
+std::atomic<unsigned long long> g_run_cb{0}, g_md_frame{0}, g_md_next{0},
+    g_md_free{0}, g_api_result{0}, g_api_done{0}, g_input_frame{0},
+    g_input_wait{0}, g_input_new{0}, g_input_ctrl{0};
+void door_tick(std::atomic<unsigned long long>& c, const char* name,
+               long long extra) {
+  unsigned long long n = c.fetch_add(1) + 1;
+  if (n <= 3 || (n % 600) == 0) {
+    char line[192];
+    std::snprintf(line, sizeof(line), "steam-door: %s count=%llu extra=%lld",
+                  name, n, extra);
+    trt_core_log(line);
+  }
+}
+}  // namespace
 
 extern "C" {
 
@@ -95,7 +117,7 @@ int RestartAppIfNecessary(unsigned int appid) {
   trt_core_log("steam-door: RestartAppIfNecessary called");
   return trt_SteamAPI_RestartAppIfNecessary(appid);
 }
-void RunCallbacks(void) { trt_SteamAPI_RunCallbacks(); }
+void RunCallbacks(void) { door_tick(g_run_cb, "RunCallbacks", 0); trt_SteamAPI_RunCallbacks(); }
 int SteamInternal_SteamAPI_Init(const char* ver, char* out_err) {
   (void)ver;
   trt_core_log("steam-door: SteamInternal_SteamAPI_Init called");
@@ -115,6 +137,7 @@ int IsSteamRunning(void) {
 }
 void Steam_RunCallbacks_(int pipe, int game_server) {
   (void)game_server;  // one dispatch queue in the bridge
+  door_tick(g_md_frame, "ManualDispatch_RunFrame", pipe);
   trt_SteamAPI_ManualDispatch_RunFrame(pipe);
 }
 int Steam_GetHSteamUserCurrent_(void) {
@@ -122,22 +145,24 @@ int Steam_GetHSteamUserCurrent_(void) {
 }
 int GetHSteamPipe_(void) { return trt_SteamAPI_GetHSteamPipe(); }
 int GetHSteamUser_(void) { return trt_SteamAPI_GetHSteamUser(); }
-void GameServer_RunCallbacks(void) { trt_SteamAPI_RunCallbacks(); }
+void GameServer_RunCallbacks(void) { door_tick(g_run_cb, "GameServer_RunCallbacks", 0); trt_SteamAPI_RunCallbacks(); }
 void* SteamClient_(void) { return steam_client(); }
 void SteamAPI_ManualDispatch_Init(void) { trt_core_log("steam-door: ManualDispatch_Init"); trt_SteamAPI_ManualDispatch_Init(); }
-void SteamAPI_ManualDispatch_RunFrame(int pipe) { trt_SteamAPI_ManualDispatch_RunFrame(pipe); }
-int SteamAPI_ManualDispatch_GetNextCallback(int pipe, void* msg) { return trt_SteamAPI_ManualDispatch_GetNextCallback(pipe, msg); }
-void SteamAPI_ManualDispatch_FreeLastCallback(int pipe) { trt_SteamAPI_ManualDispatch_FreeLastCallback(pipe); }
+void SteamAPI_ManualDispatch_RunFrame(int pipe) { door_tick(g_md_frame, "ManualDispatch_RunFrame", pipe); trt_SteamAPI_ManualDispatch_RunFrame(pipe); }
+int SteamAPI_ManualDispatch_GetNextCallback(int pipe, void* msg) { int r = trt_SteamAPI_ManualDispatch_GetNextCallback(pipe, msg); door_tick(g_md_next, "ManualDispatch_GetNextCallback", r); return r; }
+void SteamAPI_ManualDispatch_FreeLastCallback(int pipe) { door_tick(g_md_free, "ManualDispatch_FreeLastCallback", pipe); trt_SteamAPI_ManualDispatch_FreeLastCallback(pipe); }
 int SteamAPI_ManualDispatch_GetAPICallResult(int pipe, unsigned long long call, void* buf, int buf_sz, int expected_cb, int* failed) {
   (void)pipe;
-  return trt_SteamAPI_GetAPICallResult(call, buf, buf_sz, expected_cb, failed);
+  int r = trt_SteamAPI_GetAPICallResult(call, buf, buf_sz, expected_cb, failed);
+  door_tick(g_api_result, "ManualDispatch_GetAPICallResult", expected_cb);
+  return r;
 }
 void SteamAPI_RegisterCallback(void* cb, int callback_id);
 void SteamAPI_UnregisterCallback(void* cb);
-void SteamAPI_RegisterCallResult(void* cb, unsigned long long call_id) { trt_SteamAPI_RegisterCallResult(cb, call_id); }
+void SteamAPI_RegisterCallResult(void* cb, unsigned long long call_id) { char l[128]; std::snprintf(l,sizeof(l),"steam-door: RegisterCallResult call=%llu", call_id); trt_core_log(l); trt_SteamAPI_RegisterCallResult(cb, call_id); }
 void SteamAPI_UnregisterCallResult(void* cb, unsigned long long call_id) { trt_SteamAPI_UnregisterCallResult(cb, call_id); }
-int SteamAPI_IsAPICallCompleted(unsigned long long handle, int* failed) { return trt_SteamAPI_IsAPICallCompleted(handle, failed); }
-int SteamAPI_GetAPICallResult(unsigned long long handle, void* buf, int buf_sz, int expected_cb, int* failed) { return trt_SteamAPI_GetAPICallResult(handle, buf, buf_sz, expected_cb, failed); }
+int SteamAPI_IsAPICallCompleted(unsigned long long handle, int* failed) { int r = trt_SteamAPI_IsAPICallCompleted(handle, failed); door_tick(g_api_done, "IsAPICallCompleted", r); return r; }
+int SteamAPI_GetAPICallResult(unsigned long long handle, void* buf, int buf_sz, int expected_cb, int* failed) { int r = trt_SteamAPI_GetAPICallResult(handle, buf, buf_sz, expected_cb, failed); door_tick(g_api_result, "GetAPICallResult", expected_cb); return r; }
 int SteamAPI_GetAPICallFailureReason(unsigned long long handle) { return trt_SteamAPI_GetAPICallFailureReason(handle); }
 void* SteamInternal_FindOrCreateUserInterface(int user, const char* ver) {
   void* r = trt_SteamInternal_FindOrCreateUserInterface(user, ver);
@@ -354,8 +379,8 @@ int ISteamInput_Init(int explicitly) {
   return r;
 }
 int ISteamInput_Shutdown(void) { return st_input_Shutdown(steam_input()); }
-void ISteamInput_RunFrame(int reserved) { st_input_RunFrame(steam_input(), reserved); }
-int ISteamInput_GetConnectedControllers(u64* handles) { return st_input_GetConnectedControllers(steam_input(), handles); }
+void ISteamInput_RunFrame(int reserved) { door_tick(g_input_frame, "ISteamInput_RunFrame", reserved); st_input_RunFrame(steam_input(), reserved); }
+int ISteamInput_GetConnectedControllers(u64* handles) { int r = st_input_GetConnectedControllers(steam_input(), handles); door_tick(g_input_ctrl, "ISteamInput_GetConnectedControllers", r); return r; }
 u64 ISteamInput_GetControllerForGamepadIndex(int index) { return st_input_GetControllerForGamepadIndex(steam_input(), index); }
 int ISteamInput_GetGamepadIndexForController(u64 handle) { return st_input_GetGamepadIndexForController(steam_input(), handle); }
 int ISteamInput_GetInputTypeForHandle(u64 handle) { return st_input_GetInputTypeForHandle(steam_input(), handle); }
@@ -363,17 +388,17 @@ void ISteamInput_TriggerVibration(u64 handle, unsigned short left, unsigned shor
 void ISteamInput_TriggerVibrationExtended(u64 handle, unsigned short left, unsigned short right, unsigned short lt, unsigned short rt) { st_input_TriggerVibrationExtended(steam_input(), handle, left, right, lt, rt); }
 const char* ISteamInput_GetStringForDigitalActionName(u64 action) { return st_input_GetStringForDigitalActionName(steam_input(), action); }
 const char* ISteamInput_GetStringForAnalogActionName(u64 action) { return st_input_GetStringForAnalogActionName(steam_input(), action); }
-int ISteamInput_BWaitForData(int wait_forever, unsigned int timeout) { (void)wait_forever; (void)timeout; return 1; }
-int ISteamInput_BNewDataAvailable(void) { return 0; }
-u64 ISteamInput_GetActionSetHandle(const char* name) { (void)name; return 0; }
+int ISteamInput_BWaitForData(int wait_forever, unsigned int timeout) { int r = st_input_BWaitForData(steam_input(), wait_forever, timeout); door_tick(g_input_wait, "ISteamInput_BWaitForData", r); return r; }
+int ISteamInput_BNewDataAvailable(void) { int r = st_input_BNewDataAvailable(steam_input()); door_tick(g_input_new, "ISteamInput_BNewDataAvailable", r); return r; }
+u64 ISteamInput_GetActionSetHandle(const char* name) { char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetActionSetHandle name=%.80s", name ? name : "(null)"); trt_core_log(l); return 0; }
 void ISteamInput_ActivateActionSet(u64 handle, u64 set) { (void)handle; (void)set; }
 u64 ISteamInput_GetCurrentActionSet(u64 handle) { (void)handle; return 0; }
 void ISteamInput_ActivateActionSetLayer(u64 handle, u64 layer) { (void)handle; (void)layer; }
 void ISteamInput_DeactivateActionSetLayer(u64 handle, u64 layer) { (void)handle; (void)layer; }
 void ISteamInput_DeactivateAllActionSetLayers(u64 handle) { (void)handle; }
 int ISteamInput_GetActiveActionSetLayers(u64 handle, u64* layers) { (void)handle; (void)layers; return 0; }
-u64 ISteamInput_GetDigitalActionHandle(const char* name) { (void)name; return 0; }
-u64 ISteamInput_GetAnalogActionHandle(const char* name) { (void)name; return 0; }
+u64 ISteamInput_GetDigitalActionHandle(const char* name) { char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetDigitalActionHandle name=%.80s", name ? name : "(null)"); trt_core_log(l); return 0; }
+u64 ISteamInput_GetAnalogActionHandle(const char* name) { char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetAnalogActionHandle name=%.80s", name ? name : "(null)"); trt_core_log(l); return 0; }
 void ISteamInput_StopAnalogActionMomentum(u64 handle, u64 action) { (void)handle; (void)action; }
 int ISteamInput_GetMotionData(u64 handle, void* data) { (void)handle; if (data) memset(data, 0, 40); return 0; }
 void ISteamInput_TriggerHapticPulse(u64 handle, int pad, unsigned short duration) { (void)handle; (void)pad; (void)duration; }
