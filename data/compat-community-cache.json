@@ -1,0 +1,2491 @@
+{
+  "schema_version": 1,
+  "collected_at": "2026-12-31",
+  "caveat": "Community metadata cached from PCGamingWiki, ProtonDB, SteamDB, and Tiramisu repo telemetry for offline scoring. Predictions are NOT console-verified proof.",
+  "games": [
+    {
+      "title": "Cuphead",
+      "appid": 268910,
+      "engine": "Unity 5 (Mono)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "Rewired"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "playable (Tier S [XBOX])",
+      "open_gap_ids": [
+        "pb-host-smart-exe-selection"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Cuphead",
+        "https://www.protondb.com/app/268910"
+      ]
+    },
+    {
+      "title": "Celeste",
+      "appid": 504230,
+      "engine": "FNA / MonoGame (.NET 4.x)",
+      "engine_family": "fna-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "OpenGL 3.0"
+      ],
+      "audio_middleware": [
+        "FMOD Studio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "dotnet48"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "playable (Tier S [XBOX], audio silent on release pending fsb_decode)",
+      "open_gap_ids": [
+        "pb-fna-xna-assembly-redirect-audio",
+        "verify-mono-facade-packaging"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Celeste",
+        "https://www.protondb.com/app/504230"
+      ]
+    },
+    {
+      "title": "RACCOIN",
+      "appid": 3784030,
+      "engine": "Unity 6 (IL2CPP)",
+      "engine_family": "unity-il2cpp",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "B",
+      "console_proven_status": "playable (Tier S [XBOX])",
+      "open_gap_ids": [
+        "pb-unity-invalid-handle-module-walk"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://github.com/xanstomper/Tiramisu/blob/master/docs/title-matrix.md"
+      ]
+    },
+    {
+      "title": "Geometry Dash",
+      "appid": 322170,
+      "engine": "Cocos2d-x (2.206/2.207 x64)",
+      "engine_family": "cocos2dx",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 2.1"
+      ],
+      "audio_middleware": [
+        "FMOD Core 2.x"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "GLFW/Keyboard"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fmod-core2-cpp-exports",
+        "pb-gd-x64-cocos2dx-opengl-fmod",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Geometry_Dash",
+        "https://steamdb.info/patchnotes/14571234/",
+        "https://www.protondb.com/app/322170"
+      ]
+    },
+    {
+      "title": "ULTRAKILL",
+      "appid": 1229490,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "DRM-free demo / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested (Demo hit exit-127 on v0.2.36.0)",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-ultrakill-unity-dx11-fps-loop",
+        "pb-mfplat-video-queues-dxgi",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Ultrakill",
+        "https://www.protondb.com/app/1229490"
+      ]
+    },
+    {
+      "title": "Hollow Knight",
+      "appid": 367520,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "OpenGL 3.0",
+        "Vulkan"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "InControl",
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free (steam_appid.txt)",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-rewired-incontrol-hid",
+        "pb-mfplat-video-queues-dxgi",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Hollow_Knight",
+        "https://www.protondb.com/app/367520"
+      ]
+    },
+    {
+      "title": "Balatro",
+      "appid": 2379780,
+      "engine": "Love2D (LuaJIT x64)",
+      "engine_family": "love2d",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 2.1"
+      ],
+      "audio_middleware": [
+        "OpenAL Soft"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-opengl33-core-msaa-ubo-tfb",
+        "pb-glsl-hlsl-godot3-love2d-shaders",
+        "pb-openal-soft-efx-streaming",
+        "pb-sdl2-gamepad-db-builtin-bridge"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Balatro",
+        "https://www.protondb.com/app/2379780"
+      ]
+    },
+    {
+      "title": "Vampire Survivors",
+      "appid": 1794680,
+      "engine": "Unity (IL2CPP x64)",
+      "engine_family": "unity-il2cpp",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-unity-rewired-incontrol-hid",
+        "pb-vcruntime-msvcp140-alias-audit",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Vampire_Survivors",
+        "https://www.protondb.com/app/1794680"
+      ]
+    },
+    {
+      "title": "Hades",
+      "appid": 1145360,
+      "engine": "Supergiant Engine (x64)",
+      "engine_family": "custom-dx11",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "Vulkan 1.1"
+      ],
+      "audio_middleware": [
+        "FMOD Core 2.x"
+      ],
+      "video_middleware": [
+        "Bink 2"
+      ],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fmod-core2-cpp-exports",
+        "pb-bink2-video-frame-buffers-info",
+        "pb-sdl2-gamepad-db-builtin-bridge",
+        "pb-host-smart-exe-selection"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Hades",
+        "https://www.protondb.com/app/1145360"
+      ]
+    },
+    {
+      "title": "Brotato",
+      "appid": 1942280,
+      "engine": "Godot 3 (GLES3 x64)",
+      "engine_family": "godot3",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 3.3"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested (Legacy Demo crashed on missing glTexImage3D in issue #31)",
+      "open_gap_ids": [
+        "issue-31-glteximage3d",
+        "pb-opengl33-core-msaa-ubo-tfb",
+        "pb-glsl-hlsl-godot3-love2d-shaders"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Brotato",
+        "https://www.protondb.com/app/1942280"
+      ]
+    },
+    {
+      "title": "Pizza Tower",
+      "appid": 2231450,
+      "engine": "GameMaker Studio 2 (x64)",
+      "engine_family": "gamemaker2",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "FMOD Core 2.x"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free (steam_appid.txt)",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-fmod-core2-cpp-exports",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Pizza_Tower",
+        "https://www.protondb.com/app/2231450"
+      ]
+    },
+    {
+      "title": "Dead Cells",
+      "appid": 588650,
+      "engine": "Heaps / HashLink (x64)",
+      "engine_family": "heaps",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "D3D9",
+        "OpenGL 3.2"
+      ],
+      "audio_middleware": [
+        "OpenAL Soft"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-openal-soft-efx-streaming",
+        "pb-sdl2-gamepad-db-builtin-bridge",
+        "pb-opengl33-core-msaa-ubo-tfb"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Dead_Cells",
+        "https://www.protondb.com/app/588650"
+      ]
+    },
+    {
+      "title": "Undertale",
+      "appid": 391540,
+      "engine": "GameMaker Studio 1.4 (PE32)",
+      "engine_family": "gamemaker1",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9",
+        "OpenGL 2.0"
+      ],
+      "audio_middleware": [
+        "OpenAL"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "d3dx9"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-openal-soft-efx-streaming",
+        "pb-pe32-string-copy-halflife-av"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Undertale",
+        "https://www.protondb.com/app/391540"
+      ]
+    },
+    {
+      "title": "Deltarune",
+      "appid": 1671210,
+      "engine": "GameMaker Studio 2 (x64)",
+      "engine_family": "gamemaker2",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "XAudio2"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Deltarune",
+        "https://www.protondb.com/app/1671210"
+      ]
+    },
+    {
+      "title": "Buckshot Roulette",
+      "appid": 2835570,
+      "engine": "Godot 4 (Vulkan x64)",
+      "engine_family": "godot4",
+      "bitness": "x64",
+      "graphics_api": [
+        "Vulkan 1.1",
+        "OpenGL 3.3"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "DRM-free (itch) / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested (faulted in d3d11on12 on v0.2.32.0)",
+      "open_gap_ids": [
+        "pb-vulkan-image-usage-transfer-input",
+        "pb-godot4-spirv-reflection-hlsl"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Buckshot_Roulette",
+        "https://www.protondb.com/app/2835570"
+      ]
+    },
+    {
+      "title": "Risk of Rain 2",
+      "appid": 632360,
+      "engine": "Unity 2021 (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-wwise-soundengine-streaming",
+        "pb-unity-rewired-incontrol-hid",
+        "pb-mfplat-video-queues-dxgi"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Risk_of_Rain_2",
+        "https://www.protondb.com/app/632360"
+      ]
+    },
+    {
+      "title": "Subnautica",
+      "appid": 264710,
+      "engine": "Unity 2019 (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "FMOD 2.1"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-fmod-core2-cpp-exports",
+        "pb-mfplat-video-queues-dxgi",
+        "pb-unity-rewired-incontrol-hid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Subnautica",
+        "https://www.protondb.com/app/264710"
+      ]
+    },
+    {
+      "title": "Lethal Company",
+      "appid": 1966720,
+      "engine": "Unity 2022 (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "Unity InputSystem",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested (Unity invalid-handle telemetry on v0.2.36.0)",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-invalid-handle-module-walk",
+        "pb-steamworks-csteamworks-appid",
+        "pb-unity-rewired-incontrol-hid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Lethal_Company",
+        "https://www.protondb.com/app/1966720"
+      ]
+    },
+    {
+      "title": "R.E.P.O.",
+      "appid": 3241660,
+      "engine": "Unity 2022 (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested (built-in preset exists)",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-invalid-handle-module-walk",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.protondb.com/app/3241660"
+      ]
+    },
+    {
+      "title": "Factorio",
+      "appid": 427520,
+      "engine": "Custom Native C++ (x64)",
+      "engine_family": "custom-dx11",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "OpenGL 3.3"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested (named 60 UPS target; preset exists)",
+      "open_gap_ids": [
+        "pb-sdl2-gamepad-db-builtin-bridge",
+        "pb-vcruntime-msvcp140-alias-audit"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Factorio",
+        "https://www.protondb.com/app/427520"
+      ]
+    },
+    {
+      "title": "Stardew Valley",
+      "appid": 413150,
+      "engine": "MonoGame (.NET 6 x64)",
+      "engine_family": "dotnet-coreclr",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D9",
+        "OpenGL 2.0"
+      ],
+      "audio_middleware": [
+        "OpenAL",
+        "XAudio2"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "dotnet6"
+      ],
+      "drm": "DRM-free (steam_appid.txt)",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-dotnet-coreclr-hostfxr-spike",
+        "pb-wx-jit-writeback-demote",
+        "pb-sdl2-gamepad-db-builtin-bridge"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Stardew_Valley",
+        "https://www.protondb.com/app/413150"
+      ]
+    },
+    {
+      "title": "Terraria",
+      "appid": 105600,
+      "engine": "XNA 4.0 (Win PE32) / FNA",
+      "engine_family": "fna-mono",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9",
+        "OpenGL 3.0",
+        "Vulkan 1.0"
+      ],
+      "audio_middleware": [
+        "XAudio2 2.7",
+        "FAudio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "SDL2"
+      ],
+      "runtimes": [
+        "dotnet48",
+        "xna40"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fna-xna-assembly-redirect-audio",
+        "pb-xaudio27-com-clsid",
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Terraria",
+        "https://www.protondb.com/app/105600"
+      ]
+    },
+    {
+      "title": "Portal",
+      "appid": 400,
+      "engine": "Source Engine (x64/PE32)",
+      "engine_family": "source",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "DirectSound",
+        "XAudio2"
+      ],
+      "video_middleware": [
+        "Bink"
+      ],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested (built-in preset exists)",
+      "open_gap_ids": [
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Portal",
+        "https://www.protondb.com/app/400"
+      ]
+    },
+    {
+      "title": "Portal 2",
+      "appid": 620,
+      "engine": "Source Engine",
+      "engine_family": "source",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "DirectSound",
+        "XAudio2"
+      ],
+      "video_middleware": [
+        "Bink"
+      ],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-pe32-string-copy-halflife-av",
+        "pb-bink2-video-frame-buffers-info"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Portal_2",
+        "https://www.protondb.com/app/620"
+      ]
+    },
+    {
+      "title": "Half-Life 2",
+      "appid": 220,
+      "engine": "Source Engine",
+      "engine_family": "source",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "DirectSound"
+      ],
+      "video_middleware": [
+        "Bink"
+      ],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested (built-in preset exists)",
+      "open_gap_ids": [
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-pe32-string-copy-halflife-av"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Half-Life_2",
+        "https://www.protondb.com/app/220"
+      ]
+    },
+    {
+      "title": "Garry's Mod",
+      "appid": 4000,
+      "engine": "Source Engine (x64 branch)",
+      "engine_family": "source",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "DirectSound"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Native/Gold",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested (failed invalid registry handle in issue #24)",
+      "open_gap_ids": [
+        "issue-24-gmod-registry",
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Garry%27s_Mod",
+        "https://www.protondb.com/app/4000"
+      ]
+    },
+    {
+      "title": "Deep Rock Galactic",
+      "appid": 548430,
+      "engine": "Unreal Engine 4 (x64)",
+      "engine_family": "ue4",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "D3D12"
+      ],
+      "audio_middleware": [
+        "XAudio2",
+        "Wwise"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019",
+        "physx"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Gold",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-ue4-d3d11-deferred-context-rhi",
+        "pb-mfplat-video-queues-dxgi",
+        "pb-vcruntime-msvcp140-alias-audit"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Deep_Rock_Galactic",
+        "https://www.protondb.com/app/548430"
+      ]
+    },
+    {
+      "title": "Outer Wilds",
+      "appid": 753640,
+      "engine": "Unity 2019 (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-rewired-incontrol-hid",
+        "pb-mfplat-video-queues-dxgi"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Outer_Wilds",
+        "https://www.protondb.com/app/753640"
+      ]
+    },
+    {
+      "title": "Slay the Spire",
+      "appid": 646570,
+      "engine": "libGDX (Java / LWJGL)",
+      "engine_family": "java-lwjgl",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 2.1"
+      ],
+      "audio_middleware": [
+        "OpenAL Soft"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "jre8"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "issue-26-jdk-tls-teb",
+        "pb-wx-jit-writeback-demote",
+        "pb-openal-soft-efx-streaming"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Slay_the_Spire",
+        "https://www.protondb.com/app/646570"
+      ]
+    },
+    {
+      "title": "WEBFISHING",
+      "appid": 3146520,
+      "engine": "Godot 3 (GLES3 x64)",
+      "engine_family": "godot3",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 3.3"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "A",
+      "console_proven_status": "untested (telemetry on v0.2.36.0)",
+      "open_gap_ids": [
+        "issue-31-glteximage3d",
+        "pb-opengl33-core-msaa-ubo-tfb",
+        "pb-glsl-hlsl-godot3-love2d-shaders",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.protondb.com/app/3146520"
+      ]
+    },
+    {
+      "title": "Dome Keeper",
+      "appid": 1637320,
+      "engine": "Godot 3/4 (x64)",
+      "engine_family": "godot3",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 3.3",
+        "Vulkan 1.1"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "issue-31-glteximage3d",
+        "pb-opengl33-core-msaa-ubo-tfb",
+        "pb-vulkan-image-usage-transfer-input"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Dome_Keeper",
+        "https://www.protondb.com/app/1637320"
+      ]
+    },
+    {
+      "title": "Katana ZERO",
+      "appid": 460950,
+      "engine": "GameMaker Studio 2 (x64)",
+      "engine_family": "gamemaker2",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "XAudio2"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Katana_ZERO",
+        "https://www.protondb.com/app/460950"
+      ]
+    },
+    {
+      "title": "UFO 50",
+      "appid": 1147860,
+      "engine": "GameMaker Studio 2 (x64)",
+      "engine_family": "gamemaker2",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "XAudio2"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/UFO_50",
+        "https://www.protondb.com/app/1147860"
+      ]
+    },
+    {
+      "title": "Rain World",
+      "appid": 312520,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-rewired-incontrol-hid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Rain_World",
+        "https://www.protondb.com/app/312520"
+      ]
+    },
+    {
+      "title": "TowerFall Ascension",
+      "appid": 251470,
+      "engine": "FNA / MonoGame (.NET 4.x)",
+      "engine_family": "fna-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "OpenGL 3.0"
+      ],
+      "audio_middleware": [
+        "FAudio",
+        "XAudio2 2.7"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "dotnet48"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fna-xna-assembly-redirect-audio",
+        "pb-xaudio27-com-clsid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/TowerFall_Ascension",
+        "https://www.protondb.com/app/251470"
+      ]
+    },
+    {
+      "title": "Fez",
+      "appid": 224760,
+      "engine": "FNA / MonoGame (.NET 4.x)",
+      "engine_family": "fna-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 3.0",
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "FAudio",
+        "OpenAL"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "dotnet48"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fna-xna-assembly-redirect-audio"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Fez"
+      ]
+    },
+    {
+      "title": "Axiom Verge",
+      "appid": 332200,
+      "engine": "FNA / MonoGame (.NET 4.x)",
+      "engine_family": "fna-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "OpenGL 3.0"
+      ],
+      "audio_middleware": [
+        "FAudio",
+        "XAudio2 2.7"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "dotnet48"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fna-xna-assembly-redirect-audio",
+        "pb-xaudio27-com-clsid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Axiom_Verge"
+      ]
+    },
+    {
+      "title": "Streets of Rage 4",
+      "appid": 985890,
+      "engine": "FNA / MonoGame (.NET 4.x)",
+      "engine_family": "fna-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "OpenGL 3.0"
+      ],
+      "audio_middleware": [
+        "FAudio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "SDL2",
+        "XInput"
+      ],
+      "runtimes": [
+        "dotnet48"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-fna-xna-assembly-redirect-audio"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Streets_of_Rage_4"
+      ]
+    },
+    {
+      "title": "Among Us",
+      "appid": 945360,
+      "engine": "Unity (IL2CPP x64)",
+      "engine_family": "unity-il2cpp",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-unity-rewired-incontrol-hid",
+        "pb-vcruntime-msvcp140-alias-audit"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Among_Us"
+      ]
+    },
+    {
+      "title": "Muck",
+      "appid": 1625450,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Gold",
+      "steam_deck": "Playable",
+      "demand_tier": "A",
+      "console_proven_status": "untested (exit-127 telemetry on v0.2.36.0; preset exists)",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-ultrakill-unity-dx11-fps-loop",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.protondb.com/app/1625450"
+      ]
+    },
+    {
+      "title": "DUSK",
+      "appid": 519860,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-ultrakill-unity-dx11-fps-loop"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Dusk"
+      ]
+    },
+    {
+      "title": "Superhot",
+      "appid": 322500,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-ultrakill-unity-dx11-fps-loop"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Superhot"
+      ]
+    },
+    {
+      "title": "Hotline Miami",
+      "appid": 219150,
+      "engine": "GameMaker (PE32)",
+      "engine_family": "gamemaker1",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "OpenAL"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "d3dx9"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-pe32-string-copy-halflife-av",
+        "pb-d3d9-swapchain-stateblock-source"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Hotline_Miami"
+      ]
+    },
+    {
+      "title": "Hotline Miami 2: Wrong Number",
+      "appid": 274170,
+      "engine": "GameMaker (PE32)",
+      "engine_family": "gamemaker1",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "OpenAL"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "d3dx9"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested (PE32 AV telemetry on v0.2.27.0)",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-pe32-string-copy-halflife-av",
+        "pb-d3d9-swapchain-stateblock-source"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Hotline_Miami_2:_Wrong_Number"
+      ]
+    },
+    {
+      "title": "Hyper Light Drifter",
+      "appid": 257850,
+      "engine": "GameMaker 1.4 (PE32)",
+      "engine_family": "gamemaker1",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "OpenAL"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "d3dx9"
+      ],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-gamemaker-runner-av-triage",
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-openal-soft-efx-streaming"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Hyper_Light_Drifter"
+      ]
+    },
+    {
+      "title": "Cruelty Squad",
+      "appid": 1388770,
+      "engine": "Godot 3 (GLES3 x64)",
+      "engine_family": "godot3",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 3.3"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "issue-31-glteximage3d",
+        "pb-opengl33-core-msaa-ubo-tfb",
+        "pb-glsl-hlsl-godot3-love2d-shaders"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Cruelty_Squad"
+      ]
+    },
+    {
+      "title": "Tunic",
+      "appid": 553420,
+      "engine": "Unity (IL2CPP x64)",
+      "engine_family": "unity-il2cpp",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wwise-soundengine-streaming",
+        "pb-unity-rewired-incontrol-hid",
+        "pb-vcruntime-msvcp140-alias-audit"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Tunic"
+      ]
+    },
+    {
+      "title": "Ori and the Will of the Wisps",
+      "appid": 1057090,
+      "engine": "Unity (IL2CPP x64)",
+      "engine_family": "unity-il2cpp",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 5,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wwise-soundengine-streaming",
+        "pb-mfplat-video-queues-dxgi",
+        "pb-vcruntime-msvcp140-alias-audit"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Ori_and_the_Will_of_the_Wisps"
+      ]
+    },
+    {
+      "title": "Stray",
+      "appid": 1332010,
+      "engine": "Unreal Engine 4 (x64)",
+      "engine_family": "ue4",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "D3D12"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [
+        "Media Foundation"
+      ],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 5,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-ue4-d3d11-deferred-context-rhi",
+        "pb-wwise-soundengine-streaming",
+        "pb-mfplat-video-queues-dxgi"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Stray"
+      ]
+    },
+    {
+      "title": "Left 4 Dead 2",
+      "appid": 550,
+      "engine": "Source Engine",
+      "engine_family": "source",
+      "bitness": "x86",
+      "graphics_api": [
+        "D3D9"
+      ],
+      "audio_middleware": [
+        "DirectSound"
+      ],
+      "video_middleware": [
+        "Bink"
+      ],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "VAC (offline/local playable)",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-d3d9-swapchain-stateblock-source",
+        "pb-pe32-string-copy-halflife-av"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Left_4_Dead_2"
+      ]
+    },
+    {
+      "title": "The Binding of Isaac: Rebirth",
+      "appid": 250900,
+      "engine": "Custom C++ (OpenGL/PE32)",
+      "engine_family": "custom-gl",
+      "bitness": "x86",
+      "graphics_api": [
+        "OpenGL 2.1"
+      ],
+      "audio_middleware": [
+        "OpenAL"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "DirectInput8"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-pe32-string-copy-halflife-av",
+        "pb-openal-soft-efx-streaming",
+        "pb-opengl33-core-msaa-ubo-tfb"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/The_Binding_of_Isaac:_Rebirth"
+      ]
+    },
+    {
+      "title": "OMORI",
+      "appid": 1150690,
+      "engine": "RPG Maker MV (NW.js / Chromium)",
+      "engine_family": "rpgmaker-nwjs",
+      "bitness": "x64",
+      "graphics_api": [
+        "OpenGL 2.1",
+        "D3D11 (ANGLE)"
+      ],
+      "audio_middleware": [
+        "WebAudio / WASAPI"
+      ],
+      "video_middleware": [
+        "WebM"
+      ],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "A",
+      "console_proven_status": "untested",
+      "open_gap_ids": [
+        "pb-wx-jit-writeback-demote",
+        "pb-steamworks-csteamworks-appid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/OMORI"
+      ]
+    },
+    {
+      "title": "Stick Fight: The Game",
+      "appid": 674940,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "InControl",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Platinum",
+      "steam_deck": "Playable",
+      "demand_tier": "A",
+      "console_proven_status": "untested (CSteamworks.dll+0xa380 AV in issue #32)",
+      "open_gap_ids": [
+        "pb-steamworks-csteamworks-appid",
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-rewired-incontrol-hid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.protondb.com/app/674940"
+      ]
+    },
+    {
+      "title": "Blasphemous",
+      "appid": 774361,
+      "engine": "Unity (Mono x64)",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "FMOD Studio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "Rewired",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Galaxy / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Native/Platinum",
+      "steam_deck": "Verified",
+      "demand_tier": "A",
+      "console_proven_status": "untested (Galaxy64 worker-thread crash in issue #20)",
+      "open_gap_ids": [
+        "issue-20-blasphemous-galaxy64",
+        "pb-wx-jit-writeback-demote",
+        "pb-unity-rewired-incontrol-hid"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Blasphemous"
+      ]
+    },
+    {
+      "title": "God of War (2018)",
+      "appid": 1593500,
+      "engine": "Santa Monica Engine (x64)",
+      "engine_family": "custom-dx11",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [
+        "Bink 2"
+      ],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "DRM-free / Steamworks",
+      "anticheat": "none",
+      "ram_gb": 5,
+      "protondb_tier": "Gold",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "renders (Tier A [XBOX] — opening forest renders across 4 boots)",
+      "open_gap_ids": [
+        "pb-wwise-soundengine-streaming",
+        "pb-bink2-video-frame-buffers-info"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/God_of_War_(2018)",
+        "https://github.com/xanstomper/Tiramisu/blob/master/docs/title-matrix.md"
+      ]
+    },
+    {
+      "title": "Ultra Pool",
+      "appid": 0,
+      "engine": "Godot 4 (Vulkan x64)",
+      "engine_family": "godot4",
+      "bitness": "x64",
+      "graphics_api": [
+        "Vulkan 1.1"
+      ],
+      "audio_middleware": [
+        "WASAPI"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [],
+      "drm": "DRM-free",
+      "anticheat": "none",
+      "ram_gb": 1,
+      "protondb_tier": "Native",
+      "steam_deck": "Playable",
+      "demand_tier": "B",
+      "console_proven_status": "boots (Tier A — full lifecycle, exits cleanly)",
+      "open_gap_ids": [
+        "pb-vulkan-image-usage-transfer-input",
+        "pb-godot4-spirv-reflection-hlsl"
+      ],
+      "skip_reason": null,
+      "sources": [
+        "https://github.com/xanstomper/Tiramisu/blob/master/docs/SUPPORTED_GAMES.md"
+      ]
+    },
+    {
+      "title": "Valorant",
+      "appid": 0,
+      "engine": "Unreal Engine 4",
+      "engine_family": "ue4",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Always-online Riot Client",
+      "anticheat": "Riot Vanguard (kernel)",
+      "ram_gb": 4,
+      "protondb_tier": "Borked",
+      "steam_deck": "Unsupported",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (Riot Vanguard) — permanently unsupported; no anti-cheat circumvention.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Valorant"
+      ]
+    },
+    {
+      "title": "Apex Legends",
+      "appid": 1172470,
+      "engine": "Source (modified)",
+      "engine_family": "source",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "D3D12"
+      ],
+      "audio_middleware": [
+        "Miles"
+      ],
+      "video_middleware": [
+        "Bink 2"
+      ],
+      "input_stack": [
+        "RawInput",
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Always-online EA/Steam",
+      "anticheat": "EasyAntiCheat (kernel)",
+      "ram_gb": 6,
+      "protondb_tier": "Borked",
+      "steam_deck": "Unsupported",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (EasyAntiCheat) + >5 GB RAM — permanently unsupported.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Apex_Legends"
+      ]
+    },
+    {
+      "title": "Fortnite",
+      "appid": 0,
+      "engine": "Unreal Engine 5",
+      "engine_family": "ue5",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "D3D12"
+      ],
+      "audio_middleware": [
+        "Unreal Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Always-online Epic",
+      "anticheat": "EasyAntiCheat / BattlEye (kernel)",
+      "ram_gb": 8,
+      "protondb_tier": "Borked",
+      "steam_deck": "Unsupported",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (EAC/BattlEye) + >5 GB RAM — permanently unsupported.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Fortnite"
+      ]
+    },
+    {
+      "title": "Destiny 2",
+      "appid": 1085660,
+      "engine": "Tiger Engine",
+      "engine_family": "custom-dx11",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Always-online",
+      "anticheat": "BattlEye (kernel)",
+      "ram_gb": 6,
+      "protondb_tier": "Borked",
+      "steam_deck": "Unsupported",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (BattlEye) + always-online — permanently unsupported.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Destiny_2"
+      ]
+    },
+    {
+      "title": "Rust",
+      "appid": 252490,
+      "engine": "Unity (IL2CPP x64)",
+      "engine_family": "unity-il2cpp",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Steamworks",
+      "anticheat": "EasyAntiCheat (kernel)",
+      "ram_gb": 10,
+      "protondb_tier": "Borked",
+      "steam_deck": "Unsupported",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (EasyAntiCheat) + 10 GB RAM exceeds 5 GB Dev Mode budget.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Rust"
+      ]
+    },
+    {
+      "title": "Rainbow Six Siege",
+      "appid": 359550,
+      "engine": "AnvilNext 2.0",
+      "engine_family": "custom-dx11",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11",
+        "Vulkan"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Ubisoft Connect + Always-online",
+      "anticheat": "BattlEye (kernel)",
+      "ram_gb": 6,
+      "protondb_tier": "Borked",
+      "steam_deck": "Unsupported",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (BattlEye) + Ubisoft Connect DRM — permanently unsupported.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Tom_Clancy%27s_Rainbow_Six_Siege"
+      ]
+    },
+    {
+      "title": "Helldivers 2",
+      "appid": 553850,
+      "engine": "Autodesk Stingray",
+      "engine_family": "custom-dx12",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D12",
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Wwise"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2022"
+      ],
+      "drm": "Always-online Steam",
+      "anticheat": "nProtect GameGuard (kernel)",
+      "ram_gb": 8,
+      "protondb_tier": "Gold",
+      "steam_deck": "Playable",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Kernel anti-cheat (nProtect GameGuard) + 8 GB RAM — unsupported in UWP AppContainer.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Helldivers_2"
+      ]
+    },
+    {
+      "title": "Persona 5 Royal",
+      "appid": 1687950,
+      "engine": "P5 Engine",
+      "engine_family": "custom-dx11",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "CriWare ADX2"
+      ],
+      "video_middleware": [
+        "CriWare Sofdec"
+      ],
+      "input_stack": [
+        "XInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "Denuvo Anti-Tamper",
+      "anticheat": "none",
+      "ram_gb": 6,
+      "protondb_tier": "Gold",
+      "steam_deck": "Verified",
+      "demand_tier": "S",
+      "console_proven_status": "unsupported",
+      "open_gap_ids": [],
+      "skip_reason": "Denuvo Anti-Tamper DRM — unsupported; no DRM circumvention.",
+      "sources": [
+        "https://www.pcgamingwiki.com/wiki/Persona_5_Royal"
+      ]
+    },
+    {
+      "title": "911 Operator",
+      "appid": 503560,
+      "engine": "Unity",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2015"
+      ],
+      "drm": "SteamStub (CEG/SteamDRM)",
+      "anticheat": "none",
+      "ram_gb": 2,
+      "protondb_tier": "Gold",
+      "steam_deck": "Playable",
+      "demand_tier": "B",
+      "console_proven_status": "unsupported (Steam application load error 3:0000065432 in issue #32)",
+      "open_gap_ids": [],
+      "skip_reason": "SteamStub encrypted EXE (error 3:0000065432) requires real Steam client — no DRM circumvention.",
+      "sources": [
+        "https://github.com/xanstomper/Tiramisu/issues/32"
+      ]
+    },
+    {
+      "title": "Flashing Lights",
+      "appid": 605740,
+      "engine": "Unity",
+      "engine_family": "unity-mono",
+      "bitness": "x64",
+      "graphics_api": [
+        "D3D11"
+      ],
+      "audio_middleware": [
+        "Unity Audio"
+      ],
+      "video_middleware": [],
+      "input_stack": [
+        "XInput",
+        "RawInput"
+      ],
+      "runtimes": [
+        "vcrun2019"
+      ],
+      "drm": "SteamStub (CEG/SteamDRM)",
+      "anticheat": "none",
+      "ram_gb": 4,
+      "protondb_tier": "Gold",
+      "steam_deck": "Playable",
+      "demand_tier": "B",
+      "console_proven_status": "unsupported (Steam application load error 3:0000065438 in issue #32)",
+      "open_gap_ids": [],
+      "skip_reason": "SteamStub encrypted EXE (error 3:0000065438) requires real Steam client — no DRM circumvention.",
+      "sources": [
+        "https://github.com/xanstomper/Tiramisu/issues/32"
+      ]
+    }
+  ]
+}
