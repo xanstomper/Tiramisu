@@ -247,6 +247,16 @@ static constexpr u32 GL_TEXTURE_1D_V = 0x0DE0;
 [[maybe_unused]] static constexpr u32 GL_SHADER_STORAGE_BUFFER_V = 0x90D2;
 [[maybe_unused]] static constexpr u32 GL_COPY_READ_BUFFER_V = 0x8F36;
 [[maybe_unused]] static constexpr u32 GL_COPY_WRITE_BUFFER_V = 0x8F37;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_2D_MULTISAMPLE_V = 0x9100;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_SAMPLES_V = 0x9106;
+[[maybe_unused]] static constexpr u32 GL_TEXTURE_FIXED_SAMPLE_LOCATIONS_V = 0x9107;
+[[maybe_unused]] static constexpr u32 GL_PRIMITIVE_RESTART_V = 0x8F9D;
+[[maybe_unused]] static constexpr u32 GL_PRIMITIVE_RESTART_INDEX_V = 0x8F9E;
+[[maybe_unused]] static constexpr u32 GL_INTERLEAVED_ATTRIBS_V = 0x8C8C;
+[[maybe_unused]] static constexpr u32 GL_SEPARATE_ATTRIBS_V = 0x8C8D;
+[[maybe_unused]] static constexpr u32 GL_TRANSFORM_FEEDBACK_BUFFER_MODE_V = 0x8C7F;
+[[maybe_unused]] static constexpr u32 GL_TRANSFORM_FEEDBACK_VARYINGS_V = 0x8C83;
+[[maybe_unused]] static constexpr u32 GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS_V = 0x8C8B;
 
 [[maybe_unused]] static constexpr u32 GL_FRAGMENT_SHADER_V = 0x8B30;
 [[maybe_unused]] static constexpr u32 GL_VERTEX_SHADER_V = 0x8B31;
@@ -266,6 +276,12 @@ static constexpr u32 GL_TEXTURE_1D_V = 0x0DE0;
 [[maybe_unused]] static constexpr u32 GL_ACTIVE_UNIFORM_BLOCKS_V = 0x8A36;
 [[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_DATA_SIZE_V = 0x8A40;
 [[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_NAME_LENGTH_V = 0x8A41;
+[[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_BINDING_V = 0x8A3F;
+[[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS_V = 0x8A42;
+[[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES_V = 0x8A43;
+[[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER_V = 0x8A44;
+[[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER_V = 0x8A46;
+[[maybe_unused]] static constexpr u32 GL_UNIFORM_BLOCK_REFERENCED_BY_COMPUTE_SHADER_V = 0x90EC;
 
 [[maybe_unused]] static constexpr u32 GL_FRAMEBUFFER_V = 0x8D40;
 [[maybe_unused]] static constexpr u32 GL_READ_FRAMEBUFFER_V = 0x8CA8;
@@ -616,6 +632,8 @@ struct gl_tex_obj {
   u32 gl_internal_fmt = 0;  // as passed by the guest, for level queries
   u32 w = 0, h = 0, depth = 1;
   u32 mip_levels = 1;
+  u32 samples = 1;
+  bool fixed_sample_locations = false;
   gl_samp_params samp;
   float priority = 1.0f;
   std::vector<u8> level0_rgba;
@@ -663,6 +681,10 @@ struct gl_prog_ubo {
   u32 slot = 0;
   u32 size_bytes = 0;
   u32 block_binding = 0;
+  u32 active_uniforms = 0;
+  bool vs_ref = false;
+  bool ps_ref = false;
+  bool cs_ref = false;
 };
 
 struct gl_prog_obj {
@@ -683,6 +705,11 @@ struct gl_prog_obj {
   std::vector<gl_prog_uniform> uniforms;
   std::map<std::string, u32> uniform_name_to_idx;
   std::vector<gl_prog_ubo> ubos;
+  // Transform-feedback varying names recorded by
+  // glTransformFeedbackVaryings; the D3D11 backend has no stream-out
+  // stage, so they are tracked for state queries but capture is a no-op.
+  std::vector<std::string> tfb_varyings;
+  u32 tfb_buffer_mode = GL_INTERLEAVED_ATTRIBS_V;
   int mvp_uidx = -1, mv_uidx = -1, proj_uidx = -1, norm_uidx = -1;
 };
 
@@ -793,6 +820,8 @@ struct wgl_ctx {
   u32 cur_ubo = 0;
   u32 cur_ssbo = 0;
   u32 cur_pbo_unpack = 0;
+  u32 cur_copy_read = 0;
+  u32 cur_copy_write = 0;
   u32 cur_prog = 0;
   u32 cur_draw_fbo = 0;
   u32 cur_read_fbo = 0;
@@ -803,6 +832,7 @@ struct wgl_ctx {
   u32 bound_tex_cube[32] = {};
   u32 bound_tex_3d[32] = {};
   u32 bound_tex_arr[32] = {};
+  u32 bound_tex_2d_ms[32] = {};
   std::map<u32, gl_tex_obj> default_textures;
   u32 bound_samplers[32] = {};
   u32 bound_image[8] = {};
@@ -869,6 +899,14 @@ struct wgl_ctx {
   int color_material_mode = 0x1602;   // GL_AMBIENT_AND_DIFFUSE
   int unpack_row_len = 0, unpack_skip_rows = 0, unpack_skip_pixels = 0, unpack_align = 4;
   int swap_interval = 1;
+
+  // GL 3.0+ primitive restart + transform feedback state. Stream-out
+  // capture is not implemented by the D3D11 hooks, but Begin/End and the
+  // varying declarations are tracked so queries and error checks work.
+  u32 primitive_restart_index = 0;
+  bool primitive_restart = false;
+  bool in_transform_feedback = false;
+  u32 tfb_primitive_mode = 0;
 
   // Matrix stacks
   u32 matrix_mode = GL_MODELVIEW_V;
@@ -1005,6 +1043,8 @@ static gl_buf_obj* get_target_buf(wgl_ctx* c, u32 target, u32* out_id = nullptr)
   else if (target == GL_UNIFORM_BUFFER_V) bid = c->cur_ubo;
   else if (target == GL_SHADER_STORAGE_BUFFER_V) bid = c->cur_ssbo;
   else if (target == GL_PIXEL_UNPACK_BUFFER_V) bid = c->cur_pbo_unpack;
+  else if (target == GL_COPY_READ_BUFFER_V) bid = c->cur_copy_read;
+  else if (target == GL_COPY_WRITE_BUFFER_V) bid = c->cur_copy_write;
   if (out_id) *out_id = bid;
   if (!bid) return nullptr;
   auto it = c->share->bufs.find(bid);
@@ -1019,6 +1059,7 @@ static u32 bound_tex_for_target(wgl_ctx* c, u32 target, u32 unit) {
   }
   if (target == GL_TEXTURE_3D_V) return c->bound_tex_3d[unit];
   if (target == GL_TEXTURE_2D_ARRAY_V) return c->bound_tex_arr[unit];
+  if (target == GL_TEXTURE_2D_MULTISAMPLE_V) return c->bound_tex_2d_ms[unit];
   return c->bound_tex_2d[unit];
 }
 
@@ -1224,13 +1265,23 @@ static void populate_program_reflection(gl_prog_obj& p) {
       }
     }
     for (const auto& ub : res.ubos) {
-      bool found = false;
-      for (const auto& ex : p.ubos) {
-        if (ex.name == ub.block_name) { found = true; break; }
+      gl_prog_ubo* found = nullptr;
+      for (auto& ex : p.ubos) {
+        if (ex.name == ub.block_name) { found = &ex; break; }
       }
       if (!found) {
-        p.ubos.push_back({ub.block_name, ub.binding, ub.size_bytes, ub.binding});
+        gl_prog_ubo nb;
+        nb.name = ub.block_name;
+        nb.slot = ub.binding;
+        nb.size_bytes = ub.size_bytes;
+        nb.block_binding = ub.binding;
+        nb.active_uniforms = ub.active_uniforms;
+        p.ubos.push_back(std::move(nb));
+        found = &p.ubos.back();
       }
+      if (stage_kind == 0) found->vs_ref = true;
+      else if (stage_kind == 1) found->ps_ref = true;
+      else found->cs_ref = true;
     }
   };
   if (p.vs_res.ok) merge_stage(p.vs_res, 0);
@@ -1544,8 +1595,16 @@ static u32 convert_nonindex_prim(u32 mode, u32 first, u32 count,
   return count;
 }
 
+struct gl_idx_segment {
+  u32 first;
+  u32 count;
+  u32 prim;
+};
+
 static void convert_indexed_prim(u32 mode, const u8* idx_ptr, u32 idx_type,
-                                 u32 count, std::vector<u32>& out_idx,
+                                 u32 count, bool restart_en, u32 restart_index,
+                                 std::vector<u32>& out_idx,
+                                 std::vector<gl_idx_segment>& out_segments,
                                  u32& out_prim) {
   auto read_i = [&](u32 i) -> u32 {
     if (idx_type == GL_UNSIGNED_BYTE_V) return idx_ptr[i];
@@ -1553,39 +1612,98 @@ static void convert_indexed_prim(u32 mode, const u8* idx_ptr, u32 idx_type,
     return ((const u32*)idx_ptr)[i];
   };
   out_idx.clear();
-  if (mode == GL_TRIANGLES_V || mode == GL_TRIANGLE_STRIP_V ||
-      mode == GL_LINES_V || mode == GL_LINE_STRIP_V || mode == GL_POINTS_V) {
-    out_prim = mode;
-    if (idx_type == GL_UNSIGNED_BYTE_V) {
-      out_idx.reserve(count);
-      for (u32 i = 0; i < count; ++i) out_idx.push_back(idx_ptr[i]);
+  out_segments.clear();
+  // Convert one primitive-assembly group. A primitive-restart index ends
+  // the group before conversion, so strips/fans never bridge a restart.
+  auto convert_group = [&](u32 begin, u32 end) {
+    const u32 n = end - begin;
+    if (!n) return;
+    const bool direct = mode == GL_TRIANGLES_V ||
+                        mode == GL_TRIANGLE_STRIP_V ||
+                        mode == GL_LINES_V || mode == GL_LINE_STRIP_V ||
+                        mode == GL_POINTS_V;
+    // Without a restart split the host can consume 16/32-bit index
+    // buffers natively; only byte indices need widening.
+    if (!restart_en && direct && idx_type != GL_UNSIGNED_BYTE_V) return;
+    const u32 seg_first = (u32)out_idx.size();
+    switch (mode) {
+      case GL_TRIANGLES_V: {
+        out_prim = TRT_GL_PRIM_TRIANGLES;
+        const u32 tri = n - (n % 3);
+        for (u32 i = 0; i < tri; ++i) out_idx.push_back(read_i(begin + i));
+        break;
+      }
+      case GL_LINES_V: {
+        out_prim = TRT_GL_PRIM_LINES;
+        const u32 lin = n - (n % 2);
+        for (u32 i = 0; i < lin; ++i) out_idx.push_back(read_i(begin + i));
+        break;
+      }
+      case GL_POINTS_V: {
+        out_prim = TRT_GL_PRIM_POINTS;
+        for (u32 i = 0; i < n; ++i) out_idx.push_back(read_i(begin + i));
+        break;
+      }
+      case GL_TRIANGLE_STRIP_V: {
+        out_prim = TRT_GL_PRIM_TRIANGLE_STRIP;
+        for (u32 i = 0; i < n; ++i) out_idx.push_back(read_i(begin + i));
+        break;
+      }
+      case GL_LINE_STRIP_V: {
+        out_prim = TRT_GL_PRIM_LINE_STRIP;
+        for (u32 i = 0; i < n; ++i) out_idx.push_back(read_i(begin + i));
+        break;
+      }
+      case GL_TRIANGLE_FAN_V:
+      case GL_POLYGON_V: {
+        out_prim = TRT_GL_PRIM_TRIANGLES;
+        if (n >= 3) {
+          const u32 v0 = read_i(begin);
+          for (u32 i = begin + 1; i + 1 < end; ++i) {
+            out_idx.push_back(v0);
+            out_idx.push_back(read_i(i));
+            out_idx.push_back(read_i(i + 1));
+          }
+        }
+        break;
+      }
+      case GL_QUADS_V: {
+        out_prim = TRT_GL_PRIM_TRIANGLES;
+        for (u32 q = begin; q + 3 < end; q += 4) {
+          u32 v0 = read_i(q), v1 = read_i(q + 1);
+          u32 v2 = read_i(q + 2), v3 = read_i(q + 3);
+          out_idx.push_back(v0); out_idx.push_back(v1); out_idx.push_back(v2);
+          out_idx.push_back(v0); out_idx.push_back(v2); out_idx.push_back(v3);
+        }
+        break;
+      }
+      case GL_LINE_LOOP_V: {
+        out_prim = TRT_GL_PRIM_LINE_STRIP;
+        if (n >= 2) {
+          for (u32 i = 0; i < n; ++i) out_idx.push_back(read_i(begin + i));
+          out_idx.push_back(read_i(begin));
+        }
+        break;
+      }
+      default:
+        out_prim = TRT_GL_PRIM_TRIANGLES;
+        break;
     }
+    const u32 seg_count = (u32)out_idx.size() - seg_first;
+    if (seg_count) out_segments.push_back({seg_first, seg_count, out_prim});
+  };
+  if (!restart_en) {
+    convert_group(0, count);
     return;
   }
-  if ((mode == GL_TRIANGLE_FAN_V || mode == GL_POLYGON_V) && count >= 3) {
-    out_prim = TRT_GL_PRIM_TRIANGLES;
-    u32 v0 = read_i(0);
-    for (u32 i = 1; i + 1 < count; ++i) {
-      out_idx.push_back(v0); out_idx.push_back(read_i(i)); out_idx.push_back(read_i(i + 1));
+  u32 group = 0;
+  for (u32 i = 0; i < count; ++i) {
+    if (read_i(i) == restart_index) {
+      convert_group(group, i);
+      group = i + 1;
     }
-    return;
   }
-  if (mode == GL_QUADS_V && count >= 4) {
-    out_prim = TRT_GL_PRIM_TRIANGLES;
-    for (u32 q = 0; q + 3 < count; q += 4) {
-      u32 v0 = read_i(q), v1 = read_i(q + 1), v2 = read_i(q + 2), v3 = read_i(q + 3);
-      out_idx.push_back(v0); out_idx.push_back(v1); out_idx.push_back(v2);
-      out_idx.push_back(v0); out_idx.push_back(v2); out_idx.push_back(v3);
-    }
-    return;
-  }
-  if (mode == GL_LINE_LOOP_V && count >= 2) {
-    out_prim = TRT_GL_PRIM_LINE_STRIP;
-    for (u32 i = 0; i < count; ++i) out_idx.push_back(read_i(i));
-    out_idx.push_back(read_i(0));
-    return;
-  }
-  out_prim = TRT_GL_PRIM_TRIANGLES;
+  convert_group(group, count);
 }
 
 #include "gl_legacy.inc"
@@ -1791,6 +1909,7 @@ static void emit_array_draw(wgl_ctx* c, u32 mode, u8 indexed, u32 count,
   fill_sampler_and_ubo_state(c, *prog, cmd);
   cmd.rs = c->rs;
 
+  std::vector<gl_idx_segment> segments;
   if (!indexed) {
     u32 dprim = TRT_GL_PRIM_TRIANGLES;
     u32 dc = convert_nonindex_prim(mode, first, count, c->scratch_idx, dprim);
@@ -1825,7 +1944,13 @@ static void emit_array_draw(wgl_ctx* c, u32 mode, u8 indexed, u32 count,
     u32 dprim = mode;
     c->scratch_idx.clear();
     if (ib_bytes_ptr) {
-      convert_indexed_prim(mode, ib_bytes_ptr, idx_type, count, c->scratch_idx, dprim);
+      convert_indexed_prim(mode, ib_bytes_ptr, idx_type, count,
+                           c->primitive_restart, c->primitive_restart_index,
+                           c->scratch_idx, segments, dprim);
+    } else if (c->primitive_restart) {
+      // The host index buffer cannot express an arbitrary GL restart
+      // value, so a draw without readable indices must not proceed.
+      return;
     }
     cmd.prim_mode = dprim;
     if (!c->scratch_idx.empty()) {
@@ -1849,7 +1974,27 @@ static void emit_array_draw(wgl_ctx* c, u32 mode, u8 indexed, u32 count,
     }
   }
 
-  if (g_gl_hooks_set && g_gl_hooks.draw) g_gl_hooks.draw(&cmd, g_gl_hooks.user);
+  if (g_gl_hooks_set && g_gl_hooks.draw) {
+    if (segments.size() > 1) {
+      // Primitive restart: each group is a separate draw so strip/fan
+      // adjacency never crosses a restart index.
+      for (const auto& seg : segments) {
+        trt_gl_draw_cmd one = cmd;
+        one.prim_mode = seg.prim;
+        one.indexed = 1;
+        one.use_inline_idx = 1;
+        one.idx_type = GL_UNSIGNED_INT_V;
+        one.inline_idx = c->scratch_idx.data() + seg.first;
+        one.inline_idx_bytes = seg.count * 4u;
+        one.count = seg.count;
+        g_gl_hooks.draw(&one, g_gl_hooks.user);
+      }
+    } else if (c->primitive_restart && segments.empty()) {
+      // No primitive survived the restart split.
+    } else {
+      g_gl_hooks.draw(&cmd, g_gl_hooks.user);
+    }
+  }
 }
 
 // Forward declare WGL/GL functions so wglGetProcAddress can return them
@@ -2170,6 +2315,10 @@ static int gl_scalar_integer(wgl_ctx* c, u32 pname) {
     case GL_CURRENT_PROGRAM_V: return c ? (int)c->cur_prog : 0;
     case GL_VERTEX_ARRAY_BINDING_V: return c ? (int)c->cur_vao : 0;
     case GL_ARRAY_BUFFER_BINDING_V: return c ? (int)c->cur_vbo : 0;
+    case 0x8F36: return c ? (int)c->cur_copy_read : 0;   // GL_COPY_READ_BUFFER_BINDING
+    case 0x8F37: return c ? (int)c->cur_copy_write : 0;  // GL_COPY_WRITE_BUFFER_BINDING
+    case GL_PRIMITIVE_RESTART_INDEX_V:
+      return c ? (int)c->primitive_restart_index : 0;
     case GL_ELEMENT_ARRAY_BUFFER_BINDING_V:
       return c ? (int)get_cur_vao(c)->ibo : 0;
     case GL_FRAMEBUFFER_BINDING_V: return c ? (int)c->cur_draw_fbo : 0;
@@ -2274,6 +2423,7 @@ static void set_cap(wgl_ctx* c, u32 cap, bool en) {
     case GL_ALPHA_TEST_V: c->alpha_test_en = en; break;
     case GL_FOG_V: c->fog_en = en; break;
     case GL_FRAMEBUFFER_SRGB_V: c->rs.srgb_en = en ? 1 : 0; break;
+    case GL_PRIMITIVE_RESTART_V: c->primitive_restart = en; break;
     default: break;
   }
 }
@@ -2315,8 +2465,13 @@ u8 TRT_GUEST_ABI trt_glIsEnabled(u32 cap) {
     case GL_LIGHTING_V: return c->lighting_en ? 1 : 0;
     case GL_ALPHA_TEST_V: return c->alpha_test_en ? 1 : 0;
     case GL_FOG_V: return c->fog_en ? 1 : 0;
+    case GL_PRIMITIVE_RESTART_V: return c->primitive_restart ? 1 : 0;
     default: return 0;
   }
+}
+void TRT_GUEST_ABI trt_glPrimitiveRestartIndex(u32 index) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  if (wgl_ctx* c = cur_ctx()) c->primitive_restart_index = index;
 }
 
 void TRT_GUEST_ABI trt_glViewport(int x, int y, int w, int h) {
@@ -3409,6 +3564,7 @@ void TRT_GUEST_ABI trt_glBindTexture(u32 target, u32 texture) {
   if (target == GL_TEXTURE_CUBE_MAP_V) c->bound_tex_cube[u] = texture;
   else if (target == GL_TEXTURE_3D_V) c->bound_tex_3d[u] = texture;
   else if (target == GL_TEXTURE_2D_ARRAY_V) c->bound_tex_arr[u] = texture;
+  else if (target == GL_TEXTURE_2D_MULTISAMPLE_V) c->bound_tex_2d_ms[u] = texture;
   else c->bound_tex_2d[u] = texture;
 }
 
@@ -3575,6 +3731,7 @@ static void upload_tex_sub(wgl_ctx* c, u32 tid, u32 target, int level, int layer
   desc.target = tx.target; desc.fmt = tx.fmt;
   desc.w = tx.w; desc.h = tx.h; desc.depth = tx.depth;
   desc.mip_count = tx.mip_levels;
+  desc.samples = tx.samples;
   desc.sampler = gl_samp_to_desc(tx.samp, tx.fmt == TRT_GL_TEX_SRGBA8);
   if (upload_subrect) {
     desc.upload_x = (u32)std::max(0, xoff);
@@ -3598,8 +3755,34 @@ void TRT_GUEST_ABI trt_glTexImage2D(u32 target, int level, int internalfmt,
   if (!c) return;
   u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
   if (!tid) return;
+  c->share->texs[tid].samples = 1;
+  c->share->texs[tid].fixed_sample_locations = false;
   upload_tex_sub(c, tid, target, level, 0, (u32)internalfmt, w, h, 1, fmt, type,
                  pixels, false, 0, 0);
+}
+void TRT_GUEST_ABI trt_glTexImage2DMultisample(u32 target, int samples,
+                                               u32 internalfmt, int w, int h,
+                                               u8 fixed_sample_locations) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (target != GL_TEXTURE_2D_MULTISAMPLE_V) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  if (samples < 0 || w <= 0 || h <= 0) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
+  if (!tid) return;
+  auto& tx = c->share->texs[tid];
+  tx.samples = (u32)std::max(1, samples);
+  tx.fixed_sample_locations = fixed_sample_locations != 0;
+  tx.mip_levels = 1;
+  tx.level0_rgba.clear();
+  upload_tex_sub(c, tid, target, 0, 0, internalfmt, w, h, 1, GL_RGBA_V,
+                 GL_UNSIGNED_BYTE_V, nullptr, false, 0, 0);
 }
 void TRT_GUEST_ABI trt_glTexSubImage2D(u32 target, int level, int xoff, int yoff,
                                        int w, int h, u32 fmt, u32 type,
@@ -3629,8 +3812,32 @@ void TRT_GUEST_ABI trt_glTexStorage2D(u32 target, int levels, u32 internalfmt,
   if (!c) return;
   u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
   if (!tid) return;
+  c->share->texs[tid].samples = 1;
+  c->share->texs[tid].fixed_sample_locations = false;
   c->share->texs[tid].mip_levels = (u32)std::max(1, levels);
   upload_tex_sub(c, tid, target, 0, 0, internalfmt, w, h, 1, GL_RGBA_V,
+                 GL_UNSIGNED_BYTE_V, nullptr, false, 0, 0);
+}
+void TRT_GUEST_ABI trt_glTexStorage3D(u32 target, int levels, u32 internalfmt,
+                                      int w, int h, int d) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (target != GL_TEXTURE_3D_V && target != GL_TEXTURE_2D_ARRAY_V) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  if (levels <= 0 || w <= 0 || h <= 0 || d <= 0) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  u32 tid = bound_tex_for_target(c, target, c->active_tex_unit);
+  if (!tid) return;
+  auto& tx = c->share->texs[tid];
+  tx.samples = 1;
+  tx.fixed_sample_locations = false;
+  tx.mip_levels = (u32)levels;
+  upload_tex_sub(c, tid, target, 0, 0, internalfmt, w, h, d, GL_RGBA_V,
                  GL_UNSIGNED_BYTE_V, nullptr, false, 0, 0);
 }
 void TRT_GUEST_ABI trt_glCompressedTexImage2D(u32 target, int level, u32 internalfmt,
@@ -4013,7 +4220,12 @@ void TRT_GUEST_ABI trt_glGetTexLevelParameteriv(u32 target, int level,
   switch (pname) {
     case 0x1000: *params = (int)trt_texfmt_mip_dim(tx.w, lv); break;
     case 0x1001: *params = (int)trt_texfmt_mip_dim(tx.h, lv); break;
+    case 0x8071: *params = (int)tx.depth; break;  // GL_TEXTURE_DEPTH
     case 0x1003: *params = (int)tx.gl_internal_fmt; break;  // INTERNAL_FORMAT
+    case GL_TEXTURE_SAMPLES_V: *params = (int)tx.samples; break;
+    case GL_TEXTURE_FIXED_SAMPLE_LOCATIONS_V:
+      *params = tx.fixed_sample_locations ? 1 : 0;
+      break;
     case 0x86A1: *params = bb ? 1 : 0; break;  // TEXTURE_COMPRESSED
     case 0x86A0:  // TEXTURE_COMPRESSED_IMAGE_SIZE
       *params = bb ? (int)trt_texfmt_bc_mip_bytes(bb, tx.w, tx.h, lv) : 0;
@@ -4364,6 +4576,8 @@ void TRT_GUEST_ABI trt_glBindBuffer(u32 target, u32 buf) {
   else if (target == GL_UNIFORM_BUFFER_V) c->cur_ubo = buf;
   else if (target == GL_SHADER_STORAGE_BUFFER_V) c->cur_ssbo = buf;
   else if (target == GL_PIXEL_UNPACK_BUFFER_V) c->cur_pbo_unpack = buf;
+  else if (target == GL_COPY_READ_BUFFER_V) c->cur_copy_read = buf;
+  else if (target == GL_COPY_WRITE_BUFFER_V) c->cur_copy_write = buf;
 }
 void TRT_GUEST_ABI trt_glBindBufferBase(u32 target, u32 index, u32 buf) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
@@ -4430,6 +4644,73 @@ void TRT_GUEST_ABI trt_glBufferSubData(u32 target, i64 offset, i64 size, const v
   if (!b || offset > (i64)b->data.size() || size > (i64)b->data.size() - offset) return;
   memcpy(b->data.data() + offset, data, (size_t)size);
   b->dirty = true;
+}
+static bool gl_buffer_target_valid(u32 target) {
+  return target == GL_ARRAY_BUFFER_V || target == GL_ELEMENT_ARRAY_BUFFER_V ||
+         target == GL_UNIFORM_BUFFER_V || target == GL_SHADER_STORAGE_BUFFER_V ||
+         target == GL_PIXEL_UNPACK_BUFFER_V ||
+         target == GL_COPY_READ_BUFFER_V || target == GL_COPY_WRITE_BUFFER_V;
+}
+void TRT_GUEST_ABI trt_glCopyBufferSubData(u32 read_target, u32 write_target,
+                                           i64 read_offset, i64 write_offset,
+                                           i64 size) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (!gl_buffer_target_valid(read_target) ||
+      !gl_buffer_target_valid(write_target)) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  if (read_offset < 0 || write_offset < 0 || size < 0) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  u32 rb = 0, wb = 0;
+  get_target_buf(c, read_target, &rb);
+  get_target_buf(c, write_target, &wb);
+  if (!rb || !wb) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  auto rit = c->share->bufs.find(rb);
+  auto wit = c->share->bufs.find(wb);
+  if (rit == c->share->bufs.end() || wit == c->share->bufs.end()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  gl_buf_obj& src = rit->second;
+  gl_buf_obj& dst = wit->second;
+  if (src.mapped || dst.mapped) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  if (read_offset > (i64)src.data.size() ||
+      size > (i64)src.data.size() - read_offset ||
+      write_offset > (i64)dst.data.size() ||
+      size > (i64)dst.data.size() - write_offset) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  if (size == 0) return;
+  // Overlapping source/destination ranges are defined: copy through a
+  // temporary so a same-buffer self-copy behaves like the GL spec.
+  if (rb == wb && read_offset - write_offset < size &&
+      write_offset - read_offset < size) {
+    std::vector<u8> tmp;
+    try {
+      tmp.resize((size_t)size);
+    } catch (const std::bad_alloc&) {
+      set_gl_err(c, GL_OUT_OF_MEMORY_V);
+      return;
+    }
+    memcpy(tmp.data(), src.data.data() + read_offset, (size_t)size);
+    memcpy(dst.data.data() + write_offset, tmp.data(), (size_t)size);
+  } else {
+    memmove(dst.data.data() + write_offset, src.data.data() + read_offset,
+            (size_t)size);
+  }
+  dst.dirty = true;
 }
 static size_t gl_clear_elem_size(u32 format, u32 type) {
   size_t comps = 1;
@@ -4846,6 +5127,78 @@ void TRT_GUEST_ABI trt_glUseProgram(u32 prog) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   if (wgl_ctx* c = cur_ctx()) c->cur_prog = prog;
 }
+void TRT_GUEST_ABI trt_glTransformFeedbackVaryings(u32 prog, int count,
+                                                   const char* const* varyings,
+                                                   u32 buffer_mode) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto it = c->share->progs.find(prog);
+  if (it == c->share->progs.end()) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  if (count < 0 || (count > 0 && !varyings)) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  if (buffer_mode != GL_INTERLEAVED_ATTRIBS_V &&
+      buffer_mode != GL_SEPARATE_ATTRIBS_V) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  if (buffer_mode == GL_SEPARATE_ATTRIBS_V &&
+      count > (int)GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS_V) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  gl_prog_obj& p = it->second;
+  p.tfb_varyings.clear();
+  for (int i = 0; i < count; ++i)
+    p.tfb_varyings.emplace_back(varyings[i] ? varyings[i] : "");
+  p.tfb_buffer_mode = buffer_mode;
+}
+void TRT_GUEST_ABI trt_glBeginTransformFeedback(u32 primitive_mode) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (primitive_mode != GL_POINTS_V && primitive_mode != GL_LINES_V &&
+      primitive_mode != GL_TRIANGLES_V) {
+    set_gl_err(c, GL_INVALID_ENUM_V);
+    return;
+  }
+  if (c->in_transform_feedback) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  auto it = c->share->progs.find(c->cur_prog);
+  if (c->cur_prog == 0 || it == c->share->progs.end() || !it->second.linked ||
+      it->second.tfb_varyings.empty()) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  c->in_transform_feedback = true;
+  c->tfb_primitive_mode = primitive_mode;
+  static bool capture_logged = false;
+  if (!capture_logged) {
+    capture_logged = true;
+    opengl_log(
+        "opengl32: transform feedback capture is unsupported by the D3D11 "
+        "backend; stream-out results stay empty (state tracked, draw "
+        "submission continues)");
+  }
+}
+void TRT_GUEST_ABI trt_glEndTransformFeedback(void) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  if (!c->in_transform_feedback) {
+    set_gl_err(c, GL_INVALID_OPERATION_V);
+    return;
+  }
+  c->in_transform_feedback = false;
+  c->tfb_primitive_mode = 0;
+}
 void TRT_GUEST_ABI trt_glGetProgramiv(u32 prog, u32 pname, int* params) {
   if (!params) return;
   std::lock_guard<std::mutex> lk(g_gl_mu);
@@ -4861,6 +5214,10 @@ void TRT_GUEST_ABI trt_glGetProgramiv(u32 prog, u32 pname, int* params) {
   else if (pname == GL_ACTIVE_UNIFORMS_V) *params = (int)p.uniforms.size();
   else if (pname == GL_ACTIVE_ATTRIBUTES_V) *params = (int)p.vs_res.inputs.size();
   else if (pname == GL_ACTIVE_UNIFORM_BLOCKS_V) *params = (int)p.ubos.size();
+  else if (pname == GL_TRANSFORM_FEEDBACK_BUFFER_MODE_V)
+    *params = (int)p.tfb_buffer_mode;
+  else if (pname == GL_TRANSFORM_FEEDBACK_VARYINGS_V)
+    *params = (int)p.tfb_varyings.size();
   else if (pname == GL_ACTIVE_UNIFORM_MAX_LENGTH_V || pname == GL_ACTIVE_ATTRIBUTE_MAX_LENGTH_V) *params = 128;
   else *params = 0;
 }
@@ -4997,6 +5354,76 @@ void TRT_GUEST_ABI trt_glUniformBlockBinding(u32 prog, u32 idx, u32 binding) {
   if (!c || !c->share->progs.count(prog)) return;
   auto& ubs = c->share->progs[prog].ubos;
   if (idx < ubs.size()) ubs[idx].block_binding = binding;
+}
+void TRT_GUEST_ABI trt_glGetActiveUniformBlockiv(u32 prog, u32 idx, u32 pname,
+                                                 int* params) {
+  if (!params) return;
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) { *params = 0; return; }
+  auto pit = c->share->progs.find(prog);
+  if (pit == c->share->progs.end()) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  const auto& ubs = pit->second.ubos;
+  if (idx >= ubs.size()) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  const gl_prog_ubo& ub = ubs[idx];
+  switch (pname) {
+    case GL_UNIFORM_BLOCK_BINDING_V: *params = (int)ub.block_binding; break;
+    case GL_UNIFORM_BLOCK_DATA_SIZE_V: *params = (int)ub.size_bytes; break;
+    case GL_UNIFORM_BLOCK_NAME_LENGTH_V:
+      *params = (int)ub.name.size() + 1;
+      break;
+    case GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS_V:
+      *params = (int)ub.active_uniforms;
+      break;
+    case GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES_V:
+      // The compiler folds block members into a cbuffer but does not
+      // publish standalone program-uniform indices for them, so there
+      // are no valid indices to report.
+      *params = 0;
+      break;
+    case GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER_V:
+      *params = ub.vs_ref ? 1 : 0;
+      break;
+    case GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER_V:
+      *params = ub.ps_ref ? 1 : 0;
+      break;
+    case GL_UNIFORM_BLOCK_REFERENCED_BY_COMPUTE_SHADER_V:
+      *params = ub.cs_ref ? 1 : 0;
+      break;
+    default: set_gl_err(c, GL_INVALID_ENUM_V); *params = 0; break;
+  }
+}
+void TRT_GUEST_ABI trt_glGetActiveUniformBlockName(u32 prog, u32 idx,
+                                                   int buf_sz, int* len,
+                                                   char* name) {
+  std::lock_guard<std::mutex> lk(g_gl_mu);
+  wgl_ctx* c = cur_ctx();
+  if (!c) return;
+  auto pit = c->share->progs.find(prog);
+  if (pit == c->share->progs.end()) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  const auto& ubs = pit->second.ubos;
+  if (idx >= ubs.size() || buf_sz < 0) {
+    set_gl_err(c, GL_INVALID_VALUE_V);
+    return;
+  }
+  const std::string& nm = ubs[idx].name;
+  int cp = (buf_sz > 0)
+               ? (int)std::min<size_t>(nm.size(), (size_t)(buf_sz - 1))
+               : 0;
+  if (name && buf_sz > 0) {
+    memcpy(name, nm.data(), (size_t)cp);
+    name[cp] = 0;
+  }
+  if (len) *len = cp;
 }
 
 static void set_unif_bytes(int loc, const void* data, u32 bytes) {
@@ -5709,6 +6136,7 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glEnable", (void*)&trt_glEnable},
     {"glDisable", (void*)&trt_glDisable},
     {"glIsEnabled", (void*)&trt_glIsEnabled},
+    {"glPrimitiveRestartIndex", (void*)&trt_glPrimitiveRestartIndex},
     {"glViewport", (void*)&trt_glViewport},
     {"glScissor", (void*)&trt_glScissor},
     {"glDepthRange", (void*)&trt_glDepthRange},
@@ -6009,7 +6437,9 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glTexSubImage1D", (void*)&trt_glTexSubImage1D},
     {"glTexSubImage2D", (void*)&trt_glTexSubImage2D},
     {"glTexImage1D", (void*)&trt_glTexImage1D},
+    {"glTexImage2DMultisample", (void*)&trt_glTexImage2DMultisample},
     {"glTexStorage2D", (void*)&trt_glTexStorage2D},
+    {"glTexStorage3D", (void*)&trt_glTexStorage3D},
     {"glCompressedTexImage2D", (void*)&trt_glCompressedTexImage2D},
     {"glCompressedTexImage2DARB", (void*)&trt_glCompressedTexImage2D},
     {"glCompressedTexSubImage2D", (void*)&trt_glCompressedTexSubImage2D},
@@ -6074,6 +6504,7 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glBufferDataARB", (void*)&trt_glBufferData},
     {"glBufferSubData", (void*)&trt_glBufferSubData},
     {"glBufferSubDataARB", (void*)&trt_glBufferSubData},
+    {"glCopyBufferSubData", (void*)&trt_glCopyBufferSubData},
     {"glClearBufferSubData", (void*)&trt_glClearBufferSubData},
     {"glGetBufferSubData", (void*)&trt_glGetBufferSubData},
     {"glMapBuffer", (void*)&trt_glMapBuffer},
@@ -6151,6 +6582,11 @@ const gl_proc_entry k_all_gl_procs[] = {
     {"glGetActiveAttrib", (void*)&trt_glGetActiveAttrib},
     {"glGetUniformBlockIndex", (void*)&trt_glGetUniformBlockIndex},
     {"glUniformBlockBinding", (void*)&trt_glUniformBlockBinding},
+    {"glGetActiveUniformBlockiv", (void*)&trt_glGetActiveUniformBlockiv},
+    {"glGetActiveUniformBlockName", (void*)&trt_glGetActiveUniformBlockName},
+    {"glTransformFeedbackVaryings", (void*)&trt_glTransformFeedbackVaryings},
+    {"glBeginTransformFeedback", (void*)&trt_glBeginTransformFeedback},
+    {"glEndTransformFeedback", (void*)&trt_glEndTransformFeedback},
 
     {"glUniform1i", (void*)&trt_glUniform1i},
     {"glUniform1iARB", (void*)&trt_glUniform1i},

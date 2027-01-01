@@ -1385,6 +1385,7 @@ bool glsl_compiler::parse_top_level() {
       if (q_uniform) {
         int bslot = (explicit_binding >= 0) ? explicit_binding : next_ubo_slot++;
         u32 ubo_sz = 0;
+        u32 members = 0;
         std::string body;
         while (cur().type != TK_EOF && !at("}")) {
           while (is_decl_qualifier(cur().text)) next();
@@ -1404,6 +1405,7 @@ bool glsl_compiler::parse_top_level() {
             sym_types[fn] = fk;
             hlsl_cbuffer_alloc(ubo_sz, fk, arr);
             body += "  " + std::string(hlsl_type_str(fk)) + " " + fn + arr_sfx + ";\n";
+            ++members;
             if (!match(",")) break;
           }
           match(";");
@@ -1419,7 +1421,8 @@ bool glsl_compiler::parse_top_level() {
         snprintf(hdr, sizeof(hdr), "cbuffer %s : register(b%d) {\n",
                  bname.c_str(), bslot + 1);
         globals_hlsl += hdr + body + "};\n";
-        res.ubos.push_back({bname, inst, (u32)bslot, (ubo_sz + 15u) & ~15u});
+        res.ubos.push_back({bname, inst, (u32)bslot,
+                            (ubo_sz + 15u) & ~15u, members});
       } else {
         // Varying / storage block
         while (cur().type != TK_EOF && !at("}")) next();

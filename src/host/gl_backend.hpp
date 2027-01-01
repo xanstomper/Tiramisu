@@ -431,9 +431,11 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
                            u32 bytes, u32 mip, u32 layer, u32, void*) {
   if (!g_glrt.initialized || !g_glrt.dev || !desc || !desc->w || !desc->h) return 0;
   auto& tr = g_glrt.texs[gl_tex];
+  const u32 samples = desc->samples > 1 ? desc->samples : 1;
   const bool need_recreate = (!tr.tex2d && !tr.tex3d) ||
       tr.desc.w != desc->w || tr.desc.h != desc->h ||
-      tr.desc.fmt != desc->fmt || tr.desc.target != desc->target;
+      tr.desc.fmt != desc->fmt || tr.desc.target != desc->target ||
+      (tr.desc.samples > 1 ? tr.desc.samples : 1) != samples;
   if (need_recreate) {
     free_tex_rec(tr);
     tr.desc = *desc;
@@ -458,21 +460,27 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
     } else {
       D3D11_TEXTURE2D_DESC td{};
       td.Width = desc->w; td.Height = desc->h;
-      td.MipLevels = std::max(1u, desc->mip_count);
-      td.ArraySize = (desc->target == TRT_GL_TARGET_CUBE) ? 6u : 1u;
+      td.MipLevels = (samples > 1) ? 1u : std::max(1u, desc->mip_count);
+      td.ArraySize = (desc->target == TRT_GL_TARGET_CUBE)
+                         ? 6u
+                         : ((desc->target == TRT_GL_TARGET_2D_ARRAY)
+                                ? std::max(1u, desc->depth)
+                                : 1u);
       td.Format = res_fmt;
-      td.SampleDesc.Count = 1;
+      td.SampleDesc.Count = samples;
       td.Usage = D3D11_USAGE_DEFAULT;
       td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       if (is_ds) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
       else if (!is_bc) {
         td.BindFlags |= D3D11_BIND_RENDER_TARGET;
-        if (desc->fmt == TRT_GL_TEX_RGBA8 && td.MipLevels > 1) {
+        if (desc->fmt == TRT_GL_TEX_RGBA8 && td.MipLevels > 1 &&
+            samples == 1) {
           td.MiscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
         }
         if (desc->fmt == TRT_GL_TEX_RGBA8 || desc->fmt == TRT_GL_TEX_RGBA16F ||
             desc->fmt == TRT_GL_TEX_RGBA32F || desc->fmt == TRT_GL_TEX_R32F) {
-          if (desc->target != TRT_GL_TARGET_CUBE && td.MipLevels == 1) {
+          if (desc->target != TRT_GL_TARGET_CUBE && td.MipLevels == 1 &&
+              samples == 1) {
             td.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
           }
         }
@@ -482,10 +490,19 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
 
       D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
       sd.Format = is_ds ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS : fmt;
-      sd.ViewDimension = (desc->target == TRT_GL_TARGET_CUBE)
-                             ? D3D11_SRV_DIMENSION_TEXTURECUBE
-                             : D3D11_SRV_DIMENSION_TEXTURE2D;
-      sd.Texture2D.MipLevels = td.MipLevels;
+      if (samples > 1) {
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+      } else if (desc->target == TRT_GL_TARGET_CUBE) {
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+        sd.TextureCube.MipLevels = td.MipLevels;
+      } else if (desc->target == TRT_GL_TARGET_2D_ARRAY) {
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        sd.Texture2DArray.MipLevels = td.MipLevels;
+        sd.Texture2DArray.ArraySize = td.ArraySize;
+      } else {
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = td.MipLevels;
+      }
       g_glrt.dev->CreateShaderResourceView(tr.tex2d, &sd, &tr.srv);
       if (is_srgb) {
         sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -494,17 +511,23 @@ inline u32 hk_sync_texture(u32 gl_tex, const trt_gl_tex_desc* desc, const void* 
       if (is_ds) {
         D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
         dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        dd.ViewDimension = (samples > 1)
+                               ? D3D11_DSV_DIMENSION_TEXTURE2DMS
+                               : D3D11_DSV_DIMENSION_TEXTURE2D;
         g_glrt.dev->CreateDepthStencilView(tr.tex2d, &dd, &tr.dsv);
       } else if (td.BindFlags & D3D11_BIND_RENDER_TARGET) {
         if (is_srgb) {
           D3D11_RENDER_TARGET_VIEW_DESC rd{};
           rd.Format = fmt;
-          rd.ViewDimension = (desc->target == TRT_GL_TARGET_CUBE)
-                                 ? D3D11_RTV_DIMENSION_TEXTURE2DARRAY
-                                 : D3D11_RTV_DIMENSION_TEXTURE2D;
-          if (desc->target == TRT_GL_TARGET_CUBE) {
-            rd.Texture2DArray.ArraySize = 6;
+          if (samples > 1) {
+            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+          } else if (desc->target == TRT_GL_TARGET_CUBE ||
+                     desc->target == TRT_GL_TARGET_2D_ARRAY) {
+            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+            rd.Texture2DArray.ArraySize =
+                (desc->target == TRT_GL_TARGET_CUBE) ? 6u : td.ArraySize;
+          } else {
+            rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
           }
           g_glrt.dev->CreateRenderTargetView(tr.tex2d, &rd, &tr.rtv);
         } else {
@@ -603,6 +626,27 @@ inline bool transfer_pixels(u32 fbo, int x, int y, int w, int h, void* out, cons
   if (!tex) return false;
   D3D11_TEXTURE2D_DESC td{};
   tex->GetDesc(&td);
+  // A multisampled surface must be resolved into a single-sample
+  // resource before CopySubresourceRegion/Map. Reads resolve through a
+  // temporary; writes to an MSAA destination are not representable.
+  if (td.SampleDesc.Count > 1) {
+    if (!out) { tex->Release(); return false; }
+    D3D11_TEXTURE2D_DESC rd = td;
+    rd.SampleDesc = {1, 0};
+    rd.Usage = D3D11_USAGE_DEFAULT;
+    rd.BindFlags = 0;
+    rd.CPUAccessFlags = 0;
+    rd.MiscFlags = 0;
+    ID3D11Texture2D* resolved = nullptr;
+    if (FAILED(g_glrt.dev->CreateTexture2D(&rd, nullptr, &resolved))) {
+      tex->Release();
+      return false;
+    }
+    g_glrt.ctx->ResolveSubresource(resolved, 0, tex, 0, td.Format);
+    tex->Release();
+    tex = resolved;
+    tex->GetDesc(&td);
+  }
   u32 top = 0;
   const bool bgra = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
                     td.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;

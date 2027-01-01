@@ -2,6 +2,19 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **OpenGL 3.0–3.3 core gap closure:** registered `glTexImage2DMultisample`
+  (sample count reaches the host texture descriptor, FBO attach and blit
+  resolve), `glTexStorage3D` (immutable 3D / 2D-array storage),
+  `glCopyBufferSubData` (COPY_READ/COPY_WRITE and any bound buffer target,
+  overlap-safe), `glGetActiveUniformBlockiv` / `glGetActiveUniformBlockName`
+  (binding, data size, name length, member count, stage references from the
+  GLSL UBO reflection), `glPrimitiveRestartIndex` (restart splits indexed
+  strips/fans into separate host draws), and
+  `glTransformFeedbackVaryings` / `glBeginTransformFeedback` /
+  `glEndTransformFeedback` (varying and Begin/End state tracked; stream-out
+  capture is a named, one-time-logged no-op because the D3D11 hooks have no
+  SO stage). These unlock Godot 3 GLES3, Love2D, Heaps and Cocos2d-x titles
+  that probe the core entry points.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

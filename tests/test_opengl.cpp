@@ -128,6 +128,10 @@ struct gl_obs {
   u8 bgra_px[4] = {};
   u32 last_tex_fmt = 0;
   u32 last_tex_bytes = 0;
+  u32 last_tex_target = 0;
+  u32 last_tex_depth = 0;
+  u32 last_tex_mips = 0;
+  u32 last_tex_samples = 0;
   u32 last_upload_x = 0, last_upload_y = 0;
   u32 last_upload_w = 0, last_upload_h = 0;
   int fbo_syncs = 0;
@@ -171,6 +175,10 @@ u32 ob_sync_tex(u32, const trt_gl_tex_desc* d, const void* data, u32 bytes,
     g_obs.last_tex_h = d->h;
     g_obs.last_tex_fmt = d->fmt;
     g_obs.last_tex_bytes = bytes;
+    g_obs.last_tex_target = d->target;
+    g_obs.last_tex_depth = d->depth;
+    g_obs.last_tex_mips = d->mip_count;
+    g_obs.last_tex_samples = d->samples;
     g_obs.last_upload_x = d->upload_x;
     g_obs.last_upload_y = d->upload_y;
     g_obs.last_upload_w = d->upload_w;
@@ -652,6 +660,233 @@ int main(int argc, char** argv) {
     draw_el_i(4, 3, 0x1401u /*GL_UNSIGNED_BYTE*/, idx8, 5);
     CHECK(g_obs.last_indexed == 1 && g_obs.last_inst == 5 && g_obs.last_count == 3,
           "glDrawElementsInstanced + UBYTE->UINT conversion works");
+
+    // GL 3.0-3.3 core entry points: MSAA texture, immutable 3D storage,
+    // buffer range copy, UBO reflection, primitive restart, transform
+    // feedback state tracking.
+    {
+      using p_gentex = void(TRT_GUEST_ABI*)(int, u32*);
+      using p_bindtex = void(TRT_GUEST_ABI*)(u32, u32);
+      using p_texms = void(TRT_GUEST_ABI*)(u32, int, u32, int, int, u8);
+      using p_texstorage3d = void(TRT_GUEST_ABI*)(u32, int, u32, int, int, int);
+      using p_texlev_i = void(TRT_GUEST_ABI*)(u32, int, u32, int*);
+      using p_genbuf = void(TRT_GUEST_ABI*)(int, u32*);
+      using p_bindbuf = void(TRT_GUEST_ABI*)(u32, u32);
+      using p_bufdata = void(TRT_GUEST_ABI*)(u32, i64, const void*, u32);
+      using p_copysub = void(TRT_GUEST_ABI*)(u32, u32, i64, i64, i64);
+      using p_getbufsub = void(TRT_GUEST_ABI*)(u32, i64, i64, void*);
+      using p_getint = void(TRT_GUEST_ABI*)(u32, int*);
+      using p_ubidx = u32(TRT_GUEST_ABI*)(u32, const char*);
+      using p_ubiv = void(TRT_GUEST_ABI*)(u32, u32, u32, int*);
+      using p_ubname = void(TRT_GUEST_ABI*)(u32, u32, int, int*, char*);
+      using p_ubbind = void(TRT_GUEST_ABI*)(u32, u32, u32);
+      using p_primrestart = void(TRT_GUEST_ABI*)(u32);
+      using p_enable = void(TRT_GUEST_ABI*)(u32);
+      using p_drawel = void(TRT_GUEST_ABI*)(u32, int, u32, const void*);
+      using p_tfbvary = void(TRT_GUEST_ABI*)(u32, int, const char* const*, u32);
+      using p_tfbbegin = void(TRT_GUEST_ABI*)(u32);
+      using p_tfbend = void(TRT_GUEST_ABI*)();
+      using p_getpr = void(TRT_GUEST_ABI*)(u32, u32, int*);
+      using p_geterr = u32(TRT_GUEST_ABI*)();
+
+      auto texms = (p_texms)gpa("glTexImage2DMultisample");
+      auto storage3d = (p_texstorage3d)gpa("glTexStorage3D");
+      auto gen_tex = (p_gentex)gpa("glGenTextures");
+      auto bind_tex = (p_bindtex)gpa("glBindTexture");
+      auto tex_level_i = (p_texlev_i)gpa("glGetTexLevelParameteriv");
+      auto gen_buf = (p_genbuf)gpa("glGenBuffers");
+      auto bind_buf = (p_bindbuf)gpa("glBindBuffer");
+      auto buf_data = (p_bufdata)gpa("glBufferData");
+      auto copy_sub = (p_copysub)gpa("glCopyBufferSubData");
+      auto get_buf_sub = (p_getbufsub)gpa("glGetBufferSubData");
+      auto get_int = (p_getint)gpa("glGetIntegerv");
+      auto ub_idx = (p_ubidx)gpa("glGetUniformBlockIndex");
+      auto ub_iv = (p_ubiv)gpa("glGetActiveUniformBlockiv");
+      auto ub_name = (p_ubname)gpa("glGetActiveUniformBlockName");
+      auto ub_bind = (p_ubbind)gpa("glUniformBlockBinding");
+      auto prim_restart = (p_primrestart)gpa("glPrimitiveRestartIndex");
+      auto enable_fn = (p_enable)gpa("glEnable");
+      auto disable_fn = (p_enable)gpa("glDisable");
+      auto draw_el = (p_drawel)gpa("glDrawElements");
+      auto tfb_vary = (p_tfbvary)gpa("glTransformFeedbackVaryings");
+      auto tfb_begin = (p_tfbbegin)gpa("glBeginTransformFeedback");
+      auto tfb_end = (p_tfbend)gpa("glEndTransformFeedback");
+      auto get_pr = (p_getpr)gpa("glGetProgramiv");
+      auto err = (p_geterr)gpa("glGetError");
+      CHECK(texms && storage3d && gen_tex && bind_tex && tex_level_i &&
+                gen_buf && bind_buf && buf_data && copy_sub && get_buf_sub &&
+                get_int && ub_idx && ub_iv && ub_name && ub_bind &&
+                prim_restart && enable_fn && draw_el && tfb_vary && tfb_begin &&
+                tfb_end && get_pr && err,
+            "GL 3.0-3.3 core entry points resolve");
+      (void)err();
+
+      // glTexImage2DMultisample: sample count reaches the host descriptor
+      // and level queries.
+      u32 ms_tex = 0;
+      gen_tex(1, &ms_tex);
+      bind_tex(0x9100u, ms_tex);  // GL_TEXTURE_2D_MULTISAMPLE
+      texms(0x9100u, 4, 0x8058u, 8, 6, 1);
+      int ms_samples = 0, ms_fixed = 0;
+      tex_level_i(0x9100u, 0, 0x9106u, &ms_samples);
+      tex_level_i(0x9100u, 0, 0x9107u, &ms_fixed);
+      CHECK(err() == 0 && g_obs.last_tex_w == 8 && g_obs.last_tex_h == 6 &&
+                g_obs.last_tex_samples == 4 && ms_samples == 4 &&
+                ms_fixed == 1,
+            "glTexImage2DMultisample records 4x MSAA storage");
+      texms(0x0DE1u, 4, 0x8058u, 4, 4, 0);
+      CHECK(err() == 0x500, "glTexImage2DMultisample rejects a non-MSAA target");
+
+      // glTexStorage3D: 3D and 2D-array allocation carries depth/layers.
+      u32 tex3d = 0;
+      gen_tex(1, &tex3d);
+      bind_tex(0x806Fu, tex3d);
+      storage3d(0x806Fu, 1, 0x8058u, 4, 5, 6);
+      int depth = 0;
+      tex_level_i(0x806Fu, 0, 0x8071u, &depth);
+      CHECK(err() == 0 && g_obs.last_tex_target == TRT_GL_TARGET_3D &&
+                g_obs.last_tex_w == 4 && g_obs.last_tex_h == 5 &&
+                g_obs.last_tex_depth == 6 && depth == 6,
+            "glTexStorage3D allocates 3D storage with depth");
+      u32 tex_arr = 0;
+      gen_tex(1, &tex_arr);
+      bind_tex(0x8C1Au, tex_arr);
+      storage3d(0x8C1Au, 1, 0x8058u, 2, 3, 4);
+      tex_level_i(0x8C1Au, 0, 0x8071u, &depth);
+      CHECK(err() == 0 && g_obs.last_tex_target == TRT_GL_TARGET_2D_ARRAY &&
+                g_obs.last_tex_depth == 4 && depth == 4,
+            "glTexStorage3D allocates 2D-array layers");
+      storage3d(0x0DE1u, 1, 0x8058u, 1, 1, 1);
+      CHECK(err() == 0x500, "glTexStorage3D rejects a non-3D target");
+
+      // glCopyBufferSubData: byte-range copy through COPY_READ/WRITE,
+      // including overlapping self-copy semantics.
+      u32 bufs[2] = {};
+      gen_buf(2, bufs);
+      const u8 src_bytes[16] = {0, 1, 2, 3, 4, 5, 6, 7,
+                                8, 9, 10, 11, 12, 13, 14, 15};
+      bind_buf(0x8F36u, bufs[0]);  // GL_COPY_READ_BUFFER
+      buf_data(0x8F36u, (i64)sizeof(src_bytes), src_bytes, 0x88E4u);
+      bind_buf(0x8F37u, bufs[1]);  // GL_COPY_WRITE_BUFFER
+      buf_data(0x8F37u, 16, nullptr, 0x88E4u);
+      copy_sub(0x8F36u, 0x8F37u, 4, 0, 8);
+      u8 copied[8] = {};
+      get_buf_sub(0x8F37u, 0, 8, copied);
+      CHECK(err() == 0 && !memcmp(copied, src_bytes + 4, 8),
+            "glCopyBufferSubData copies the requested byte range");
+      copy_sub(0x8F36u, 0x8F36u, 0, 2, 8);
+      u8 overlap[16] = {};
+      get_buf_sub(0x8F36u, 0, 16, overlap);
+      CHECK(err() == 0 && !memcmp(overlap + 2, src_bytes, 8),
+            "glCopyBufferSubData overlapping self-copy uses temp semantics");
+      copy_sub(0x8F36u, 0x8F37u, -1, 0, 1);
+      CHECK(err() == 0x501, "glCopyBufferSubData rejects a negative offset");
+      copy_sub(0x8F36u, 0x8F37u, 0, 0, 17);
+      CHECK(err() == 0x501, "glCopyBufferSubData rejects an out-of-range size");
+      copy_sub(0x0DE1u, 0x8F37u, 0, 0, 1);
+      CHECK(err() == 0x500, "glCopyBufferSubData rejects a non-buffer target");
+      bind_buf(0x8F36u, 0);
+      copy_sub(0x8F36u, 0x8F37u, 0, 0, 1);
+      CHECK(err() == 0x502, "glCopyBufferSubData rejects an unbound source");
+
+      // UBO reflection: name, binding, data size, stage references.
+      const char* vs_ubo =
+          "#version 330 core\n"
+          "layout(std140) uniform Params { mat4 mvp; vec4 tint; };\n"
+          "layout(location=0) in vec2 p;\n"
+          "void main(){ gl_Position = mvp * vec4(p, 0.0, 1.0) + tint; }\n";
+      const char* ps_ubo =
+          "#version 330 core\n"
+          "layout(std140) uniform Params { mat4 mvp; vec4 tint; };\n"
+          "out vec4 c;\n"
+          "void main(){ c = tint + vec4(mvp[0][0]); }\n";
+      u32 uvs = cr_sh(0x8B31u), ups = cr_sh(0x8B30u), upr = mk_prog();
+      sh_src(uvs, 1, &vs_ubo, nullptr);
+      cmp_sh(uvs);
+      sh_src(ups, 1, &ps_ubo, nullptr);
+      cmp_sh(ups);
+      attach_sh(upr, uvs);
+      attach_sh(upr, ups);
+      link_pr(upr);
+      u32 block = ub_idx(upr, "Params");
+      int blk_binding = -1, blk_size = 0, blk_name_len = 0, blk_uniforms = 0;
+      int blk_vs = 0, blk_ps = 0;
+      ub_iv(upr, block, 0x8A3Fu, &blk_binding);
+      ub_iv(upr, block, 0x8A40u, &blk_size);
+      ub_iv(upr, block, 0x8A41u, &blk_name_len);
+      ub_iv(upr, block, 0x8A42u, &blk_uniforms);
+      ub_iv(upr, block, 0x8A44u, &blk_vs);
+      ub_iv(upr, block, 0x8A46u, &blk_ps);
+      char blk_name[32] = {};
+      int blk_copied = 0;
+      ub_name(upr, block, (int)sizeof(blk_name), &blk_copied, blk_name);
+      CHECK(err() == 0 && block != 0xFFFFFFFFu &&
+                blk_binding == 0 && blk_size >= 80 && blk_name_len == 7 &&
+                blk_uniforms == 2 && blk_vs == 1 && blk_ps == 1 &&
+                blk_copied == 6 && !strcmp(blk_name, "Params"),
+            "glGetActiveUniformBlockiv/Name expose the linked UBO block");
+      ub_bind(upr, block, 3);
+      ub_iv(upr, block, 0x8A3Fu, &blk_binding);
+      CHECK(err() == 0 && blk_binding == 3,
+            "glUniformBlockBinding updates the queried block binding");
+      ub_iv(upr, block + 1, 0x8A3Fu, &blk_binding);
+      CHECK(err() == 0x501,
+            "glGetActiveUniformBlockiv rejects an out-of-range block");
+
+      // Primitive restart: a strip split by the restart index becomes two
+      // host draws with no triangles crossing the split.
+      const char* vs_pr =
+          "#version 330 core\n"
+          "layout(location=0) in vec2 p;\n"
+          "void main(){ gl_Position = vec4(p, 0.0, 1.0); }\n";
+      const char* ps_pr =
+          "#version 330 core\n"
+          "out vec4 c;\n"
+          "void main(){ c = vec4(1.0); }\n";
+      u32 pvs = cr_sh(0x8B31u), pps = cr_sh(0x8B30u), ppr = mk_prog();
+      sh_src(pvs, 1, &vs_pr, nullptr);
+      cmp_sh(pvs);
+      sh_src(pps, 1, &ps_pr, nullptr);
+      cmp_sh(pps);
+      attach_sh(ppr, pvs);
+      attach_sh(ppr, pps);
+      link_pr(ppr);
+      use_pr(ppr);
+      prim_restart(0xFFFFu);
+      int restart_idx = -1;
+      get_int(0x8F9Eu, &restart_idx);
+      enable_fn(0x8F9Du);  // GL_PRIMITIVE_RESTART
+      const u16 strip_idx[7] = {0, 1, 2, 0xFFFF, 3, 4, 5};
+      const int draws_before = g_obs.draws;
+      draw_el(0x0005u, 7, 0x1403u, strip_idx);  // GL_TRIANGLE_STRIP, USHORT
+      disable_fn(0x8F9Du);
+      CHECK(err() == 0 && restart_idx == 0xFFFF &&
+                g_obs.draws == draws_before + 2 &&
+                g_obs.last_count == 3 &&
+                g_obs.last_prim == TRT_GL_PRIM_TRIANGLE_STRIP,
+            "glPrimitiveRestartIndex splits an indexed strip into two draws");
+
+      // Transform feedback: varying declarations and Begin/End state are
+      // tracked; capture is a visible no-op on the D3D11 backend.
+      const char* varyings[] = {"gl_Position"};
+      tfb_vary(ppr, 1, varyings, 0x8C8Cu);
+      int varyings_count = 0, tfb_mode = 0;
+      get_pr(ppr, 0x8C83u, &varyings_count);
+      get_pr(ppr, 0x8C7Fu, &tfb_mode);
+      CHECK(err() == 0 && varyings_count == 1 && tfb_mode == 0x8C8Cu,
+            "glTransformFeedbackVaryings records program varying state");
+      (void)err();
+      tfb_end();
+      CHECK(err() == 0x502, "glEndTransformFeedback without Begin errors");
+      tfb_begin(0x0006u);  // GL_TRIANGLE_FAN is not a valid TFB mode
+      CHECK(err() == 0x500, "glBeginTransformFeedback rejects a bad primitive mode");
+      tfb_begin(0x0004u);  // GL_TRIANGLES
+      CHECK(err() == 0, "glBeginTransformFeedback accepts GL_TRIANGLES");
+      tfb_begin(0x0004u);
+      CHECK(err() == 0x502, "nested glBeginTransformFeedback errors");
+      tfb_end();
+      CHECK(err() == 0, "glEndTransformFeedback closes the active capture");
+    }
 
     // Check gdi32!SwapBuffers triggers WGL hook
     int prev_swaps = g_obs.swaps;

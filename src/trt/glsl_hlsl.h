@@ -61,6 +61,7 @@ struct glsl_ubo_desc {
   std::string instance_name;
   u32 binding = 0;       // register(b<binding+1>)
   u32 size_bytes = 0;
+  u32 active_uniforms = 0;  // members declared in the block
 };
 
 struct glsl_compile_result {

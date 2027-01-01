@@ -131,6 +131,9 @@ struct trt_gl_tex_desc {
   u32 upload_y;
   u32 upload_w;
   u32 upload_h;
+  // Multisample count for glTexImage2DMultisample. 0 or 1 = single-sampled;
+  // >1 asks the host to create the resource with SampleDesc.Count = samples.
+  u32 samples;
 };
 
 struct trt_gl_attrib_binding {
