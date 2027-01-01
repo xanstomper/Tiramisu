@@ -1905,3 +1905,10 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 #         replaying startup API sequences for Unity, Unreal, Godot 3/4,
 #         GameMaker, Cocos2d-x (PE32), FNA/XNA, Steamworks, and middleware. ---
 bash tools/engine-replay.sh --reuse-libtrt
+
+# --- 80. Predicted compatibility scorer (offline catalog). The generated
+#         report must stay labelled PREDICTED and must not claim catalog mode
+#         measures PE imports or src/trt/ bridge coverage; unit tests cover
+#         PE import scoring, engine/blocker detection, crash-cluster mining,
+#         and the catalog rendering/regression facts. ---
+python3 tests/test_compat_score.py

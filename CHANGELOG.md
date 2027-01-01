@@ -2,6 +2,20 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Predicted compatibility catalog (tools/docs):** `tools/compat_score.py`
+  scores the cached community catalog offline into `docs/compat-predicted.md`.
+  Every rating is **PREDICTED, NOT CONSOLE-VERIFIED**; only console-proven
+  artifacts in `docs/title-matrix.md` count as boots/playable. Catalog mode
+  does **not** scan PE imports or measure `src/trt/` bridge coverage — it
+  combines engine-family baseline readiness, open engine/middleware gap
+  penalties, the cached ProtonDB tier, the RAM budget, and DRM/anti-cheat
+  blockers (PE-level import scoring runs only for `--pe` / `--game-dir`). The
+  report header and `render_markdown_report` renderer were corrected so
+  catalog predictions are no longer described as bridge-coverage measurements.
+  Celeste is marked blocked by the 0.2.71.0 Mono facade packaging regression
+  (its Tier S playable result is historical, from 0.2.54.0), and Geometry Dash
+  is listed as PE32 before 2.206 and x64 from 2.206. `tests/test_compat_score.py`
+  now runs in the gate.
 - **Registry (fixes #24):** corrected the predefined HKEY table so
   `HKEY_CURRENT_CONFIG` is `0x80000005` and `0x80000004` is the live
   `HKEY_PERFORMANCE_DATA` pseudo-key (plus `HKEY_CURRENT_USER_LOCAL_SETTINGS`),
