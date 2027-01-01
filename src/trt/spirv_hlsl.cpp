@@ -819,7 +819,8 @@ static std::string interpolation_prefix(const spv_dec_info& d, bool fragment_inp
   return p;
 }
 
-static bool has_builtin_in_type(spv_ctx& ctx, u32 tid, u32& out_bi) {  auto& d = ctx.decs[tid];
+static bool has_builtin_in_type(spv_ctx& ctx, u32 tid, u32& out_bi) {
+  auto& d = ctx.decs[tid];
   if (d.builtin != 0xFFFFFFFFu) { out_bi = d.builtin; return true; }
   const auto& t = ctx.types[tid];
   if (t.kind == spv_type::T_STRUCT) {
@@ -1688,9 +1689,10 @@ static std::string emit_block_stmts(spv_ctx& ctx, const spv_block& blk,
         u32 rt = w[0], id = w[1], ptr = w[2];
         const bool cmp_ex = ins->op == OP_ATOMIC_COMPARE_EXCHANGE ||
                             ins->op == OP_ATOMIC_COMPARE_EXCHANGE_WEAK;
-        std::string val = cmp_ex ? ((w.size() >= 7) ? ctx.get_expr(w[6]) : "0u")
-                                 : ((w.size() >= 6) ? ctx.get_expr(w[5]) : "0u");
-        std::string cmp = cmp_ex ? ((w.size() >= 8) ? ctx.get_expr(w[7]) : "0u") : "0u";
+        // OpAtomicCompareExchange: ... Pointer, Memory, Semantics, Value, Comparator.
+        // OpAtomicIAdd/And/...:     ... Pointer, Memory, Semantics, Value.
+        std::string val = (w.size() >= 6) ? ctx.get_expr(w[5]) : "0u";
+        std::string cmp = cmp_ex ? ((w.size() >= 7) ? ctx.get_expr(w[6]) : "0u") : "0u";
         std::string orig = "_ao" + std::to_string(id);
         out += indent + "uint " + orig + " = 0u;\n";
         const bool add = ins->op == OP_ATOMIC_I_ADD || ins->op == OP_ATOMIC_I_SUB ||
@@ -1916,6 +1918,7 @@ static bool spv_operand_is_literal(u16 op, size_t idx) {
     case OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD:
       return idx == 4;
     case OP_IMAGE_GATHER:
+      return idx == 4;
     case OP_IMAGE_DREF_GATHER:
     case OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD:
     case OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD:

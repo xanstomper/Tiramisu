@@ -2,6 +2,15 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Vulkan/SPIR-V (Godot 4):** harden the SPIR-V→HLSL translator for Godot 4
+  Forward+/Mobile shaders. It now inlines `OpFunctionCall` helper bodies at
+  the call site (SM5 has no subroutine call), lowers `OpArrayLength`, SSBO
+  atomics (including compare-exchange), `OpImageQuerySizeLod` and
+  `OpExecutionModeId(LocalSizeId)`, preserves integer texture component
+  types, forwards sample bias / gather comparators, and applies
+  `Flat`/`NoPerspective`/`Centroid`/`Sample` interpolation qualifiers. The
+  Vulkan physical-device limits audit pins the descriptor, varying,
+  push-constant, storage-buffer and compute budgets Godot 4 reads.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

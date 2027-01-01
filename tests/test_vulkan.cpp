@@ -403,6 +403,7 @@ int main(int argc, char** argv) {
     b.emit_str(15, {4u, fn_main}, "main", {inVar, outVar});
     b.emit(16, {fn_main, 7u});
     b.emit(71, {inVar, 30u, 0u});
+    b.emit(71, {inVar, 14u /*Flat*/});
     b.emit(71, {outVar, 30u, 0u});
     b.emit(19, {tVoid});
     b.emit(33, {tFnVoid, tVoid});
@@ -438,6 +439,54 @@ int main(int argc, char** argv) {
           "Godot helper function body is inlined at the call site");
     CHECK(rfn.hlsl.find("0).x") == std::string::npos,
           "inlined call result is loaded, not silently zero");
+    CHECK(rfn.hlsl.find("nointerpolation ") != std::string::npos,
+          "Godot Flat fragment input lowers to nointerpolation");
+  }
+
+  {
+    // Godot 4 image-size queries: OpImageQuerySizeLod on a uint texture must
+    // emit Texture2D<uint4>.GetDimensions((int)lod, ...) with the LOD operand.
+    spv_builder b;
+    b.begin();
+    u32 fn = b.id(), texVar = b.id(), outVar = b.id();
+    u32 tVoid = b.id(), tFn = b.id(), tU32 = b.id(), tU2 = b.id(), tImg = b.id();
+    u32 tPtrImg = b.id(), tPtrOut = b.id(), c0 = b.id(), cLod = b.id();
+    u32 lbl = b.id(), imgVal = b.id(), size = b.id();
+
+    b.emit(17, {1u});
+    b.emit(14, {0u, 1u});
+    b.emit_str(15, {4u /*Fragment*/, fn}, "main", {outVar});
+    b.emit(16, {fn, 7u /*OriginUpperLeft*/});
+    b.emit(71, {texVar, 34u /*DescriptorSet*/, 0u});
+    b.emit(71, {texVar, 33u /*Binding*/, 0u});
+    b.emit(71, {outVar, 30u /*Location*/, 0u});
+    b.emit(19, {tVoid});
+    b.emit(33, {tFn, tVoid});
+    b.emit(21, {tU32, 32u, 0u});
+    b.emit(23, {tU2, tU32, 2u});
+    b.emit(25 /*OpTypeImage*/, {tImg, tU32, 1u /*2D*/, 0u, 0u, 0u, 1u, 0u});
+    b.emit(32, {tPtrImg, 0u /*UniformConstant*/, tImg});
+    b.emit(32, {tPtrOut, 3u /*Output*/, tU2});
+    b.emit(43, {tU32, c0, 0u});
+    b.emit(43, {tU32, cLod, 2u});
+    b.emit(59, {tPtrImg, texVar, 0u});
+    b.emit(59, {tPtrOut, outVar, 3u});
+    b.emit(54, {tVoid, fn, 0u, tFn});
+    b.emit(248, {lbl});
+    b.emit(61, {tImg, imgVal, texVar});
+    b.emit(103 /*OpImageQuerySizeLod*/, {tU2, size, imgVal, cLod});
+    b.emit(62, {outVar, size});
+    b.emit(253, {});
+    b.emit(56, {});
+    b.finish();
+
+    spirv_compile_result rq = spirv_to_hlsl(b.w.data(), (u32)b.w.size(),
+                                            SPV_STAGE_FRAGMENT, "main");
+    CHECK(rq.ok, "SPIR-V PS with OpImageQuerySizeLod compiles");
+    CHECK(rq.hlsl.find("Texture2D<uint4>") != std::string::npos,
+          "integer sampled image keeps its component type");
+    CHECK(rq.hlsl.find(".GetDimensions((int)(") != std::string::npos,
+          "OpImageQuerySizeLod forwards the LOD operand to GetDimensions");
   }
 
   {
@@ -449,7 +498,7 @@ int main(int argc, char** argv) {
     u32 atom = b.id(), alen = b.id();
     u32 tVoid = b.id(), tFn = b.id(), tU32 = b.id(), tArr = b.id();
     u32 tStruct = b.id(), tPtrS = b.id(), tPtrU = b.id();
-    u32 c0 = b.id(), c1 = b.id();
+    u32 c0 = b.id(), c1 = b.id(), cmpRes = b.id();
 
     b.emit(17, {1u});
     b.emit(14, {0u, 1u});
@@ -475,6 +524,7 @@ int main(int argc, char** argv) {
     b.emit(248, {lbl});
     b.emit(65, {tPtrU, gep, ssbo, c0, c0});
     b.emit(234, {tU32, atom, gep, c1, c0, c1});
+    b.emit(230 /*OpAtomicCompareExchange*/, {tU32, cmpRes, gep, c1, c0, c1, c0});
     b.emit(68, {tU32, alen, ssbo, 1u});
     b.emit(253, {});
     b.emit(56, {});
@@ -485,6 +535,8 @@ int main(int argc, char** argv) {
     CHECK(rac.ok, "SPIR-V CS with OpArrayLength + OpAtomicIAdd compiles");
     CHECK(rac.hlsl.find("InterlockedAdd(") != std::string::npos,
           "SSBO OpAtomicIAdd lowers to RWByteAddressBuffer.InterlockedAdd");
+    CHECK(rac.hlsl.find("InterlockedCompareExchange(") != std::string::npos,
+          "OpAtomicCompareExchange lowers to InterlockedCompareExchange");
     CHECK(rac.hlsl.find("GetDimensions(") != std::string::npos,
           "OpArrayLength lowers through RWByteAddressBuffer.GetDimensions");
     CHECK(rac.hlsl.find("numthreads(8, 1, 1)") != std::string::npos,
