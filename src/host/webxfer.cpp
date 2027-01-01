@@ -21,6 +21,7 @@
 //   POST /api/config/<name>                     -> Save exe / appid / args / input preset
 //   DELETE /api/game/<name> | POST /api/delete/<name> -> Delete game directory
 #include "webxfer.h"
+#include "exe_selection.h"
 #include "webxfer_resumable.h"
 #include "crash_report.h"
 #include "web_controls_page.h"
@@ -731,18 +732,7 @@ bool sanitize_rel_path(const std::string& raw, char sep, std::string* out) {
 
 // ---------- Exe scanner ----------
 bool xfer_is_junk_exe(const std::string& fn) {
-  const std::string s = xfer_lower(fn);
-  return s.find("unitycrashhandler") != std::string::npos ||
-         s.find("crashreport") != std::string::npos ||
-         s.find("ueprereq") != std::string::npos ||
-         s.find("ue4prereq") != std::string::npos ||
-         s.find("ue5prereq") != std::string::npos ||
-         s.find("vcredist") != std::string::npos ||
-         s.find("vc_redist") != std::string::npos ||
-         s.find("dxsetup") != std::string::npos ||
-         s.find("dotnet") != std::string::npos ||
-         s.find("unins0") != std::string::npos ||
-         s.find("uninstall") != std::string::npos;
+  return is_junk_exe(fn);
 }
 
 struct exe_item {
@@ -759,7 +749,6 @@ void collect_exes_rec(const std::string& base_dir, const std::string& rel_dir,
   const std::string dir = rel_dir.empty() ? base_dir : (base_dir + sep + rel_dir);
   std::vector<dir_ent> ents;
   list_dir_entries(dir, &ents);
-  const std::string g_low = xfer_lower(game_name);
   for (const auto& e : ents) {
     if (e.name == "__MACOSX") continue;
     const std::string rel = rel_dir.empty() ? e.name : (rel_dir + sep + e.name);
@@ -770,11 +759,8 @@ void collect_exes_rec(const std::string& base_dir, const std::string& rel_dir,
     const size_t dot = e.name.rfind('.');
     if (dot == std::string::npos || !xfer_ieq(e.name.substr(dot), ".exe")) continue;
     if (xfer_is_junk_exe(e.name)) continue;
-    const std::string stem_low = xfer_lower(e.name.substr(0, dot));
-    int sc = (depth == 0) ? 60 : (depth == 1 ? 30 : 0);
-    if (stem_low == g_low || stem_low == g_low + "-win64-shipping") sc += 200;
-    if (stem_low.size() > 15 &&
-        stem_low.rfind("-win64-shipping") == stem_low.size() - 15) sc += 120;
+    const uint16_t machine = read_pe_machine(dir + sep + e.name);
+    const int sc = score_exe_candidate(rel, game_name, depth, machine);
     out->push_back({rel, sc, e.size});
   }
 }

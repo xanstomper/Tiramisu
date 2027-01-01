@@ -2,6 +2,19 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Host (P0):** smart main-executable selection. The shelf now ranks candidate
+  binaries through a shared, deterministic heuristic
+  (`src/host/exe_selection.h`) instead of picking the first exe it finds. It
+  rejects known non-game binaries (`UnityCrashHandler*`, `CrashReportClient*`,
+  `UE*Prereq*`, `vcredist*`/`*redist*`, `DXSETUP*`, `unins*`, `dotnet*`,
+  `SteamService*`, `bootstrap*`, `updater*`), deprioritizes generic
+  `launcher.exe`/`config.exe`/`settings.exe` whenever a real game binary is
+  present, prefers `*-Win64-Shipping.exe` and `Binaries/Win64` layouts, and
+  prefers PE64 over PE32 (Hades/Terraria/Stardew `x64/` vs `x86/`). This fixes
+  the Cuphead class of report where the host launched `launcher.exe` instead
+  of the Tier-S `Cuphead.exe`. An explicit `tiramisu_exe.txt` entry or a
+  user-saved shelf pick still overrides the ranking. Covered offline by
+  `tests/test_exe_selection.cpp`.
 - **Registry (fixes #24):** corrected the predefined HKEY table so
   `HKEY_CURRENT_CONFIG` is `0x80000005` and `0x80000004` is the live
   `HKEY_PERFORMANCE_DATA` pseudo-key (plus `HKEY_CURRENT_USER_LOCAL_SETTINGS`),
