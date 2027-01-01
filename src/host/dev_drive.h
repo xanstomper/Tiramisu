@@ -27,6 +27,12 @@ namespace longan {
 // The D: games root: D:\DevelopmentFiles\TiramisuGames.
 std::string dev_drive_games_dir();
 
+// Staging directory beside the D: games root:
+// D:\DevelopmentFiles\TiramisuIncoming. Large LAN/USB installs stage here so
+// their temporary copy/extract does not consume the small LocalState (U:)
+// pool while the final files land on D:.
+std::string dev_drive_incoming_dir();
+
 // True when the D: games root exists (or could be created) and is writable.
 // Windows-only probe; always false on other platforms (no D: drive).
 bool dev_drive_available();
@@ -39,6 +45,8 @@ std::string pick_games_root(bool dev_drive_on, bool dev_drive_ok,
                             const std::string& local_games_dir);
 
 // True when a path lives under the D: games root (used for the source label).
+// Windows paths are case-insensitive and may mix '\\' and '/', so the
+// comparison ignores ASCII case and treats either separator as equivalent.
 bool under_dev_drive(const std::string& path);
 
 }  // namespace longan

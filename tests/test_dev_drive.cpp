@@ -5,12 +5,14 @@
 // D: drive (CreateDirectoryA / GetFileAttributesA / the write probe are
 // Windows-only). What this file proves, with the real code:
 //   * the D: games root is the Development Files path Greenhouse uses
-//     (D:\DevelopmentFiles\TiramisuGames);
+//     (D:\DevelopmentFiles\TiramisuGames), with a sibling staging folder
+//     (D:\DevelopmentFiles\TiramisuIncoming) for large transfers;
 //   * pick_games_root prefers D: when the user wants it and the probe
 //     found it writable, and falls back to the LocalState games root
 //     when the setting is off, the probe failed, or the D: path is empty;
-//   * under_dev_drive recognises paths under the D: games root and rejects
-//     everything else (including a lookalike prefix);
+//   * under_dev_drive recognises paths under the D: games root (including
+//     mixed case and forward-slash spellings) and rejects everything else
+//     (including a lookalike prefix);
 //   * dev_drive_available() is false off Windows (no D: drive there --
 //     and the probe must never create a "D:..." directory on Linux);
 //   * the dev_drive_games setting defaults to on and round-trips through
@@ -36,6 +38,7 @@ static int g_pass = 0, g_fail = 0;
 
 using longan::dev_drive_available;
 using longan::dev_drive_games_dir;
+using longan::dev_drive_incoming_dir;
 using longan::pick_games_root;
 using longan::under_dev_drive;
 
@@ -48,6 +51,10 @@ int main() {
   CHECK(dev.rfind("D:", 0) == 0, "D: games root is on the D: drive");
   CHECK(dev.find("DevelopmentFiles") != std::string::npos,
         "D: games root is under Development Files (Device Portal serves it)");
+  CHECK(dev_drive_incoming_dir() == "D:\\DevelopmentFiles\\TiramisuIncoming",
+        "D: staging root is a sibling of the games root");
+  CHECK(!under_dev_drive(dev_drive_incoming_dir()),
+        "staging folder is outside the games root");
 
   CHECK(pick_games_root(true, true, dev, local) == dev,
         "D: wanted + available -> install root is D:");
@@ -62,6 +69,14 @@ int main() {
 
   CHECK(under_dev_drive(dev + "\\Celeste"),
         "game under D: games root is recognised");
+  CHECK(under_dev_drive(dev + "/Celeste"),
+        "forward-slash child path is recognised");
+  CHECK(under_dev_drive("d:\\developmentfiles\\tiramisugames\\Celeste"),
+        "lower-case Windows path is recognised (case-insensitive)");
+  CHECK(under_dev_drive("D:/DevelopmentFiles/TiramisuGames/Celeste"),
+        "forward-slash Windows path is recognised");
+  CHECK(under_dev_drive(dev + "\\"),
+        "D: games root with a trailing separator is recognised");
   CHECK(under_dev_drive(dev), "the D: games root itself is recognised");
   CHECK(!under_dev_drive(local), "U: games root is not under D:");
   CHECK(!under_dev_drive("D:\\DevelopmentFiles\\Other"),
