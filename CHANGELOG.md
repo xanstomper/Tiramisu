@@ -22,6 +22,18 @@
   detection, .NET 8 runtimeconfig-only detection, hostfxr/coreclr folder
   detection, and native-title non-detection; Xbox hardware launch of
   Stardew Valley 1.6+ remains unverified.
+- **Stardew Valley 1.6 / .NET 6 route (offline):** chose route A (guest
+  CoreCLR) and landed the classification/diagnostics. A self-contained
+  apphost with `hostfxr.dll`/`coreclr.dll` and `runtimeconfig.json` is
+  recorded as `A/guest-coreclr-apphost`, keeps the native PE64 loader, and
+  gets the W^X env flags. A framework-dependent apphost, an apphost without a
+  runtimeconfig, or a directly selected .NET 5+ managed assembly is blocked
+  and named through the new `dotnet_route` preflight blocker and
+  `TRT_ERR_DOTNET_ROUTE`; route B remains the .NET Framework/Mono path. Adds
+  `docs/stardew-net6-runtime-route.md`, engine-synthesizer route tests
+  (self-contained vs framework-dependent vs managed net6 vs .NET Framework),
+  and a Stardew `%APPDATA%\StardewValley\Saves` shell-path test. Title screen
+  and save/reload on Xbox hardware remain unverified.
 
 ## [0.2.5.12] — Cuphead rendering and input
 

@@ -71,6 +71,18 @@ enum trt_audio_middleware {
   TRT_AUDIO_WWISE
 };
 
+// .NET 5+ launch route decided from the install layout:
+//   A = the native apphost runs as a guest PE64 and loads the bundled
+//       hostfxr/coreclr itself (self-contained .NET 6+ install).
+//   B = a managed .NET assembly is entered under the embedded Mono host
+//       (the Celeste/.NET Framework path).
+// NONE = native title, or .NET Framework without .NET 5+ apphost evidence.
+enum trt_dotnet_route {
+  TRT_DOTNET_ROUTE_NONE = 0,
+  TRT_DOTNET_ROUTE_CORECLR_APPHOST,
+  TRT_DOTNET_ROUTE_MONO_ASSEMBLY
+};
+
 // File-level evidence collected before the loader binds any imports.
 enum class trt_import_probe {
   runtime_resolution,
@@ -103,6 +115,16 @@ struct trt_engine_profile {
   // needs_env_flags (applied to the guest environment before entry).
   bool is_dotnet_core = false;
   std::string dotnet_runtimeconfig;  // install-relative path, if present
+  // Route chosen from the layout (see trt_dotnet_route). Route A is attempted
+  // as a native guest when self-contained; route B is only usable by the
+  // embedded Mono build, which cannot bind .NET 5+ BCL references. Blocked
+  // routes are named in dotnet_route_reason and fail preflight/launch instead
+  // of falling through to an unrelated runtime error.
+  trt_dotnet_route dotnet_route = TRT_DOTNET_ROUTE_NONE;
+  std::string dotnet_tfm;            // e.g. "net6.0" from runtimeconfig.json
+  std::string dotnet_route_reason;   // evidence + why a route is blocked
+  bool dotnet_self_contained = false;  // hostfxr/coreclr beside the apphost
+  bool dotnet_route_blocked = false;
   // False when the chosen exe could not be read as a PE. The synthesizer then
   // refuses by name instead of guessing PE64 (a guess used to reach the loader
   // as a wrong-arch launch).
@@ -237,13 +259,14 @@ enum trt_preflight_blocker {
   TRT_PRE_STUB_MODULES = 1u << 7,     // graphics/audio imports serviced by stubs
   TRT_PRE_UNMET_NEEDS = 1u << 8,      // runtime hints with no candidate provider
   TRT_PRE_COPY_PROTECTION = 1u << 9,  // Denuvo/VMProtect/Themida/... signature
-  TRT_PRE_DIRECTPLAY = 1u << 10       // DirectPlay multiplayer (dplayx/dpnet/...)
+  TRT_PRE_DIRECTPLAY = 1u << 10,      // DirectPlay multiplayer (dplayx/dpnet/...)
+  TRT_PRE_DOTNET_ROUTE = 1u << 11     // .NET 5+ install has no runnable route
 };
 
 // Bump when verdict detection changes shape (new blocker, wider lists) so
 // stored verdicts stamped by an older detector expire and rescan instead of
 // keeping a stale SUPPORTED/NOT SUPPORTED on the shelf.
-inline constexpr unsigned trt_verdict_detector_version = 1;
+inline constexpr unsigned trt_verdict_detector_version = 2;
 
 struct trt_preflight_report {
   unsigned blockers = 0;              // OR of trt_preflight_blocker
@@ -338,6 +361,7 @@ int trt_pe_scan_import_modules(const char* path, char* out_csv, size_t cap);
 
 const char* trt_engine_type_name(trt_engine_type t);
 const char* trt_graphics_api_name(trt_graphics_api g);
+const char* trt_dotnet_route_name(trt_dotnet_route r);
 const char* trt_audio_middleware_name(trt_audio_middleware a);
 
 #ifdef __cplusplus

@@ -77,7 +77,8 @@ void make_fake_file(const std::string& path, const std::string& content) {
 void make_pe_with_imports(const std::string& path, uint16_t magic,
                           const std::vector<std::string>& modules,
                           uint32_t raw_ptr = 0x400,
-                          const char* delay_module = nullptr) {
+                          const char* delay_module = nullptr,
+                          bool managed = false) {
   const bool pe32 = (magic == 0x10b);
   const uint32_t name_rva = 0x1050;
   std::vector<unsigned char> buf(0x600, 0);
@@ -107,6 +108,13 @@ void make_pe_with_imports(const std::string& path, uint16_t magic,
   const uint32_t imp_rva = 0x1000, imp_size = 3 * 20;
   memcpy(&buf[dirs + 1 * 8], &imp_rva, 4);
   memcpy(&buf[dirs + 1 * 8 + 4], &imp_size, 4);
+  if (managed) {
+    // A non-zero COM descriptor directory is the only bit the scanner and
+    // trt_pe_is_managed() read; no CLR metadata is needed for classification.
+    const uint32_t clr_rva = 0x1300, clr_size = 0x48;
+    memcpy(&buf[dirs + TRT_PE_DIR_COM_DESCRIPTOR * 8], &clr_rva, 4);
+    memcpy(&buf[dirs + TRT_PE_DIR_COM_DESCRIPTOR * 8 + 4], &clr_size, 4);
+  }
 
   // one section mapping RVA 0x1000 -> file offset 0x400
   const size_t sec = opt + opt_size;
@@ -2101,8 +2109,10 @@ int main() {
       std::string js((std::istreambuf_iterator<char>(pj)),
                      std::istreambuf_iterator<char>());
       CHECK(js.find("\"dotnet_core\": {\"detected\": true, "
-                    "\"runtimeconfig\": \"Stardew Valley.runtimeconfig.json\"}") !=
-                std::string::npos,
+                    "\"runtimeconfig\": \"Stardew Valley.runtimeconfig.json\", "
+                    "\"route\": \"A/guest-coreclr-apphost\", "
+                    "\"tfm\": \"net6.0\", \"self_contained\": true, "
+                    "\"blocked\": false") != std::string::npos,
             "dotnet-core: profile.json records CoreCLR detection and evidence");
       CHECK(js.find("DOTNET_EnableWriteXorExecute=1") != std::string::npos &&
                 js.find("COMPlus_EnableWriteXorExecute=1") != std::string::npos,
@@ -2151,6 +2161,122 @@ int main() {
     CHECK(!has_flag(vanilla_prof, "DOTNET_EnableWriteXorExecute=1") &&
               !has_flag(vanilla_prof, "COMPlus_EnableWriteXorExecute=1"),
           "dotnet-core: plain native title gets no CoreCLR W^X env flags");
+  }
+
+  printf("== 26. .NET 6 route classification (guest CoreCLR vs embedded Mono) ==\n");
+  {
+    const std::string route_root = "tests/out/dotnet_route";
+    std::filesystem::remove_all(route_root);
+    const std::string rc_net6 =
+        "{\"runtimeOptions\":{\"tfm\":\"net6.0\",\"framework\":"
+        "{\"name\":\"Microsoft.NETCore.App\",\"version\":\"6.0.0\"}}}";
+    trt_host_caps caps{};
+    caps.mono_host = 1;
+    caps.d3d11_device = 1;
+    caps.compositor = 1;
+    caps.audio_device = 1;
+    auto route_blocked = [&](const trt_engine_profile& p) {
+      trt_preflight_report rep{};
+      trt_engine_launch_preflight(&p, &caps, &rep);
+      return (rep.blockers & TRT_PRE_DOTNET_ROUTE) != 0;
+    };
+
+    // (a) Self-contained Stardew Valley 1.6 apphost: native entry, bundled
+    //     hostfxr/coreclr, runtimeconfig. Route A is the chosen path.
+    const std::string self = route_root + "/StardewSelf";
+    std::filesystem::create_directories(self + "/Content");
+    make_pe_with_imports(self + "/Stardew Valley.exe", 0x20b,
+                         {"hostfxr.dll", "d3d11.dll"});
+    make_pe_with_imports(self + "/hostfxr.dll", 0x20b, {"coreclr.dll"});
+    make_pe_with_imports(self + "/coreclr.dll", 0x20b, {"kernel32.dll"});
+    make_pe_with_imports(self + "/hostpolicy.dll", 0x20b, {"kernel32.dll"});
+    make_pe_with_imports(self + "/MonoGame.Framework.dll", 0x20b,
+                         {"kernel32.dll"});
+    make_fake_file(self + "/Stardew Valley.runtimeconfig.json", rc_net6);
+    trt_engine_profile self_prof{};
+    CHECK(trt_synthesize_engine(self.c_str(), "Stardew Valley.exe", &self_prof),
+          "dotnet-route: self-contained apphost synthesizes");
+    CHECK(self_prof.dotnet_route == TRT_DOTNET_ROUTE_CORECLR_APPHOST &&
+              self_prof.dotnet_self_contained &&
+              !self_prof.dotnet_route_blocked &&
+              self_prof.dotnet_tfm == "net6.0",
+          "dotnet-route: self-contained apphost -> route A guest CoreCLR");
+    CHECK(!route_blocked(self_prof),
+          "dotnet-route: route A self-contained install has no dotnet_route blocker");
+    CHECK(std::string(trt_dotnet_route_name(self_prof.dotnet_route)) ==
+              "A/guest-coreclr-apphost",
+          "dotnet-route: route A name is stable");
+
+    // (b) Framework-dependent apphost: runtimeconfig but no local CoreCLR.
+    const std::string fdep = route_root + "/ModernMonoGame";
+    std::filesystem::create_directories(fdep);
+    make_pe_with_imports(fdep + "/ModernMonoGame.exe", 0x20b, {"d3d11.dll"});
+    make_fake_file(fdep + "/ModernMonoGame.runtimeconfig.json", rc_net6);
+    trt_engine_profile fdep_prof{};
+    CHECK(trt_synthesize_engine(fdep.c_str(), "ModernMonoGame.exe", &fdep_prof),
+          "dotnet-route: framework-dependent apphost synthesizes");
+    CHECK(fdep_prof.dotnet_route == TRT_DOTNET_ROUTE_CORECLR_APPHOST &&
+              !fdep_prof.dotnet_self_contained &&
+              fdep_prof.dotnet_route_blocked &&
+              fdep_prof.dotnet_route_reason.find("framework-dependent") !=
+                  std::string::npos,
+          "dotnet-route: framework-dependent apphost is blocked and named");
+    CHECK(route_blocked(fdep_prof),
+          "dotnet-route: preflight names the framework-dependent route blocker");
+
+    // (c) A managed .NET 6 assembly selected directly: route B, but the
+    //     bundled Mono 6.8 has no .NET 5+ BCL/facades, so it is blocked.
+    const std::string massem = route_root + "/StardewManaged";
+    std::filesystem::create_directories(massem);
+    make_pe_with_imports(massem + "/Stardew Valley.dll", 0x20b,
+                         {"System.Runtime.dll", "MonoGame.Framework.dll"},
+                         0x400, nullptr, true);
+    make_pe_with_imports(massem + "/MonoGame.Framework.dll", 0x20b,
+                         {"kernel32.dll"});
+    make_fake_file(massem + "/Stardew Valley.runtimeconfig.json", rc_net6);
+    trt_engine_profile massem_prof{};
+    CHECK(trt_synthesize_engine(massem.c_str(), "Stardew Valley.dll",
+                                &massem_prof),
+          "dotnet-route: managed .NET 6 assembly synthesizes");
+    CHECK(massem_prof.is_managed && massem_prof.is_dotnet_core &&
+              massem_prof.dotnet_route == TRT_DOTNET_ROUTE_MONO_ASSEMBLY &&
+              massem_prof.dotnet_route_blocked &&
+              massem_prof.dotnet_route_reason.find("Mono 6.8") !=
+                  std::string::npos,
+          "dotnet-route: .NET 6 assembly -> route B, blocked on bundled Mono 6.8");
+    CHECK(route_blocked(massem_prof),
+          "dotnet-route: preflight names the embedded-Mono BCL blocker");
+
+    // (d) .NET Framework managed image (Celeste shape) keeps the existing
+    //     Mono route and is not a .NET 5+ core title.
+    const std::string netfx = route_root + "/Celeste";
+    std::filesystem::create_directories(netfx);
+    make_pe_with_imports(netfx + "/Celeste.exe", 0x20b,
+                         {"Microsoft.Xna.Framework.dll"}, 0x400, nullptr, true);
+    trt_engine_profile netfx_prof{};
+    CHECK(trt_synthesize_engine(netfx.c_str(), "Celeste.exe", &netfx_prof) &&
+              netfx_prof.is_managed && !netfx_prof.is_dotnet_core &&
+              netfx_prof.dotnet_route == TRT_DOTNET_ROUTE_NONE &&
+              !netfx_prof.dotnet_route_blocked,
+          "dotnet-route: .NET Framework assembly stays on route none (Mono host)");
+    CHECK(!route_blocked(netfx_prof),
+          "dotnet-route: .NET Framework assembly has no dotnet_route blocker");
+
+    // (e) Self-contained apphost with no runtimeconfig cannot pick a runtime.
+    const std::string nocfg = route_root + "/NoRuntimeConfig";
+    std::filesystem::create_directories(nocfg);
+    make_pe_with_imports(nocfg + "/NoRuntimeConfig.exe", 0x20b,
+                         {"hostfxr.dll"});
+    make_pe_with_imports(nocfg + "/hostfxr.dll", 0x20b, {"coreclr.dll"});
+    make_pe_with_imports(nocfg + "/coreclr.dll", 0x20b, {"kernel32.dll"});
+    trt_engine_profile nocfg_prof{};
+    CHECK(trt_synthesize_engine(nocfg.c_str(), "NoRuntimeConfig.exe",
+                                &nocfg_prof) &&
+              nocfg_prof.dotnet_route == TRT_DOTNET_ROUTE_CORECLR_APPHOST &&
+              nocfg_prof.dotnet_route_blocked &&
+              nocfg_prof.dotnet_route_reason.find("without runtimeconfig") !=
+                  std::string::npos,
+          "dotnet-route: apphost without runtimeconfig is blocked and named");
   }
 
   printf("ALL ENGINE SYNTHESIZER CHECKS PASSED CLEANLY.\n");

@@ -2851,6 +2851,37 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
     }
   }
 
+  if (synth_prof.is_dotnet_core) {
+    char dl[1200];
+    snprintf(dl, sizeof(dl),
+             "trt: dotnet route %s for %s (tfm=%s runtimeconfig=%s "
+             "self_contained=%s)%s: %s",
+             trt_dotnet_route_name(synth_prof.dotnet_route),
+             name.c_str(),
+             synth_prof.dotnet_tfm.empty() ? "unknown"
+                                           : synth_prof.dotnet_tfm.c_str(),
+             synth_prof.dotnet_runtimeconfig.empty()
+                 ? "none"
+                 : synth_prof.dotnet_runtimeconfig.c_str(),
+             synth_prof.dotnet_self_contained ? "yes" : "no",
+             synth_prof.dotnet_route_blocked ? " BLOCKED" : "",
+             synth_prof.dotnet_route_reason.c_str());
+    longan::log_line(dl);
+    if (synth_prof.dotnet_route == TRT_DOTNET_ROUTE_CORECLR_APPHOST) {
+      // Route A: the native apphost stays on the PE64 loader and loads the
+      // bundled hostfxr/coreclr itself. The W^X env flags were added by the
+      // synthesizer; failures from CoreCLR surface as its own named errors.
+      longan::telemetry_set_session_engine("Managed (.NET 5+ / Guest CoreCLR)");
+    }
+    if (synth_prof.dotnet_route_blocked) {
+      longan::log_line("trt: refusing .NET launch: no runnable runtime route");
+      r.map_rc = TRT_ERR_DOTNET_ROUTE;
+      strncpy(r.detail, synth_prof.dotnet_route_reason.c_str(),
+              sizeof(r.detail) - 1);
+      return r;
+    }
+  }
+
   if (is_managed) {
     longan::log_line("trt: managed exe detected, routing to Mono");
     std::vector<std::string> mono_mod_dirs;

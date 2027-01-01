@@ -343,6 +343,14 @@ int main(int argc, char** argv) {
     u32 er = env_a(ebuf, sizeof(ebuf));
     CHECK((er >> 16) == 1 && strcmp(ebuf, "C:\\users\\player\\AppData\\Local\\TestGame") == 0,
           "DoEnvironmentSubstA expands %LOCALAPPDATA% to MSIX C: path");
+    // Stardew Valley 1.6 stores saves at %APPDATA%\StardewValley\Saves; the
+    // roaming APPDATA folder is the one the guest sees under LocalState\drive_c.
+    snprintf(ebuf, sizeof(ebuf), "%%APPDATA%%\\StardewValley\\Saves");
+    er = env_a(ebuf, sizeof(ebuf));
+    CHECK((er >> 16) == 1 &&
+              strcmp(ebuf,
+                     "C:\\users\\player\\AppData\\Roaming\\StardewValley\\Saves") == 0,
+          "DoEnvironmentSubstA expands Stardew Valley's %APPDATA% save path");
     CHECK(is_admin() == 0 && restr(1) == 0, "IsUserAnAdmin=0 and SHRestricted=0 in MSIX");
     void* m = shalloc(64);
     CHECK(m != nullptr, "SHAlloc/SHFree work");

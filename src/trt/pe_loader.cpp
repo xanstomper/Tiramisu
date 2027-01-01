@@ -1633,6 +1633,7 @@ extern "C" const char* trt_errstr(int code) {
     case TRT_ERR_PE32_EXECUTION: return "PE32_EXECUTION (see interpreter diagnostics)";
     case TRT_ERR_FNA3D: return "FNA3D (FNA3D host-device handoff failure; see trt_fna3d_last_error)";
     case TRT_ERR_MAP_SEH: return "MAP_SEH (host exception during PE mapping; see detail)";
+    case TRT_ERR_DOTNET_ROUTE: return "DOTNET_ROUTE (.NET 5+ layout has no runnable runtime route; see detail)";
     default: return "UNKNOWN";
   }
 }

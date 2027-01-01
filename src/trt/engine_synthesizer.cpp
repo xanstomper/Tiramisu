@@ -170,6 +170,50 @@ bool make_directory(const std::string& p) {
 #endif
 }
 
+// Small read for runtimeconfig.json. Capped so a hostile/misplaced huge file
+// cannot stall classification.
+std::string read_text_file_capped(const std::string& path, size_t cap) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return {};
+  std::string text;
+  text.resize(cap);
+  f.read(&text[0], static_cast<std::streamsize>(cap));
+  text.resize(static_cast<size_t>(f.gcount()));
+  return text;
+}
+
+// The runtimeconfig format is a small JSON object; pull the first string value
+// for a key without a full parser (values are plain tokens like "net6.0").
+std::string json_string_value(const std::string& json, const char* key) {
+  const std::string needle = std::string("\"") + key + "\"";
+  size_t p = json.find(needle);
+  if (p == std::string::npos) return {};
+  p = json.find(':', p + needle.size());
+  if (p == std::string::npos) return {};
+  p = json.find('"', p + 1);
+  if (p == std::string::npos) return {};
+  const size_t end = json.find('"', p + 1);
+  if (end == std::string::npos) return {};
+  return json.substr(p + 1, end - p - 1);
+}
+
+// net5.0/net6.0/net7.0/... need the .NET 5+ BCL. netcoreapp3.1 and
+// netstandard2.x are still loadable by a Mono that has those facades.
+bool tfm_needs_dotnet5_plus(const std::string& tfm) {
+  if (tfm.rfind("net", 0) != 0) return false;
+  if (tfm.rfind("netstandard", 0) == 0 ||
+      tfm.rfind("netcoreapp", 0) == 0)
+    return false;
+  const char* p = tfm.c_str() + 3;
+  if (*p < '0' || *p > '9') return false;
+  int major = 0;
+  while (*p >= '0' && *p <= '9') {
+    major = major * 10 + (*p - '0');
+    ++p;
+  }
+  return major >= 5;
+}
+
 std::string json_escape(const std::string& in) {
   std::string out;
   out.reserve(in.size() + 8);
@@ -523,9 +567,17 @@ bool write_profile_json(const std::string& base_dir,
           p->is_managed ? "Managed (.NET)"
                         : (p->is_pe32 ? "PE32 (x86)"
                                       : (p->is_pe64 ? "PE64 (x64)" : "unknown")));
-  fprintf(pf, "  \"dotnet_core\": {\"detected\": %s, \"runtimeconfig\": \"%s\"},\n",
+  fprintf(pf,
+          "  \"dotnet_core\": {\"detected\": %s, \"runtimeconfig\": \"%s\", "
+          "\"route\": \"%s\", \"tfm\": \"%s\", \"self_contained\": %s, "
+          "\"blocked\": %s, \"reason\": \"%s\"},\n",
           p->is_dotnet_core ? "true" : "false",
-          json_escape(p->dotnet_runtimeconfig).c_str());
+          json_escape(p->dotnet_runtimeconfig).c_str(),
+          trt_dotnet_route_name(p->dotnet_route),
+          json_escape(p->dotnet_tfm).c_str(),
+          p->dotnet_self_contained ? "true" : "false",
+          p->dotnet_route_blocked ? "true" : "false",
+          json_escape(p->dotnet_route_reason).c_str());
   fprintf(pf, "  \"pe_scanned\": %s,\n", p->pe_scanned ? "true" : "false");
   fprintf(pf, "  \"main_exe\": \"%s\",\n", json_escape(p->main_exe_rel).c_str());
   fprintf(pf, "  \"graphics\": \"%s\",\n",
@@ -1300,6 +1352,14 @@ const char* trt_graphics_api_name(trt_graphics_api g) {
 }
 
   }
+const char* trt_dotnet_route_name(trt_dotnet_route r) {
+  switch (r) {
+    case TRT_DOTNET_ROUTE_CORECLR_APPHOST: return "A/guest-coreclr-apphost";
+    case TRT_DOTNET_ROUTE_MONO_ASSEMBLY: return "B/embedded-mono-assembly";
+    default: return "none";
+  }
+}
+
 const char* trt_audio_middleware_name(trt_audio_middleware a) {
   switch (a) {
     case TRT_AUDIO_FMOD: return "FMOD Studio / LowLevel";
@@ -1673,9 +1733,59 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
     const bool imp_coreclr = mod_is("coreclr.dll");
     const bool disk_hostfxr = file_suffix("hostfxr.dll");
     const bool disk_coreclr = file_suffix("coreclr.dll");
+    const bool disk_hostpolicy = file_suffix("hostpolicy.dll");
+    const bool has_hostfxr = imp_hostfxr || disk_hostfxr;
+    const bool has_coreclr = imp_coreclr || disk_coreclr;
     out_profile->is_dotnet_core =
-        !out_profile->dotnet_runtimeconfig.empty() || imp_hostfxr ||
-        imp_coreclr || disk_hostfxr || disk_coreclr;
+        !out_profile->dotnet_runtimeconfig.empty() || has_hostfxr ||
+        has_coreclr || disk_hostpolicy;
+
+    if (!out_profile->dotnet_runtimeconfig.empty()) {
+      const std::string rc_path =
+          path_join(base_dir, out_profile->dotnet_runtimeconfig);
+      const std::string rc_text = read_text_file_capped(rc_path, 64 * 1024);
+      out_profile->dotnet_tfm =
+          lower_str(json_string_value(rc_text, "tfm"));
+    }
+    out_profile->dotnet_self_contained = has_hostfxr && has_coreclr;
+
+    if (out_profile->is_dotnet_core) {
+      if (is_managed) {
+        // A CLR-header image selected as the entry is a managed assembly, not
+        // a native apphost: only the embedded Mono host can enter it.
+        out_profile->dotnet_route = TRT_DOTNET_ROUTE_MONO_ASSEMBLY;
+        if (tfm_needs_dotnet5_plus(out_profile->dotnet_tfm)) {
+          out_profile->dotnet_route_blocked = true;
+          out_profile->dotnet_route_reason =
+              "managed .NET 5+ assembly (tfm " + out_profile->dotnet_tfm +
+              "): route B embedded Mono 6.8 has no .NET 5+ BCL/System.Runtime "
+              "6.0 reference set; needs a newer Mono plus .NET 6 facades";
+        } else {
+          out_profile->dotnet_route_reason =
+              "managed assembly: route B embedded Mono (no .NET 5+ BCL refs)";
+        }
+      } else {
+        // Native apphost: route A. It loads hostfxr/coreclr by name at
+        // runtime, so only a self-contained install can run in the guest.
+        out_profile->dotnet_route = TRT_DOTNET_ROUTE_CORECLR_APPHOST;
+        if (out_profile->dotnet_runtimeconfig.empty()) {
+          out_profile->dotnet_route_blocked = true;
+          out_profile->dotnet_route_reason =
+              "native CoreCLR apphost without runtimeconfig.json: route A "
+              "cannot select a runtime";
+        } else if (!out_profile->dotnet_self_contained) {
+          out_profile->dotnet_route_blocked = true;
+          out_profile->dotnet_route_reason =
+              "framework-dependent .NET apphost (no hostfxr.dll/coreclr.dll "
+              "beside it): the guest has no system CoreCLR; route A needs a "
+              "self-contained install";
+        } else {
+          out_profile->dotnet_route_reason =
+              "self-contained apphost: route A runs guest CoreCLR (JIT code "
+              "pages W^X)";
+        }
+      }
+    }
   }
 
   // Other engines also use .pak archives. Look for Unreal's asset layout.
@@ -2181,30 +2291,39 @@ static bool synthesize_engine(const char* game_dir, const char* target_exe_hint,
     // does not churn extra code pages. Both DOTNET_ and COMPlus_ prefixes are
     // emitted because .NET 6 reads either and .NET 8 still honors the legacy
     // COMPlus_ spelling. Existing per-title overrides win.
-    static const char* const kDotnetEnvFlags[] = {
-        "DOTNET_EnableWriteXorExecute=1",
-        "COMPlus_EnableWriteXorExecute=1",
-        "DOTNET_TieredCompilation=0",
-    };
-    for (const char* flag : kDotnetEnvFlags) {
-      const char* eq = strchr(flag, '=');
-      const std::string key(flag, eq ? static_cast<size_t>(eq - flag) : 0);
-      const bool present = std::any_of(
-          out_profile->needs_env_flags.begin(), out_profile->needs_env_flags.end(),
-          [&](const std::string& existing) {
-            return existing.size() >= key.size() &&
-                   existing.compare(0, key.size(), key) == 0 &&
-                   (existing.size() == key.size() || existing[key.size()] == '=');
-          });
-      if (!present) out_profile->needs_env_flags.emplace_back(flag);
+    if (out_profile->dotnet_route == TRT_DOTNET_ROUTE_CORECLR_APPHOST) {
+      static const char* const kDotnetEnvFlags[] = {
+          "DOTNET_EnableWriteXorExecute=1",
+          "COMPlus_EnableWriteXorExecute=1",
+          "DOTNET_TieredCompilation=0",
+      };
+      for (const char* flag : kDotnetEnvFlags) {
+        const char* eq = strchr(flag, '=');
+        const std::string key(flag, eq ? static_cast<size_t>(eq - flag) : 0);
+        const bool present = std::any_of(
+            out_profile->needs_env_flags.begin(), out_profile->needs_env_flags.end(),
+            [&](const std::string& existing) {
+              return existing.size() >= key.size() &&
+                     existing.compare(0, key.size(), key) == 0 &&
+                     (existing.size() == key.size() || existing[key.size()] == '=');
+            });
+        if (!present) out_profile->needs_env_flags.emplace_back(flag);
+      }
     }
-    char line[512];
+    char line[1200];
     snprintf(line, sizeof(line),
-             "synthesizer: .NET CoreCLR apphost for %s (runtimeconfig=%s) -> guest env DOTNET_EnableWriteXorExecute=1",
+             "synthesizer: dotnet route %s for %s (tfm=%s runtimeconfig=%s "
+             "self_contained=%s blocked=%s): %s",
+             trt_dotnet_route_name(out_profile->dotnet_route),
              game_name.c_str(),
+             out_profile->dotnet_tfm.empty() ? "none"
+                                             : out_profile->dotnet_tfm.c_str(),
              out_profile->dotnet_runtimeconfig.empty()
                  ? "none"
-                 : out_profile->dotnet_runtimeconfig.c_str());
+                 : out_profile->dotnet_runtimeconfig.c_str(),
+             out_profile->dotnet_self_contained ? "yes" : "no",
+             out_profile->dotnet_route_blocked ? "yes" : "no",
+             out_profile->dotnet_route_reason.c_str());
     trt_core_log(line);
   }
 
@@ -2507,6 +2626,7 @@ extern "C" const char* trt_preflight_blocker_name(unsigned flag) {
     case TRT_PRE_STUB_MODULES: return "stub_modules";
     case TRT_PRE_COPY_PROTECTION: return "copy_protection";
     case TRT_PRE_DIRECTPLAY: return "directplay";
+    case TRT_PRE_DOTNET_ROUTE: return "dotnet_route";
     default: return "unknown";
   }
 }
@@ -2590,7 +2710,21 @@ extern "C" int trt_engine_launch_preflight(const trt_engine_profile* prof,
     }
   }
 
-  // 3. Managed code needs the Mono host.
+  // 3. .NET 5+ has two routes and only some layouts can run here. Route A is
+  // a self-contained native apphost (guest CoreCLR); route B is a managed
+  // assembly under the embedded Mono host. The other layouts fail named
+  // instead of dying later inside an unrelated loader.
+  if (prof->is_dotnet_core) {
+    if (prof->dotnet_route_blocked) {
+      block(TRT_PRE_DOTNET_ROUTE, prof->dotnet_route_reason);
+    } else if (prof->dotnet_route == TRT_DOTNET_ROUTE_CORECLR_APPHOST) {
+      note("dotnet route A: " + prof->dotnet_route_reason);
+    } else if (prof->dotnet_route == TRT_DOTNET_ROUTE_MONO_ASSEMBLY) {
+      note("dotnet route B: " + prof->dotnet_route_reason);
+    }
+  }
+
+  // 4. Managed code needs the Mono host.
   if (prof->is_managed && !c->mono_host) {
     block(TRT_PRE_MANAGED_HOST,
           "managed (.NET) image but this build links no Mono host: the entry "
