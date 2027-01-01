@@ -3185,6 +3185,16 @@ int trt_gdi_draw_text(void* hdc, const u16* text, int count, void* rect,
              "user32: DrawText CALCRECT -> %dx%d (%zu line(s))", widest,
              total_h, lines.size());
     log_line(line);
+    {
+      char text_line[560];
+      int pos = snprintf(text_line, sizeof(text_line), "user32: DrawText text: ");
+      for (size_t i = 0; i < cleaned.size() && pos < (int)sizeof(text_line) - 2; ++i) {
+        u16 ch = cleaned[i];
+        text_line[pos++] = (ch >= 32 && ch < 127) ? (char)ch : (ch == 10 ? 32 : 63);
+      }
+      text_line[pos] = 0;
+      log_line(text_line);
+    }
     return total_h;
   }
 
