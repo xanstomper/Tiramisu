@@ -44,13 +44,25 @@ if [[ -z "${SKIP_PRECOMPILE:-}" || ! -f "$out/libtrt.a" ]]; then
     base="$(basename "$f" .cpp)"
     # -Werror: src/trt is clean under -Wall -Wextra, so a new warning is a
     # regression the gate refuses, not a line to scroll past.
-    clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-pie -Ithird_party/mono/usr/include/mono-2.0 -c "$f" -o "'"$objdir"'/${base}.o"
+    clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-pie \
+      -Ithird_party/mbedtls/include -Ithird_party/mbedtls/trt_compat \
+      -Ithird_party/mono/usr/include/mono-2.0 -c "$f" -o "'"$objdir"'/${base}.o"
+  ' _ {}
+  # Vendored Mbed TLS 3.6.8 (Apache-2.0): compiled separately without
+  # -Werror so third-party warnings never fail Tiramisu's gate.
+  mkdir -p "$objdir/mbedtls"
+  printf '%s\n' third_party/mbedtls/library/*.c | xargs -P"${TRT_JOBS:-4}" -I{} bash -c '
+    f="$1"
+    base="$(basename "$f" .c)"
+    clang -std=c11 -O2 -fno-pie \
+      -Ithird_party/mbedtls/include -Ithird_party/mbedtls/trt_compat \
+      -c "$f" -o "'"$objdir"'/mbedtls/${base}.o"
   ' _ {}
   clang -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$objdir/miniz_tinfl.o"
   clang -std=gnu11 -O2 -fno-pie -c src/trt/mojo_hlsl.c -o "$objdir/mojo_hlsl.o"
   clang -O2 -Wall -fno-pie -c src/trt/vendor_stb_vorbis.c -o "$objdir/vendor_stb_vorbis.o" -DSTB_VORBIS_NO_STDIO
   clang -O2 -Wall -fno-pie -c src/trt/vendor_dr_mp3.c -o "$objdir/vendor_dr_mp3.o"
-  ar rcs "$out/libtrt.a" "$objdir"/*.o
+  ar rcs "$out/libtrt.a" "$objdir"/*.o "$objdir"/mbedtls/*.o
 fi
 
 # --- 1. import library for the guest (tiramisu_host.dll) ---
@@ -1526,13 +1538,24 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_conformance"
 "$out/test_conformance"
 
-# --- 50b. SSPI: real NTLMv2 client+server for NTLM/Negotiate; enumeration
-#         lists only implemented packages, wrong password / tampered MIC /
-#         signature / sealed message fail, Kerberos/Schannel named-fail ---
+# --- 50b. SSPI: real NTLMv2 client+server for NTLM/Negotiate plus Schannel
+#         TLS 1.2/1.3 client backed by the Mbed TLS provider; enumeration
+#         lists implemented packages, wrong password / tampered MIC /
+#         signature / sealed message fail, Kerberos named-fail ---
 clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
   tests/test_sspi.cpp "$out/libtrt.a" -lpthread \
   -o "$out/test_sspi"
 "$out/test_sspi"
+
+# --- 50d. Portable Mbed TLS provider + bundled Mozilla roots: offline
+#         loopback TLS 1.2/1.3 handshakes with generated test certs,
+#         fragmented input, extra bytes after handshake, expired cert,
+#         unknown issuer, hostname mismatch, tampered record, and
+#         datagram-unimplemented honesty. ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_tls_provider.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_tls_provider"
+"$out/test_tls_provider"
 
 # --- 50c. Wine-coverage inverse ratchet (R2, Wave K 2026-12-22): section
 #         50 proves claimed symbols answer the ABI question; this proves

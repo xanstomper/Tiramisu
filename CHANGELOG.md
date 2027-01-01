@@ -2,6 +2,23 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **TLS/Schannel (Xbox + Linux):** vendored Mbed TLS 3.6.8 (Apache-2.0) with
+  an OS-backed CSPRNG (`BCryptGenRandom` on Win32/UWP, `getrandom` on Linux,
+  fail-closed), platform mutexes, full certificate/date/hostname/SNI
+  verification, and a memory-to-memory non-blocking transport
+  (`src/trt/tls_provider.{h,cpp}`). Added the bundled Mozilla CA root set
+  (`third_party/ca-bundle/cacert.pem`, generated `src/trt/tls_roots_data.inc`,
+  updater `tools/update-ca-bundle.py`). `secur32` now enumerates and serves the
+  Schannel package (Microsoft Unified Security Protocol Provider) for TLS
+  1.2/1.3 clients with `InitializeSecurityContext`,
+  `SecPkgContext_StreamSizes`, `SECPKG_ATTR_REMOTE_CERT_CONTEXT`,
+  `EncryptMessage`, and `DecryptMessage`; inbound/server Schannel credentials
+  and DTLS remain named-unimplemented. `crypt32` opens `ROOT` as a populated
+  read-only store over the same roots and trusts them in chain validation
+  without weakening other stores or unknown-root behavior. Offline loopback
+  tests cover TLS 1.2/1.3, fragmented input, extra bytes after handshake,
+  expired/unknown-issuer/hostname failures, tampered records, and the ROOT
+  store. The existing WinRT HTTPS path in `net_http.cpp` remains the default.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

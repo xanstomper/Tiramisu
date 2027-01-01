@@ -1,14 +1,16 @@
 // tiramisu/tests/test_sspi.cpp
-// SSPI (secur32) used to answer SEC_E_UNSUPPORTED_FUNCTION for everything.
-// It now implements real NTLMv2 client+server for the NTLM and Negotiate
-// (SPNEGO) packages. This checks the parts that must not be faked:
-// enumeration lists only implemented packages (no Kerberos/Schannel),
-// a loopback handshake with synthetic credentials establishes, the
-// Type3 NTProofStr matches the MS-NLMP known-answer NTOWFv2 vector,
-// sign/seal round-trips both ways, and wrong-password / tampered-MIC /
-// tampered-signature / tampered-sealed-message all fail.
+// SSPI (secur32): real NTLMv2 client+server for NTLM/Negotiate (SPNEGO)
+// plus Schannel TLS 1.2/1.3 client contexts backed by the Mbed TLS provider.
+// Checks the parts that must not be faked: enumeration lists implemented
+// packages (no Kerberos), NTLM loopback + known-answer NTOWFv2, sign/seal
+// round-trips and tamper rejection, and a Schannel client handshake /
+// EncryptMessage / DecryptMessage loopback against a provider server with
+// the same bundled-roots crypt32 ROOT store mechanism.
 #include "../src/trt/trt.h"
 #include "../src/trt/bridge_sys_extras.h"
+#include "../src/trt/tls_provider.h"
+
+extern "C" int trt_bridge_register_crypt32(void);
 
 #include <cstdio>
 #include <cstring>
@@ -53,6 +55,67 @@ using QueryPkgFn = i32(TRT_GUEST_ABI*)(const u16*, void**);
 using QueryCtxFn = i32(TRT_GUEST_ABI*)(SecHandle*, u32, void*);
 using MsgFn = i32(TRT_GUEST_ABI*)(SecHandle*, u32, SecBufferDesc*, u64);
 using VerifyFn = i32(TRT_GUEST_ABI*)(SecHandle*, SecBufferDesc*, u64, u32*);
+using CertOpenStoreFn = void*(TRT_GUEST_ABI*)(const void*, u32, void*, u32,
+                                              const void*);
+using CertAddEncFn = int(TRT_GUEST_ABI*)(void*, u32, const u8*, u32, u32,
+                                         void**);
+using CertCloseStoreFn = int(TRT_GUEST_ABI*)(void*, u32);
+using CertFreeCtxFn = void(TRT_GUEST_ABI*)(void*);
+
+template <typename Fn> static Fn resolve_crypt32(const char* sym) {
+  return reinterpret_cast<Fn>(
+      trt_resolve_module(nullptr, "crypt32.dll", sym, 0));
+}
+
+static bool load_bytes(const char* path, std::vector<u8>* out) {
+  FILE* f = fopen(path, "rb");
+  if (!f) return false;
+  out->clear();
+  u8 buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+    out->insert(out->end(), buf, buf + n);
+  fclose(f);
+  return !out->empty();
+}
+static std::string bytes_to_string(const std::vector<u8>& v) {
+  return std::string(v.begin(), v.end());
+}
+
+// ---- provider peer server for the Schannel SSPI loopback ----------------
+struct TlsWire {
+  std::vector<u8> data;
+  size_t pos = 0;
+  void push(const u8* p, size_t n) { data.insert(data.end(), p, p + n); }
+  std::vector<u8> take_all() {
+    std::vector<u8> o(data.begin() + (long)pos, data.end());
+    data.clear();
+    pos = 0;
+    return o;
+  }
+  int read(u8* out, size_t cap) {
+    size_t avail = data.size() - pos;
+    if (!avail) return TRT_TLS_IO_WANT_READ;
+    size_t n = avail < cap ? avail : cap;
+    memcpy(out, data.data() + pos, n);
+    pos += n;
+    if (pos == data.size()) { data.clear(); pos = 0; }
+    return (int)n;
+  }
+};
+struct TlsServerPeer {
+  TlsWire* rx = nullptr;
+  TlsWire* tx = nullptr;
+};
+static int tls_server_send(void* ctx, const unsigned char* buf, size_t len) {
+  TlsServerPeer* p = (TlsServerPeer*)ctx;
+  p->tx->push(buf, len);
+  return (int)len;
+}
+static int tls_server_recv(void* ctx, unsigned char* buf, size_t len) {
+  TlsServerPeer* p = (TlsServerPeer*)ctx;
+  return p->rx->read(buf, len);
+}
 
 static std::vector<u16> u16s(const char* s) {
   std::vector<u16> o; for (; *s; ++s) o.push_back((u16)(u8)*s);
@@ -130,6 +193,7 @@ struct TokenBuf {
 
 int main() {
   trt_bridge_register_sys_extras();
+  trt_bridge_register_crypt32();
   auto enumerate = resolve_fn<EnumFn>("EnumerateSecurityPackagesW");
   auto free_buf = resolve_fn<FreeBufFn>("FreeContextBuffer");
   auto acquire = resolve_fn<AcquireFn>("AcquireCredentialsHandleW");
@@ -148,19 +212,26 @@ int main() {
 
   // --- enumeration truthfulness: only NTLM + Negotiate, nothing else ---
   u32 count = 0; void* pkgs = nullptr;
-  CHECK(enumerate(&count, &pkgs) == 0 && count == 2 && pkgs,
-        "EnumerateSecurityPackages lists exactly 2 packages");
+  CHECK(enumerate(&count, &pkgs) == 0 && count == 3 && pkgs,
+        "EnumerateSecurityPackages lists exactly 3 packages");
   std::string names;
   for (u32 i = 0; i < count; ++i) names += pkg_name((u8*)pkgs + i * 32) + ",";
-  CHECK(names == "NTLM,Negotiate,",
-        "enumerated packages are NTLM,Negotiate (no Kerberos/Schannel)");
+  CHECK(names == "NTLM,Negotiate,Microsoft Unified Security Protocol Provider,",
+        "enumerated packages are NTLM,Negotiate,Schannel (no Kerberos)");
   CHECK(free_buf(pkgs) == 0, "FreeContextBuffer frees enumeration");
   void* info = nullptr;
   auto kerb = u16s("Kerberos"), schannel = u16s("Schannel"), ntlm_name = u16s("NTLM");
+  auto unisp = u16s("Microsoft Unified Security Protocol Provider");
   CHECK(query_pkg(kerb.data(), &info) == (i32)0x80090305u && !info,
         "QuerySecurityPackageInfo(Kerberos) -> SECPKG_NOT_FOUND");
-  CHECK(query_pkg(schannel.data(), &info) == (i32)0x80090305u && !info,
-        "QuerySecurityPackageInfo(Schannel) -> SECPKG_NOT_FOUND");
+  CHECK(query_pkg(schannel.data(), &info) == 0 && info &&
+        pkg_name(info) == "Microsoft Unified Security Protocol Provider",
+        "QuerySecurityPackageInfo(Schannel) resolves to Schannel package");
+  free_buf(info);
+  CHECK(query_pkg(unisp.data(), &info) == 0 && info &&
+        pkg_name(info) == "Microsoft Unified Security Protocol Provider",
+        "QuerySecurityPackageInfo(UNISP name) works");
+  free_buf(info);
   CHECK(query_pkg(ntlm_name.data(), &info) == 0 && pkg_name(info) == "NTLM",
         "QuerySecurityPackageInfo(NTLM) works");
   free_buf(info);
@@ -181,9 +252,9 @@ int main() {
   CHECK(acquire(nullptr, kerb.data(), 2, nullptr, &auth, nullptr, nullptr,
                 &bad_cred, nullptr) == (i32)0x80090305u,
         "AcquireCredentialsHandle(Kerberos) -> SECPKG_NOT_FOUND (no KDC)");
-  CHECK(acquire(nullptr, schannel.data(), 2, nullptr, nullptr, nullptr,
-                nullptr, &bad_cred, nullptr) == (i32)0x80090305u,
-        "AcquireCredentialsHandle(Schannel) -> SECPKG_NOT_FOUND (parked)");
+  CHECK(acquire(nullptr, schannel.data(), 1, nullptr, nullptr, nullptr,
+                nullptr, &bad_cred, nullptr) == (i32)0x80090302u,
+        "AcquireCredentialsHandle(Schannel inbound) -> UNSUPPORTED (client-only)");
   CHECK(acquire(nullptr, ntlm_name.data(), 2, nullptr, nullptr, nullptr,
                 nullptr, &bad_cred, nullptr) == (i32)0x8009030Eu,
         "outbound NTLM without credentials -> NO_CREDENTIALS (no invented pw)");
@@ -425,6 +496,191 @@ int main() {
     }
     delete_ctx(&nctx_c); delete_ctx(&nctx_s);
     free_cred(&nc); free_cred(&ns);
+  }
+
+  // --- Schannel TLS 1.3 client loopback against provider server ---
+  {
+    std::vector<u8> leaf_v, key_v, root_der;
+    bool fx = load_bytes("tests/fixtures/tls/leaf.pem", &leaf_v) &&
+              load_bytes("tests/fixtures/tls/leaf.key", &key_v) &&
+              load_bytes("tests/fixtures/tls/root.der", &root_der);
+    CHECK(fx, "Schannel test cert fixtures load");
+    if (fx) {
+      std::string leaf_pem = bytes_to_string(leaf_v);
+      std::string leaf_key = bytes_to_string(key_v);
+      auto cert_open = resolve_crypt32<CertOpenStoreFn>("CertOpenStore");
+      auto cert_add = resolve_crypt32<CertAddEncFn>(
+          "CertAddEncodedCertificateToStore");
+      auto cert_close = resolve_crypt32<CertCloseStoreFn>("CertCloseStore");
+      auto cert_free =
+          resolve_crypt32<CertFreeCtxFn>("CertFreeCertificateContext");
+      CHECK(cert_open && cert_add && cert_close && cert_free,
+            "crypt32 store exports resolve for Schannel root");
+      void* root_store = cert_open ? cert_open("Memory", 1, nullptr, 0, nullptr)
+                                   : nullptr;
+      CHECK(root_store != nullptr, "Schannel test root memory store opens");
+      CHECK(cert_add && root_store &&
+            cert_add(root_store, 1, root_der.data(), (u32)root_der.size(),
+                     4, nullptr) == 1,
+            "test root added to memory store");
+
+      struct SchannelCred {
+        u32 version = 4;
+        u32 cCreds = 0;
+        void* paCred = nullptr;
+        void* hRootStore = nullptr;
+        u32 rest[8] = {};
+      };
+      SchannelCred sc;
+      sc.hRootStore = root_store;
+      SecHandle sch_cred{};
+      CHECK(acquire(nullptr, schannel.data(), 2, nullptr, &sc, nullptr,
+                    nullptr, &sch_cred, nullptr) == 0,
+            "AcquireCredentialsHandle(Schannel outbound) with root store");
+      CHECK(acquire(nullptr, schannel.data(), 2, nullptr, nullptr, nullptr,
+                    nullptr, &bad_cred, nullptr) == 0,
+            "AcquireCredentialsHandle(Schannel outbound) bundled defaults");
+      if (bad_cred.lo) free_cred(&bad_cred);
+
+      TlsWire c2s, s2c;
+      TlsServerPeer peer;
+      peer.rx = &c2s;
+      peer.tx = &s2c;
+      trt_tls_io sio{&peer, tls_server_recv, tls_server_send};
+      trt_tls_session* srv = trt_tls_server_new(
+          &sio, leaf_pem.c_str(), leaf_key.c_str(), nullptr);
+      CHECK(srv != nullptr, "provider peer server constructs");
+
+      auto host = u16s("localhost");
+      const u32 req = 0x10 /*CONFIDENTIALITY*/ | 0x10000 /*INTEGRITY*/;
+      SecHandle cctx{};
+      TokenBuf out_tok;
+      u32 attr = 0;
+      bool client_done = false, server_done = false;
+      if (srv) {
+        i32 st = isc(&sch_cred, nullptr, host.data(), req, 0, 0, nullptr, 0,
+                     &cctx, &out_tok.desc, &attr, nullptr);
+        CHECK(st == 0x00090312 && out_tok.buf.cb > 0,
+              "Schannel ISC #1 -> CONTINUE + ClientHello token");
+        std::vector<u8> client_tok = out_tok.token();
+        for (int round = 0; round < 12; ++round) {
+          if (!client_tok.empty()) {
+            c2s.push(client_tok.data(), client_tok.size());
+            client_tok.clear();
+          }
+          int sr = trt_tls_handshake(srv);
+          if (sr < 0) {
+            CHECK(false, "provider server handshake step failed");
+            break;
+          }
+          if (sr == TRT_TLS_OK) server_done = true;
+          std::vector<u8> server_tok = s2c.take_all();
+          if (client_done && server_done) break;
+          if (!server_tok.empty()) {
+            TokenBuf in_tok;
+            in_tok.set(server_tok);
+            out_tok.reset();
+            st = isc(&sch_cred, &cctx, host.data(), req, 0, 0, &in_tok.desc,
+                     0, &cctx, &out_tok.desc, &attr, nullptr);
+            if (st == 0) client_done = true;
+            else if (st == 0x00090312) { /* continue */ }
+            else {
+              char msg[128];
+              snprintf(msg, sizeof(msg),
+                       "Schannel ISC failed (0x%08x)", (unsigned)st);
+              CHECK(false, msg);
+              break;
+            }
+            client_tok = out_tok.token();
+            continue;
+          }
+          if (client_tok.empty()) break;
+        }
+        CHECK(client_done && server_done, "Schannel TLS 1.3 handshake completes");
+        CHECK(trt_tls_session_version(srv) == 0x0304u,
+              "Schannel peer negotiated TLS 1.3");
+
+        u32 stream_sizes[5] = {};
+        CHECK(query_ctx(&cctx, 4, stream_sizes) == 0 &&
+              stream_sizes[0] == 5 && stream_sizes[1] == 64 &&
+              stream_sizes[2] == 16384 && stream_sizes[3] == 4,
+              "Schannel SECPKG_ATTR_STREAM_SIZES sane");
+        void* remote_cert = nullptr;
+        CHECK(query_ctx(&cctx, 0x53, &remote_cert) == 0 && remote_cert,
+              "Schannel REMOTE_CERT_CONTEXT returns a cert context");
+        if (remote_cert && cert_free) cert_free(remote_cert);
+
+        // EncryptMessage -> provider server decrypts.
+        const char* plain = "schannel secret payload";
+        size_t plen = strlen(plain);
+        std::vector<u8> wbuf(5 + plen + 64, 0);
+        SecBuffer ebufs[4] = {
+          {5, 7, wbuf.data()},
+          {(u32)plen, 1, wbuf.data() + 5},
+          {64, 6, wbuf.data() + 5 + plen},
+          {0, 0, nullptr}};
+        SecBufferDesc edesc{0, 4, ebufs};
+        memcpy(ebufs[1].pv, plain, plen);
+        i32 er = encrypt(&cctx, 0, &edesc, 0);
+        size_t rec_len = ebufs[0].cb + ebufs[1].cb + ebufs[2].cb;
+        CHECK(er == 0 && rec_len > plen + 5,
+              "Schannel EncryptMessage produces a TLS record");
+        if (er == 0) {
+          c2s.push(wbuf.data(), rec_len);
+          char rbuf[128];
+          size_t got = 0;
+          int rr = trt_tls_read(srv, rbuf, sizeof(rbuf), &got);
+          CHECK(rr == TRT_TLS_OK && got == plen &&
+                memcmp(rbuf, plain, plen) == 0,
+                "provider server decrypts Schannel EncryptMessage record");
+        }
+
+        // Provider server writes -> Schannel DecryptMessage.
+        const char* reply = "reply from provider server";
+        size_t rlen = strlen(reply);
+        size_t written = 0;
+        int wr = trt_tls_write(srv, reply, rlen, &written);
+        CHECK(wr == TRT_TLS_OK && written == rlen,
+              "provider server writes TLS record");
+        std::vector<u8> drec = s2c.take_all();
+        std::vector<u8> dbuf = drec;
+        SecBuffer dbufs[4] = {
+          {(u32)dbuf.size(), 1, dbuf.data()},
+          {0, 0, nullptr}, {0, 0, nullptr}, {0, 0, nullptr}};
+        SecBufferDesc ddesc{0, 4, dbufs};
+        u32 qop = 0;
+        i32 dr = decrypt(&cctx, &ddesc, 0, &qop);
+        bool got_plain = false;
+        for (u32 i = 0; i < 4; ++i)
+          if (dbufs[i].type == 1 && dbufs[i].cb == rlen &&
+              dbufs[i].pv && memcmp(dbufs[i].pv, reply, rlen) == 0)
+            got_plain = true;
+        CHECK(dr == 0 && got_plain,
+              "Schannel DecryptMessage recovers provider server plaintext");
+
+        // Tampered record must fail integrity.
+        const char* tamper = "tamper this record";
+        size_t tlen = strlen(tamper);
+        written = 0;
+        wr = trt_tls_write(srv, tamper, tlen, &written);
+        std::vector<u8> trec = s2c.take_all();
+        if (!trec.empty()) trec.back() ^= 0x01;
+        std::vector<u8> tbuf = trec;
+        SecBuffer tbufs[4] = {
+          {(u32)tbuf.size(), 1, tbuf.data()},
+          {0, 0, nullptr}, {0, 0, nullptr}, {0, 0, nullptr}};
+        SecBufferDesc tdesc{0, 4, tbufs};
+        dr = decrypt(&cctx, &tdesc, 0, nullptr);
+        CHECK(wr == TRT_TLS_OK && dr == (i32)0x8009030Fu,
+              "Schannel DecryptMessage rejects tampered record");
+
+        CHECK(delete_ctx(&cctx) == 0, "DeleteSecurityContext(Schannel)");
+        trt_tls_session_free(srv);
+      }
+      if (sch_cred.lo) CHECK(free_cred(&sch_cred) == 0,
+                             "FreeCredentialsHandle(Schannel)");
+      if (root_store && cert_close) cert_close(root_store, 0);
+    }
   }
 
   CHECK(free_cred(&client_cred) == 0 && free_cred(&server_cred) == 0,

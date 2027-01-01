@@ -1,11 +1,10 @@
 // tiramisu/src/trt/bridge_crypt32.h
 // crypt32 + bcrypt + shared CSPRNG / hash engine for the guest (bridge_crypt32.cpp).
 //
-// The console has no certificate store. CertOpenSystemStore/CertOpenStore
-// fail (ERROR_INVALID_PARAMETER-class, named log: no cert store on console),
-// chain verbs fail honestly, the *Free* verbs succeed (freeing nothing is
-// not a lie). UnityPlayer probes the cert surface at boot; an honest FALSE
-// sends it down its no-cert path instead of dying at load.
+// The system ROOT store is populated read-only from the bundled Mozilla CA
+// roots shared with the Mbed TLS provider; other system stores start empty
+// and accept certificates as before. Chain validation trusts bundled roots
+// only, never inventing trust for unknown roots. The *Free* verbs succeed.
 // bcrypt.dll provides BCryptGenRandom and MD5/SHA-1/SHA-256/384/512 hashing backed
 // by OS CSPRNG (/dev/urandom on Linux, rand_s on UWP) + pure-C digest impls.
 #ifndef TIRAMISU_BRIDGE_CRYPT32_H
@@ -45,6 +44,15 @@ struct trt_hash_ctx {
 };
 
 void trt_csprng_fill(u8* out, u32 len);
+
+// Create a guest-visible CERT_CONTEXT (one reference; free with
+// CertFreeCertificateContext) from a DER-encoded certificate. Used by the
+// Schannel bridge to return SECPKG_ATTR_REMOTE_CERT_CONTEXT.
+void* trt_crypt32_cert_context_from_der(const u8* der, u32 len);
+// Read-only access to a store's certificates (DER views owned by the store).
+int trt_crypt32_store_cert_count(void* store);
+int trt_crypt32_store_cert_der(void* store, int index,
+                               const u8** der, u32* len);
 u32 trt_hash_digest_len(u32 alg);
 void trt_hash_init(trt_hash_ctx* ctx, u32 alg);
 void trt_hash_update(trt_hash_ctx* ctx, const u8* data, u32 len);

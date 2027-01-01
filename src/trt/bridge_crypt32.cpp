@@ -1,15 +1,15 @@
 // tiramisu/src/trt/bridge_crypt32.cpp
 // crypt32 bridge. See bridge_crypt32.h.
 //
-// No certificate store on console. Open verbs fail with ERROR-class codes
-// and name the reason; Free/Close verbs succeed (freeing nothing is not a
-// lie). UnityPlayer probes the cert surface at boot and an honest FALSE
-// sends it down the no-cert path.
+// ROOT is a populated read-only store over the bundled Mozilla roots shared
+// with the Mbed TLS provider; other system/memory stores keep their existing
+// empty-and-writable behavior. Free/Close verbs succeed.
 #ifndef _CRT_RAND_S
 #  define _CRT_RAND_S
 #endif
 #include "bridge_crypt32.h"
 #include "thunk.h"
+#include "tls_provider.h"
 #include "trt.h"
 
 extern "C" {
@@ -2832,6 +2832,7 @@ struct cert_store {
   std::vector<cert_context*> certs;
   std::string name;
   u32 refcount = 1;
+  bool read_only = false;  // bundled ROOT store: no add/delete/property writes
 };
 
 struct cert_context {
@@ -2937,6 +2938,34 @@ cert_context* cert_context_from_der(const u8* der, u32 len) {
   ctx->info = std::move(info);
   cert_build_guest_info(ctx);
   return ctx;
+}
+
+bool cert_store_name_is_root(const std::string& name) {
+  return name.size() == 4 &&
+         tolower((unsigned char)name[0]) == 'r' &&
+         tolower((unsigned char)name[1]) == 'o' &&
+         tolower((unsigned char)name[2]) == 'o' &&
+         tolower((unsigned char)name[3]) == 't';
+}
+
+// Populate a system ROOT store from the same bundled Mozilla root set the
+// TLS provider verifies against. Returns the number of roots loaded.
+int cert_store_populate_bundled_roots(cert_store* st) {
+  int loaded = 0;
+  const int count = trt_tls_roots_count();
+  for (int i = 0; i < count; ++i) {
+    const u8* der = nullptr;
+    size_t len = 0;
+    if (!trt_tls_roots_der(i, &der, &len) || !der || !len) continue;
+    cert_context* ctx = cert_context_from_der(der, (u32)len);
+    if (!ctx) continue;
+    ctx->store = st;
+    ctx->guest.hCertStore = st;
+    st->certs.push_back(ctx);
+    ++loaded;
+  }
+  st->read_only = true;
+  return loaded;
 }
 
 void cert_context_addref(cert_context* ctx) {
@@ -3704,15 +3733,25 @@ u32 TRT_GUEST_ABI trt_BCryptKeyDerivation(void* key, void* params, u8* out,
 
 void* TRT_GUEST_ABI crypt_CertOpenSystemStoreW(void* /*hprov*/, const u16* name) {
   // A system store is an in-memory store with a name (MY / ROOT / CA ...).
-  // The console has no system certificates, so it starts empty; games add
-  // their own certificates to it.
+  // ROOT is the bundled Mozilla trust set, read-only; other stores start
+  // empty and games may add their own certificates.
   char utf8[128] = "MY";
   if (name) trt_utf16_to_utf8(name, utf8, sizeof(utf8));
   cert_store* st = new cert_store();
   st->name = utf8;
-  char line[160];
-  snprintf(line, sizeof(line), "crypt32: CertOpenSystemStoreW(%s) -> store %p",
-           utf8, (void*)st);
+  int loaded = 0;
+  if (cert_store_name_is_root(st->name))
+    loaded = cert_store_populate_bundled_roots(st);
+  char line[200];
+  if (st->read_only)
+    snprintf(line, sizeof(line),
+             "crypt32: CertOpenSystemStoreW(%s) -> store %p (%d bundled "
+             "roots, read-only)",
+             utf8, (void*)st, loaded);
+  else
+    snprintf(line, sizeof(line),
+             "crypt32: CertOpenSystemStoreW(%s) -> store %p", utf8,
+             (void*)st);
   log_line(line);
   return st;
 }
@@ -3720,9 +3759,19 @@ void* TRT_GUEST_ABI crypt_CertOpenSystemStoreW(void* /*hprov*/, const u16* name)
 void* TRT_GUEST_ABI crypt_CertOpenSystemStoreA(void* /*hprov*/, const char* name) {
   cert_store* st = new cert_store();
   st->name = name ? name : "MY";
-  char line[160];
-  snprintf(line, sizeof(line), "crypt32: CertOpenSystemStoreA(%s) -> store %p",
-           st->name.c_str(), (void*)st);
+  int loaded = 0;
+  if (cert_store_name_is_root(st->name))
+    loaded = cert_store_populate_bundled_roots(st);
+  char line[200];
+  if (st->read_only)
+    snprintf(line, sizeof(line),
+             "crypt32: CertOpenSystemStoreA(%s) -> store %p (%d bundled "
+             "roots, read-only)",
+             st->name.c_str(), (void*)st, loaded);
+  else
+    snprintf(line, sizeof(line),
+             "crypt32: CertOpenSystemStoreA(%s) -> store %p",
+             st->name.c_str(), (void*)st);
   log_line(line);
   return st;
 }
@@ -3775,9 +3824,19 @@ void* TRT_GUEST_ABI crypt_CertOpenStore(const void* provider, u32 encoding,
   } else {
     st->name = "MY";
   }
-  char line[160];
-  snprintf(line, sizeof(line), "crypt32: CertOpenStore(%s) -> store %p",
-           st->name.c_str(), (void*)st);
+  int loaded = 0;
+  if ((prov == "System" || prov == "SystemRegistry") &&
+      cert_store_name_is_root(st->name))
+    loaded = cert_store_populate_bundled_roots(st);
+  char line[200];
+  if (st->read_only)
+    snprintf(line, sizeof(line),
+             "crypt32: CertOpenStore(%s) -> store %p (%d bundled roots, "
+             "read-only)",
+             st->name.c_str(), (void*)st, loaded);
+  else
+    snprintf(line, sizeof(line), "crypt32: CertOpenStore(%s) -> store %p",
+             st->name.c_str(), (void*)st);
   log_line(line);
   return st;
 }
@@ -3813,12 +3872,18 @@ int TRT_GUEST_ABI crypt_CertAddEncodedCertificateToStore(void* store,
     trt_SetLastError(87);  // ERROR_INVALID_PARAMETER
     return 0;
   }
+  cert_store* st = (cert_store*)store;
+  if (st->read_only) {
+    log_line("crypt32: CertAddEncodedCertificateToStore on read-only ROOT "
+             "store -> ERROR_ACCESS_DENIED");
+    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    return 0;
+  }
   cert_context* ctx = cert_context_from_der(cert, clen);
   if (!ctx) {
     trt_SetLastError(0x80092004u);  // CRYPT_E_NOT_FOUND (bad DER)
     return 0;
   }
-  cert_store* st = (cert_store*)store;
   // dwAddDisposition: 1=ADD_NEW (fail if present), 2=ADD_USE_EXISTING,
   // 3=ADD_REPLACE_EXISTING, 4=ADD_ALWAYS, 5=ADD_REPLACE_EXISTING_INHERIT_PROPERTIES
   const u32 disp = add ? add : 4;
@@ -3880,6 +3945,12 @@ int TRT_GUEST_ABI crypt_CertAddCertificateContextToStore(void* store,
   // Recover the owning cert_context from the embedded guest struct.
   cert_context* ctx = cert_context_from_guest((void*)guest);
   cert_store* st = (cert_store*)store;
+  if (st->read_only) {
+    log_line("crypt32: CertAddCertificateContextToStore on read-only ROOT "
+             "store -> ERROR_ACCESS_DENIED");
+    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    return 0;
+  }
   const u32 disp = add ? add : 4;
   cert_context* existing = nullptr;
   for (cert_context* c : st->certs) {
@@ -3936,8 +4007,8 @@ void TRT_GUEST_ABI crypt_CertFreeCertificateChainEngine(void* engine) {
 }
 
 // Real issuer chaining over the additional store (and the leaf's own
-// store), RSA signature verification, and time validity. The console has
-// no trusted root store, so a root is reported CERT_TRUST_IS_UNTRUSTED_ROOT
+// store), RSA signature verification, and time validity. Bundled Mozilla
+// roots are trusted; any other root is reported CERT_TRUST_IS_UNTRUSTED_ROOT
 // unless the caller restricted the engine to a root store containing it.
 // Trust is never invented.
 int TRT_GUEST_ABI crypt_CertGetCertificateChain(void* engine, const void* leaf,
@@ -4001,6 +4072,8 @@ int TRT_GUEST_ABI crypt_CertGetCertificateChain(void* engine, const void* leaf,
       if (eng && eng->restricted_root) {
         for (cert_context* r : eng->restricted_root->certs)
           if (r->der == c->der) trusted = true;
+      } else {
+        trusted = trt_tls_roots_trusted(c->der.data(), (u32)c->der.size()) != 0;
       }
       if (partial) err |= 0x00010000u;  // CERT_TRUST_IS_PARTIAL_CHAIN
       else if (!trusted) err |= 0x00000020u;  // CERT_TRUST_IS_UNTRUSTED_ROOT
@@ -4048,6 +4121,29 @@ int TRT_GUEST_ABI crypt_CertVerifyCertificateChainPolicy(const void* policy,
   *(int*)(st + 8) = 0;
   *(int*)(st + 12) = 0;
   return 1;  // policy was evaluated; dwError carries the verdict
+}
+
+void* trt_crypt32_cert_context_from_der(const u8* der, u32 len) {
+  if (!der || !len) return nullptr;
+  cert_context* ctx = cert_context_from_der(der, len);
+  return ctx ? &ctx->guest : nullptr;
+}
+int trt_crypt32_store_cert_count(void* store) {
+  if (!store) return 0;
+  return (int)((cert_store*)store)->certs.size();
+}
+int trt_crypt32_store_cert_der(void* store, int index,
+                               const u8** der, u32* len) {
+  if (der) *der = nullptr;
+  if (len) *len = 0;
+  if (!store || index < 0) return 0;
+  cert_store* st = (cert_store*)store;
+  if ((size_t)index >= st->certs.size()) return 0;
+  cert_context* c = st->certs[(size_t)index];
+  if (!c || c->der.empty()) return 0;
+  if (der) *der = c->der.data();
+  if (len) *len = (u32)c->der.size();
+  return 1;
 }
 
 void TRT_GUEST_ABI crypt_CertFreeCertificateContext(void* ctx_in) {
@@ -4143,6 +4239,12 @@ int TRT_GUEST_ABI crypt_CertSetCertificateContextProperty(void* ctx_in,
   if (!ctx_in) { trt_SetLastError(87); return 0; }
   cert_context* ctx =
       cert_context_from_guest((void*)ctx_in);
+  if (ctx->store && ctx->store->read_only) {
+    log_line("crypt32: CertSetCertificateContextProperty on read-only ROOT "
+             "store -> ERROR_ACCESS_DENIED");
+    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    return 0;
+  }
   // The hash properties are computed, not settable.
   if (prop_id == 3 || prop_id == 4) { trt_SetLastError(87); return 0; }
   if (!data) {
@@ -5201,6 +5303,12 @@ int TRT_GUEST_ABI crypt_CryptUnprotectMemory(void* data, u32 cb_data, u32 flags)
 int TRT_GUEST_ABI crypt_CertDeleteCertificateFromStore(const void* cert_ctx) {
   if (!cert_ctx) { trt_SetLastError(87); return 0; }
   cert_context* ctx = cert_context_from_guest((void*)cert_ctx);
+  if (ctx->store && ctx->store->read_only) {
+    log_line("crypt32: CertDeleteCertificateFromStore on read-only ROOT "
+             "store -> ERROR_ACCESS_DENIED");
+    trt_SetLastError(5);  // ERROR_ACCESS_DENIED
+    return 0;
+  }
   if (ctx->store) {
     auto& v = ctx->store->certs;
     auto it = std::find(v.begin(), v.end(), ctx);

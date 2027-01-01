@@ -110,6 +110,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## Mbed TLS 3.6.8
+
+Source: https://github.com/Mbed-TLS/mbedtls (tag `mbedtls-3.6.8`, commit
+`82e69999f91126589a28b70dd75b69fbcabe2711`, 3.6 LTS)
+License: Apache-2.0 OR GPL-2.0-or-later — Tiramisu elects **Apache-2.0**.
+
+Vendored as `third_party/mbedtls/` (`include/`, `library/`, `3rdparty/`,
+`LICENSE`, `README.md`, `ChangeLog`, plus local `trt_compat/` config and
+threading adapter). The original license texts are preserved in
+`third_party/mbedtls/LICENSE`; dependency notices are in
+`third_party/mbedtls/3rdparty/` (Project Everest, Apache-2.0; p256-m,
+Apache-2.0 OR GPL-2.0-or-later, Apache-2.0 text included). Local changes
+and the exact vendored subset are recorded in
+`third_party/mbedtls/VENDORING.md`. No upstream library source file was
+modified (only the default config header is replaced by a shim).
+
+## Mozilla CA root bundle (curl CA extract)
+
+Source: https://curl.se/ca/cacert.pem (see https://curl.se/docs/caextract.html)
+Bundle date: Thu Dec  3 04:12:02 2026 GMT (113 certificates)
+License: Mozilla Public License 2.0 (Mozilla certificate data)
+
+Vendored as `third_party/ca-bundle/cacert.pem` with its license notice
+preserved verbatim in the file header; the same bytes are embedded into the
+build as `src/trt/tls_roots_data.inc` by `tools/update-ca-bundle.py`.
+Used as the shared trust root set for the Mbed TLS provider and the
+read-only crypt32 ROOT store. See `third_party/ca-bundle/README.md`.
+
 ## Wine (LGPL-2.1)
 
 Source: https://github.com/wine-mirror/wine (`dlls/msvcrt`, `dlls/msvcp90`,

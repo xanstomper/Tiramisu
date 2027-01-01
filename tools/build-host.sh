@@ -77,6 +77,8 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   -I third_party/fna3d-src/MojoShader \
   -I third_party/fna3d-src/sdl-shim \
   -I third_party/mono/usr/include/mono-2.0 \
+  -I third_party/mbedtls/include \
+  -I third_party/mbedtls/trt_compat \
   -I third_party/faudio-src/include \
   -I third_party/faudio-src/src \
   src/host/main.cpp src/host/dashboard_shelf.cpp src/host/game_library.cpp src/host/usb_storage.cpp src/host/portal_drop.cpp \
@@ -99,7 +101,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/trt/bridge_dsound.cpp src/trt/bridge_ddraw.cpp src/trt/bridge_d3dx9.cpp \
   src/trt/bridge_d3dx9_full.cpp src/trt/bridge_d3dx9_io.cpp src/trt/bridge_d3dx9_mesh.cpp src/trt/bridge_d3dx9_effect.cpp src/trt/bridge_d3dx9_font.cpp src/trt/bridge_d3dx9_surface.cpp \
   src/trt/bridge_mmedia.cpp src/trt/acm_codec.cpp src/trt/bridge_img.cpp src/trt/bridge_d3dx.cpp src/trt/bridge_d3d8.cpp src/trt/bridge_openal.cpp src/trt/bridge_ole.cpp src/trt/bridge_shell.cpp src/trt/bridge_shlwapi.cpp src/trt/bridge_actctx.cpp src/trt/codepage.cpp src/trt/shell_link.cpp src/trt/bridge_version.cpp src/trt/bridge_comctl.cpp src/trt/bridge_msi.cpp src/trt/bridge_gdi.cpp src/trt/gdi_raster.cpp \
-  src/trt/bridge_wininet.cpp src/trt/bridge_urlmon.cpp src/trt/net_http.cpp src/trt/bridge_winhttp.cpp src/trt/bridge_psapi.cpp src/trt/bridge_iphlpapi.cpp src/trt/bridge_imm32.cpp src/trt/bridge_crypt32.cpp src/trt/bridge_prng.cpp src/trt/bridge_dbghelp.cpp \
+  src/trt/bridge_wininet.cpp src/trt/bridge_urlmon.cpp src/trt/net_http.cpp src/trt/bridge_winhttp.cpp src/trt/bridge_psapi.cpp src/trt/bridge_iphlpapi.cpp src/trt/bridge_imm32.cpp src/trt/bridge_crypt32.cpp src/trt/bridge_prng.cpp src/trt/tls_provider.cpp src/trt/bridge_dbghelp.cpp \
   src/trt/bridge_ntdll.cpp src/trt/bridge_opengl32.cpp src/trt/glsl_hlsl.cpp \
   src/trt/bridge_vulkan.cpp src/trt/spirv_hlsl.cpp src/trt/pc2xb_translator.cpp src/trt/spirv_cache.cpp src/trt/steam_auth.cpp src/trt/steam_library.cpp src/trt/universal_guest.cpp src/trt/bridge_hid.cpp \
   src/trt/bridge_xinput.cpp src/trt/bridge_wasapi.cpp src/trt/bridge_winrt.cpp src/trt/bridge_ws2.cpp src/trt/bridge_msvcrt.cpp src/trt/bridge_console_pack.cpp \
@@ -139,6 +141,7 @@ UWP_OBJ_DIR="$out/obj" "$CB/scripts/build.sh" --uwp \
   src/host/vendor/miniz_tinfl.c src/host/vendor/miniz_zip.c \
   src/host/vendor/qrcodegen.c src/trt/mojo_hlsl.c src/trt/vendor_stb_vorbis.c \
   src/trt/vendor_dr_mp3.c third_party/zstddeclib.c \
+  third_party/mbedtls/library/*.c \
   --link-arg d3d11.lib --link-arg d3d12.lib --link-arg dxgi.lib --link-arg xinput.lib \
   --link-arg d3dcompiler.lib --link-arg xaudio2_8.lib --link-arg ws2_32.lib \
   --link-arg mfplat.lib --link-arg mfreadwrite.lib --link-arg mfuuid.lib \

@@ -85,6 +85,12 @@ typedef int (TRT_GUEST_ABI* pfn_Unprotect)(const void*, u16**, const void*, void
 typedef void* (TRT_GUEST_ABI* pfn_CertCreateCtx)(u32, const u8*, u32);
 typedef int (TRT_GUEST_ABI* pfn_CertGetChain)(void*, const void*, const void*, void*, const void*, u32, void*, void**);
 typedef int (TRT_GUEST_ABI* pfn_CertVerifyPolicy)(const void*, const void*, const void*, void*);
+typedef void* (TRT_GUEST_ABI* pfn_CertOpenSystemStoreW)(void*, const u16*);
+typedef void* (TRT_GUEST_ABI* pfn_CertEnum)(void*, void*);
+typedef int (TRT_GUEST_ABI* pfn_CertAddEnc)(void*, u32, const u8*, u32, u32, void**);
+typedef void (TRT_GUEST_ABI* pfn_CertFreeCtx)(void*);
+typedef int (TRT_GUEST_ABI* pfn_CertDelete)(const void*);
+typedef void (TRT_GUEST_ABI* pfn_CertFreeChain)(void*);
 typedef i32 (TRT_GUEST_ABI* pfn_NCryptOpen)(u64*, const u16*, u32);
 typedef i32 (TRT_GUEST_ABI* pfn_NCryptOpenKey)(u64, void**, const u16*, u32, u32);
 typedef i32 (TRT_GUEST_ABI* pfn_NCryptFreeObj)(u64);
@@ -709,6 +715,70 @@ int main() {
             *(u32*)(status + 4) == 0x800B0109u,
             "chain policy verdict CERT_E_UNTRUSTEDROOT (never fake trust)");
     }
+  }
+
+  // ---- bundled read-only ROOT store (same Mozilla roots as TLS) ----
+  {
+    auto CertOpenSystemStoreW =
+        fn<pfn_CertOpenSystemStoreW>("crypt32.dll", "CertOpenSystemStoreW");
+    auto CertEnum = fn<pfn_CertEnum>("crypt32.dll", "CertEnumCertificatesInStore");
+    auto CertAddEnc =
+        fn<pfn_CertAddEnc>("crypt32.dll", "CertAddEncodedCertificateToStore");
+    auto CertFreeCtx =
+        fn<pfn_CertFreeCtx>("crypt32.dll", "CertFreeCertificateContext");
+    auto CertDelete =
+        fn<pfn_CertDelete>("crypt32.dll", "CertDeleteCertificateFromStore");
+    auto CertGetChain =
+        fn<pfn_CertGetChain>("crypt32.dll", "CertGetCertificateChain");
+    auto CertFreeChain =
+        fn<pfn_CertFreeChain>("crypt32.dll", "CertFreeCertificateChain");
+    auto CertCloseStore =
+        fn<pfn_CertCloseStore>("crypt32.dll", "CertCloseStore");
+    Wide root_name("ROOT");
+    void* root_store = CertOpenSystemStoreW(nullptr, root_name);
+    CHECK(root_store != nullptr, "CertOpenSystemStoreW(ROOT) opens");
+    int root_count = 0;
+    void* ctx = nullptr;
+    while ((ctx = CertEnum(root_store, ctx)) != nullptr) {
+      if (root_count == 0) {
+        void* chain = nullptr;
+        CHECK(CertGetChain(nullptr, ctx, nullptr, nullptr, nullptr, 0, nullptr,
+                           &chain) == 1 && chain != nullptr,
+              "bundled root builds a chain");
+        if (chain) {
+          const u32 trust = *(const u32*)((const u8*)chain + 4);
+          CHECK((trust & 0x20u) == 0,
+                "bundled root is trusted (no UNTRUSTED_ROOT)");
+          if (CertFreeChain) CertFreeChain(chain);
+        }
+      }
+      ++root_count;
+    }
+    CHECK(root_count > 50, "ROOT store enumerates bundled roots (>50)");
+    void* added = nullptr;
+    CHECK(CertAddEnc && CertAddEnc(root_store, 1, k_ec_cert_der,
+                                   sizeof(k_ec_cert_der), 4, &added) == 0 &&
+          added == nullptr,
+          "ROOT store rejects add (read-only)");
+    void* ro_ctx = CertEnum(root_store, nullptr);
+    CHECK(ro_ctx != nullptr, "ROOT store enumerates a context");
+    if (ro_ctx) {
+      CHECK(CertDelete && CertDelete(ro_ctx) == 0,
+            "ROOT store rejects delete (read-only)");
+      CertFreeCtx(ro_ctx);
+    }
+    CHECK(CertCloseStore(root_store, 0) == 1, "close ROOT store");
+
+    // A memory store still accepts certificates (existing behavior intact).
+    auto CertOpenStore = fn<pfn_CertOpenStore>("crypt32.dll", "CertOpenStore");
+    void* mem = CertOpenStore((const void*)"Memory", 1, nullptr, 0, nullptr);
+    void* mem_ctx = nullptr;
+    CHECK(mem != nullptr &&
+          CertAddEnc(mem, 1, k_ec_cert_der, sizeof(k_ec_cert_der), 4,
+                     &mem_ctx) == 1 && mem_ctx != nullptr,
+          "memory store still accepts added certificates");
+    if (mem_ctx) CertFreeCtx(mem_ctx);
+    if (mem) CertCloseStore(mem, 0);
   }
 
   // ---- ncrypt honest minimal ----
