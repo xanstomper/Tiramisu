@@ -2067,6 +2067,40 @@ i32 TRT_GUEST_ABI gdiplus_GdipGetFontSize(void* font, float* size) {
   return 0;
 }
 
+// LOGFONTW: 5xi32, 8xu8, lfFaceName[32] u16 (92 bytes).
+// LOGFONTA: same header, lfFaceName[32] char (60 bytes).
+static i32 gp_get_logfont(void* font, void* logfont, bool wide) {
+  gp_obj* f = obj_get(font, GP_FONT);
+  if (!f || !logfont) return 2;
+  unsigned char* lf = (unsigned char*)logfont;
+  memset(lf, 0, wide ? 92 : 60);
+  i32 height = -(i32)(f->width > 0 ? f->width : 13.0f);
+  i32 weight = 400;
+  memcpy(lf + 0, &height, 4);
+  memcpy(lf + 16, &weight, 4);
+  lf[23] = 1;   // lfCharSet = DEFAULT_CHARSET
+  lf[27] = 0x22;  // lfPitchAndFamily = FF_SWISS | VARIABLE_PITCH
+  const char* name = "Microsoft Sans Serif";
+  if (wide) {
+    u16* face = (u16*)(lf + 28);
+    for (int i = 0; name[i] && i < 31; ++i) face[i] = (u16)name[i];
+  } else {
+    memcpy(lf + 28, name, 20);
+  }
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetLogFontW(void* font, void* graphics, void* logfont) {
+  (void)graphics;
+  return gp_get_logfont(font, logfont, true);
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetLogFontA(void* font, void* graphics, void* logfont) {
+  (void)graphics;
+  return gp_get_logfont(font, logfont, false);
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetLogFont(void* font, void* graphics, void* logfont) {
+  (void)graphics;
+  return gp_get_logfont(font, logfont, true);
+}
 i32 TRT_GUEST_ABI gdiplus_GdipCreateStringFormat(i32 attributes, u16 language,
                                                  void** format) {
   (void)attributes;
