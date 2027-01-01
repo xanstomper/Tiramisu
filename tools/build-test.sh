@@ -1122,6 +1122,7 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
 "$out/test_sampler_state"
 
 # --- 33. WebXfer LAN dashboard & streaming folder/zip upload suite ---
+#         Includes a custom games-root/staging test for Dev Mode D: (issue #21).
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz.c -o "$out/wx_miniz.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tdef.c -o "$out/wx_miniz_tdef.o"
 "$CLANG" -O2 -Wall -fno-pie -c src/host/vendor/miniz_tinfl.c -o "$out/wx_miniz_tinfl.o"
@@ -1699,12 +1700,13 @@ clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
 "$out/test_install_target"
 
 # --- 63. Dev Mode D: drive games storage (issue #21): the D: games root
-#         is D:\DevelopmentFiles\TiramisuGames, pick_games_root prefers
-#         it when the user wants it and the probe found it writable and
-#         falls back to the LocalState games root otherwise, the probe is
-#         false off Windows (it must never create a "D:..." directory on
-#         Linux), and the dev_drive_games setting defaults on and
-#         round-trips through settings.ini. The actual D: drive is
+#         is D:\DevelopmentFiles\TiramisuGames with a sibling staging folder,
+#         pick_games_root prefers it when the user wants it and the probe
+#         found it writable and falls back to the LocalState games root
+#         otherwise, path matching is case-insensitive across '\' and '/',
+#         the probe is false off Windows (it must never create a "D:..."
+#         directory on Linux), and the dev_drive_games setting defaults on
+#         and round-trips through settings.ini. The actual D: drive is
 #         Windows-only and is NOT faked here.
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_dev_drive.cpp src/host/dev_drive.cpp src/host/settings.cpp \

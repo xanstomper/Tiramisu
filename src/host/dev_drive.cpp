@@ -6,6 +6,7 @@
 #include <windows.h>
 #endif
 
+#include <cctype>
 #include <string>
 
 namespace longan {
@@ -17,22 +18,40 @@ namespace {
 // The games live in a TiramisuGames subfolder, mirroring the LocalState
 // portal folder name so the user recognises it in the File Explorer.
 constexpr char kDevDriveGames[] = "D:\\DevelopmentFiles\\TiramisuGames";
+constexpr char kDevDriveIncoming[] =
+    "D:\\DevelopmentFiles\\TiramisuIncoming";
 #ifdef _WIN32
 constexpr char kDevDriveRoot[] = "D:\\DevelopmentFiles";
 #endif
+
+bool is_path_sep(char c) { return c == '\\' || c == '/'; }
+
+char ascii_lower(char c) {
+  return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+// Windows path comparison: ASCII case-insensitive, '\\' == '/'.
+bool path_char_eq(char a, char b) {
+  if (is_path_sep(a) && is_path_sep(b)) return true;
+  return ascii_lower(a) == ascii_lower(b);
+}
 }  // namespace
 
 std::string dev_drive_games_dir() { return std::string(kDevDriveGames); }
 
+std::string dev_drive_incoming_dir() { return std::string(kDevDriveIncoming); }
+
 bool under_dev_drive(const std::string& path) {
   const size_t n = sizeof(kDevDriveGames) - 1;
-  if (path.size() < n || path.compare(0, n, kDevDriveGames) != 0) return false;
+  if (path.size() < n) return false;
+  for (size_t i = 0; i < n; ++i) {
+    if (!path_char_eq(path[i], kDevDriveGames[i])) return false;
+  }
   // The match must end on a path boundary: TiramisuGames2 is a sibling
   // folder, not a game under TiramisuGames. (Same rule as the under_root
   // lambda in main.cpp's rescan_games_root_only.)
   if (path.size() == n) return true;
-  const char c = path[n];
-  return c == '\\' || c == '/';
+  return is_path_sep(path[n]);
 }
 
 std::string pick_games_root(bool dev_drive_on, bool dev_drive_ok,
