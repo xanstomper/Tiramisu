@@ -1248,7 +1248,14 @@ void trt_set_system_loader(trt_system_load fn) { g_system_load = fn; }
 void trt_set_system_module_loader(trt_system_module_load fn) { g_system_module_load = fn; }
 
 bool trt_has_system_runtime(const char* module, bool allow_load) {
-  if (!g_system_module_load || !starts_with_ci(module, "msvcp140")) return false;
+  // The whole VC++ 2015-2022 redist family has an _app console alias, not
+  // just msvcp140: vcruntime140*/concrt140* imports must be judged the same
+  // way when their catalog row is absent (debug spellings, alias-only names).
+  const bool vc140_family =
+      starts_with_ci(module, "msvcp140") ||
+      starts_with_ci(module, "vcruntime140") ||
+      starts_with_ci(module, "concrt140");
+  if (!g_system_module_load || !vc140_family) return false;
   const char* alias = dll_alias_lookup(module);
   return alias && (g_system_module_load(module, allow_load) || g_system_module_load(alias, allow_load));
 }

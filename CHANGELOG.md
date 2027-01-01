@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **VC++ 2015–2022 fallback (audit):** `concrt140.dll`/`concrt140_app.dll` now
+  also carry the Concurrency Runtime detail exports the bridge already
+  implements (the 15 `Concurrency::details` symbols `msvcp140.dll` still
+  exports). A console with no desktop `concrt140_app.dll` no longer leaves
+  Unity/UE4 `concrt140` imports unresolved. The new offline
+  `test_vc140_fallback` suite (plus `test_telemetry_fixes`) locks in the
+  audited high-frequency `msvcp140` mutex/condition/thread/perf exports,
+  `__CxxFrameHandler4` under both `vcruntime140`/`vcruntime140_1`, the
+  `msvcp140_1`/`msvcp140_2` fallback rows, and the `concrt140` detail group.
+  Host `vcruntime140_app`/`msvcp140_app`/`concrt140_app` resolution is still
+  preferred when the console provides it.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

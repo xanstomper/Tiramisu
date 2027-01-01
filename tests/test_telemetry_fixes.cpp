@@ -17579,6 +17579,84 @@ static void test_run429_carl_wintrust(void) {
         "run429 CARL CryptMsgClose/GetParam resolve");
 }
 
+// VC++ 2015-2022 redist fallback audit (offline): every catalog row for the
+// msvcp140/vcruntime140/concrt140 family must stay bindable when the console
+// has no host runtime, and the high-frequency C++ std mutex/cond/thread plus
+// the C++ EH personality must resolve from the fallback tables.
+static void test_vc140_alias_fallback() {
+  struct vc_module { const char* name; const char* alias; };
+  static const vc_module k_mods[] = {
+      {"msvcp140.dll", "msvcp140_app.dll"},
+      {"msvcp140_1.dll", "msvcp140_1_app.dll"},
+      {"msvcp140_2.dll", "msvcp140_2_app.dll"},
+      {"vcruntime140.dll", "vcruntime140_app.dll"},
+      {"vcruntime140_1.dll", "vcruntime140_1_app.dll"},
+      {"concrt140.dll", "concrt140_app.dll"},
+  };
+  // Model a Series S with no desktop VC++ redist: no system loader answers.
+  trt_set_system_loader(nullptr);
+  for (const vc_module& m : k_mods) {
+    const trt_route route = trt_module_route(m.name);
+    char lbl[192];
+    snprintf(lbl, sizeof(lbl), "vc140 %s has a fallback route (not MISSING)", m.name);
+    check(route == TRT_ROUTE_SYSTEM || route == TRT_ROUTE_BUILTIN, lbl);
+    snprintf(lbl, sizeof(lbl), "vc140 %s is serviceable", m.name);
+    check(trt_module_serviceable(m.name) == 1, lbl);
+  }
+
+  // The exact names the audit called out. All live in msvcp140.
+  static const char* const k_std_syms[] = {
+      "_Mtx_init_in_situ", "_Mtx_destroy_in_situ", "_Mtx_lock", "_Mtx_unlock",
+      "_Cnd_init_in_situ", "_Cnd_wait", "_Cnd_timedwait", "_Cnd_signal",
+      "_Cnd_broadcast", "_Thrd_hardware_concurrency", "_Thrd_sleep",
+      "_Xtime_get_ticks", "_Query_perf_counter", "_Query_perf_frequency",
+  };
+  for (const char* sym : k_std_syms) {
+    char lbl[192];
+    snprintf(lbl, sizeof(lbl), "vc140 msvcp140 resolves %s", sym);
+    check(trt_resolve_module(nullptr, "msvcp140.dll", sym, 0) != nullptr, lbl);
+  }
+  // The C++ EH personality is a vcruntime140_1 export; vcruntime140 keeps
+  // the same table as an alias, so either import spelling binds.
+  check(trt_resolve_module(nullptr, "vcruntime140_1.dll", "__CxxFrameHandler4", 0) != nullptr,
+        "vc140 vcruntime140_1 resolves __CxxFrameHandler4");
+  check(trt_resolve_module(nullptr, "vcruntime140.dll", "__CxxFrameHandler4", 0) != nullptr,
+        "vc140 vcruntime140 alias resolves __CxxFrameHandler4");
+  // msvcp140_1 (pmr) and msvcp140_2 (special math) keep their fallback rows.
+  check(trt_resolve_module(nullptr, "msvcp140_1.dll",
+                           "_Aligned_get_default_resource", 0) != nullptr,
+        "vc140 msvcp140_1 fallback resolves pmr resource");
+  check(trt_resolve_module(nullptr, "msvcp140_2.dll", "__std_smf_hypot3f", 0) != nullptr,
+        "vc140 msvcp140_2 fallback resolves __std_smf_hypot3f");
+
+  // concrt140 carries the Concurrency Runtime detail group; games importing
+  // it from concrt140.dll must not depend on concrt140_app.dll existing.
+  static const char* const k_concrt_syms[] = {
+      "??0task_continuation_context@Concurrency@@AEAA@XZ",
+      "?GetCurrentThreadId@platform@details@Concurrency@@YAJXZ",
+      "?ReportUnhandledError@_ExceptionHolder@details@Concurrency@@AEAAXXZ",
+      "?_CallInContext@_ContextCallback@details@Concurrency@@QEBAXV?$function@$$A6AXXZ@std@@_N@Z",
+      "?_Capture@_ContextCallback@details@Concurrency@@AEAAXXZ",
+      "?_Reset@_ContextCallback@details@Concurrency@@AEAAXXZ",
+      "?_LogCancelTask@_TaskEventLogger@details@Concurrency@@QEAAXXZ",
+      "?_LogScheduleTask@_TaskEventLogger@details@Concurrency@@QEAAX_N@Z",
+      "?_LogTaskCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ",
+      "?_LogTaskExecutionCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ",
+      "?_LogWorkItemCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ",
+      "?_LogWorkItemStarted@_TaskEventLogger@details@Concurrency@@QEAAXXZ",
+      "?_Release_chore@details@Concurrency@@YAXPEAU_Threadpool_chore@12@@Z",
+      "?_ReportUnobservedException@details@Concurrency@@YAXXZ",
+      "?_Schedule_chore@details@Concurrency@@YAHPEAU_Threadpool_chore@12@@Z",
+  };
+  for (const char* sym : k_concrt_syms) {
+    char lbl[192];
+    snprintf(lbl, sizeof(lbl), "vc140 concrt140 resolves %s", sym);
+    check(trt_resolve_module(nullptr, "concrt140.dll", sym, 0) != nullptr, lbl);
+    snprintf(lbl, sizeof(lbl), "vc140 concrt140_app resolves %s", sym);
+    check(trt_resolve_module(nullptr, "concrt140_app.dll", sym, 0) != nullptr, lbl);
+  }
+}
+
 int main(int argc, char** argv) {
   unsigned soak_seconds = 0;
   if (argc != 1) {
@@ -17641,6 +17719,7 @@ int main(int argc, char** argv) {
   test_nebula_query_perf();
   test_run20_msvcp140_imports();
   test_run20_concrt_details();
+  test_vc140_alias_fallback();
   test_wineport_msvcp120();
   test_wineport_crt_residuals();
   test_wineport_msvcp_cnd();

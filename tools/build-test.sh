@@ -1670,6 +1670,15 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_telemetry_fixes"
 "$out/test_telemetry_fixes"
 
+# --- 61b. VC++ 2015-2022 redist fallback: with no host redistributable the
+#         msvcp140 / msvcp140_1 / vcruntime140 / vcruntime140_1 / concrt140
+#         modules must still bind their high-frequency exports through the
+#         bridge tables (including concrt140's Concurrency Runtime helpers). ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_vc140_fallback.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_vc140_fallback"
+"$out/test_vc140_fallback"
+
 
 # --- 62. FNA host-device handoff is persistent (Celeste present-path fix):
 #         the D3D11 driver's TakeHostDevice must hand the host device/

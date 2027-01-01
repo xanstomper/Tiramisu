@@ -10592,27 +10592,10 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
       {"?__ExceptionPtrAssign@@YAXPEAXPEBX@Z", (void*)&msvcp_exception_ptr_assign},
       {"?__ExceptionPtrCopyException@@YAXPEAXPEBX1@Z", (void*)&msvcp_exception_ptr_copy_exception},
 
-      // run20: the Concurrency Runtime details group (15 symbols, the remainder
-      // of NebulaD11.exe 0.2.45.0's 48-symbol MSVCP140 gap list after the
-      // iostream/exception_ptr lane above). Exact win64 names from
-      // /tmp/wine_msvcp140.spec @ 42c95e676ec8; the telemetry strings were cut
-      // at 96 chars, which is why _CallInContext's trailing `_N` was missing.
-      // Wine dlls/concrt140/details.c semantics (see the helpers above).
-      {"??0task_continuation_context@Concurrency@@AEAA@XZ", (void*)&msvcp_concrt_task_continuation_context_ctor},
-      {"?GetCurrentThreadId@platform@details@Concurrency@@YAJXZ", (void*)&msvcp_concrt_get_current_thread_id},
-      {"?ReportUnhandledError@_ExceptionHolder@details@Concurrency@@AEAAXXZ", (void*)&msvcp_concrt_report_unhandled_error},
-      {"?_CallInContext@_ContextCallback@details@Concurrency@@QEBAXV?$function@$$A6AXXZ@std@@_N@Z", (void*)&msvcp_concrt_context_callback_call_in_context},
-      {"?_Capture@_ContextCallback@details@Concurrency@@AEAAXXZ", (void*)&msvcp_concrt_context_callback_capture},
-      {"?_Reset@_ContextCallback@details@Concurrency@@AEAAXXZ", (void*)&msvcp_concrt_context_callback_reset},
-      {"?_LogCancelTask@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_cancel_task},
-      {"?_LogScheduleTask@_TaskEventLogger@details@Concurrency@@QEAAX_N@Z", (void*)&msvcp_concrt_log_schedule_task},
-      {"?_LogTaskCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_task_completed},
-      {"?_LogTaskExecutionCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_task_execution_completed},
-      {"?_LogWorkItemCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_work_item_completed},
-      {"?_LogWorkItemStarted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_work_item_started},
-      {"?_Release_chore@details@Concurrency@@YAXPEAU_Threadpool_chore@12@@Z", (void*)&msvcp_concrt_release_chore},
-      {"?_ReportUnobservedException@details@Concurrency@@YAXXZ", (void*)&msvcp_concrt_report_unobserved_exception},
-      {"?_Schedule_chore@details@Concurrency@@YAHPEAU_Threadpool_chore@12@@Z", (void*)&msvcp_concrt_schedule_chore},
+      // run20: the Concurrency Runtime details group (15 symbols) lives in
+      // k_concrt140_fns below and is merged into msvcp140 as well, so a
+      // title that imports them from either VC++ DLL resolves when the game
+      // does not ship the redistributable.
 
       // ---- run34: Geometry Dash MSVCP140 gap batch (32 symbols + 2 iostream forms) ----
       // _Lockit (scoped lock; fixed-VA host recursive mutex per kind)
@@ -10856,12 +10839,40 @@ extern "C" int trt_bridge_register_msvcp140_fallback(void) {
       {"_Aligned_get_default_resource", (void*)&msvcp140_1_aligned_get_default_resource},
       {"_Unaligned_get_default_resource", (void*)&msvcp140_1_aligned_get_default_resource},
   };
+  // concrt140 exports the Concurrency Runtime detail helpers as well as
+  // msvcp140. Games link them from concrt140.dll (UE4/concrt users); without
+  // this table a console with no concrt140_app.dll leaves every import in
+  // the group unresolved even though the bridge already implements it.
+  static const trt_named_fn k_concrt140_fns[] = {
+      {"??0task_continuation_context@Concurrency@@AEAA@XZ", (void*)&msvcp_concrt_task_continuation_context_ctor},
+      {"?GetCurrentThreadId@platform@details@Concurrency@@YAJXZ", (void*)&msvcp_concrt_get_current_thread_id},
+      {"?ReportUnhandledError@_ExceptionHolder@details@Concurrency@@AEAAXXZ", (void*)&msvcp_concrt_report_unhandled_error},
+      {"?_CallInContext@_ContextCallback@details@Concurrency@@QEBAXV?$function@$$A6AXXZ@std@@_N@Z", (void*)&msvcp_concrt_context_callback_call_in_context},
+      {"?_Capture@_ContextCallback@details@Concurrency@@AEAAXXZ", (void*)&msvcp_concrt_context_callback_capture},
+      {"?_Reset@_ContextCallback@details@Concurrency@@AEAAXXZ", (void*)&msvcp_concrt_context_callback_reset},
+      {"?_LogCancelTask@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_cancel_task},
+      {"?_LogScheduleTask@_TaskEventLogger@details@Concurrency@@QEAAX_N@Z", (void*)&msvcp_concrt_log_schedule_task},
+      {"?_LogTaskCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_task_completed},
+      {"?_LogTaskExecutionCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_task_execution_completed},
+      {"?_LogWorkItemCompleted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_work_item_completed},
+      {"?_LogWorkItemStarted@_TaskEventLogger@details@Concurrency@@QEAAXXZ", (void*)&msvcp_concrt_log_work_item_started},
+      {"?_Release_chore@details@Concurrency@@YAXPEAU_Threadpool_chore@12@@Z", (void*)&msvcp_concrt_release_chore},
+      {"?_ReportUnobservedException@details@Concurrency@@YAXXZ", (void*)&msvcp_concrt_report_unobserved_exception},
+      {"?_Schedule_chore@details@Concurrency@@YAHPEAU_Threadpool_chore@12@@Z", (void*)&msvcp_concrt_schedule_chore},
+  };
   trt_module_register("msvcp140_1.dll", TRT_ROUTE_SYSTEM, pmr_fns, 2);
   trt_module_register("msvcp140_1_app.dll", TRT_ROUTE_SYSTEM, pmr_fns, 2);
   trt_module_register("msvcp140_2.dll", TRT_ROUTE_SYSTEM, special_math, 1);
   trt_module_register("msvcp140_2_app.dll", TRT_ROUTE_SYSTEM, special_math, 1);
+  const int concrt_n = (int)(sizeof(k_concrt140_fns) / sizeof(k_concrt140_fns[0]));
   trt_module_register("msvcp140.dll", TRT_ROUTE_SYSTEM, k_msvcp140_fns, n);
   trt_module_register("msvcp140_app.dll", TRT_ROUTE_SYSTEM, k_msvcp140_fns, n);
+  // The ConCRT detail helpers are exported by both msvcp140 and concrt140;
+  // merge the group into the already-registered msvcp140 entry.
+  trt_module_register("msvcp140.dll", TRT_ROUTE_SYSTEM, k_concrt140_fns, concrt_n);
+  trt_module_register("msvcp140_app.dll", TRT_ROUTE_SYSTEM, k_concrt140_fns, concrt_n);
+  trt_module_register("concrt140.dll", TRT_ROUTE_SYSTEM, k_concrt140_fns, concrt_n);
+  trt_module_register("concrt140_app.dll", TRT_ROUTE_SYSTEM, k_concrt140_fns, concrt_n);
   return 0;
 }
 
