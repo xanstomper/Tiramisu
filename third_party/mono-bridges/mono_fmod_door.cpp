@@ -109,7 +109,7 @@ group_state* group_state_for(void* h) {
 // ---- core FMOD doors (bridge_fmod.cpp) ----
 
 int FMOD_System_Create(void** out) {
-  return fmod_System_Create(nullptr, out);
+  return fmod_System_Create(out, 0x00020209u);
 }
 int FMOD_System_Release(void* sys) { return fmod_System_Release(sys); }
 int FMOD_System_Init(void* sys, int maxchannels, unsigned int flags,

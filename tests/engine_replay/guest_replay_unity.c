@@ -52,7 +52,7 @@ __attribute__((dllimport)) i32 GSTD D3D11CreateDeviceAndSwapChain(
 __attribute__((dllimport)) u32 GSTD XInputGetState(u32 idx, void* state);
 __attribute__((dllimport)) u32 GSTD GetRawInputDeviceList(void* list, u32* num_dev, u32 cb_size);
 
-__attribute__((dllimport)) i32 GSTD FMOD_System_Create(void** sys);
+__attribute__((dllimport)) i32 GSTD FMOD_System_Create(void** sys, u32 headerversion);
 __attribute__((dllimport)) i32 GSTD FMOD_System_Init(void* sys, i32 max_ch, u32 flags, void* extra);
 __attribute__((dllimport)) i32 GSTD FMOD_System_Update(void* sys);
 __attribute__((dllimport)) i32 GSTD FMOD_System_Release(void* sys);
@@ -267,15 +267,14 @@ u32 GSTD guest_main(u64 a, u64 b, u64 c) {
 
   // 10. FMOD audio init
   void* fsys = 0;
-  i32 f1 = FMOD_System_Create(&fsys);
+  i32 f1 = FMOD_System_Create(&fsys, 0x00020209u);
   i32 f2 = (f1 == 0 && fsys) ? FMOD_System_Init(fsys, 32, 0, 0) : -1;
   i32 f3 = (f2 == 0) ? FMOD_System_Update(fsys) : -1;
   i32 f4 = fsys ? FMOD_System_Release(fsys) : -1;
   if (f1 == 0 && f2 == 0 && f3 == 0 && f4 == 0) {
     replay_pass("fmod_audio_init", "FMOD_System Create/Init/Update/Release");
   } else if (f1 != 0) {
-    replay_xfail("fmod_audio_init", "fmod-abi-bug",
-                 "FMOD_System_Create(&sys) failed: bridge_fmod.cpp takes (mem, out) instead of FMOD (out[, ver])");
+    replay_fail_code("fmod_audio_init", "FMOD_System_Create(&sys, version) failed", (u32)f1);
   } else {
     replay_fail_code("fmod_audio_init", "FMOD init sequence failed", (u32)(f1 | f2 | f3 | f4));
   }

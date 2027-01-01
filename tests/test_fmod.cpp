@@ -126,8 +126,10 @@ int main(void) {
   stage_wav();
 
   void* sys = nullptr;
-  CHECK(fmod_System_Create(nullptr, &sys) == 0 && sys,
-        "FMOD_System_Create -> handle");
+  CHECK(fmod_System_Create(&sys, 0x00020209u) == 0 && sys,
+        "FMOD_System_Create(&sys, version) -> handle");
+  CHECK(fmod_System_Create(nullptr, 0) == 28,
+        "FMOD_System_Create(NULL) -> FMOD_ERR_INVALID_PARAM");
   CHECK(fmod_System_Init(sys, 64, 0, nullptr) == 0,
         "FMOD_System_Init -> FMOD_OK");
   CHECK(fmod_System_SetOutput(sys, 3) == 0 &&

@@ -570,8 +570,8 @@ int is_compressed(const u8* d, u32 n) {
 extern "C" {
 
 // ---- lifecycle ----
-int TRT_GUEST_ABI fmod_System_Create(const void* mem, void** out) {
-  (void)mem;
+int TRT_GUEST_ABI fmod_System_Create(void** out, u32 headerversion) {
+  (void)headerversion;
   if (!out) return FMOD_ERR_INVALID_PARAM_;
   fmod_obj* o = (fmod_obj*)obj_make(FM_T_SYSTEM);
   if (!o) return FMOD_ERR_INVALID_PARAM_;

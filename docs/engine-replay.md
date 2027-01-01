@@ -41,7 +41,7 @@ compatibility guarantee for any title.
 Each step reports one of three outcomes (following the repo's fail-visible rule):
 
 - **`PASS`** — the API call sequence succeeded and returned the expected state.
-- **`XFAIL`** — a documented, pre-existing gap or known stub (always carries an issue or gap reference such as `[issue-#31]` or `[fmod-abi-bug]`). When the underlying bridge gap is fixed, the step automatically upgrades to `PASS`.
+- **`XFAIL`** — a documented, pre-existing gap or known stub (always carries an issue or gap reference such as `[issue-#31]` or `[linux-pagemap]`). When the underlying bridge gap is fixed, the step automatically upgrades to `PASS`.
 - **`FAIL`** — an unexpected failure, behavioral mismatch, or guest crash (signal). Any `FAIL` causes `tools/engine-replay.sh` to exit non-zero and blocks `tools/build-test.sh` and `tools/release.sh`.
 
 ## Running the suite

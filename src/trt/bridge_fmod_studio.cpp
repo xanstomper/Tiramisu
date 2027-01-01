@@ -2459,7 +2459,7 @@ int trt_fmod_studio_system_create(void** out, u32 header_version) {
   if (!out) return TRT_FMOD_ERR_INVALID_PARAM;
   auto* sys = new studio_system();
   void* ll = nullptr;
-  if (fmod_System_Create(nullptr, &ll) == 0) sys->low_level = ll;
+  if (fmod_System_Create(&ll, header_version) == 0) sys->low_level = ll;
   *out = sys;
   registry_add(sys);
   log_line("fmod-studio: System_Create -> real Studio engine (bank "

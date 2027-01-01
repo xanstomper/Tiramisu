@@ -427,7 +427,7 @@ TRT_GUEST_ABI int fe_init(void* self, int maxchannels, unsigned flags, void* ext
   if (!s) return FE_ERR_INVALID_PARAM;
   if (s->initialized) return FE_ERR_INIT_FAILED;
   void* sys = nullptr;
-  if (fmod_System_Create(nullptr, &sys) != FE_OK || !sys) return FE_ERR_INIT_FAILED;
+  if (fmod_System_Create(&sys, 0) != FE_OK || !sys) return FE_ERR_INIT_FAILED;
   if (fmod_System_Init(sys, (unsigned)maxchannels, flags, extra) != FE_OK) {
     fmod_System_Release(sys);
     return FE_ERR_INIT_FAILED;

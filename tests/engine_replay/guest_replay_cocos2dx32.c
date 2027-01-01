@@ -21,7 +21,7 @@ __attribute__((dllimport)) void glViewport(i32 x, i32 y, i32 w, i32 h);
 __attribute__((dllimport)) void glClearColor(float r, float g, float b, float a);
 __attribute__((dllimport)) void glClear(u32 mask);
 __attribute__((dllimport)) u32 glGetError(void);
-__attribute__((dllimport)) i32 FMOD_System_Create(void** sys);
+__attribute__((dllimport)) i32 FMOD_System_Create(void** sys, u32 headerversion);
 __attribute__((dllimport)) i32 FMOD_System_Init(void* sys, i32 max_ch, u32 flags, void* extra);
 __attribute__((dllimport)) i32 FMOD_System_Update(void* sys);
 __attribute__((dllimport)) i32 FMOD_System_Release(void* sys);
@@ -49,7 +49,7 @@ u32 guest32_main(u32 a, u32 b, u32 c) {
     wglDeleteContext(hrc);
   }
   void* fsys = 0;
-  if (FMOD_System_Create(&fsys) == 0 && fsys) {
+  if (FMOD_System_Create(&fsys, 0x00020209u) == 0 && fsys) {
     if (FMOD_System_Init(fsys, 32, 0, 0) == 0 &&
         FMOD_System_Update(fsys) == 0 &&
         FMOD_System_Release(fsys) == 0) {

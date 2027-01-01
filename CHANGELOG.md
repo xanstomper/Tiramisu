@@ -2,6 +2,14 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **FMOD Core 2.x `FMOD_System_Create` ABI:** corrected the C export
+  signature from the invented `(mem, out)` pair to the FMOD Core 2.x
+  `(FMOD_SYSTEM **out, unsigned int headerversion)` contract, updated the
+  internal Ex/Studio/Mono-door callers, and added an explicit PE32 FMOD
+  pointer mask so opaque handles are not rewritten as guest pointers. The
+  engine replay harnesses now report `fmod_audio_init` and
+  `pe32_fmod_init` as PASS instead of XFAIL; the offline FMOD, FMOD C++ and
+  FMOD Event suites pass. Hardware confirmation on Xbox remains pending.
 - **Registry (fixes #24):** corrected the predefined HKEY table so
   `HKEY_CURRENT_CONFIG` is `0x80000005` and `0x80000004` is the live
   `HKEY_PERFORMANCE_DATA` pseudo-key (plus `HKEY_CURRENT_USER_LOCAL_SETTINGS`),

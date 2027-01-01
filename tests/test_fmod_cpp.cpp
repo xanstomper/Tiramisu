@@ -77,7 +77,7 @@ int main(void) {
 
   // Wrappers share the C handle model: create via C, drive via mangled C++.
   void* sys = nullptr;
-  CHECK(fmod_System_Create(nullptr, &sys) == 0 && sys != nullptr,
+  CHECK(fmod_System_Create(&sys, 0x00020209u) == 0 && sys != nullptr,
         "FMOD_System_Create -> handle");
   using SysInit = int TRT_GUEST_ABI (*)(void*, int, unsigned, void*);
   using SysSetMode = int TRT_GUEST_ABI (*)(void*, int);

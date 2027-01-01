@@ -483,7 +483,7 @@ static HarnessResult run_pe32_cocos2dx_harness(const std::string& exe_path,
     }
 
     x86_mem_write32(&ctx, 0x00200200, 0);
-    uint32_t fr1 = call32("fmod", "FMOD_System_Create", {0x00200200});
+    uint32_t fr1 = call32("fmod", "FMOD_System_Create", {0x00200200, 0x00020209u});
     uint32_t fsys = x86_mem_read32(&ctx, 0x00200200);
     uint32_t fr2 = (fr1 == 0 && fsys) ? call32("fmod", "FMOD_System_Init", {fsys, 32, 0, 0}) : 1;
     uint32_t fr3 = (fr2 == 0) ? call32("fmod", "FMOD_System_Update", {fsys}) : 1;
@@ -491,7 +491,7 @@ static HarnessResult run_pe32_cocos2dx_harness(const std::string& exe_path,
     if (fr1 == 0 && fr2 == 0 && fr3 == 0 && fr4 == 0) {
       log_step("PASS", "pe32_fmod_init", "32-bit FMOD_System Create/Init/Update/Release");
     } else if (fr1 != 0) {
-      log_step("XFAIL", "pe32_fmod_init", "[fmod-abi-bug] 32-bit FMOD_System_Create(&sys) failed: bridge_fmod.cpp takes (mem, out)");
+      log_step("FAIL", "pe32_fmod_init", "32-bit FMOD_System_Create(&sys, version) failed");
     } else {
       log_step("FAIL", "pe32_fmod_init", "32-bit FMOD init failed");
     }

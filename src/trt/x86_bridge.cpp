@@ -8624,6 +8624,41 @@ static uint32_t lookup_ptr_mask(x86_context* ctx, const char* module,
         if (x86_kernel_module(module)) P(sym_eq(symbol, "GetExitCodeProcess") ? 0x2 : 0x0);
     }
     if (const auto* sync = lookup_sync_name_spec(module, symbol)) P(sync->ptr_mask);
+    if (mod_eq(module, "fmod") || mod_eq(module, "fmodl") ||
+        mod_eq(module, "fmodex") || mod_eq(module, "fmodex64") ||
+        mod_eq(module, "fmodstudio") || mod_eq(module, "fmodstudiol")) {
+        // FMOD handles are opaque pointers into the bridge's object table, not
+        // guest data; translate only the real out/data arguments. Without the
+        // explicit mask the page-mapped heuristic rewrites handle values.
+        if (sym_eq(symbol, "FMOD_System_Create")) P(0x1);
+        if (sym_eq(symbol, "FMOD_System_Init")) P(0x8);
+        if (sym_eq(symbol, "FMOD_System_GetMasterChannelGroup")) P(0x2);
+        if (sym_eq(symbol, "FMOD_System_CreateSound") ||
+            sym_eq(symbol, "FMOD_System_CreateStream")) P(0x1A);
+        if (sym_eq(symbol, "FMOD_System_PlaySound")) P(0x10);
+        if (sym_eq(symbol, "FMOD_Sound_GetMode") ||
+            sym_eq(symbol, "FMOD_Sound_GetLength") ||
+            sym_eq(symbol, "FMOD_Channel_GetVolume") ||
+            sym_eq(symbol, "FMOD_Channel_GetPaused") ||
+            sym_eq(symbol, "FMOD_Channel_IsPlaying")) P(0x2);
+        if (sym_eq(symbol, "FMOD_Memory_Initialize")) P(0x5);
+        if (sym_eq(symbol, "FMOD_Debug_Initialize")) P(0x2);
+        if (sym_eq(symbol, "FMOD_System_Release") ||
+            sym_eq(symbol, "FMOD_System_Close") ||
+            sym_eq(symbol, "FMOD_System_Update") ||
+            sym_eq(symbol, "FMOD_System_SetOutput") ||
+            sym_eq(symbol, "FMOD_System_SetSpeakerMode") ||
+            sym_eq(symbol, "FMOD_System_SetDSPBufferSize") ||
+            sym_eq(symbol, "FMOD_Sound_Release") ||
+            sym_eq(symbol, "FMOD_Sound_SetMode") ||
+            sym_eq(symbol, "FMOD_Channel_Stop") ||
+            sym_eq(symbol, "FMOD_Channel_SetVolume") ||
+            sym_eq(symbol, "FMOD_Channel_SetPaused") ||
+            sym_eq(symbol, "FMOD_Channel_SetFrequency") ||
+            sym_eq(symbol, "FMOD_Channel_SetPosition") ||
+            sym_eq(symbol, "FMOD_ChannelGroup_AddChannelGroup") ||
+            sym_eq(symbol, "FMOD_ChannelGroup_SetVolume")) P(0x0);
+    }
     // R13 oleaut32 Var<X>From<Y> / VarBstrFrom<Y>: the out-pointer is
     // the last guest slot; a Str/Dec source pointer is slot 0. Without
     // this the page-mapped heuristic can miss an untouched out buffer
