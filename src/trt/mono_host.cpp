@@ -1100,8 +1100,8 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
       char path[1300];
       if (slash) {
         const size_t n = (size_t)(slash - cfg->exe_path);
-        std::snprintf(path, sizeof(path), "%.*s\%s", (int)n,
-                      cfg->exe_path, nm);
+        std::snprintf(path, sizeof(path), "%.*s%c%s", (int)n,
+                      cfg->exe_path, 92, nm);
       } else {
         std::snprintf(path, sizeof(path), "%s", nm);
       }
