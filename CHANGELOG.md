@@ -2,6 +2,18 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Storage (issue #21):** on Xbox Dev Mode, new games install into the
+  Developer Scratch partition (`D:\DevelopmentFiles\TiramisuGames`) instead of
+  the ~2-3 GB LocalState (U:) pool, so a game is no longer limited to the small
+  U: volume. The `dev_drive_games` setting (Settings → "Install on Dev Drive",
+  default on) is read after `settings.ini` loads; when it is off or the D: write
+  probe fails, installs fall back to `LocalState\games`. Games already on U:
+  remain visible in the library. LAN downloads/uploads and USB installs stage
+  beside the resolved root (`D:\DevelopmentFiles\TiramisuIncoming`) so a large
+  transfer cannot fill U: before it reaches D:. The Dev Drive games-root path
+  is matched case-insensitively and across `\`/`/`. Verified offline by
+  `tests/test_dev_drive.cpp` and `tests/test_webxfer.cpp`; the actual D: probe
+  and on-device install remain console-only and were not run here.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

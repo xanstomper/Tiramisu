@@ -51,6 +51,12 @@ Guest paths are UTF-16 Windows paths; mounts translate: `C:\` ->
 `LocalState\drive_c` (writable), `Z:\` -> package install dir (read-only game
 files). Per-game overrides ship as data files later, not code changes.
 
+The host install root is separate from the guest `D:\` disc mount. On Dev Mode,
+new games go to `D:\DevelopmentFiles\TiramisuGames` when the Developer Scratch
+partition is writable (issue #21), with transfers staged beside it; otherwise
+the root is `LocalState\games`. Both roots are scanned so existing installs
+remain visible after changing the preference.
+
 ### Host (src/host)
 The C++/WinRT shape proven to install and run on console: single
 `implements<IFrameworkViewSource, IFrameworkView>`, `CoreApplication::Run`

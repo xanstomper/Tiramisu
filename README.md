@@ -172,7 +172,7 @@ No Linux or coding tools needed. New here? The **[setup guide](docs/BEGINNER-INS
 4. Open **Device Portal** (`https://<your-xbox-ip>:11443`) → **My games & apps → Add** → upload **only the `.msix`**. The `.cer` is just the signing certificate — don't open it, don't upload it, leave it next to the `.msix`. Signature error? Use the command-line installer in the setup guide, which sends the certificate automatically.
 5. **Back up saves before updating:** LAN dashboard → Saves & Support → Backup Saves (.zip). Removing a package wipes LocalState.
 
-**Transfer games:** launch Tiramisu, scan the QR code (or open `http://<xbox-ip>:9127`) and drag & drop a game folder/`.zip` from PC, upload a `.zip` from phone, paste a direct ZIP/disc-image URL for on-Xbox download, use a USB drive with a `Games`/`TiramisuGames` folder, or download from your own Steam account in the Steam tab. Games you **own** only — DRM-free builds or your Steam auth. **No DRM bypass, ever.**
+**Transfer games:** launch Tiramisu, scan the QR code (or open `http://<xbox-ip>:9127`) and drag & drop a game folder/`.zip` from PC, upload a `.zip` from phone, paste a direct ZIP/disc-image URL for on-Xbox download, use a USB drive with a `Games`/`TiramisuGames` folder, or download from your own Steam account in the Steam tab. On Dev Mode, new installs go to the larger Developer Scratch partition at `D:\DevelopmentFiles\TiramisuGames` when it is writable (Settings → "Install on Dev Drive", default on); otherwise they use `LocalState\games`, and games already on either root stay visible. Games you **own** only — DRM-free builds or your Steam auth. **No DRM bypass, ever.**
 
 **In-game menu:** F9, or View+Menu on the controller — resume, switch game, check Steam, go home without closing the game.
 
