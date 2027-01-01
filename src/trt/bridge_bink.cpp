@@ -893,8 +893,14 @@ int TRT_GUEST_ABI bink_BinkBufferUnlock(void* buf_ptr) {
 int trt_bink_snapshot_state(void* bnk, trt_bink_snapshot* out) {
   if (!out) return 0;
   memset(out, 0, sizeof(*out));
-  auto* inst = as_bink(bnk);
-  if (!inst) return 0;
+  if (!bnk) return 0;
+  // Hold the live-set lock across the whole copy so a concurrent close of a
+  // different (or this) handle cannot tear/free the per-handle header while it
+  // is being sampled. Every field comes from this handle only.
+  std::lock_guard<std::mutex> live_lk(g_bink_mu);
+  auto* inst = static_cast<BinkInstance*>(bnk);
+  if (g_bink_live.find(inst) == g_bink_live.end() || inst->magic != k_bink_magic)
+    return 0;
   out->width = inst->hdr.Width;
   out->height = inst->hdr.Height;
   out->frames = inst->hdr.Frames;

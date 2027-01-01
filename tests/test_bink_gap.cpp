@@ -286,7 +286,26 @@ int main() {
         "BinkGetFrameBuffersInfo describes the .bk2 1920x1080 frame buffers");
   CHECK(fb.canary_intact(0xAA), "Bink 2 frame-buffer info stays within 216 bytes");
 
+  // Per-handle ownership: closing one handle must not clear/free another
+  // handle's header or file. Both handles point at separate per-open state.
+  void* keep = bink_BinkOpen(path, 0);
+  CHECK(keep != nullptr, "opens a second .bk2 handle");
   bink_BinkClose(bnk);
+  bnk = nullptr;
+  {
+    trt_bink_snapshot kept = {};
+    CHECK(trt_bink_snapshot_state(keep, &kept) == 1 &&
+              kept.bink_type == 2 && kept.width == 1920 &&
+              kept.height == 1080 && kept.frames == 60 &&
+              kept.frame_rate == 24000 && kept.frame_rate_div == 1001 &&
+              kept.has_file,
+          "closing one handle leaves the other open handle valid (per-handle state)");
+  }
+  rt.fill(0xAA);
+  bink_BinkGetRealtime(keep, rt.get());
+  CHECK(r->FrameRate == 24000 && r->FrameRateDiv == 1001 && r->FramesTime == 41,
+        "the surviving handle still answers from its own header");
+  bink_BinkClose(keep);
   remove(path);
   bink_BinkSetIOSize(0);
 
