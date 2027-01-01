@@ -901,7 +901,14 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     for (const char* q = cfg->exe_path; *q; ++q)
       if (*q == '/' || *q == '\\') slash = q;
     char logpath[1200];
-    if (slash) {
+    // Prefer the portal-readable LocalState\logs dir: fail-visible door
+    // logs and Mono thread-dump stacks go to stderr, and the game dir
+    // (D:\\DevelopmentFiles) is unreachable via Device Portal.
+    const char* storage_root = trt_fna_storage_root();
+    if (storage_root && storage_root[0]) {
+      std::snprintf(logpath, sizeof(logpath), "%s\\logs\\mono-stderr.log",
+                    storage_root);
+    } else if (slash) {
       const size_t n = (size_t)(slash - cfg->exe_path);
       std::memcpy(logpath, cfg->exe_path, n);
       std::memcpy(logpath + n, "\\mono-stderr.log", 17);
@@ -927,7 +934,7 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
     {
       char line[256];
       std::snprintf(line, sizeof(line),
-                    "126 diag: stderr->mono-stderr.log %s, stdout %s",
+                    "126 diag: stderr->%s %s, stdout %s", logpath,
                     err_ok ? "ok" : "FAILED", out_ok ? "ok" : "FAILED");
       mono_log(line);
     }
