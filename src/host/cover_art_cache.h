@@ -37,6 +37,15 @@ constexpr cover_art_memory_budget cover_art_default_memory_budget() {
   return {};
 }
 
+// Steam's 616x353 "main capsule" was the preferred library-card download
+// before the shelf switched to the 460x215 header. A cache file of exactly
+// that size under the covers directory is such a legacy download: on the
+// wide shelf tile it is pillarboxed, and the tile shows darkened copies of
+// the art in the side bars. Header art (460x215) fills the tile.
+constexpr bool cover_art_is_legacy_capsule_card(unsigned w, unsigned h) {
+  return w == 616 && h == 353;
+}
+
 constexpr size_t cover_art_total_memory_budget(
     const cover_art_memory_budget& budget) {
   return budget.covers + budget.heroes + budget.portraits + budget.wordmarks;

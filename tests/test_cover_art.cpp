@@ -288,6 +288,18 @@ static void test_request_guard_is_bounded() {
         "a title evicted from the request window can be requested again");
 }
 
+static void test_legacy_capsule_card_detection() {
+  CHECK(cover_art_is_legacy_capsule_card(616, 353),
+        "a 616x353 Steam main capsule cached as a card is legacy");
+  CHECK(!cover_art_is_legacy_capsule_card(460, 215),
+        "the 460x215 header is the current card art");
+  CHECK(!cover_art_is_legacy_capsule_card(300, 450),
+        "a 600x900 portrait is not a legacy card");
+  CHECK(!cover_art_is_legacy_capsule_card(1232, 706),
+        "a larger image with the capsule aspect is left alone");
+  CHECK(!cover_art_is_legacy_capsule_card(0, 0), "empty dimensions are not legacy");
+}
+
 int main() {
   test_pixel_size_validation();
   test_large_library_trim();
@@ -297,6 +309,7 @@ int main() {
   test_viewport_windowing();
   test_fetch_queue_is_bounded();
   test_request_guard_is_bounded();
+  test_legacy_capsule_card_detection();
   printf("test_cover_art: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

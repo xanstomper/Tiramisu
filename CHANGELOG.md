@@ -2,6 +2,14 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Library cover art (Cuphead):** older builds cached Steam's 616x353 main
+  capsule as the library card. On the wide shelf tile that capsule is
+  pillarboxed, and the fit path drew the same art again, cropped to fill and
+  darkened, in the side bars, so Cuphead's cover showed offset copies of
+  itself on both sides. A cached 616x353 card in the covers cache is now
+  refreshed from the 460x215 header (art placed in the game folder is left
+  alone), and letterboxed cards get plain dark side bars instead of a second
+  copy of the art. Offline-tested; console re-check pending.
 - **Steam library (#29):** bound decoded cover, hero, portrait, and wordmark
   caches with byte budgets and LRU eviction, cap cache metadata entries and
   decode sizes, and fetch art only for the visible library/store page plus one
