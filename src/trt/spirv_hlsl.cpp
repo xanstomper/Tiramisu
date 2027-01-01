@@ -145,6 +145,8 @@ enum spv_op : u16 {
   OP_COMPOSITE_EXTRACT = 81,
   OP_COMPOSITE_INSERT = 82,
   OP_COPY_OBJECT = 83,
+  OP_COPY_MEMORY = 63,
+  OP_COPY_MEMORY_SIZED = 64,
   OP_TRANSPOSE = 84,
   OP_SAMPLED_IMAGE = 86,
   OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87,
@@ -161,7 +163,10 @@ enum spv_op : u16 {
   OP_IMAGE = 100,
   OP_IMAGE_QUERY_SIZE_LOD = 103,
   OP_IMAGE_QUERY_SIZE = 104,
+  OP_IMAGE_QUERY_LOD = 105,
   OP_IMAGE_QUERY_LEVELS = 106,
+  OP_IMAGE_QUERY_SAMPLES = 107,
+  OP_ARRAY_LENGTH = 68,
   OP_CONVERT_F_TO_U = 109,
   OP_CONVERT_F_TO_S = 110,
   OP_CONVERT_S_TO_F = 111,
@@ -248,6 +253,22 @@ enum spv_op : u16 {
   OP_FWIDTH_FINE = 214,
   OP_FWIDTH_COARSE = 215,
   OP_CONTROL_BARRIER = 224,
+  OP_ATOMIC_LOAD = 227,
+  OP_ATOMIC_STORE = 228,
+  OP_ATOMIC_EXCHANGE = 229,
+  OP_ATOMIC_COMPARE_EXCHANGE = 230,
+  OP_ATOMIC_COMPARE_EXCHANGE_WEAK = 231,
+  OP_ATOMIC_I_INCREMENT = 232,
+  OP_ATOMIC_I_DECREMENT = 233,
+  OP_ATOMIC_I_ADD = 234,
+  OP_ATOMIC_I_SUB = 235,
+  OP_ATOMIC_S_MIN = 236,
+  OP_ATOMIC_U_MIN = 237,
+  OP_ATOMIC_S_MAX = 238,
+  OP_ATOMIC_U_MAX = 239,
+  OP_ATOMIC_AND = 240,
+  OP_ATOMIC_OR = 241,
+  OP_ATOMIC_XOR = 242,
   OP_PHI = 245,
   OP_LOOP_MERGE = 246,
   OP_SELECTION_MERGE = 247,
@@ -258,21 +279,43 @@ enum spv_op : u16 {
   OP_KILL = 252,
   OP_RETURN = 253,
   OP_RETURN_VALUE = 254,
+  OP_EXECUTION_MODE_ID = 331,
+  OP_DECORATE_ID = 332,
   OP_TERMINATE_INVOCATION = 4416,
+  OP_DEMOTE_TO_HELPER_INVOCATION = 5380,
 };
 
 // Decorations
 enum spv_dec : u32 {
+  DEC_RELAXED_PRECISION = 0,
+  DEC_SPEC_ID = 1,
   DEC_BLOCK = 2,
   DEC_BUFFER_BLOCK = 3,
+  DEC_ROW_MAJOR = 4,
+  DEC_COL_MAJOR = 5,
   DEC_ARRAY_STRIDE = 6,
+  DEC_MATRIX_STRIDE = 7,
   DEC_BUILTIN = 11,
+  DEC_NO_PERSPECTIVE = 13,
+  DEC_FLAT = 14,
+  DEC_PATCH = 15,
+  DEC_CENTROID = 16,
+  DEC_SAMPLE = 17,
+  DEC_INVARIANT = 18,
+  DEC_RESTRICT = 19,
+  DEC_ALIASED = 20,
+  DEC_VOLATILE = 22,
+  DEC_COHERENT = 23,
   DEC_NON_WRITABLE = 24,
+  DEC_NON_READABLE = 25,
+  DEC_UNIFORM = 26,
   DEC_LOCATION = 30,
+  DEC_COMPONENT = 31,
+  DEC_INDEX = 32,
   DEC_BINDING = 33,
   DEC_DESCRIPTOR_SET = 34,
   DEC_OFFSET = 35,
-  DEC_SPEC_ID = 1,
+  DEC_INPUT_ATTACHMENT_INDEX = 43,
 };
 
 // Storage classes
@@ -294,9 +337,20 @@ enum spv_builtin : u32 {
   BI_POSITION = 0,
   BI_POINT_SIZE = 1,
   BI_CLIP_DISTANCE = 3,
+  BI_CULL_DISTANCE = 4,
+  BI_VERTEX_ID = 5,
+  BI_INSTANCE_ID = 6,
+  BI_PRIMITIVE_ID = 7,
+  BI_INVOCATION_ID = 8,
+  BI_LAYER = 9,
+  BI_VIEWPORT_INDEX = 10,
   BI_FRAG_COORD = 15,
+  BI_POINT_COORD = 16,
   BI_FRONT_FACING = 17,
+  BI_SAMPLE_ID = 18,
+  BI_SAMPLE_MASK = 20,
   BI_FRAG_DEPTH = 22,
+  BI_HELPER_INVOCATION = 23,
   BI_NUM_WORKGROUPS = 24,
   BI_WORKGROUP_ID = 26,
   BI_LOCAL_INVOCATION_ID = 27,
@@ -304,6 +358,9 @@ enum spv_builtin : u32 {
   BI_LOCAL_INVOCATION_INDEX = 29,
   BI_VERTEX_INDEX = 42,
   BI_INSTANCE_INDEX = 43,
+  BI_BASE_VERTEX = 44,
+  BI_BASE_INSTANCE = 45,
+  BI_DRAW_INDEX = 46,
 };
 
 struct spv_insn {
@@ -342,6 +399,8 @@ struct spv_dec_info {
     bool has_offset = false;
     u32 builtin = 0xFFFFFFFFu;
     int location = -1;
+    u32 matrix_stride = 0;
+    u32 component = 0;
   };
   std::map<u32, member_dec> members;
 };
@@ -514,16 +573,20 @@ struct spv_ctx {
         u32 rows = col.count ? col.count : 4;
         return "row_major float" + std::to_string(t.count) + "x" + std::to_string(rows);
       }
-      case spv_type::T_IMAGE:
+      case spv_type::T_IMAGE: {
+        const std::string comp = types.count(t.comp_type) ? hlsl_type(t.comp_type) : "float";
+        const std::string arg = (comp == "float" || comp == "double")
+                                    ? "" : ("<" + comp + "4>");
         if (t.sampled == 2) {
-          if (t.dim == 2) return "RWTexture3D<float4>";
-          if (t.arrayed || t.dim == 3) return "RWTexture2DArray<float4>";
-          return "RWTexture2D<float4>";
+          if (t.dim == 2) return "RWTexture3D" + arg;
+          if (t.arrayed || t.dim == 3) return "RWTexture2DArray" + arg;
+          return "RWTexture2D" + arg;
         }
-        if (t.dim == 3) return "TextureCube";
-        if (t.dim == 2) return "Texture3D";
-        if (t.arrayed) return "Texture2DArray";
-        return "Texture2D";
+        if (t.dim == 3) return "TextureCube" + arg;
+        if (t.dim == 2) return "Texture3D" + arg;
+        if (t.arrayed) return "Texture2DArray" + arg;
+        return "Texture2D" + arg;
+      }
       case spv_type::T_SAMPLER: return "SamplerState";
       case spv_type::T_STRUCT: return get_name(tid, "_Struct");
       case spv_type::T_ARRAY:
@@ -718,23 +781,45 @@ static std::string builtin_semantic(u32 bi, spirv_stage st, bool is_out) {
   switch (bi) {
     case BI_POSITION: return "SV_Position";
     case BI_FRAG_COORD: return "SV_Position";
+    case BI_POINT_COORD: return "TEXCOORD0";
     case BI_FRONT_FACING: return "SV_IsFrontFace";
     case BI_FRAG_DEPTH: return "SV_Depth";
+    case BI_VERTEX_ID:
     case BI_VERTEX_INDEX: return "SV_VertexID";
+    case BI_INSTANCE_ID:
     case BI_INSTANCE_INDEX: return "SV_InstanceID";
+    case BI_PRIMITIVE_ID:
+      return st == SPV_STAGE_FRAGMENT ? "SV_PrimitiveID" : "TEXCOORD0";
+    case BI_LAYER: return "SV_RenderTargetArrayIndex";
+    case BI_VIEWPORT_INDEX: return "SV_ViewportArrayIndex";
+    case BI_SAMPLE_ID: return "SV_SampleIndex";
+    case BI_SAMPLE_MASK: return "SV_Coverage";
     case BI_GLOBAL_INVOCATION_ID: return "SV_DispatchThreadID";
     case BI_LOCAL_INVOCATION_ID: return "SV_GroupThreadID";
     case BI_LOCAL_INVOCATION_INDEX: return "SV_GroupIndex";
     case BI_WORKGROUP_ID: return "SV_GroupID";
     case BI_CLIP_DISTANCE: return "SV_ClipDistance0";
+    case BI_CULL_DISTANCE: return "SV_CullDistance0";
     default:
       if (st == SPV_STAGE_FRAGMENT && is_out) return "SV_Target0";
       return "TEXCOORD0";
   }
 }
 
-static bool has_builtin_in_type(spv_ctx& ctx, u32 tid, u32& out_bi) {
-  auto& d = ctx.decs[tid];
+// Fragment input interpolation qualifiers. SPIR-V Flat maps to HLSL
+// nointerpolation, NoPerspective to noperspective; Centroid/Sample are
+// emitted only when the qualifier is legal on the declaration.
+static std::string interpolation_prefix(const spv_dec_info& d, bool fragment_input) {
+  if (!fragment_input) return "";
+  std::string p;
+  if (d.flags.count(DEC_FLAT)) p += "nointerpolation ";
+  else if (d.flags.count(DEC_NO_PERSPECTIVE)) p += "noperspective ";
+  if (d.flags.count(DEC_CENTROID)) p += "centroid ";
+  if (d.flags.count(DEC_SAMPLE)) p += "sample ";
+  return p;
+}
+
+static bool has_builtin_in_type(spv_ctx& ctx, u32 tid, u32& out_bi) {  auto& d = ctx.decs[tid];
   if (d.builtin != 0xFFFFFFFFu) { out_bi = d.builtin; return true; }
   const auto& t = ctx.types[tid];
   if (t.kind == spv_type::T_STRUCT) {
@@ -1283,6 +1368,8 @@ static std::string emit_block_stmts(spv_ctx& ctx, const spv_block& blk,
           } else {
             rhs = tex + ".SampleLevel(" + smp + ", " + ctx.get_expr(coord) + ", 0.0)";
           }
+        } else if (ins->op == OP_IMAGE_SAMPLE_IMPLICIT_LOD && w.size() >= 6 && (w[4] & 0x1u /*Bias*/)) {
+          rhs = tex + ".SampleBias(" + smp + ", " + ctx.get_expr(coord) + ", " + ctx.get_expr(w[5]) + ")";
         } else if (ctx.active_ep.stage != SPV_STAGE_FRAGMENT) {
           rhs = tex + ".SampleLevel(" + smp + ", " + ctx.get_expr(coord) + ", 0.0)";
         } else {
@@ -1314,7 +1401,15 @@ static std::string emit_block_stmts(spv_ctx& ctx, const spv_block& blk,
         std::string tex = ctx.get_expr(si);
         std::string smp = (ctx.ptrs.count(si) && !ctx.ptrs[si].ssbo_buf_name.empty())
                               ? ctx.ptrs[si].ssbo_buf_name : (tex + "_smp");
-        emit_assign(id, rt, tex + ".Gather(" + smp + ", " + ctx.get_expr(coord) + ")");
+        if (ins->op == OP_IMAGE_DREF_GATHER && w.size() >= 5) {
+          emit_assign(id, rt, tex + ".GatherCmp(" + smp + ", " + ctx.get_expr(coord) +
+                                  ", " + ctx.get_expr(w[4]) + ")");
+        } else if (w.size() >= 5) {
+          emit_assign(id, rt, tex + ".Gather(" + smp + ", " + ctx.get_expr(coord) +
+                                  ", (int)(" + ctx.get_expr(w[4]) + "))");
+        } else {
+          emit_assign(id, rt, tex + ".Gather(" + smp + ", " + ctx.get_expr(coord) + ")");
+        }
       } break;
       case OP_IMAGE_FETCH: {
         u32 rt = w[0], id = w[1], img = w[2], coord = w[3];
@@ -1331,31 +1426,113 @@ static std::string emit_block_stmts(spv_ctx& ctx, const spv_block& blk,
         u32 rt = w[0], id = w[1], img = w[2], coord = w[3];
         emit_assign(id, rt, "((" + ctx.hlsl_local_type(rt) + ")" + ctx.get_expr(img) + "[" + ctx.get_expr(coord) + "])");
       } break;
-      case OP_IMAGE_WRITE:
-        out += indent + ctx.get_expr(w[0]) + "[" + ctx.get_expr(w[1]) + "] = (float4)(" +
-               ctx.get_expr(w[2]) + ");\n";
-        break;
+      case OP_IMAGE_WRITE: {
+        const u32 vtid = ctx.expr_types.count(w[2]) ? ctx.expr_types[w[2]]
+                         : (ctx.consts.count(w[2]) ? ctx.consts[w[2]].type_id : 0u);
+        std::string vty = (ctx.types.count(vtid) && ctx.types[vtid].kind != spv_type::T_VOID)
+                              ? ctx.hlsl_local_type(vtid) : "float4";
+        out += indent + ctx.get_expr(w[0]) + "[" + ctx.get_expr(w[1]) + "] = (" +
+               vty + ")(" + ctx.get_expr(w[2]) + ");\n";
+      } break;
       case OP_IMAGE_QUERY_SIZE_LOD:
       case OP_IMAGE_QUERY_SIZE: {
         u32 rt = w[0], id = w[1], img = w[2];
         u32 cnt = ctx.scalar_comp_count(rt);
+        u32 itid = ctx.expr_types.count(img) ? ctx.expr_types[img]
+                   : (ctx.consts.count(img) ? ctx.consts[img].type_id : 0u);
+        while (ctx.types.count(itid) &&
+               ctx.types[itid].kind == spv_type::T_SAMPLED_IMAGE)
+          itid = ctx.types[itid].comp_type;
+        const bool uav = ctx.types.count(itid) && ctx.types[itid].kind == spv_type::T_IMAGE &&
+                         ctx.types[itid].sampled == 2;
+        std::string tex = ctx.get_expr(img);
         std::string qw = "_qw" + std::to_string(id), qh = "_qh" + std::to_string(id);
+        std::string lodpfx;
+        if (!uav && ins->op == OP_IMAGE_QUERY_SIZE_LOD && w.size() >= 4)
+          lodpfx = "(int)(" + ctx.get_expr(w[3]) + "), ";
+        else if (!uav)
+          lodpfx = "0, ";
         if (cnt >= 3) {
           std::string qd = "_qd" + std::to_string(id);
           out += indent + "uint " + qw + " = 1u, " + qh + " = 1u, " + qd + " = 1u;\n";
-          out += indent + ctx.get_expr(img) + ".GetDimensions(" + qw + ", " + qh + ", " + qd + ");\n";
+          out += indent + tex + ".GetDimensions(" + lodpfx + qw + ", " + qh + ", " + qd + ");\n";
           emit_assign(id, rt, ctx.hlsl_local_type(rt) + "(" + qw + ", " + qh + ", " + qd + ")");
         } else if (cnt == 2) {
           out += indent + "uint " + qw + " = 1u, " + qh + " = 1u;\n";
-          out += indent + ctx.get_expr(img) + ".GetDimensions(" + qw + ", " + qh + ");\n";
+          out += indent + tex + ".GetDimensions(" + lodpfx + qw + ", " + qh + ");\n";
           emit_assign(id, rt, ctx.hlsl_local_type(rt) + "(" + qw + ", " + qh + ")");
         } else {
-          emit_assign(id, rt, "(" + ctx.hlsl_local_type(rt) + ")1");
+          out += indent + "uint " + qw + " = 1u;\n";
+          out += indent + tex + ".GetDimensions(" + lodpfx + qw + ");\n";
+          emit_assign(id, rt, ctx.hlsl_local_type(rt) + "(" + qw + ")");
         }
       } break;
       case OP_IMAGE_QUERY_LEVELS: {
+        u32 rt = w[0], id = w[1], img = w[2];
+        u32 cnt = 1;
+        u32 itid = ctx.expr_types.count(img) ? ctx.expr_types[img]
+                   : (ctx.consts.count(img) ? ctx.consts[img].type_id : 0u);
+        while (ctx.types.count(itid) &&
+               ctx.types[itid].kind == spv_type::T_SAMPLED_IMAGE)
+          itid = ctx.types[itid].comp_type;
+        if (ctx.types.count(itid) && ctx.types[itid].kind == spv_type::T_IMAGE) {
+          const auto& im = ctx.types[itid];
+          cnt = (im.dim == 0 || im.dim == 5) ? 1u : (im.dim == 2 ? 3u : 2u);
+          if (im.arrayed) ++cnt;
+        }
+        std::string tex = ctx.get_expr(img);
+        std::string q = "_ql" + std::to_string(id);
+        out += indent + "uint " + q + " = 1u;\n";
+        if (cnt >= 3) {
+          std::string qw = "_qlw" + std::to_string(id), qh = "_qlh" + std::to_string(id);
+          std::string qd = "_qld" + std::to_string(id);
+          out += indent + "uint " + qw + " = 1u, " + qh + " = 1u, " + qd + " = 1u;\n";
+          out += indent + tex + ".GetDimensions(" + qw + ", " + qh + ", " + qd + ", " + q + ");\n";
+        } else if (cnt == 2) {
+          std::string qw = "_qlw" + std::to_string(id), qh = "_qlh" + std::to_string(id);
+          out += indent + "uint " + qw + " = 1u, " + qh + " = 1u;\n";
+          out += indent + tex + ".GetDimensions(" + qw + ", " + qh + ", " + q + ");\n";
+        } else {
+          std::string qw = "_qlw" + std::to_string(id);
+          out += indent + "uint " + qw + " = 1u;\n";
+          out += indent + tex + ".GetDimensions(" + qw + ", " + q + ");\n";
+        }
+        emit_assign(id, rt, "(" + ctx.hlsl_local_type(rt) + ")(" + q + ")");
+      } break;
+      case OP_IMAGE_QUERY_SAMPLES: {
         u32 rt = w[0], id = w[1];
         emit_assign(id, rt, "(" + ctx.hlsl_local_type(rt) + ")1");
+      } break;
+      case OP_ARRAY_LENGTH: {
+        u32 rt = w[0], id = w[1], ptr = w[2], mi = (w.size() >= 4) ? w[3] : 0u;
+        u32 struct_tid = 0, arr_tid = 0, off = 0, stride = 4;
+        std::string buf;
+        if (ctx.ptrs.count(ptr)) {
+          buf = ctx.ptrs[ptr].ssbo_buf_name;
+          struct_tid = ctx.ptrs[ptr].pointee_type;
+        } else if (ctx.vars.count(ptr)) {
+          buf = ctx.vars[ptr].hlsl_name;
+          struct_tid = ctx.vars[ptr].pointee_id;
+        }
+        if (ctx.types.count(struct_tid) && ctx.types[struct_tid].kind == spv_type::T_STRUCT &&
+            mi < ctx.types[struct_tid].members.size()) {
+          arr_tid = ctx.types[struct_tid].members[mi];
+          const auto& md = ctx.decs[struct_tid].members;
+          if (md.count(mi) && md.at(mi).has_offset) off = md.at(mi).offset;
+          if (ctx.decs.count(arr_tid) && ctx.decs[arr_tid].array_stride)
+            stride = ctx.decs[arr_tid].array_stride;
+          else if (ctx.types.count(arr_tid))
+            stride = ctx.byte_size_of(ctx.types[arr_tid].comp_type);
+        }
+        if (!buf.empty()) {
+          std::string len = "_alen" + std::to_string(id);
+          out += indent + "uint " + len + " = 0u;\n";
+          out += indent + buf + ".GetDimensions(" + len + ");\n";
+          emit_assign(id, rt, "(" + ctx.hlsl_local_type(rt) + ")((" + len + " - " +
+                                  std::to_string(off) + "u) / " + std::to_string(stride) + "u)");
+        } else {
+          emit_assign(id, rt, "(" + ctx.hlsl_local_type(rt) + ")0");
+        }
       } break;
       case OP_EXT_INST: {
         u32 rt = w[0], id = w[1], eop = w[3];
@@ -1478,6 +1655,82 @@ static std::string emit_block_stmts(spv_ctx& ctx, const spv_block& blk,
         emit_assign(w[1], w[0], "fwidth(" + ctx.get_expr(w[2]) + ")"); break;
       case OP_CONTROL_BARRIER:
         out += indent + "GroupMemoryBarrierWithGroupSync();\n"; break;
+      case OP_ATOMIC_LOAD: {
+        u32 rt = w[0], id = w[1], ptr = w[2];
+        if (ctx.ptrs.count(ptr) && ctx.ptrs[ptr].is_ssbo) {
+          emit_assign(id, rt, ssbo_load_expr(ctx, ctx.ptrs[ptr], rt));
+        } else {
+          emit_assign(id, rt, ctx.get_expr(ptr));
+        }
+      } break;
+      case OP_ATOMIC_STORE: {
+        u32 ptr = w[0], val = w[3];
+        if (ctx.ptrs.count(ptr) && ctx.ptrs[ptr].is_ssbo) {
+          out += indent + ssbo_store_stmt(ctx, ctx.ptrs[ptr], val);
+        } else {
+          out += indent + ctx.get_expr(ptr) + " = " + ctx.get_expr(val) + ";\n";
+        }
+      } break;
+      case OP_ATOMIC_EXCHANGE:
+      case OP_ATOMIC_COMPARE_EXCHANGE:
+      case OP_ATOMIC_COMPARE_EXCHANGE_WEAK:
+      case OP_ATOMIC_I_INCREMENT:
+      case OP_ATOMIC_I_DECREMENT:
+      case OP_ATOMIC_I_ADD:
+      case OP_ATOMIC_I_SUB:
+      case OP_ATOMIC_S_MIN:
+      case OP_ATOMIC_U_MIN:
+      case OP_ATOMIC_S_MAX:
+      case OP_ATOMIC_U_MAX:
+      case OP_ATOMIC_AND:
+      case OP_ATOMIC_OR:
+      case OP_ATOMIC_XOR: {
+        u32 rt = w[0], id = w[1], ptr = w[2];
+        const bool cmp_ex = ins->op == OP_ATOMIC_COMPARE_EXCHANGE ||
+                            ins->op == OP_ATOMIC_COMPARE_EXCHANGE_WEAK;
+        std::string val = cmp_ex ? ((w.size() >= 7) ? ctx.get_expr(w[6]) : "0u")
+                                 : ((w.size() >= 6) ? ctx.get_expr(w[5]) : "0u");
+        std::string cmp = cmp_ex ? ((w.size() >= 8) ? ctx.get_expr(w[7]) : "0u") : "0u";
+        std::string orig = "_ao" + std::to_string(id);
+        out += indent + "uint " + orig + " = 0u;\n";
+        const bool add = ins->op == OP_ATOMIC_I_ADD || ins->op == OP_ATOMIC_I_SUB ||
+                         ins->op == OP_ATOMIC_I_INCREMENT || ins->op == OP_ATOMIC_I_DECREMENT;
+        std::string num = (ins->op == OP_ATOMIC_I_INCREMENT) ? "1u"
+                          : (ins->op == OP_ATOMIC_I_DECREMENT) ? "0xFFFFFFFFu"
+                          : (ins->op == OP_ATOMIC_I_SUB) ? ("(0u - asuint(" + val + "))")
+                          : "asuint(" + val + ")";
+        std::string call;
+        const char* fn = nullptr;
+        if (ins->op == OP_ATOMIC_EXCHANGE) call = "InterlockedExchange";
+        else if (cmp_ex) call = "InterlockedCompareExchange";
+        else if (add) call = "InterlockedAdd";
+        else if (ins->op == OP_ATOMIC_AND) { fn = "InterlockedAnd"; }
+        else if (ins->op == OP_ATOMIC_OR) { fn = "InterlockedOr"; }
+        else if (ins->op == OP_ATOMIC_XOR) { fn = "InterlockedXor"; }
+        else if (ins->op == OP_ATOMIC_S_MIN || ins->op == OP_ATOMIC_U_MIN) { fn = "InterlockedMin"; }
+        else if (ins->op == OP_ATOMIC_S_MAX || ins->op == OP_ATOMIC_U_MAX) { fn = "InterlockedMax"; }
+        std::string call_s = fn ? fn : call;
+        std::string dst;
+        bool ssbo = ctx.ptrs.count(ptr) && ctx.ptrs[ptr].is_ssbo;
+        if (ssbo) {
+          dst = ctx.ptrs[ptr].ssbo_buf_name + "." + call_s + "(" +
+                ctx.ptrs[ptr].ssbo_byte_offset_expr + ", ";
+        } else {
+          dst = call_s + "(" + ctx.get_expr(ptr) + ", ";
+        }
+        std::string args;
+        if (cmp_ex) args = "asuint(" + cmp + "), asuint(" + val + "), " + orig + ")";
+        else if (ins->op == OP_ATOMIC_EXCHANGE) args = "asuint(" + val + "), " + orig + ")";
+        else if (add || fn) args = num + ", " + orig + ")";
+        out += indent + dst + args + ";\n";
+        std::string res = orig;
+        if (ctx.is_float_type(rt)) res = "asfloat(" + orig + ")";
+        else if (ctx.is_signed_int_type(rt)) res = "asint(" + orig + ")";
+        emit_assign(id, rt, res);
+      } break;
+      case OP_DEMOTE_TO_HELPER_INVOCATION:
+      case OP_TERMINATE_INVOCATION:
+        out += indent + "discard;\n"; break;
       default: break;
     }
   }
@@ -1627,6 +1880,196 @@ static std::string emit_block_chain(
   return out;
 }
 
+
+// ---- Function inlining ---------------------------------------------------
+// glslang keeps user-defined shader functions as OpFunctionCall. SM5 has no
+// general subroutine call, so every callee body is expanded at its call site:
+// parameters become the argument expressions, locals/results/labels are renamed
+// to fresh ids, and a void/non-void return becomes a branch to a continuation
+// label (non-void returns load a function-storage temporary first).
+struct spv_fn_body {
+  u32 id = 0;
+  u32 ret_type = 0;
+  std::vector<std::pair<u32, u32>> params;
+  std::vector<spv_insn> body;
+};
+
+static bool spv_operand_is_literal(u16 op, size_t idx) {
+  switch (op) {
+    case OP_VARIABLE: return idx == 2;
+    case OP_LOAD: return idx >= 3;
+    case OP_STORE: return idx >= 2;
+    case OP_EXT_INST: return idx == 3;
+    case OP_VECTOR_SHUFFLE: return idx >= 4;
+    case OP_COMPOSITE_EXTRACT: return idx >= 3;
+    case OP_COMPOSITE_INSERT: return idx >= 4;
+    case OP_BRANCH_CONDITIONAL: return idx >= 3;
+    case OP_SWITCH: return idx >= 2 && ((idx - 2) % 2 == 0);
+    case OP_SELECTION_MERGE: return idx >= 1;
+    case OP_LOOP_MERGE: return idx >= 2;
+    case OP_IMAGE_WRITE: return idx == 3;
+    case OP_IMAGE_FETCH:
+    case OP_IMAGE_READ:
+    case OP_IMAGE_SAMPLE_IMPLICIT_LOD:
+    case OP_IMAGE_SAMPLE_EXPLICIT_LOD:
+    case OP_IMAGE_SAMPLE_PROJ_IMPLICIT_LOD:
+    case OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD:
+      return idx == 4;
+    case OP_IMAGE_GATHER:
+    case OP_IMAGE_DREF_GATHER:
+    case OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD:
+    case OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD:
+      return idx == 5;
+    case OP_COPY_MEMORY: return idx >= 2;
+    case OP_COPY_MEMORY_SIZED: return idx >= 3;
+    case 8:    // OpLine
+    case 317:  // OpNoLine
+    case 330:  // OpModuleProcessed
+      return true;
+    default: return false;
+  }
+}
+
+static bool spv_insn_defines_result(const spv_insn& ins, const spv_ctx& ctx) {
+  if (ins.w.size() < 2) return false;
+  switch (ins.op) {
+    case OP_FUNCTION:
+    case OP_FUNCTION_PARAMETER:
+    case OP_FUNCTION_END:
+    case OP_LABEL:
+    case OP_STORE:
+    case OP_COPY_MEMORY:
+    case OP_COPY_MEMORY_SIZED:
+    case OP_IMAGE_WRITE:
+    case OP_ATOMIC_STORE:
+    case OP_BRANCH:
+    case OP_BRANCH_CONDITIONAL:
+    case OP_SWITCH:
+    case OP_KILL:
+    case OP_RETURN:
+    case OP_RETURN_VALUE:
+    case OP_SELECTION_MERGE:
+    case OP_LOOP_MERGE:
+    case OP_CONTROL_BARRIER:
+    case OP_DECORATE:
+    case OP_DECORATE_ID:
+    case OP_MEMBER_DECORATE:
+    case OP_ENTRY_POINT:
+    case OP_EXECUTION_MODE:
+    case OP_EXECUTION_MODE_ID:
+    case OP_DEMOTE_TO_HELPER_INVOCATION:
+    case OP_TERMINATE_INVOCATION:
+      return false;
+    default: break;
+  }
+  return ctx.types.count(ins.w[0]) != 0;
+}
+
+static spv_insn spv_rewrite_insn(const spv_insn& in, const std::map<u32, u32>& rename) {
+  spv_insn out;
+  out.op = in.op;
+  out.w.reserve(in.w.size());
+  for (size_t i = 0; i < in.w.size(); ++i) {
+    u32 v = in.w[i];
+    if (!spv_operand_is_literal(in.op, i)) {
+      auto it = rename.find(v);
+      if (it != rename.end()) v = it->second;
+    }
+    out.w.push_back(v);
+  }
+  return out;
+}
+
+static bool spv_type_is_void(const spv_ctx& ctx, u32 tid) {
+  auto it = ctx.types.find(tid);
+  return it != ctx.types.end() && it->second.kind == spv_type::T_VOID;
+}
+
+static void spv_expand_function(spv_ctx& ctx,
+                                const std::map<u32, spv_fn_body>& fns,
+                                const spv_fn_body& fn,
+                                const std::vector<u32>& call_args,
+                                u32 call_result_id, bool is_entry, int depth,
+                                std::vector<spv_insn>& out) {
+  if (depth > 32) return;
+  auto fresh = [&ctx]() { return ctx.bound++; };
+  const bool has_ret = !spv_type_is_void(ctx, fn.ret_type);
+  u32 ret_var = 0;
+  u32 cont_lbl = 0;
+  std::map<u32, u32> rename;
+  if (!is_entry) {
+    for (size_t i = 0; i < fn.params.size(); ++i)
+      rename[fn.params[i].second] = (i < call_args.size()) ? call_args[i] : 0u;
+    cont_lbl = fresh();
+    if (has_ret) {
+      u32 ret_ptr = fresh();
+      spv_type pt;
+      pt.kind = spv_type::T_POINTER;
+      pt.storage_class = SC_FUNCTION;
+      pt.comp_type = fn.ret_type;
+      ctx.types[ret_ptr] = pt;
+      ret_var = fresh();
+      out.push_back({OP_VARIABLE, {ret_ptr, ret_var, SC_FUNCTION}});
+    }
+    for (const auto& ins : fn.body)
+      if (ins.op == OP_LABEL && !ins.w.empty()) rename[ins.w[0]] = fresh();
+    for (const auto& ins : fn.body)
+      if (spv_insn_defines_result(ins, ctx) && !ins.w.empty())
+        rename[ins.w[1]] = fresh();
+    u32 entry_lbl = 0;
+    for (const auto& ins : fn.body) {
+      if (ins.op == OP_LABEL && !ins.w.empty()) {
+        auto it = rename.find(ins.w[0]);
+        if (it != rename.end()) entry_lbl = it->second;
+        break;
+      }
+    }
+    if (entry_lbl) out.push_back({OP_BRANCH, {entry_lbl}});
+  }
+  for (const auto& ins : fn.body) {
+    if (ins.op == OP_FUNCTION_PARAMETER) continue;
+    if (ins.op == OP_FUNCTION_CALL && ins.w.size() >= 3) {
+      auto cit = fns.find(ins.w[2]);
+      if (cit != fns.end()) {
+        std::vector<u32> args;
+        for (size_t i = 3; i < ins.w.size(); ++i) {
+          u32 a = ins.w[i];
+          auto rit = rename.find(a);
+          if (rit != rename.end()) a = rit->second;
+          args.push_back(a);
+        }
+        u32 res_id = ins.w[1];
+        if (!is_entry) {
+          auto rit = rename.find(res_id);
+          if (rit != rename.end()) res_id = rit->second;
+        }
+        spv_expand_function(ctx, fns, cit->second, args, res_id, false,
+                            depth + 1, out);
+        continue;
+      }
+    }
+    if (ins.op == OP_RETURN_VALUE && !is_entry) {
+      if (has_ret && ins.w.size() >= 1) {
+        u32 v = ins.w[0];
+        auto rit = rename.find(v);
+        if (rit != rename.end()) v = rit->second;
+        out.push_back({OP_STORE, {ret_var, v}});
+      }
+      out.push_back({OP_BRANCH, {cont_lbl}});
+      continue;
+    }
+    if (ins.op == OP_RETURN && !is_entry) {
+      out.push_back({OP_BRANCH, {cont_lbl}});
+      continue;
+    }
+    out.push_back(spv_rewrite_insn(ins, rename));
+  }
+  if (!is_entry) {
+    out.push_back({OP_LABEL, {cont_lbl}});
+    if (has_ret) out.push_back({OP_LOAD, {fn.ret_type, call_result_id, ret_var}});
+  }
+}
+
 }  // namespace
 
 spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
@@ -1702,6 +2145,13 @@ spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
           ctx.local_size[2] = std::max(1u, w[4]);
         }
         break;
+      case OP_EXECUTION_MODE_ID:
+        if (w.size() >= 5 && w[1] == 38 /*LocalSizeId*/) {
+          ctx.local_size[0] = std::max(1u, ctx.const_u32(w[2], 1u));
+          ctx.local_size[1] = std::max(1u, ctx.const_u32(w[3], 1u));
+          ctx.local_size[2] = std::max(1u, ctx.const_u32(w[4], 1u));
+        }
+        break;
       case OP_DECORATE:
         if (w.size() >= 2) {
           auto& d = ctx.decs[w[0]];
@@ -1720,6 +2170,20 @@ spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
           if (w[2] == DEC_OFFSET && w.size() >= 4) { md.offset = w[3]; md.has_offset = true; }
           else if (w[2] == DEC_BUILTIN && w.size() >= 4) md.builtin = w[3];
           else if (w[2] == DEC_LOCATION && w.size() >= 4) md.location = (int)w[3];
+          else if (w[2] == DEC_MATRIX_STRIDE && w.size() >= 4) md.matrix_stride = w[3];
+          else if (w[2] == DEC_COMPONENT && w.size() >= 4) md.component = w[3];
+        }
+        break;
+      case OP_DECORATE_ID:
+        if (w.size() >= 3) {
+          auto& d = ctx.decs[w[0]];
+          d.flags.insert(w[1]);
+          const u32 v = ctx.const_u32(w[2], 0);
+          if (w[1] == DEC_LOCATION) d.location = (int)v;
+          else if (w[1] == DEC_BINDING) d.binding = (int)v;
+          else if (w[1] == DEC_DESCRIPTOR_SET) d.set = (int)v;
+          else if (w[1] == DEC_ARRAY_STRIDE) d.array_stride = v;
+          else if (w[1] == DEC_SPEC_ID) d.spec_id = (int)v;
         }
         break;
       case OP_TYPE_VOID: ctx.types[w[0]].kind = spv_type::T_VOID; break;
@@ -1854,6 +2318,16 @@ spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
         ctx.expr_types[w[1]] = w[0];
       } break;
       default: break;
+    }
+  }
+
+  // OpExecutionModeId / OpDecorateId reference constants that may be laid out
+  // after the annotation section, so resolve them now that pass 1 is complete.
+  for (const auto& ins : ctx.insns) {
+    if (ins.op == OP_EXECUTION_MODE_ID && ins.w.size() >= 5 && ins.w[1] == 38) {
+      ctx.local_size[0] = std::max(1u, ctx.const_u32(ins.w[2], 1u));
+      ctx.local_size[1] = std::max(1u, ctx.const_u32(ins.w[3], 1u));
+      ctx.local_size[2] = std::max(1u, ctx.const_u32(ins.w[4], 1u));
     }
   }
 
@@ -2053,7 +2527,8 @@ spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
             sem = "TEXCOORD" + std::to_string(slot);
           }
           used_in_sems.insert(sem);
-          add_vs_in("  " + hty + " " + gv.hlsl_name + " : " + sem + ";\n", sem);
+          const std::string ip = interpolation_prefix(dec, ctx.active_ep.stage == SPV_STAGE_FRAGMENT);
+          add_vs_in("  " + ip + hty + " " + gv.hlsl_name + " : " + sem + ";\n", sem);
           ctx.decls_hlsl += "static " + hty + " " + gv.hlsl_name + ";\n";
           vs_in_copies.push_back("  " + gv.hlsl_name + " = _in." + gv.hlsl_name + ";\n");
           ctx.res.inputs.push_back({0, bi, gv.hlsl_name, hty});
@@ -2078,7 +2553,8 @@ spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
           used_in_sems.insert("TEXCOORD" + std::to_string(loc + s));
         }
         std::string hdecl = ctx.hlsl_var_decl(pte, gv.hlsl_name, false);
-        add_vs_in("  " + hdecl + " : " + sem + ";\n", sem);
+        const std::string ip = interpolation_prefix(dec, ctx.active_ep.stage == SPV_STAGE_FRAGMENT);
+        add_vs_in("  " + ip + hdecl + " : " + sem + ";\n", sem);
         ctx.decls_hlsl += "static " + hdecl + ";\n";
         vs_in_copies.push_back("  " + gv.hlsl_name + " = _in." + gv.hlsl_name + ";\n");
         ctx.res.inputs.push_back({loc, 0xFFFFFFFFu, gv.hlsl_name, ctx.hlsl_local_type(pte)});
@@ -2162,6 +2638,37 @@ spirv_compile_result spirv_to_hlsl(const u32* words, u32 word_count,
     }
     sdef += "};\n";
     ctx.structs_hlsl += sdef;
+  }
+
+  // Inline user functions into the active entry point before block building.
+  std::map<u32, spv_fn_body> fns;
+  {
+    spv_fn_body cur;
+    bool in_fn = false;
+    for (const auto& ins : ctx.insns) {
+      if (ins.op == OP_FUNCTION && ins.w.size() >= 2) {
+        cur = spv_fn_body{};
+        cur.ret_type = ins.w[0];
+        cur.id = ins.w[1];
+        in_fn = true;
+      } else if (ins.op == OP_FUNCTION_PARAMETER && ins.w.size() >= 2) {
+        if (in_fn) cur.params.push_back({ins.w[0], ins.w[1]});
+      } else if (ins.op == OP_FUNCTION_END) {
+        if (in_fn) fns[cur.id] = cur;
+        in_fn = false;
+      } else if (in_fn) {
+        cur.body.push_back(ins);
+      }
+    }
+    auto eit = fns.find(ctx.active_ep.func_id);
+    if (eit != fns.end()) {
+      const spv_fn_body& entry = eit->second;
+      std::vector<spv_insn> compiled;
+      compiled.push_back({OP_FUNCTION, {entry.ret_type, entry.id, 0u, 0u}});
+      spv_expand_function(ctx, fns, entry, {}, 0u, true, 0, compiled);
+      compiled.push_back({OP_FUNCTION_END, {}});
+      ctx.insns = std::move(compiled);
+    }
   }
 
   // Pass 2: compile active entry point function

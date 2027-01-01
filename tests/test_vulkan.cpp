@@ -385,6 +385,112 @@ int main(int argc, char** argv) {
           "SPIR-V CS substitutes specialization constant value");
   }
 
+  {
+    // Godot 4 user-defined shader helper: glslang keeps the helper as
+    // OpFunctionCall, so the translator must inline it at the call site
+    // (SM5 has no subroutine call) and expose the returned vector.
+    spv_builder b;
+    b.begin();
+    u32 ext = b.id(), fn_main = b.id(), helper = b.id(), param = b.id();
+    u32 lblh = b.id(), lblm = b.id(), inVar = b.id(), outVar = b.id();
+    u32 tVoid = b.id(), tFnVoid = b.id(), tF32 = b.id(), tV3 = b.id();
+    u32 tV4 = b.id(), tFnHelper = b.id(), tPtrIn = b.id(), tPtrOut = b.id();
+    u32 c0 = b.id(), ld = b.id(), call = b.id(), outv = b.id(), norm = b.id();
+
+    b.emit(17, {1u});
+    b.emit_str(11, {ext}, "GLSL.std.450");
+    b.emit(14, {0u, 1u});
+    b.emit_str(15, {4u, fn_main}, "main", {inVar, outVar});
+    b.emit(16, {fn_main, 7u});
+    b.emit(71, {inVar, 30u, 0u});
+    b.emit(71, {outVar, 30u, 0u});
+    b.emit(19, {tVoid});
+    b.emit(33, {tFnVoid, tVoid});
+    b.emit(22, {tF32, 32u});
+    b.emit(23, {tV3, tF32, 3u});
+    b.emit(23, {tV4, tF32, 4u});
+    b.emit(33, {tFnHelper, tV3, tV3});
+    b.emit(43, {tF32, c0, 0u});
+    b.emit(32, {tPtrIn, 1u, tV3});
+    b.emit(32, {tPtrOut, 3u, tV4});
+    b.emit(59, {tPtrIn, inVar, 1u});
+    b.emit(59, {tPtrOut, outVar, 3u});
+    b.emit(54, {tV3, helper, 0u, tFnHelper});
+    b.emit(55, {tV3, param});
+    b.emit(248, {lblh});
+    b.emit(12, {tV3, norm, ext, 69u, param});
+    b.emit(254, {norm});
+    b.emit(56, {});
+    b.emit(54, {tVoid, fn_main, 0u, tFnVoid});
+    b.emit(248, {lblm});
+    b.emit(61, {tV3, ld, inVar});
+    b.emit(57, {tV3, call, helper, ld});
+    b.emit(80, {tV4, outv, call, call, call, c0});
+    b.emit(62, {outVar, outv});
+    b.emit(253, {});
+    b.emit(56, {});
+    b.finish();
+
+    spirv_compile_result rfn = spirv_to_hlsl(b.w.data(), (u32)b.w.size(),
+                                             SPV_STAGE_FRAGMENT, "main");
+    CHECK(rfn.ok, "SPIR-V PS with OpFunctionCall compiles");
+    CHECK(rfn.hlsl.find("normalize(") != std::string::npos,
+          "Godot helper function body is inlined at the call site");
+    CHECK(rfn.hlsl.find("0).x") == std::string::npos,
+          "inlined call result is loaded, not silently zero");
+  }
+
+  {
+    // Godot compute shaders: storage-buffer runtime array length plus a
+    // real OpAtomicIAdd (InterlockedAdd) on an SSBO member.
+    spv_builder b;
+    b.begin();
+    u32 fn = b.id(), ssbo = b.id(), lbl = b.id(), gep = b.id();
+    u32 atom = b.id(), alen = b.id();
+    u32 tVoid = b.id(), tFn = b.id(), tU32 = b.id(), tArr = b.id();
+    u32 tStruct = b.id(), tPtrS = b.id(), tPtrU = b.id();
+    u32 c0 = b.id(), c1 = b.id();
+
+    b.emit(17, {1u});
+    b.emit(14, {0u, 1u});
+    b.emit_str(15, {5u, fn}, "main");
+    b.emit(16, {fn, 17u, 8u, 1u, 1u});
+    b.emit(71, {ssbo, 34u, 0u});
+    b.emit(71, {ssbo, 33u, 0u});
+    b.emit(71, {tStruct, 3u});
+    b.emit(71, {tArr, 6u, 4u});
+    b.emit(72, {tStruct, 0u, 35u, 0u});
+    b.emit(72, {tStruct, 1u, 35u, 4u});
+    b.emit(19, {tVoid});
+    b.emit(33, {tFn, tVoid});
+    b.emit(21, {tU32, 32u, 0u});
+    b.emit(43, {tU32, c0, 0u});
+    b.emit(43, {tU32, c1, 1u});
+    b.emit(29, {tArr, tU32});
+    b.emit(30, {tStruct, tU32, tArr});
+    b.emit(32, {tPtrS, 2u, tStruct});
+    b.emit(32, {tPtrU, 2u, tU32});
+    b.emit(59, {tPtrS, ssbo, 2u});
+    b.emit(54, {tVoid, fn, 0u, tFn});
+    b.emit(248, {lbl});
+    b.emit(65, {tPtrU, gep, ssbo, c0, c0});
+    b.emit(234, {tU32, atom, gep, c1, c0, c1});
+    b.emit(68, {tU32, alen, ssbo, 1u});
+    b.emit(253, {});
+    b.emit(56, {});
+    b.finish();
+
+    spirv_compile_result rac = spirv_to_hlsl(b.w.data(), (u32)b.w.size(),
+                                             SPV_STAGE_COMPUTE, "main");
+    CHECK(rac.ok, "SPIR-V CS with OpArrayLength + OpAtomicIAdd compiles");
+    CHECK(rac.hlsl.find("InterlockedAdd(") != std::string::npos,
+          "SSBO OpAtomicIAdd lowers to RWByteAddressBuffer.InterlockedAdd");
+    CHECK(rac.hlsl.find("GetDimensions(") != std::string::npos,
+          "OpArrayLength lowers through RWByteAddressBuffer.GetDimensions");
+    CHECK(rac.hlsl.find("numthreads(8, 1, 1)") != std::string::npos,
+          "compute LocalSize survives the additional atomics/array-length path");
+  }
+
   // --- 2. Boot runtime & verify Vulkan ICD hooks directly + via guest_vulkan.exe ---
   trt_backend be{linux_alloc, linux_protect, linux_release, linux_log, nullptr};
   trt_bridge_boot(&be);
@@ -1440,6 +1546,34 @@ int main(int argc, char** argv) {
             props.limits.lineWidthRange[1] == 1.0f &&
             props.limits.maxMemoryAllocationCount == 16384,
             "limits: geometry/tessellation zero, line width [1,1], bounded allocations");
+      // Godot 4 RenderingDeviceDriverVulkan baseline: Forward+ / Mobile
+      // builds their descriptor and varying budgets from these numbers.
+      CHECK(props.limits.maxBoundDescriptorSets >= 8 &&
+                props.limits.maxPerStageDescriptorSamplers >= 16 &&
+                props.limits.maxPerStageDescriptorUniformBuffers >= 15 &&
+                props.limits.maxPerStageDescriptorStorageBuffers >= 8 &&
+                props.limits.maxPerStageDescriptorSampledImages >= 128 &&
+                props.limits.maxPerStageDescriptorStorageImages >= 8 &&
+                props.limits.maxDescriptorSetSamplers >= 16 &&
+                props.limits.maxDescriptorSetSampledImages >= 128 &&
+                props.limits.maxDescriptorSetStorageBuffers >= 8,
+            "Godot 4 limits: descriptor budget covers Forward+ resource sets");
+      CHECK(props.limits.maxVertexOutputComponents >= 64 &&
+                props.limits.maxFragmentInputComponents >= 64 &&
+                props.limits.maxFragmentCombinedOutputResources >= 8 &&
+                props.limits.maxVertexInputAttributes >= 16 &&
+                props.limits.maxVertexInputBindings >= 8 &&
+                props.limits.maxPushConstantsSize >= 128 &&
+                props.limits.maxStorageBufferRange >= (128u << 20),
+            "Godot 4 limits: varyings, MRT outputs, vertex streams, push constants");
+      CHECK(props.limits.maxComputeSharedMemorySize >= 32768 &&
+                props.limits.maxComputeWorkGroupInvocations >= 1024 &&
+                props.limits.maxComputeWorkGroupSize[0] >= 1024 &&
+                props.limits.maxComputeWorkGroupSize[1] >= 1024 &&
+                props.limits.maxComputeWorkGroupSize[2] >= 64,
+            "Godot 4 limits: compute shared memory and workgroup dimensions");
+      CHECK(props.apiVersion >= ((1u << 22) | (1u << 12)),
+            "Godot 4 limit audit: apiVersion stays at least Vulkan 1.1");
       // Features2 fills unimplemented feature structs all-FALSE.
       VkPhysicalDeviceSamplerYcbcrConversionFeatures yfeat{};
       yfeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
