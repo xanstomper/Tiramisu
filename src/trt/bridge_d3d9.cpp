@@ -55,6 +55,10 @@ constexpr int D3DERR_INVALIDCALL_ = (int)0x8876086C;
 // FLATCUBIC=4, GAUSSIANCUBIC=5, PYRAMIDALQUAD=6, GAUSSIANQUAD=7,
 // CONVOLUTIONMONO=8. Spec default for the auto-gen mip filter is LINEAR.
 constexpr u32 D3DTEXF_LINEAR_ = 2;
+// d3d9types.h: usage/lock flags the dynamic vertex-buffer path cares about.
+constexpr u32 D3DUSAGE_DYNAMIC_ = 0x00000200u;
+constexpr u32 D3DLOCK_NOOVERWRITE_ = 0x00001000u;
+constexpr u32 D3DLOCK_DISCARD_ = 0x00002000u;
 
 // ---- hooks ----
 d3d9_hooks g_hooks;
@@ -73,6 +77,8 @@ struct d9_obj {
   u32 sub_level;
   u32 lod;        // IDirect3DBaseTexture9 SetLOD/GetLOD store (calloc-zeroed)
   u32 pool;       // D3DPOOL from creation (SetLOD applies to MANAGED only)
+  u32 buf_bytes;  // IDirect3DVertexBuffer9/IndexBuffer9 creation size
+  u32 buf_usage;  // ... and its D3DUSAGE_* flags (dynamic-lock validation)
   void* parent_tex;
   void* extra;
   u32 priority;        // IDirect3DResource9 Set/GetPriority store (default 0)
@@ -102,6 +108,8 @@ d9_obj* obj_alloc(const void** vtbl, u32 handle, u32 kind,
   o->fmt = fmt;
   o->sub_face = 0;
   o->sub_level = 0;
+  o->buf_bytes = 0;
+  o->buf_usage = 0;
   o->parent_tex = nullptr;
   o->extra = nullptr;
   o->priority = 0;
@@ -1300,6 +1308,8 @@ int TRT_GUEST_ABI dev_CreateVertexBuffer(void*, u32 bytes, u32 usage, u32 fvf,
   d9_attach_charge(hnd, TRT_GPU_CLASS_BUFFER, bytes);
   d9_obj* o = obj_alloc(g_vb9_vtbl, hnd, 2);
   if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  o->buf_bytes = bytes;
+  o->buf_usage = usage;
   *out = o;
   return D3D_OK_;
 }
@@ -1322,6 +1332,8 @@ int TRT_GUEST_ABI dev_CreateIndexBuffer(void*, u32 bytes, u32 usage, u32 fmt,
   }
   d9_obj* o = obj_alloc(g_ib9_vtbl, hnd, 3, 0, 0, fmt);
   if (!o) { d9_rollback_create(hnd); return D3DERR_NOTIMPL_; }
+  o->buf_bytes = bytes;
+  o->buf_usage = usage;
   *out = o;
   return D3D_OK_;
 }
@@ -2479,23 +2491,77 @@ int TRT_GUEST_ABI dev_ColorFill(void*, void* surf_v, const void* rect_v,
 }
 
 // ---- locks. With a host backend bound the backend owns the memory; the
-// hook returns the pointer. Offline, a shared scratch buffer serves so the
-// guest can write and read back. ----
+// hook returns the pointer. Offline, each buffer keeps its own CPU mirror in
+// gpu_obj::cpu_copy (the old shared scratch made two vertex buffers alias).
+// Dynamic vertex buffers honour D3DLOCK_DISCARD (clear the discarded range)
+// and reject out-of-range/flag combinations the way D3D9 does. ----
 int TRT_GUEST_ABI buf_Lock(void* self, u32 offset, u32 bytes, void** data,
-                           u32) {
+                           u32 flags) {
   if (!data) return D3DERR_INVALIDCALL_;
-  if (g_hooks.lock) {
-    *data = g_hooks.lock(((d9_obj*)self)->handle, 0, offset, bytes, g_hooks.user);
-    if (*data) return D3D_OK_;
+  *data = nullptr;
+  d9_obj* o = (d9_obj*)self;
+  if (!o || (o->kind != 2 && o->kind != 3)) return D3DERR_INVALIDCALL_;
+  gpu_obj* g = gpu_at(o->handle);
+  const u32 total = (g && g->bytes) ? g->bytes : o->buf_bytes;
+  const u32 usage = g ? g->usage : o->buf_usage;
+  if (!total) return D3DERR_INVALIDCALL_;
+  if (offset >= total) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d9: buffer Lock offset %u outside %u-byte resource "
+             "-> D3DERR_INVALIDCALL",
+             offset, total);
+    trt_core_log(line);
+    return D3DERR_INVALIDCALL_;
   }
-  if (offset >= sizeof(g_scratch)) return D3DERR_INVALIDCALL_;
-  if (bytes == 0 || offset + bytes > sizeof(g_scratch))
-    bytes = (u32)sizeof(g_scratch) - offset;
-  *data = g_scratch + offset;
+  const u64 want = bytes ? (u64)bytes : (u64)(total - offset);
+  if (want > (u64)(total - offset)) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d9: buffer Lock %u bytes at offset %u exceeds %u-byte resource "
+             "-> D3DERR_INVALIDCALL",
+             bytes, offset, total);
+    trt_core_log(line);
+    return D3DERR_INVALIDCALL_;
+  }
+  const u32 lock_bytes = (u32)want;
+  const bool dynamic = (usage & D3DUSAGE_DYNAMIC_) != 0u;
+  if (((flags & D3DLOCK_DISCARD_) || (flags & D3DLOCK_NOOVERWRITE_)) &&
+      !dynamic) {
+    char line[192];
+    snprintf(line, sizeof(line),
+             "d3d9: buffer Lock flags 0x%x require D3DUSAGE_DYNAMIC "
+             "-> D3DERR_INVALIDCALL",
+             flags);
+    trt_core_log(line);
+    return D3DERR_INVALIDCALL_;
+  }
+  if ((flags & D3DLOCK_DISCARD_) && (flags & D3DLOCK_NOOVERWRITE_))
+    return D3DERR_INVALIDCALL_;
+  void* ptr = nullptr;
+  if (g_hooks.lock)
+    ptr = g_hooks.lock(o->handle, 0, offset, lock_bytes, g_hooks.user);
+  if (!ptr && g) {
+    if (g->cpu_copy.size() < total) g->cpu_copy.assign(total, 0);
+    ptr = g->cpu_copy.data() + offset;
+  }
+  if (!ptr) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d9: buffer Lock has no backing storage (handle %u) "
+             "-> D3DERR_INVALIDCALL",
+             o->handle);
+    trt_core_log(line);
+    return D3DERR_INVALIDCALL_;
+  }
+  if (flags & D3DLOCK_DISCARD_) memset(ptr, 0, lock_bytes);
+  *data = ptr;
   return D3D_OK_;
 }
 int TRT_GUEST_ABI buf_Unlock(void* self) {
-  if (g_hooks.unlock) g_hooks.unlock(((d9_obj*)self)->handle, g_hooks.user);
+  d9_obj* o = (d9_obj*)self;
+  if (!o || (o->kind != 2 && o->kind != 3)) return D3DERR_INVALIDCALL_;
+  if (g_hooks.unlock) g_hooks.unlock(o->handle, g_hooks.user);
   return D3D_OK_;
 }
 int TRT_GUEST_ABI tex_LockRect(void* self, u32 level, void* lr, const void*,
@@ -2888,6 +2954,7 @@ u32 query_data_size(u32 type) {
   }
 }
 u32 TRT_GUEST_ABI query_GetType(void* self) {
+  if (!self) return 0u;
   const d9_query* q = (const d9_query*)((d9_obj*)self)->extra;
   return q ? q->type : 0u;
 }
@@ -2895,6 +2962,7 @@ u32 TRT_GUEST_ABI query_GetDataSize(void* self) {
   return query_data_size(query_GetType(self));
 }
 int TRT_GUEST_ABI query_Issue(void* self, u32 flags) {
+  if (!self || (flags & ~3u)) return D3DERR_INVALIDCALL_;
   d9_query* q = (d9_query*)((d9_obj*)self)->extra;
   if (!q) return D3DERR_INVALIDCALL_;
   if (flags & 2u /*D3DISSUE_BEGIN*/) {
@@ -2906,8 +2974,14 @@ int TRT_GUEST_ABI query_Issue(void* self, u32 flags) {
   }
   if (flags & 1u /*D3DISSUE_END*/) {
     if (q->type == D3DQUERYTYPE_OCCLUSION_) {
-      if (q->active) q->occlusion += g_samples_passed - q->ts;
-      q->active = false;
+      if (q->active) {
+        q->occlusion += g_samples_passed - q->ts;
+        q->active = false;
+      } else {
+        // An END with no matching BEGIN measured no draw range: do not
+        // leave an older session's sample count behind.
+        q->occlusion = 0;
+      }
     }
     q->ts = d9_now_ns();
     q->issued = true;
@@ -2916,9 +2990,12 @@ int TRT_GUEST_ABI query_Issue(void* self, u32 flags) {
   return D3D_OK_;
 }
 int TRT_GUEST_ABI query_GetData(void* self, void* data, u32 size, u32 flags) {
-  (void)flags;  // the bridge executes synchronously: results are ready at END
+  if (!self || (flags & ~1u /*D3DGETDATA_FLUSH*/)) return D3DERR_INVALIDCALL_;
   d9_query* q = (d9_query*)((d9_obj*)self)->extra;
   if (!q) return D3DERR_INVALIDCALL_;
+  // The bridge executes synchronously, so the data is ready as soon as END
+  // has been issued; before that GetData reports S_FALSE, and D3DGETDATA_FLUSH
+  // is a no-op on an already-complete query.
   if (!q->issued) return S_FALSE_;
   if (!data) return D3D_OK_;
   const u32 need = query_data_size(q->type);

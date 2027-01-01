@@ -639,6 +639,10 @@ int main(int argc, char** argv) {
               "LaneB: EVENT GetData rejects undersized buffer");
         CHECK(((q_get_fn)qvt[7])(qe, nullptr, 0, 0) == 0,
               "LaneB: EVENT GetData(NULL) polls completion");
+        CHECK(((q_issue_fn)qvt[6])(qe, 4) == IC,
+              "LaneB: EVENT Issue rejects unknown flags");
+        CHECK(((q_get_fn)qvt[7])(qe, &v, 4, 2) == IC,
+              "LaneB: EVENT GetData rejects unknown flags");
         void* qdev = nullptr;
         typedef int(TRT_GUEST_ABI * getdev_fn)(void*, void**);
         CHECK(((getdev_fn)qvt[3])(qe, &qdev) == 0 && (qdev == dev || (qdev && *(void***)qdev != *(void***)qe)),
@@ -667,6 +671,42 @@ int main(int argc, char** argv) {
         n = 0;
         CHECK(((q_get_fn)qvt[7])(qo, &n, 4, 1) == 0 && n > 0,
               "LaneB: OCCLUSION counts samples from draws between BEGIN/END");
+        // BEGIN resets the issued flag so GetData reports S_FALSE until END.
+        ((q_issue_fn)qvt[6])(qo, 2);
+        u32 mid = 0xDEADBEEFu;
+        CHECK(((q_get_fn)qvt[7])(qo, &mid, 4, 0) == 1 && mid == 0xDEADBEEFu,
+              "LaneB: OCCLUSION BEGIN makes GetData return S_FALSE");
+        ((drawup_fn)dvt[83])(dev, 4, 1, tri, 16);
+        ((q_issue_fn)qvt[6])(qo, 1);
+        n = 0;
+        CHECK(((q_get_fn)qvt[7])(qo, &n, 4, 1) == 0 && n > 0,
+              "LaneB: OCCLUSION with D3DGETDATA_FLUSH returns S_OK and samples");
+        u32 big[2] = {0, 0xCAFEBABEu};
+        CHECK(((q_get_fn)qvt[7])(qo, big, sizeof(big), 0) == 0 &&
+                  big[0] == n && big[1] == 0xCAFEBABEu,
+              "LaneB: OCCLUSION GetData writes only GetDataSize bytes");
+        CHECK(((q_issue_fn)qvt[6])(qo, 4) == IC,
+              "LaneB: OCCLUSION Issue rejects unknown flags");
+        CHECK(((q_issue_fn)qvt[6])(qo, 0) == IC,
+              "LaneB: OCCLUSION Issue(0) is invalid");
+        ((q_issue_fn)qvt[6])(qo, 2);
+        ((q_issue_fn)qvt[6])(qo, 1);  // BEGIN then END with no draw -> 0
+        n = 0xFFFFFFFFu;
+        CHECK(((q_get_fn)qvt[7])(qo, &n, 4, 0) == 0 && n == 0,
+              "LaneB: an empty OCCLUSION window reports 0, not stale samples");
+        // A fresh sampled window followed by END-without-BEGIN clears it.
+        ((q_issue_fn)qvt[6])(qo, 2);
+        ((drawup_fn)dvt[83])(dev, 4, 2, tri, 16);
+        ((q_issue_fn)qvt[6])(qo, 1);
+        n = 0;
+        CHECK(((q_get_fn)qvt[7])(qo, &n, 4, 0) == 0 && n > 0,
+              "LaneB: fresh OCCLUSION window reports samples");
+        ((q_issue_fn)qvt[6])(qo, 1);
+        n = 0xFFFFFFFFu;
+        CHECK(((q_get_fn)qvt[7])(qo, &n, 4, 0) == 0 && n == 0,
+              "LaneB: OCCLUSION END without BEGIN clears the stale count");
+        CHECK(((q_get_fn)qvt[7])(qo, &n, 4, 4) == IC,
+              "LaneB: OCCLUSION GetData rejects unknown flags");
         ((rel_fn)qvt[2])(qo);
       }
 
@@ -1100,6 +1140,137 @@ int main(int argc, char** argv) {
       }
     }
     if (dev) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)dev)[2])(dev);
+  }
+
+  // LaneB: dynamic vertex/index buffer Lock semantics. The Source engine's
+  // shaderapidx9 streams a dynamic VB with Lock(0, 0, D3DLOCK_DISCARD) every
+  // frame: the bridge must validate the requested range against the actual
+  // resource, keep separate buffers non-aliased, and discard the old bytes.
+  {
+    const int IC = (int)0x8876086C;  // D3DERR_INVALIDCALL
+    typedef void*(TRT_GUEST_ABI * d3d9_create_fn)(u32);
+    auto create9 = (d3d9_create_fn)trt_resolve_module(nullptr, "d3d9.dll",
+                                                      "Direct3DCreate9", 0);
+    void* d3d = create9 ? create9(32) : nullptr;
+    void* dev = nullptr;
+    if (d3d) {
+      void** vt = *(void***)d3d;
+      typedef int(TRT_GUEST_ABI * create_dev_fn)(void*, u32, u32, void*, u32,
+                                                 void*, void**);
+      u32 pp[16] = {800, 600, 21, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      ((create_dev_fn)vt[16])(d3d, 0, 1, nullptr, 0x40, pp, &dev);
+    }
+    CHECK(dev != nullptr, "LaneB: dynamic VB test device created");
+    if (dev) {
+      void** dvt = *(void***)dev;
+      typedef int(TRT_GUEST_ABI * cvb_fn)(void*, u32, u32, u32, u32, void**, void*);
+      typedef int(TRT_GUEST_ABI * cib_fn)(void*, u32, u32, u32, u32, void**, void*);
+      typedef int(TRT_GUEST_ABI * lock_fn)(void*, u32, u32, void**, u32);
+      typedef int(TRT_GUEST_ABI * unlock_fn)(void*);
+      typedef u32(TRT_GUEST_ABI * rel_fn)(void*);
+      void* vb = nullptr;
+      CHECK(((cvb_fn)dvt[26])(dev, 256, 0x200 /*D3DUSAGE_DYNAMIC*/, 0x42, 0,
+                              &vb, nullptr) == 0 && vb,
+            "LaneB: dynamic VB created");
+      if (vb) {
+        void** bvt = *(void***)vb;
+        void* p = (void*)0x1;
+        CHECK(((lock_fn)bvt[11])(vb, 0, 0, &p, 0x2000) == 0 && p != nullptr,
+              "LaneB: dynamic VB Lock(0,0,D3DLOCK_DISCARD) returns a pointer");
+        memset(p, 0xAB, 256);
+        CHECK(((unlock_fn)bvt[12])(vb) == 0, "LaneB: dynamic VB Unlock OK");
+        p = nullptr;
+        CHECK(((lock_fn)bvt[11])(vb, 0, 0, &p, 0x2000) == 0 && p &&
+                  ((unsigned char*)p)[0] == 0 && ((unsigned char*)p)[127] == 0 &&
+                  ((unsigned char*)p)[255] == 0,
+              "LaneB: D3DLOCK_DISCARD clears the discarded range");
+        memset(p, 0x5A, 256);
+        ((unlock_fn)bvt[12])(vb);
+        p = nullptr;
+        CHECK(((lock_fn)bvt[11])(vb, 64, 32, &p, 0x2000) == 0 && p &&
+                  ((unsigned char*)p)[0] == 0 && ((unsigned char*)p)[31] == 0 &&
+                  ((unsigned char*)p)[-1] == 0x5A &&
+                  ((unsigned char*)p)[32] == 0x5A,
+              "LaneB: partial D3DLOCK_DISCARD clears only the locked range");
+        memset(p, 0x77, 32);
+        ((unlock_fn)bvt[12])(vb);
+        p = nullptr;
+        CHECK(((lock_fn)bvt[11])(vb, 64, 32, &p, 0x1000) == 0 && p &&
+                  ((unsigned char*)p)[0] == 0x77 &&
+                  ((unsigned char*)p)[31] == 0x77,
+              "LaneB: D3DLOCK_NOOVERWRITE preserves prior contents");
+        ((unlock_fn)bvt[12])(vb);
+        p = (void*)0x1;
+        CHECK(((lock_fn)bvt[11])(vb, 256, 0, &p, 0) == IC && p == nullptr,
+              "LaneB: Lock offset == size rejected");
+        p = (void*)0x1;
+        CHECK(((lock_fn)bvt[11])(vb, 0, 257, &p, 0) == IC && p == nullptr,
+              "LaneB: Lock size past resource end rejected");
+        p = (void*)0x1;
+        CHECK(((lock_fn)bvt[11])(vb, 200, 100, &p, 0) == IC && p == nullptr,
+              "LaneB: Lock offset+size past end rejected");
+        CHECK(((lock_fn)bvt[11])(vb, 0, 0, nullptr, 0) == IC,
+              "LaneB: Lock rejects null data pointer");
+        CHECK(((lock_fn)bvt[11])(vb, 0, 0, &p, 0x3000) == IC,
+              "LaneB: DISCARD|NOOVERWRITE together rejected");
+        ((rel_fn)bvt[2])(vb);
+      }
+      void* vb2 = nullptr;
+      CHECK(((cvb_fn)dvt[26])(dev, 64, 0, 0x42, 0, &vb2, nullptr) == 0 && vb2,
+            "LaneB: non-dynamic VB created");
+      if (vb2) {
+        void** bvt = *(void***)vb2;
+        void* p = (void*)0x1;
+        CHECK(((lock_fn)bvt[11])(vb2, 0, 0, &p, 0x2000) == IC && p == nullptr,
+              "LaneB: D3DLOCK_DISCARD on non-dynamic VB rejected");
+        p = (void*)0x1;
+        CHECK(((lock_fn)bvt[11])(vb2, 0, 0, &p, 0x1000) == IC && p == nullptr,
+              "LaneB: D3DLOCK_NOOVERWRITE on non-dynamic VB rejected");
+        CHECK(((lock_fn)bvt[11])(vb2, 0, 0, &p, 0) == 0 && p,
+              "LaneB: non-dynamic VB plain Lock works");
+        ((unlock_fn)bvt[12])(vb2);
+        ((rel_fn)bvt[2])(vb2);
+      }
+      void* va = nullptr;
+      void* vbb = nullptr;
+      ((cvb_fn)dvt[26])(dev, 64, 0x200, 0x42, 0, &va, nullptr);
+      ((cvb_fn)dvt[26])(dev, 64, 0x200, 0x42, 0, &vbb, nullptr);
+      CHECK(va && vbb, "LaneB: two dynamic VBs created");
+      if (va && vbb) {
+        void** avt = *(void***)va;
+        void** bvt = *(void***)vbb;
+        void* pa = nullptr;
+        void* pb = nullptr;
+        CHECK(((lock_fn)avt[11])(va, 0, 0, &pa, 0) == 0 &&
+                  ((lock_fn)bvt[11])(vbb, 0, 0, &pb, 0) == 0 && pa && pb &&
+                  pa != pb,
+              "LaneB: independent dynamic VBs do not alias one shared buffer");
+        memset(pa, 0x11, 64);
+        memset(pb, 0x22, 64);
+        CHECK(((unsigned char*)pa)[0] == 0x11 &&
+                  ((unsigned char*)pb)[0] == 0x22,
+              "LaneB: writes to one dynamic VB stay out of the other");
+        ((unlock_fn)avt[12])(va);
+        ((unlock_fn)bvt[12])(vbb);
+        ((rel_fn)avt[2])(va);
+        ((rel_fn)bvt[2])(vbb);
+      }
+      void* ib = nullptr;
+      CHECK(((cib_fn)dvt[27])(dev, 64, 0x200, 101, 0, &ib, nullptr) == 0 && ib,
+            "LaneB: dynamic index buffer created");
+      if (ib) {
+        void** ivt = *(void***)ib;
+        void* pi = (void*)0x1;
+        CHECK(((lock_fn)ivt[11])(ib, 0, 0, &pi, 0x2000) == 0 && pi,
+              "LaneB: dynamic IB Lock(DISCARD) works");
+        ((unlock_fn)ivt[12])(ib);
+        pi = (void*)0x1;
+        CHECK(((lock_fn)ivt[11])(ib, 32, 40, &pi, 0) == IC && pi == nullptr,
+              "LaneB: dynamic IB range validation rejects overrun");
+        ((rel_fn)ivt[2])(ib);
+      }
+      ((rel_fn)dvt[2])(dev);
+    }
   }
 
   free(file);

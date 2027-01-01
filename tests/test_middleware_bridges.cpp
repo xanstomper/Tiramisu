@@ -298,6 +298,8 @@ int trt_bridge_register_d3d9(void);
 void TRT_GUEST_ABI trt_D3DPERF_SetOptions(unsigned int opt);
 int TRT_GUEST_ABI trt_D3DPERF_QueryRepeatFrame(void);
 unsigned int TRT_GUEST_ABI trt_D3DPERF_GetStatus(void* dev);
+// PE32 ABI conformance helpers (x86_bridge.cpp).
+int x86_is_cdecl(const char* module, const char* symbol);
 }
 
 // Wwise C++ mangled-surface callback capture (AK_EndOfEvent + bank cb).
@@ -840,6 +842,43 @@ int main() {
         "decorated _Bink*@n names resolve on binkw32/bink2w32");
   CHECK(trt_resolve_module(nullptr, "bink2w64.dll", "_BinkOpen@8", 0) == nullptr,
         "decorated names are not registered on the 64-bit DLL");
+  // PE32 stdcall thunks: the decorated @N names must answer the same arity
+  // and calling convention the guest stack expects, and the state-bearing
+  // frame-buffer/frame-rate exports must classify REAL.
+  CHECK(trt_abi_arg_count("binkw32.dll", "_BinkOpen@8") == 2 &&
+            trt_abi_arg_count("binkw32.dll", "_BinkDoFrame@4") == 1 &&
+            trt_abi_arg_count("binkw32.dll", "_BinkGetError@0") == 0 &&
+            trt_abi_arg_count("bink2w32.dll", "_BinkCopyToBuffer@28") == 7 &&
+            trt_abi_arg_count("binkw32.dll", "_BinkBufferOpen@16") == 4 &&
+            trt_abi_arg_count("binkw32.dll", "_BinkSetMixBins@16") == 4,
+        "binkw32 PE32 @N arity matches the 32-bit stdcall ABI");
+  CHECK(x86_is_cdecl("binkw32.dll", "_BinkOpen@8") == 0 &&
+            x86_is_cdecl("binkw32.dll", "_BinkGetError@0") == 0,
+        "binkw32 @N exports use stdcall (callee cleans)");
+  CHECK(trt_resolve_module(nullptr, "binkw32.dll", "_BinkBufferOpen@16", 0) !=
+                nullptr &&
+            trt_resolve_module(nullptr, "bink2w32.dll", "_BinkCopyToBuffer@28", 0) !=
+                nullptr &&
+            trt_resolve_module(nullptr, "binkw32.dll", "_BinkSetFrameRate@8", 0) !=
+                nullptr,
+        "PE32 BinkBuffer*/SetFrameRate decorated spellings resolve");
+  {
+    int cls = -1;
+    CHECK(trt_symbol_class("binkw32.dll", "_BinkOpen@8", &cls) == 1 &&
+              cls == TRT_IMPL_REAL,
+          "binkw32 _BinkOpen@8 is classified REAL");
+    CHECK(trt_symbol_class("binkw32.dll", "BinkBufferOpen", &cls) == 1 &&
+              cls == TRT_IMPL_REAL &&
+              trt_symbol_class("binkw32.dll", "_BinkBufferOpen@16", &cls) == 1 &&
+              cls == TRT_IMPL_REAL,
+          "binkw32 BinkBufferOpen is classified REAL (plain + decorated)");
+    CHECK(trt_symbol_class("binkw32.dll", "_BinkCopyToBuffer@28", &cls) == 1 &&
+              cls == TRT_IMPL_NAMED_SILENT,
+          "binkw32 _BinkCopyToBuffer@28 stays NAMED_SILENT (no decode)");
+    CHECK(trt_symbol_class("binkw32.dll", "BinkNoSuchExport", &cls) == 1 &&
+              cls == TRT_IMPL_NAMED_SILENT,
+          "unknown binkw32 exports are NAMED_SILENT, not REAL");
+  }
 
   // 3. Miles Sound System tests
   printf("-- Miles Sound System\n");
@@ -1030,6 +1069,85 @@ int main() {
               trt_resolve_module(nullptr, "mss32.dll",
                                  "_AIL_register_SOB_callback@8", 0) != nullptr,
           "decorated _AIL_*@n names resolve on mss32");
+    // Source PE32 readiness: every registered core _AIL_*@N export resolves,
+    // carries the arity in its @N suffix, and classifies REAL (AIL_startup and
+    // the unimplemented 3D provider stay named-silent by design).
+    {
+      static const char* const k_source_ail[] = {
+          "_AIL_startup@0", "_AIL_shutdown@0", "_AIL_last_error@0",
+          "_AIL_set_error@4", "_AIL_open_digital_driver@16",
+          "_AIL_close_digital_driver@4", "_AIL_allocate_sample_handle@4",
+          "_AIL_free_sample_handle@4", "_AIL_release_sample_handle@4",
+          "_AIL_set_sample_file@12", "_AIL_set_sample_type@12",
+          "_AIL_init_sample@8", "_AIL_init_sample@12",
+          "_AIL_set_sample_address@12", "_AIL_load_sample_buffer@16",
+          "_AIL_sample_buffer_available@4", "_AIL_sample_buffer_ready@4",
+          "_AIL_sample_buffer_info@20", "_AIL_sample_buffer_info@24",
+          "_AIL_set_sample_buffer_count@8", "_AIL_set_sample_playback_rate@8",
+          "_AIL_set_sample_volume@8", "_AIL_set_sample_pan@8",
+          "_AIL_set_sample_volume_pan@12", "_AIL_set_sample_volume_level@8",
+          "_AIL_set_sample_channel_levels@12",
+          "_AIL_set_sample_channel_levels@20", "_AIL_start_sample@4",
+          "_AIL_stop_sample@4", "_AIL_resume_sample@4", "_AIL_end_sample@4",
+          "_AIL_sample_status@4", "_AIL_sample_position@4",
+          "_AIL_set_sample_position@8", "_AIL_sample_volume@4",
+          "_AIL_sample_pan@4", "_AIL_sample_playback_rate@4",
+          "_AIL_sample_loop_count@4", "_AIL_set_sample_loop_count@8",
+          "_AIL_sample_volume_level@4", "_AIL_sample_channel_levels@12",
+          "_AIL_set_sample_loop_block@12", "_AIL_register_SOB_callback@8",
+          "_AIL_register_EOB_callback@8", "_AIL_register_EOS_callback@8",
+          "_AIL_sample_ms_position@12", "_AIL_set_sample_ms_position@8",
+          "_AIL_active_sample_count@4", "_AIL_digital_latency@4",
+          "_AIL_set_digital_master_volume@8", "_AIL_digital_master_volume@4",
+          "_AIL_service@0", "_AIL_lock@0", "_AIL_unlock@0",
+          "_AIL_minimum_sample_buffer_size@12", "_AIL_mem_alloc_lock@4",
+          "_AIL_mem_alloc_lock_info@12", "_AIL_mem_free_lock@4",
+          "_AIL_open_stream@12", "_AIL_close_stream@4", "_AIL_start_stream@4",
+          "_AIL_stop_stream@4", "_AIL_pause_stream@8",
+          "_AIL_set_stream_volume@8", "_AIL_set_stream_volume_pan@12",
+          "_AIL_set_stream_loop_count@8", "_AIL_stream_status@4",
+          "_AIL_3D_provider_open@8",
+      };
+      bool all_resolve = true, all_class = true, all_abi = true;
+      int cls = -1;
+      for (const char* sym : k_source_ail) {
+        if (!trt_resolve_module(nullptr, "mss32.dll", sym, 0)) all_resolve = false;
+        if (trt_abi_arg_count("mss32.dll", sym) < 0) all_abi = false;
+        if (strcmp(sym, "_AIL_startup@0") == 0 ||
+            strcmp(sym, "_AIL_3D_provider_open@8") == 0) {
+          if (trt_symbol_class("mss32.dll", sym, &cls) != 1 ||
+              cls != TRT_IMPL_NAMED_SILENT) {
+            all_class = false;
+            fprintf(stderr, "  mss32 expected NAMED_SILENT: %s (cls=%d)\n", sym, cls);
+          }
+        } else if (trt_symbol_class("mss32.dll", sym, &cls) != 1 ||
+                   cls != TRT_IMPL_REAL) {
+          all_class = false;
+          fprintf(stderr, "  mss32 expected REAL: %s (cls=%d)\n", sym, cls);
+        }
+      }
+      CHECK(all_resolve, "all Source core _AIL_*@N imports resolve on mss32.dll");
+      CHECK(all_class, "Source core _AIL_*@N classes are truthful (REAL + named fails)");
+      CHECK(all_abi, "every registered Source core _AIL_*@N export has an ABI arity");
+      CHECK(trt_abi_arg_count("mss32.dll", "_AIL_open_digital_driver@16") == 4 &&
+                trt_abi_arg_count("mss32.dll", "_AIL_sample_buffer_info@24") == 6 &&
+                trt_abi_arg_count("mss32.dll", "_AIL_sample_buffer_info@20") == 5 &&
+                trt_abi_arg_count("mss32.dll", "_AIL_set_sample_channel_levels@12") == 3 &&
+                trt_abi_arg_count("mss32.dll", "_AIL_set_sample_channel_levels@20") == 5 &&
+                x86_is_cdecl("mss32.dll", "_AIL_open_digital_driver@16") == 0 &&
+                x86_is_cdecl("mss32.dll", "_AIL_service@0") == 0,
+            "Source _AIL_*@N arity matches @N and stays stdcall");
+      CHECK(trt_resolve_module(nullptr, "mss32.dll", "_AIL_3D_provider_open@8", 0) !=
+                  nullptr &&
+                miles_AIL_last_error() != nullptr,
+            "_AIL_3D_provider_open@8 binds the named-fail bridge");
+      int m64cls = -1;
+      CHECK(trt_symbol_class("mss64.dll", "AIL_start_sample", &m64cls) == 1 &&
+                m64cls == TRT_IMPL_REAL &&
+                trt_symbol_class("mss64.dll", "AIL_shutdown", &m64cls) == 1 &&
+                m64cls == TRT_IMPL_REAL,
+            "mss64 remaining core AIL entries classify REAL");
+    }
     CHECK(miles_AIL_free_sample_handle(s2) == 1, "S1 sample handle freed");
   }
 
