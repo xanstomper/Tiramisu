@@ -1455,6 +1455,11 @@ EXPORTS
   RegisterCallback
   ReleaseCurrentThreadMemory
   RestartAppIfNecessary
+  SteamAPI_Init=Init
+  SteamAPI_Shutdown=Shutdown
+  SteamAPI_RestartAppIfNecessary=RestartAppIfNecessary
+  SteamAPI_RunCallbacks=RunCallbacks
+  SteamAPI_IsSteamRunning=IsSteamRunning
   RunCallbacks
   SetBreakpadAppID
   SetMiniDumpComment
