@@ -458,7 +458,7 @@ void ISteamRemoteStorage_SetCloudEnabledForApp(int enabled) {
 }
 
 // ---- ISteamUser ----
-int ISteamUser_BLoggedOn(void) { return st_user_BLoggedOn(steam_user()); }
+int ISteamUser_BLoggedOn(void) { int r = st_user_BLoggedOn(steam_user()); trt_core_log(r ? "steam-door: BLoggedOn -> 1" : "steam-door: BLoggedOn -> 0"); return r; }
 u64 ISteamUser_GetSteamID(void) {
   // The managed signature returns a plain u64 in RAX. The bridge's
   // vtable function ALSO writes the hidden sret slot and returns the id

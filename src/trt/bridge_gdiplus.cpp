@@ -2126,6 +2126,18 @@ i32 TRT_GUEST_ABI gdiplus_GdipCreateHBITMAPFromBitmap(void* image,
   return *hbitmap ? 0 : 7;
 }
 
+i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatHotkeyPrefix(void* format, i32 prefix) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f) return 2;
+  f->align = f->align; (void)prefix;
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatHotkeyPrefix(void* format, i32* prefix) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f || !prefix) return 2;
+  *prefix = 0;
+  return 0;
+}
 i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatAlign(void* format, i32 align) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f) return 2;
@@ -2206,19 +2218,19 @@ i32 TRT_GUEST_ABI gdiplus_GdipMeasureString(void* graphics, const u16* text,
 
 
 // ---- FontCollection, Font metrics & ImageEncoders (Angry Birds Portable, UploadedGame) ----
-static i32 TRT_GUEST_ABI gdiplus_GdipNewInstalledFontCollection(void** col) {
+i32 TRT_GUEST_ABI gdiplus_GdipNewInstalledFontCollection(void** col) {
   if (!col) return 2;
   gp_obj* o = obj_new(GP_FONT);
   if (!o) return 3;
   *col = o;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFontCollectionFamilyCount(void* col, i32* count) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetFontCollectionFamilyCount(void* col, i32* count) {
   if (!col || !count) return 2;
   *count = 1;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFontCollectionFamilyList(void* col, i32 num_sought,
+i32 TRT_GUEST_ABI gdiplus_GdipGetFontCollectionFamilyList(void* col, i32 num_sought,
                                                                  void** families, i32* num_found) {
   if (!col || !families || !num_found || num_sought <= 0) return 2;
   gp_obj* fam = obj_new(GP_FONT);
@@ -2228,7 +2240,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetFontCollectionFamilyList(void* col, i32 
   *num_found = 1;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneFontFamily(void* fam, void** out_fam) {
+i32 TRT_GUEST_ABI gdiplus_GdipCloneFontFamily(void* fam, void** out_fam) {
   if (!fam || !out_fam) return 2;
   gp_obj* c = obj_new(GP_FONT);
   if (!c) return 3;
@@ -2236,57 +2248,57 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCloneFontFamily(void* fam, void** out_fam) 
   *out_fam = c;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFamilyName(void* fam, u16* name, u16 /*lang_id*/) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetFamilyName(void* fam, u16* name, u16 /*lang_id*/) {
   if (!fam || !name) return 2;
   static const char k_fam[] = "Arial";
   for (size_t i = 0; i < sizeof(k_fam); ++i) name[i] = (u16)(u8)k_fam[i];
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipIsStyleAvailable(void* fam, i32 /*style*/, i32* avail) {
+i32 TRT_GUEST_ABI gdiplus_GdipIsStyleAvailable(void* fam, i32 /*style*/, i32* avail) {
   if (!fam || !avail) return 2;
   *avail = 1;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetCellAscent(void* fam, i32 /*style*/, u16* ascent) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetCellAscent(void* fam, i32 /*style*/, u16* ascent) {
   if (!fam || !ascent) return 2;
   *ascent = 1854;  // standard Arial 2048-em cell ascent
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetCellDescent(void* fam, i32 /*style*/, u16* descent) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetCellDescent(void* fam, i32 /*style*/, u16* descent) {
   if (!fam || !descent) return 2;
   *descent = 434;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetLineSpacing(void* fam, i32 /*style*/, u16* spacing) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetLineSpacing(void* fam, i32 /*style*/, u16* spacing) {
   if (!fam || !spacing) return 2;
   *spacing = 2355;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFontStyle(void* font, i32* style) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetFontStyle(void* font, i32* style) {
   if (!font || !style) return 2;
   *style = 0;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFontHeight(void* font, void* /*gfx*/, float* height) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetFontHeight(void* font, void* /*gfx*/, float* height) {
   if (!font || !height) return 2;
   float em = ((gp_obj*)font)->width;
   *height = (em > 0.0f ? em : 13.0f) * 1.15f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageEncodersSize(u32* num_encoders, u32* size) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageEncodersSize(u32* num_encoders, u32* size) {
   if (!num_encoders || !size) return 2;
   *num_encoders = 0;
   *size = 0;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageEncoders(u32 /*num*/, u32 /*size*/, void* /*encoders*/) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageEncoders(u32 /*num*/, u32 /*size*/, void* /*encoders*/) {
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipLoadImageFromStream(void* /*stream*/, void** image) {
+i32 TRT_GUEST_ABI gdiplus_GdipLoadImageFromStream(void* /*stream*/, void** image) {
   if (image) *image = nullptr;
   return 1;  // GenericError (honest fail when stream decoding not implemented)
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSaveImageToFile(void* /*image*/, const u16* /*filename*/,
+i32 TRT_GUEST_ABI gdiplus_GdipSaveImageToFile(void* /*image*/, const u16* /*filename*/,
                                                      const void* /*clsid*/, const void* /*params*/) {
   return 1;  // GenericError
 }
@@ -2295,7 +2307,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipSaveImageToFile(void* /*image*/, const u16*
 // ---- Wine MSIX GDI+ flat API completion ----------------------------------
 
 // Graphics state, transforms & clipping
-static i32 TRT_GUEST_ABI gdiplus_GdipGraphicsClear(void* graphics, u32 color) {
+i32 TRT_GUEST_ABI gdiplus_GdipGraphicsClear(void* graphics, u32 color) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g) return 2;
   if (g->hdc) {
@@ -2305,64 +2317,64 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGraphicsClear(void* graphics, u32 color) {
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipFlush(void* graphics, i32 /*intention*/) {
+i32 TRT_GUEST_ABI gdiplus_GdipFlush(void* graphics, i32 /*intention*/) {
   return obj_get(graphics, GP_GRAPHICS) ? 0 : 2;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetCompositingMode(void* graphics, i32* mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetCompositingMode(void* graphics, i32* mode) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !mode) return 2;
   *mode = g->compositing_mode;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetCompositingQuality(void* graphics, i32* quality) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetCompositingQuality(void* graphics, i32* quality) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !quality) return 2;
   *quality = g->compositing_quality;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetInterpolationMode(void* graphics, i32* mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetInterpolationMode(void* graphics, i32* mode) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !mode) return 2;
   *mode = g->interp;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPixelOffsetMode(void* graphics, i32* mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPixelOffsetMode(void* graphics, i32* mode) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !mode) return 2;
   *mode = g->pixel_offset;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetTextRenderingHint(void* graphics, i32* hint) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetTextRenderingHint(void* graphics, i32* hint) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !hint) return 2;
   *hint = g->text_hint;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPageUnit(void* graphics, i32* unit) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPageUnit(void* graphics, i32* unit) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !unit) return 2;
   *unit = g->page_unit;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetPageScale(void* graphics, float scale) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetPageScale(void* graphics, float scale) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || scale <= 0.0f) return 2;
   g->page_scale = scale;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPageScale(void* graphics, float* scale) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPageScale(void* graphics, float* scale) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !scale) return 2;
   *scale = g->page_scale;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipScaleWorldTransform(void* graphics, float sx, float sy, i32 order) {
+i32 TRT_GUEST_ABI gdiplus_GdipScaleWorldTransform(void* graphics, float sx, float sy, i32 order) {
   return gdiplus_GdipScaleTransform(graphics, sx, sy, order);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipResetWorldTransform(void* graphics) {
+i32 TRT_GUEST_ABI gdiplus_GdipResetWorldTransform(void* graphics) {
   return gdiplus_GdipResetTransform(graphics);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipMultiplyWorldTransform(void* graphics, void* matrix, i32 order) {
+i32 TRT_GUEST_ABI gdiplus_GdipMultiplyWorldTransform(void* graphics, void* matrix, i32 order) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   gp_obj* m = obj_get(matrix, GP_MATRIX);
   if (!g || !m) return 2;
@@ -2372,10 +2384,10 @@ static i32 TRT_GUEST_ABI gdiplus_GdipMultiplyWorldTransform(void* graphics, void
   memcpy(g->m, out, sizeof(out));
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetClipRect(void* graphics, float x, float y, float w, float h, i32 mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetClipRect(void* graphics, float x, float y, float w, float h, i32 mode) {
   return gdiplus_GdipSetClipRectI(graphics, f2i(x), f2i(y), f2i(w), f2i(h), mode);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetClipRegion(void* graphics, void* region, i32 mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetClipRegion(void* graphics, void* region, i32 mode) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   gp_obj* r = obj_get(region, GP_REGION);
   if (!g || !r) return 2;
@@ -2384,7 +2396,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipSetClipRegion(void* graphics, void* region,
   return gdiplus_GdipSetClipRect(graphics, r->rgn_rect[0], r->rgn_rect[1],
                                  r->rgn_rect[2], r->rgn_rect[3], mode);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetClipBounds(void* graphics, float* rect) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetClipBounds(void* graphics, float* rect) {
   gp_obj* g = obj_get(graphics, GP_GRAPHICS);
   if (!g || !rect) return 2;
   i32 l = 0, t = 0, r = 0, b = 0;
@@ -2398,7 +2410,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetClipBounds(void* graphics, float* rect) 
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetClipBoundsI(void* graphics, i32* rect) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetClipBoundsI(void* graphics, i32* rect) {
   if (!rect) return 2;
   float rf[4];
   i32 st = gdiplus_GdipGetClipBounds(graphics, rf);
@@ -2407,13 +2419,13 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetClipBoundsI(void* graphics, i32* rect) {
   rect[2] = f2i(rf[2]); rect[3] = f2i(rf[3]);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetVisibleClipBounds(void* graphics, float* rect) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetVisibleClipBounds(void* graphics, float* rect) {
   return gdiplus_GdipGetClipBounds(graphics, rect);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetVisibleClipBoundsI(void* graphics, i32* rect) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetVisibleClipBoundsI(void* graphics, i32* rect) {
   return gdiplus_GdipGetClipBoundsI(graphics, rect);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipIsClipEmpty(void* graphics, i32* result) {
+i32 TRT_GUEST_ABI gdiplus_GdipIsClipEmpty(void* graphics, i32* result) {
   if (!result) return 2;
   float rf[4];
   i32 st = gdiplus_GdipGetClipBounds(graphics, rf);
@@ -2423,7 +2435,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipIsClipEmpty(void* graphics, i32* result) {
 }
 
 // Regions
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateRegion(void** region) {
+i32 TRT_GUEST_ABI gdiplus_GdipCreateRegion(void** region) {
   if (!region) return 2;
   gp_obj* r = obj_new(GP_REGION);
   if (!r) return 3;
@@ -2432,7 +2444,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateRegion(void** region) {
   *region = r;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateRegionRect(const float* rect, void** region) {
+i32 TRT_GUEST_ABI gdiplus_GdipCreateRegionRect(const float* rect, void** region) {
   if (!rect || !region) return 2;
   gp_obj* r = obj_new(GP_REGION);
   if (!r) return 3;
@@ -2442,17 +2454,17 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateRegionRect(const float* rect, void** 
   *region = r;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateRegionRectI(const i32* rect, void** region) {
+i32 TRT_GUEST_ABI gdiplus_GdipCreateRegionRectI(const i32* rect, void** region) {
   if (!rect || !region) return 2;
   float rf[4] = {(float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3]};
   return gdiplus_GdipCreateRegionRect(rf, region);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipDeleteRegion(void* region) {
+i32 TRT_GUEST_ABI gdiplus_GdipDeleteRegion(void* region) {
   if (!obj_get(region, GP_REGION)) return 2;
   obj_delete(region);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneRegion(void* region, void** clone) {
+i32 TRT_GUEST_ABI gdiplus_GdipCloneRegion(void* region, void** clone) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r || !clone) return 2;
   gp_obj* c = obj_new(GP_REGION);
@@ -2514,18 +2526,18 @@ static void gp_rgn_combine_rect(gp_obj* r, float x, float y, float w, float h, i
     }
   }
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRect(void* region, const float* rect, i32 mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRect(void* region, const float* rect, i32 mode) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r || !rect) return 2;
   gp_rgn_combine_rect(r, rect[0], rect[1], rect[2], rect[3], mode);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRectI(void* region, const i32* rect, i32 mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRectI(void* region, const i32* rect, i32 mode) {
   if (!rect) return 2;
   float rf[4] = {(float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3]};
   return gdiplus_GdipCombineRegionRect(region, rf, mode);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRegion(void* region, void* region2, i32 mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRegion(void* region, void* region2, i32 mode) {
   gp_obj* r1 = obj_get(region, GP_REGION);
   gp_obj* r2 = obj_get(region2, GP_REGION);
   if (!r1 || !r2) return 2;
@@ -2541,7 +2553,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCombineRegionRegion(void* region, void* reg
   gp_rgn_combine_rect(r1, r2->rgn_rect[0], r2->rgn_rect[1], r2->rgn_rect[2], r2->rgn_rect[3], mode);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipIsVisibleRegionPoint(void* region, float x, float y,
+i32 TRT_GUEST_ABI gdiplus_GdipIsVisibleRegionPoint(void* region, float x, float y,
                                                           void* /*graphics*/, i32* result) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r || !result) return 2;
@@ -2551,11 +2563,11 @@ static i32 TRT_GUEST_ABI gdiplus_GdipIsVisibleRegionPoint(void* region, float x,
              y >= r->rgn_rect[1] && y < r->rgn_rect[1] + r->rgn_rect[3]) ? 1 : 0;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipIsVisibleRegionPointI(void* region, i32 x, i32 y,
+i32 TRT_GUEST_ABI gdiplus_GdipIsVisibleRegionPointI(void* region, i32 x, i32 y,
                                                            void* graphics, i32* result) {
   return gdiplus_GdipIsVisibleRegionPoint(region, (float)x, (float)y, graphics, result);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetRegionBounds(void* region, void* /*graphics*/, float* rect) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetRegionBounds(void* region, void* /*graphics*/, float* rect) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r || !rect) return 2;
   if (r->rgn_empty) { rect[0] = rect[1] = rect[2] = rect[3] = 0.0f; }
@@ -2563,7 +2575,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetRegionBounds(void* region, void* /*graph
   else { memcpy(rect, r->rgn_rect, 16); }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetRegionBoundsI(void* region, void* graphics, i32* rect) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetRegionBoundsI(void* region, void* graphics, i32* rect) {
   if (!rect) return 2;
   float rf[4];
   i32 st = gdiplus_GdipGetRegionBounds(region, graphics, rf);
@@ -2572,7 +2584,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetRegionBoundsI(void* region, void* graphi
   rect[2] = f2i(rf[2]); rect[3] = f2i(rf[3]);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetEmpty(void* region) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetEmpty(void* region) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r) return 2;
   r->rgn_infinite = false;
@@ -2580,14 +2592,14 @@ static i32 TRT_GUEST_ABI gdiplus_GdipSetEmpty(void* region) {
   memset(r->rgn_rect, 0, 16);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetInfinite(void* region) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetInfinite(void* region) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r) return 2;
   r->rgn_infinite = true;
   r->rgn_empty = false;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipTranslateRegion(void* region, float dx, float dy) {
+i32 TRT_GUEST_ABI gdiplus_GdipTranslateRegion(void* region, float dx, float dy) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r) return 2;
   if (!r->rgn_infinite && !r->rgn_empty) {
@@ -2596,26 +2608,26 @@ static i32 TRT_GUEST_ABI gdiplus_GdipTranslateRegion(void* region, float dx, flo
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipTranslateRegionI(void* region, i32 dx, i32 dy) {
+i32 TRT_GUEST_ABI gdiplus_GdipTranslateRegionI(void* region, i32 dx, i32 dy) {
   return gdiplus_GdipTranslateRegion(region, (float)dx, (float)dy);
 }
 
 // Drawing & Filling
-static i32 TRT_GUEST_ABI gdiplus_GdipDrawArc(void* g, void* pen, float x, float y, float w, float h,
+i32 TRT_GUEST_ABI gdiplus_GdipDrawArc(void* g, void* pen, float x, float y, float w, float h,
                                              float startAngle, float sweepAngle) {
   return gdiplus_GdipDrawArcI(g, pen, f2i(x), f2i(y), f2i(w), f2i(h), startAngle, sweepAngle);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipDrawPie(void* g, void* pen, float x, float y, float w, float h,
+i32 TRT_GUEST_ABI gdiplus_GdipDrawPie(void* g, void* pen, float x, float y, float w, float h,
                                              float startAngle, float sweepAngle) {
   return gdiplus_GdipDrawPieI(g, pen, f2i(x), f2i(y), f2i(w), f2i(h), startAngle, sweepAngle);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipDrawPolygon(void* graphics, void* pen, const float* points, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipDrawPolygon(void* graphics, void* pen, const float* points, i32 count) {
   if (!points || count < 2) return 2;
   std::vector<i32> ipt((size_t)count * 2);
   for (i32 i = 0; i < count * 2; ++i) ipt[i] = f2i(points[i]);
   return gdiplus_GdipDrawPolygonI(graphics, pen, ipt.data(), count);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipDrawRectangles(void* g, void* pen, const float* rects, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipDrawRectangles(void* g, void* pen, const float* rects, i32 count) {
   if (!rects || count <= 0) return 2;
   for (i32 i = 0; i < count; ++i) {
     i32 st = gdiplus_GdipDrawRectangle(g, pen, rects[i*4], rects[i*4+1], rects[i*4+2], rects[i*4+3]);
@@ -2623,7 +2635,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipDrawRectangles(void* g, void* pen, const fl
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipDrawRectanglesI(void* g, void* pen, const i32* rects, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipDrawRectanglesI(void* g, void* pen, const i32* rects, i32 count) {
   if (!rects || count <= 0) return 2;
   for (i32 i = 0; i < count; ++i) {
     i32 st = gdiplus_GdipDrawRectangleI(g, pen, rects[i*4], rects[i*4+1], rects[i*4+2], rects[i*4+3]);
@@ -2631,20 +2643,20 @@ static i32 TRT_GUEST_ABI gdiplus_GdipDrawRectanglesI(void* g, void* pen, const i
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipFillPolygon(void* graphics, void* brush, const float* points,
+i32 TRT_GUEST_ABI gdiplus_GdipFillPolygon(void* graphics, void* brush, const float* points,
                                                  i32 count, i32 fillMode) {
   if (!points || count < 3) return 2;
   std::vector<i32> ipt((size_t)count * 2);
   for (i32 i = 0; i < count * 2; ++i) ipt[i] = f2i(points[i]);
   return gdiplus_GdipFillPolygonI(graphics, brush, ipt.data(), count, fillMode);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipFillPolygon2(void* graphics, void* brush, const float* points, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipFillPolygon2(void* graphics, void* brush, const float* points, i32 count) {
   return gdiplus_GdipFillPolygon(graphics, brush, points, count, 0);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipFillPolygon2I(void* graphics, void* brush, const i32* points, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipFillPolygon2I(void* graphics, void* brush, const i32* points, i32 count) {
   return gdiplus_GdipFillPolygonI(graphics, brush, points, count, 0);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipFillRectangles(void* g, void* brush, const float* rects, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipFillRectangles(void* g, void* brush, const float* rects, i32 count) {
   if (!rects || count <= 0) return 2;
   for (i32 i = 0; i < count; ++i) {
     i32 st = gdiplus_GdipFillRectangle(g, brush, rects[i*4], rects[i*4+1], rects[i*4+2], rects[i*4+3]);
@@ -2652,7 +2664,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipFillRectangles(void* g, void* brush, const 
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipFillRegion(void* g, void* brush, void* region) {
+i32 TRT_GUEST_ABI gdiplus_GdipFillRegion(void* g, void* brush, void* region) {
   gp_obj* r = obj_get(region, GP_REGION);
   if (!r) return 2;
   if (r->rgn_empty) return 0;
@@ -2662,25 +2674,25 @@ static i32 TRT_GUEST_ABI gdiplus_GdipFillRegion(void* g, void* brush, void* regi
 }
 
 // Pens & Brushes
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPenColor(void* pen, u32* argb) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPenColor(void* pen, u32* argb) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p || !argb) return 2;
   *argb = p->argb;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPenWidth(void* pen, float* width) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPenWidth(void* pen, float* width) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p || !width) return 2;
   *width = p->width;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPenDashStyle(void* pen, i32* style) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPenDashStyle(void* pen, i32* style) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p || !style) return 2;
   *style = p->dash_style;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipClonePen(void* pen, void** clone) {
+i32 TRT_GUEST_ABI gdiplus_GdipClonePen(void* pen, void** clone) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p || !clone) return 2;
   gp_obj* c = obj_new(GP_PEN);
@@ -2692,19 +2704,19 @@ static i32 TRT_GUEST_ABI gdiplus_GdipClonePen(void* pen, void** clone) {
   *clone = c;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetPenMode(void* pen, i32 mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetPenMode(void* pen, i32 mode) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p) return 2;
   p->pen_mode = mode;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPenMode(void* pen, i32* mode) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPenMode(void* pen, i32* mode) {
   gp_obj* p = obj_get(pen, GP_PEN);
   if (!p || !mode) return 2;
   *mode = p->pen_mode;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateHatchBrush(i32 style, u32 forecol, u32 backcol, void** brush) {
+i32 TRT_GUEST_ABI gdiplus_GdipCreateHatchBrush(i32 style, u32 forecol, u32 backcol, void** brush) {
   if (!brush) return 2;
   gp_obj* b = obj_new(GP_BRUSH);
   if (!b) return 3;
@@ -2714,25 +2726,25 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateHatchBrush(i32 style, u32 forecol, u3
   *brush = b;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetHatchStyle(void* brush, i32* style) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetHatchStyle(void* brush, i32* style) {
   gp_obj* b = obj_get(brush, GP_BRUSH);
   if (!b || !style) return 2;
   *style = b->hatch_style;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetHatchForegroundColor(void* brush, u32* forecol) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetHatchForegroundColor(void* brush, u32* forecol) {
   gp_obj* b = obj_get(brush, GP_BRUSH);
   if (!b || !forecol) return 2;
   *forecol = b->argb;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetHatchBackgroundColor(void* brush, u32* backcol) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetHatchBackgroundColor(void* brush, u32* backcol) {
   gp_obj* b = obj_get(brush, GP_BRUSH);
   if (!b || !backcol) return 2;
   *backcol = b->argb2;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrush(const float* pt1, const float* pt2,
+i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrush(const float* pt1, const float* pt2,
                                                      u32 col1, u32 col2, i32 /*wrapMode*/, void** brush) {
   if (!pt1 || !pt2 || !brush) return 2;
   gp_obj* b = obj_new(GP_BRUSH);
@@ -2749,21 +2761,21 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrush(const float* pt1, const flo
   *brush = b;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushI(const i32* pt1, const i32* pt2,
+i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushI(const i32* pt1, const i32* pt2,
                                                       u32 col1, u32 col2, i32 wrapMode, void** brush) {
   if (!pt1 || !pt2) return 2;
   float f1[2] = {(float)pt1[0], (float)pt1[1]};
   float f2[2] = {(float)pt2[0], (float)pt2[1]};
   return gdiplus_GdipCreateLineBrush(f1, f2, col1, col2, wrapMode, brush);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushFromRect(const float* rect, u32 col1, u32 col2,
+i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushFromRect(const float* rect, u32 col1, u32 col2,
                                                              i32 mode, i32 wrapMode, void** brush) {
   if (!rect || !brush) return 2;
   i32 ri[4] = {f2i(rect[0]), f2i(rect[1]), f2i(rect[2]), f2i(rect[3])};
   float angle = (mode == 1) ? 90.0f : (mode == 2) ? 45.0f : (mode == 3) ? 135.0f : 0.0f;
   return gdiplus_GdipCreateLineBrushFromRectWithAngleI(ri, col1, col2, angle, 0, wrapMode, brush);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushFromRectI(const i32* rect, u32 col1, u32 col2,
+i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushFromRectI(const i32* rect, u32 col1, u32 col2,
                                                               i32 mode, i32 wrapMode, void** brush) {
   if (!rect || !brush) return 2;
   float angle = (mode == 1) ? 90.0f : (mode == 2) ? 45.0f : (mode == 3) ? 135.0f : 0.0f;
@@ -2771,27 +2783,27 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateLineBrushFromRectI(const i32* rect, u
 }
 
 // Paths
-static i32 TRT_GUEST_ABI gdiplus_GdipAddPathRectangleI(void* path, i32 x, i32 y, i32 w, i32 h) {
+i32 TRT_GUEST_ABI gdiplus_GdipAddPathRectangleI(void* path, i32 x, i32 y, i32 w, i32 h) {
   return gdiplus_GdipAddPathRectangle(path, (float)x, (float)y, (float)w, (float)h);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipAddPathEllipseI(void* path, i32 x, i32 y, i32 w, i32 h) {
+i32 TRT_GUEST_ABI gdiplus_GdipAddPathEllipseI(void* path, i32 x, i32 y, i32 w, i32 h) {
   return gdiplus_GdipAddPathEllipse(path, (float)x, (float)y, (float)w, (float)h);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipAddPathLineI(void* path, i32 x1, i32 y1, i32 x2, i32 y2) {
+i32 TRT_GUEST_ABI gdiplus_GdipAddPathLineI(void* path, i32 x1, i32 y1, i32 x2, i32 y2) {
   return gdiplus_GdipAddPathLine(path, (float)x1, (float)y1, (float)x2, (float)y2);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipAddPathArcI(void* path, i32 x, i32 y, i32 w, i32 h,
+i32 TRT_GUEST_ABI gdiplus_GdipAddPathArcI(void* path, i32 x, i32 y, i32 w, i32 h,
                                                  float startAngle, float sweepAngle) {
   return gdiplus_GdipAddPathArc(path, (float)x, (float)y, (float)w, (float)h, startAngle, sweepAngle);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipAddPathPath(void* path, void* addingPath, i32 /*connect*/) {
+i32 TRT_GUEST_ABI gdiplus_GdipAddPathPath(void* path, void* addingPath, i32 /*connect*/) {
   gp_obj* dst = obj_get(path, GP_PATH);
   gp_obj* src = obj_get(addingPath, GP_PATH);
   if (!dst || !src) return 2;
   for (const auto& op : src->ops) dst->ops.push_back(op);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipClonePath(void* path, void** clone) {
+i32 TRT_GUEST_ABI gdiplus_GdipClonePath(void* path, void** clone) {
   gp_obj* p = obj_get(path, GP_PATH);
   if (!p || !clone) return 2;
   gp_obj* c = obj_new(GP_PATH);
@@ -2801,7 +2813,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipClonePath(void* path, void** clone) {
   *clone = c;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPointCount(void* path, i32* count) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPointCount(void* path, i32* count) {
   gp_obj* p = obj_get(path, GP_PATH);
   if (!p || !count) return 2;
   i32 total = 0;
@@ -2813,19 +2825,19 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetPointCount(void* path, i32* count) {
   *count = total;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPathFillMode(void* path, i32* fillMode) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPathFillMode(void* path, i32* fillMode) {
   gp_obj* p = obj_get(path, GP_PATH);
   if (!p || !fillMode) return 2;
   *fillMode = p->path_fill_mode;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetPathFillMode(void* path, i32 fillMode) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetPathFillMode(void* path, i32 fillMode) {
   gp_obj* p = obj_get(path, GP_PATH);
   if (!p) return 2;
   p->path_fill_mode = fillMode;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPathWorldBounds(void* path, float* bounds, void* /*matrix*/, void* /*pen*/) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPathWorldBounds(void* path, float* bounds, void* /*matrix*/, void* /*pen*/) {
   gp_obj* p = obj_get(path, GP_PATH);
   if (!p || !bounds) return 2;
   if (p->ops.empty()) { bounds[0] = bounds[1] = bounds[2] = bounds[3] = 0.0f; return 0; }
@@ -2848,7 +2860,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetPathWorldBounds(void* path, float* bound
   bounds[2] = (float)(r - l); bounds[3] = (float)(b - t);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetPathWorldBoundsI(void* path, i32* bounds, void* matrix, void* pen) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetPathWorldBoundsI(void* path, i32* bounds, void* matrix, void* pen) {
   if (!bounds) return 2;
   float bf[4];
   i32 st = gdiplus_GdipGetPathWorldBounds(path, bf, matrix, pen);
@@ -2859,7 +2871,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetPathWorldBoundsI(void* path, i32* bounds
 }
 
 // Matrix
-static i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixIdentity(void* matrix, i32* result) {
+i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixIdentity(void* matrix, i32* result) {
   gp_obj* m = obj_get(matrix, GP_MATRIX);
   if (!m || !result) return 2;
   const float eps = 1e-5f;
@@ -2868,14 +2880,14 @@ static i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixIdentity(void* matrix, i32* result)
              fabsf(m->m[4]) < eps && fabsf(m->m[5]) < eps) ? 1 : 0;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixInvertible(void* matrix, i32* result) {
+i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixInvertible(void* matrix, i32* result) {
   gp_obj* m = obj_get(matrix, GP_MATRIX);
   if (!m || !result) return 2;
   float det = m->m[0] * m->m[3] - m->m[1] * m->m[2];
   *result = (fabsf(det) > 1e-6f) ? 1 : 0;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixEqual(void* m1, void* m2, i32* result) {
+i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixEqual(void* m1, void* m2, i32* result) {
   gp_obj* a = obj_get(m1, GP_MATRIX);
   gp_obj* b = obj_get(m2, GP_MATRIX);
   if (!a || !b || !result) return 2;
@@ -2886,7 +2898,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipIsMatrixEqual(void* m1, void* m2, i32* resu
   *result = 1;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipVectorTransformMatrixPoints(void* matrix, float* pts, i32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipVectorTransformMatrixPoints(void* matrix, float* pts, i32 count) {
   gp_obj* m = obj_get(matrix, GP_MATRIX);
   if (!m || !pts || count <= 0) return 2;
   for (i32 i = 0; i < count; ++i) {
@@ -2896,7 +2908,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipVectorTransformMatrixPoints(void* matrix, f
   }
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipShearMatrix(void* matrix, float shearX, float shearY, i32 order) {
+i32 TRT_GUEST_ABI gdiplus_GdipShearMatrix(void* matrix, float shearX, float shearY, i32 order) {
   gp_obj* m = obj_get(matrix, GP_MATRIX);
   if (!m) return 2;
   float sh[6] = {1.0f, shearY, shearX, 1.0f, 0.0f, 0.0f};
@@ -2908,7 +2920,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipShearMatrix(void* matrix, float shearX, flo
 }
 
 // Fonts, StringFormat & FontCollection
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateFontFromLogfontW(void* /*hdc*/, const void* lf, void** font) {
+i32 TRT_GUEST_ABI gdiplus_GdipCreateFontFromLogfontW(void* /*hdc*/, const void* lf, void** font) {
   if (!lf || !font) return 2;
   gp_obj* f = obj_new(GP_FONT);
   if (!f) return 3;
@@ -2920,7 +2932,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateFontFromLogfontW(void* /*hdc*/, const
   *font = f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneFont(void* font, void** cloneFont) {
+i32 TRT_GUEST_ABI gdiplus_GdipCloneFont(void* font, void** cloneFont) {
   gp_obj* f = obj_get(font, GP_FONT);
   if (!f || !cloneFont) return 2;
   gp_obj* c = obj_new(GP_FONT);
@@ -2931,25 +2943,25 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCloneFont(void* font, void** cloneFont) {
   *cloneFont = c;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFontUnit(void* font, i32* unit) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetFontUnit(void* font, i32* unit) {
   gp_obj* f = obj_get(font, GP_FONT);
   if (!f || !unit) return 2;
   *unit = f->font_unit;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetFontHeightGivenDPI(void* font, float dpi, float* height) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetFontHeightGivenDPI(void* font, float dpi, float* height) {
   gp_obj* f = obj_get(font, GP_FONT);
   if (!f || !height || dpi <= 0.0f) return 2;
   float em = f->width > 0.0f ? f->width : 13.0f;
   *height = em * (dpi / 96.0f) * 1.15f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetEmHeight(void* fam, i32 /*style*/, u16* emHeight) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetEmHeight(void* fam, i32 /*style*/, u16* emHeight) {
   if (!fam || !emHeight) return 2;
   *emHeight = 2048;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetGenericFontFamilySerif(void** nativeFamily) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetGenericFontFamilySerif(void** nativeFamily) {
   if (!nativeFamily) return 2;
   gp_obj* f = obj_new(GP_FONT);
   if (!f) return 3;
@@ -2957,17 +2969,17 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetGenericFontFamilySerif(void** nativeFami
   *nativeFamily = f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetGenericFontFamilyMonospace(void** nativeFamily) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetGenericFontFamilyMonospace(void** nativeFamily) {
   return gdiplus_GdipGetGenericFontFamilySerif(nativeFamily);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipStringFormatGetGenericDefault(void** format) {
+i32 TRT_GUEST_ABI gdiplus_GdipStringFormatGetGenericDefault(void** format) {
   if (!format) return 2;
   gp_obj* f = obj_new(GP_FORMAT);
   if (!f) return 3;
   *format = f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneStringFormat(void* format, void** newFormat) {
+i32 TRT_GUEST_ABI gdiplus_GdipCloneStringFormat(void* format, void** newFormat) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f || !newFormat) return 2;
   gp_obj* c = obj_new(GP_FORMAT);
@@ -2979,63 +2991,63 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCloneStringFormat(void* format, void** newF
   *newFormat = c;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatAlign(void* format, i32* align) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatAlign(void* format, i32* align) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f || !align) return 2;
   *align = f->align;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatLineAlign(void* format, i32* align) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatLineAlign(void* format, i32* align) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f || !align) return 2;
   *align = f->line_align;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatFlags(void* format, i32 flags) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatFlags(void* format, i32 flags) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f) return 2;
   f->fmt_flags = flags;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatFlags(void* format, i32* flags) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatFlags(void* format, i32* flags) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f || !flags) return 2;
   *flags = f->fmt_flags;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatTrimming(void* format, i32 trimming) {
+i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatTrimming(void* format, i32 trimming) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f) return 2;
   f->fmt_trimming = trimming;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatTrimming(void* format, i32* trimming) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatTrimming(void* format, i32* trimming) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f || !trimming) return 2;
   *trimming = f->fmt_trimming;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipNewPrivateFontCollection(void** col) {
+i32 TRT_GUEST_ABI gdiplus_GdipNewPrivateFontCollection(void** col) {
   return gdiplus_GdipNewInstalledFontCollection(col);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipDeletePrivateFontCollection(void** col) {
+i32 TRT_GUEST_ABI gdiplus_GdipDeletePrivateFontCollection(void** col) {
   if (!col || !*col) return 2;
   obj_delete(*col);
   *col = nullptr;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipPrivateAddFontFile(void* col, const u16* filename) {
+i32 TRT_GUEST_ABI gdiplus_GdipPrivateAddFontFile(void* col, const u16* filename) {
   return (col && filename && filename[0]) ? 0 : 2;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipPrivateAddMemoryFont(void* col, const void* mem, i32 len) {
+i32 TRT_GUEST_ABI gdiplus_GdipPrivateAddMemoryFont(void* col, const void* mem, i32 len) {
   return (col && mem && len > 0) ? 0 : 2;
 }
 
 // Image, Bitmap, Decoders & Attributes
-static i32 TRT_GUEST_ABI gdiplus_GdipLoadImageFromFile(const u16* filename, void** image) {
+i32 TRT_GUEST_ABI gdiplus_GdipLoadImageFromFile(const u16* filename, void** image) {
   return gdiplus_GdipCreateBitmapFromFile(filename, image);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCreateBitmapFromGraphics(i32 w, i32 h, void* /*target*/, void** bitmap) {
+i32 TRT_GUEST_ABI gdiplus_GdipCreateBitmapFromGraphics(i32 w, i32 h, void* /*target*/, void** bitmap) {
   if (w <= 0 || h <= 0 || !bitmap) return 2;
   gp_obj* b = obj_new(GP_IMAGE);
   if (!b) return 3;
@@ -3046,7 +3058,7 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCreateBitmapFromGraphics(i32 w, i32 h, void
   *bitmap = b;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneBitmapAreaI(i32 x, i32 y, i32 w, i32 h, i32 /*format*/,
+i32 TRT_GUEST_ABI gdiplus_GdipCloneBitmapAreaI(i32 x, i32 y, i32 w, i32 h, i32 /*format*/,
                                                       void* srcBitmap, void** dstBitmap) {
   gp_obj* s = obj_get(srcBitmap, GP_IMAGE);
   if (!s || !dstBitmap || w <= 0 || h <= 0) return 2;
@@ -3071,42 +3083,42 @@ static i32 TRT_GUEST_ABI gdiplus_GdipCloneBitmapAreaI(i32 x, i32 y, i32 w, i32 h
   *dstBitmap = d;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneBitmapArea(float x, float y, float w, float h, i32 format,
+i32 TRT_GUEST_ABI gdiplus_GdipCloneBitmapArea(float x, float y, float w, float h, i32 format,
                                                      void* srcBitmap, void** dstBitmap) {
   return gdiplus_GdipCloneBitmapAreaI(f2i(x), f2i(y), f2i(w), f2i(h), format, srcBitmap, dstBitmap);
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageDimension(void* image, float* w, float* h) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageDimension(void* image, float* w, float* h) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !w || !h) return 2;
   *w = (float)b->w;
   *h = (float)b->h;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageType(void* image, i32* type) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageType(void* image, i32* type) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !type) return 2;
   *type = 1;  // ImageTypeBitmap
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageFlags(void* image, u32* flags) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageFlags(void* image, u32* flags) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !flags) return 2;
   *flags = 0x12u;  // ImageFlagsHasAlpha | ImageFlagsColorSpaceRGB
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageHorizontalResolution(void* image, float* res) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageHorizontalResolution(void* image, float* res) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !res) return 2;
   *res = 96.0f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageVerticalResolution(void* image, float* res) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageVerticalResolution(void* image, float* res) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !res) return 2;
   *res = 96.0f;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageBounds(void* image, float* srcRect, i32* srcUnit) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageBounds(void* image, float* srcRect, i32* srcUnit) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !srcRect || !srcUnit) return 2;
   srcRect[0] = 0.0f; srcRect[1] = 0.0f;
@@ -3114,22 +3126,22 @@ static i32 TRT_GUEST_ABI gdiplus_GdipGetImageBounds(void* image, float* srcRect,
   *srcUnit = 2;  // UnitPixel
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageDecodersSize(u32* numDecoders, u32* size) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageDecodersSize(u32* numDecoders, u32* size) {
   if (!numDecoders || !size) return 2;
   *numDecoders = 0;
   *size = 0;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipGetImageDecoders(u32 /*num*/, u32 /*size*/, void* /*decoders*/) {
+i32 TRT_GUEST_ABI gdiplus_GdipGetImageDecoders(u32 /*num*/, u32 /*size*/, void* /*decoders*/) {
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameDimensionsCount(void* image, u32* count) {
+i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameDimensionsCount(void* image, u32* count) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !count) return 2;
   *count = 1u;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameDimensionsList(void* image, void* dimIDs, u32 count) {
+i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameDimensionsList(void* image, void* dimIDs, u32 count) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !dimIDs || count == 0) return 2;
   // FrameDimensionPage GUID {7462DC86-6180-4C7E-8E3F-EE7333A7A483}
@@ -3140,18 +3152,18 @@ static i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameDimensionsList(void* image, vo
   memcpy(dimIDs, k_page_guid, 16);
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameCount(void* image, const void* /*dimID*/, u32* count) {
+i32 TRT_GUEST_ABI gdiplus_GdipImageGetFrameCount(void* image, const void* /*dimID*/, u32* count) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || !count) return 2;
   *count = 1u;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipImageSelectActiveFrame(void* image, const void* /*dimID*/, u32 frameIdx) {
+i32 TRT_GUEST_ABI gdiplus_GdipImageSelectActiveFrame(void* image, const void* /*dimID*/, u32 frameIdx) {
   gp_obj* b = obj_get(image, GP_IMAGE);
   if (!b || frameIdx != 0) return 2;
   return 0;
 }
-static i32 TRT_GUEST_ABI gdiplus_GdipCloneImageAttributes(void* attrs, void** clone) {
+i32 TRT_GUEST_ABI gdiplus_GdipCloneImageAttributes(void* attrs, void** clone) {
   gp_obj* a = obj_get(attrs, GP_ATTRS);
   if (!a || !clone) return 2;
   gp_obj* c = obj_new(GP_ATTRS);
