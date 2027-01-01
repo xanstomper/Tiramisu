@@ -5,6 +5,7 @@
 #define TIRAMISU_GAME_LIBRARY_H
 
 #include "../trt/iso.h"
+#include "exe_selection.h"
 
 #include <cstdint>
 #include <string>
@@ -38,9 +39,6 @@ struct exe_cand {
   int score;
   int depth;
 };
-
-std::string lower_ascii(std::string s);
-bool is_junk_exe(const std::string& fname);
 
 void collect_exes_rec(const std::string& base_dir, const std::string& rel_dir,
                       const std::string& game_name, int depth,

@@ -29,37 +29,6 @@
 
 namespace longan {
 
-std::string lower_ascii(std::string s) {
-  for (char& c : s) c = (char)std::tolower((unsigned char)c);
-  return s;
-}
-
-bool is_junk_exe(const std::string& fname) {
-  const std::string s = lower_ascii(fname);
-  return s.find("unitycrashhandler") != std::string::npos ||
-         s.find("crashreport") != std::string::npos ||
-         s.find("setup") != std::string::npos ||
-         s.find("install") != std::string::npos ||
-         s.find("ueprereq") != std::string::npos ||
-         s.find("ue4prereq") != std::string::npos ||
-         s.find("ue5prereq") != std::string::npos ||
-         s.find("vcredist") != std::string::npos ||
-         s.find("vc_redist") != std::string::npos ||
-         s.find("dxsetup") != std::string::npos ||
-         s.find("dotnet") != std::string::npos ||
-         s.find("unins0") != std::string::npos ||
-         s.find("uninstall") != std::string::npos ||
-         s.find("easyanticheat") != std::string::npos ||
-         s.find("battleye") != std::string::npos ||
-         s.find("beservice") != std::string::npos ||
-         s.find("vanguard") != std::string::npos ||
-         s.find("ricochet") != std::string::npos ||
-         s.find("xigncode") != std::string::npos ||
-         s.find("nprotect") != std::string::npos ||
-         s.find("gameguard") != std::string::npos ||
-         s.find("punkbuster") != std::string::npos;
-}
-
 void collect_exes_rec(const std::string& base_dir, const std::string& rel_dir,
                       const std::string& game_name, int depth,
                       std::vector<exe_cand>* out) {
@@ -68,14 +37,14 @@ void collect_exes_rec(const std::string& base_dir, const std::string& rel_dir,
   WIN32_FIND_DATAA fd;
   HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) return;
-  const std::string g_low = lower_ascii(game_name);
   do {
     const std::string fn = fd.cFileName;
     if (fn == "." || fn == ".." || fn == "__MACOSX") continue;
     const std::string rel = rel_dir.empty() ? fn : (rel_dir + "\\" + fn);
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
       const std::string fn_low = lower_ascii(fn);
-      if (fn_low == "thirdparty" || fn_low == "extras" || fn_low == "prereqs") {
+      if (fn_low == "thirdparty" || fn_low == "extras" || fn_low == "prereqs" ||
+          fn_low == "redist" || fn_low == "directx") {
         continue;
       }
       collect_exes_rec(base_dir, rel, game_name, depth + 1, out);
@@ -87,24 +56,8 @@ void collect_exes_rec(const std::string& base_dir, const std::string& rel_dir,
     }
     if (is_junk_exe(fn)) continue;
     const uint64_t sz = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-    const std::string stem_low = lower_ascii(fn.substr(0, dot));
-    const std::string rel_low = lower_ascii(rel);
-    int score = 0;
-    if (stem_low == g_low || stem_low == g_low + "-win64-shipping") score += 200;
-    if (stem_low.size() > 15 &&
-        stem_low.rfind("-win64-shipping") == stem_low.size() - 15) {
-      score += 120;
-    }
-    if (stem_low.find("-win64-shipping") != std::string::npos ||
-        stem_low.find("-shipping") != std::string::npos ||
-        rel_low.find("binaries\\win64") != std::string::npos ||
-        rel_low.find("binaries/win64") != std::string::npos ||
-        rel_low.find("bin\\win64") != std::string::npos ||
-        rel_low.find("bin/win64") != std::string::npos) {
-      score += 2000;
-    }
-    if (depth == 0) score += 60;
-    else if (depth == 1) score += 30;
+    const uint16_t machine = read_pe_machine(dir + "\\" + fn);
+    const int score = score_exe_candidate(rel, game_name, depth, machine);
     out->push_back({rel, sz, score, depth});
   } while (FindNextFileA(h, &fd));
   FindClose(h);
@@ -126,7 +79,6 @@ void collect_iso_exes_rec(trt_iso* iso, const std::string& rel_dir,
     rr->dirs.push_back(is_dir);
     rr->sizes.push_back(size);
   }, &r);
-  const std::string g_low = lower_ascii(game_name);
   for (size_t i = 0; i < r.names.size(); ++i) {
     const std::string& fn = r.names[i];
     const std::string rel = rel_dir.empty() ? fn : (rel_dir + "\\" + fn);
@@ -142,14 +94,7 @@ void collect_iso_exes_rec(trt_iso* iso, const std::string& rel_dir,
     if (dot == std::string::npos || _stricmp(fn.c_str() + dot, ".exe") != 0)
       continue;
     if (is_junk_exe(fn)) continue;
-    const std::string stem_low = lower_ascii(fn.substr(0, dot));
-    int score = 0;
-    if (stem_low == g_low || stem_low == g_low + "-win64-shipping") score += 200;
-    if (stem_low.size() > 15 &&
-        stem_low.rfind("-win64-shipping") == stem_low.size() - 15)
-      score += 120;
-    if (depth == 0) score += 60;
-    else if (depth == 1) score += 30;
+    const int score = score_exe_candidate(rel, game_name, depth, 0);
     out->push_back({rel, r.sizes[i], score, depth});
   }
 }

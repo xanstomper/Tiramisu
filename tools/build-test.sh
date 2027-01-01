@@ -1167,6 +1167,14 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -lpthread -o "$out/test_webxfer"
 "$out/test_webxfer"
 
+# --- 33a. Smart main-executable selection: known auxiliary binaries are
+#          rejected, generic launchers rank below the real game binary,
+#          Unreal shipping / x64 layouts win, and the PE machine is read. ---
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+  tests/test_exe_selection.cpp \
+  -o "$out/test_exe_selection"
+"$out/test_exe_selection"
+
 # --- 34. Host settings: persist, clamp, bridge hooks ---
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_settings.cpp src/host/settings.cpp \
