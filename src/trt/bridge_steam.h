@@ -56,6 +56,7 @@ extern struct fake_steam_iface g_steam_gsstats_obj;
 extern struct fake_steam_iface g_steam_gamecoord_obj;
 extern struct fake_steam_iface g_steam_friends017_obj;
 extern struct fake_steam_iface g_steam_input_legacy_obj;
+extern struct fake_steam_iface g_steam_userstats012_obj;
 
 // Host <-> Bridge Friends & Achievement observation (for in-game overlay & UI)
 struct trt_steam_friend_info {
@@ -85,6 +86,15 @@ int trt_bridge_register_steam(void);
 // Harness config (SysV, not guest ABI): the AppID the bridge reports.
 // The Mono door sets this from steam_appid.txt (or the test harness).
 void trt_steam_set_appid(u32 app_id);
+// Host-side (SysV): resolve and install the AppID from SteamAppId /
+// SteamGameId or steam_appid.txt (game dir, exe dir, cwd) and publish it to
+// the environment for child processes. Returns the AppID, or 0 if none.
+u32 trt_steam_resolve_appid(void);
+
+// Host-side observability: resolve a steam_api64 export name to its function
+// pointer (nullptr when absent). Lets the offline tests prove every versioned
+// accessor a Steamworks.NET build can import is actually present.
+void* trt_steam_lookup_export(const char* name);
 void TRT_GUEST_ABI trt_steam_set_minidump_comment(const char* comment);
 const char* trt_steam_minidump_comment(void);
 

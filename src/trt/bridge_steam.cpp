@@ -239,11 +239,98 @@ static int steam_find_call(u64 handle, steam_call_done* out) {
   return 0;
 }
 
+// ---- AppID provisioning ------------------------------------------------
+// The real Steamworks SDK takes the AppID from (in order) the SteamAppId
+// environment variable, then a steam_appid.txt next to the executable or in
+// the current directory, and then publishes SteamAppId/SteamGameId to any
+// child process. Steamworks.NET titles launched without the Steam client
+// depend on exactly that: without an AppID, SteamAPI_Init has nothing to
+// authenticate and the versioned accessors hand back interfaces CSteamworks
+// then calls into as if they were real -> 0xC0000005 (issue #32, Stick Fight).
+// The runtime therefore resolves and installs the AppID before guest entry,
+// so a legitimate steam_appid.txt or env override works the way the title's
+// author expects. 480 (Spacewar) written by old tooling is not adopted.
+
+static u32 steam_parse_appid_text(const char* text) {
+  if (!text) return 0;
+  while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n')
+    ++text;
+  u64 value = 0;
+  int digits = 0;
+  while (*text >= '0' && *text <= '9') {
+    value = value * 10 + (u32)(*text - '0');
+    if (++digits > 10 || value > 0xFFFFFFFFull) return 0;
+    ++text;
+  }
+  while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n')
+    ++text;
+  if (digits == 0 || *text != '\0') return 0;
+  if (value == 480) return 0;  // Spacewar placeholder, not a real install
+  return (u32)value;
+}
+
+static u32 steam_read_appid_file(const char* dir) {
+  if (!dir || !dir[0]) return 0;
+  char path[1200];
+  size_t n = strlen(dir);
+  if (n + 16 >= sizeof(path)) return 0;
+  memcpy(path, dir, n);
+  if (n && path[n - 1] != '/' && path[n - 1] != '\\') path[n++] = '/';
+  memcpy(path + n, "steam_appid.txt", 16);
+  FILE* f = fopen(path, "rb");
+  if (!f) return 0;
+  char buf[64];
+  const size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[got] = 0;
+  return steam_parse_appid_text(buf);
+}
+
+static void steam_publish_appid_env(u32 app_id) {
+  if (!app_id) return;
+  char text[16];
+  snprintf(text, sizeof(text), "%u", app_id);
+#ifdef _WIN32
+  _putenv_s("SteamAppId", text);
+  _putenv_s("SteamGameId", text);
+#else
+  setenv("SteamAppId", text, 1);
+  setenv("SteamGameId", text, 1);
+#endif
+}
+
+// Host-side (SysV): resolve and install the AppID from SteamAppId /
+// SteamGameId or steam_appid.txt (game dir, exe dir, then cwd). Returns the
+// installed AppID, or 0 when no legitimate source names one.
+u32 trt_steam_resolve_appid(void) {
+  if (g_app_id) {
+    steam_publish_appid_env(g_app_id);
+    return g_app_id;
+  }
+  u32 id = steam_parse_appid_text(getenv("SteamAppId"));
+  if (!id) id = steam_parse_appid_text(getenv("SteamGameId"));
+  if (!id) id = steam_read_appid_file(getenv("TIRAMISU_GAME_DIR"));
+  if (!id) id = steam_read_appid_file(getenv("TIRAMISU_EXE_DIR"));
+  if (!id) id = steam_read_appid_file(".");
+  if (id) {
+    g_app_id = id;
+    char line[96];
+    snprintf(line, sizeof(line), "steam: AppID resolved to %u (env/file)", id);
+    trt_core_log(line);
+  } else {
+    trt_core_log("steam: no AppID from SteamAppId/SteamGameId/steam_appid.txt; "
+                 "AppID-dependent queries report no app");
+  }
+  steam_publish_appid_env(id);
+  return id;
+}
+
 // ---- lifecycle ----
 
 // SteamAPI_Init() / SteamAPI_InitEx(ctx)
 extern "C" void trt_telemetry_progress(const char* name) __attribute__((weak));
 int TRT_GUEST_ABI trt_SteamAPI_Init(void) {
+  trt_steam_resolve_appid();
   g_initialized = 1;
   if (!g_steam_init_time) g_steam_init_time = time(nullptr);
   if (trt_telemetry_progress) trt_telemetry_progress("steam");
@@ -251,11 +338,13 @@ int TRT_GUEST_ABI trt_SteamAPI_Init(void) {
 }
 int TRT_GUEST_ABI trt_SteamAPI_InitEx(void* ctx) {
   (void)ctx;
+  trt_steam_resolve_appid();
   g_initialized = 1;
   if (!g_steam_init_time) g_steam_init_time = time(nullptr);
   return 1;
 }
 int TRT_GUEST_ABI trt_SteamAPI_InitFlat(char* out_err_msg) {
+  trt_steam_resolve_appid();
   g_initialized = 1;
   if (!g_steam_init_time) g_steam_init_time = time(nullptr);
   if (out_err_msg) out_err_msg[0] = 0;
@@ -4753,17 +4842,22 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamAPI_SteamClient_v021", (void*)steam_client_obj_ptr},
     {"SteamAPI_SteamUser_v019", (void*)steam_user_obj_ptr},
     {"SteamAPI_SteamUser_v020", (void*)steam_user_obj_ptr},
+    {"SteamAPI_SteamUser_v022", (void*)steam_user_obj_ptr},
     {"SteamAPI_SteamApps_v007", (void*)steam_apps_obj_ptr},
+    {"SteamAPI_SteamApps_v008", (void*)steam_apps_obj_ptr},
     {"SteamAPI_SteamApps_v009", (void*)steam_apps_obj_ptr},
     {"SteamAPI_SteamUtils_v008", (void*)steam_utils_obj_ptr},
     {"SteamAPI_SteamUtils_v009", (void*)steam_utils_obj_ptr},
+    {"SteamAPI_SteamUtils_v010", (void*)steam_utils_obj_ptr},
     {"SteamAPI_SteamFriends_v015", (void*)steam_friends017_obj_ptr},
+    {"SteamAPI_SteamFriends_v016", (void*)steam_friends017_obj_ptr},
     {"SteamAPI_SteamFriends_v017", (void*)steam_friends017_obj_ptr},
     {"SteamAPI_SteamFriends_v018", (void*)steam_friends_obj_ptr},
     {"SteamAPI_SteamMatchmaking_v009", (void*)steam_matchmaking_obj_ptr},
     {"SteamAPI_SteamMatchmakingServers_v002", (void*)steam_mmservers_obj_ptr},
     {"SteamAPI_SteamParties_v002", (void*)steam_parties_obj_ptr},
     {"SteamAPI_SteamRemoteStorage_v014", (void*)steam_rs_obj_ptr},
+    {"SteamAPI_SteamRemoteStorage_v015", (void*)steam_rs_obj_ptr},
     {"SteamAPI_SteamRemoteStorage_v016", (void*)steam_rs_obj_ptr},
     {"SteamAPI_SteamUserStats_v011", (void*)steam_userstats012_obj_ptr},
     {"SteamAPI_SteamUserStats_v012", (void*)steam_userstats012_obj_ptr},
@@ -4841,7 +4935,9 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamAPI_SteamController_v008", (void*)steam_controller_obj_ptr},
     {"SteamAPI_SteamInput_v001", (void*)steam_input_legacy_obj_ptr},
     {"SteamAPI_SteamInput_v002", (void*)steam_input_legacy_obj_ptr},
-    {"SteamAPI_SteamInput_v005", (void*)steam_input_legacy_obj_ptr},
+    {"SteamAPI_SteamInput_v003", (void*)steam_input_obj_ptr},
+    {"SteamAPI_SteamInput_v004", (void*)steam_input_obj_ptr},
+    {"SteamAPI_SteamInput_v005", (void*)steam_input_obj_ptr},
     {"SteamAPI_SteamInput_v006", (void*)steam_input_obj_ptr},
     {"SteamAPI_SteamUGC_v021", (void*)steam_ugc_obj_ptr},
     {"SteamAPI_SteamHTMLSurface_v005", (void*)steam_html_obj_ptr},
@@ -4851,7 +4947,12 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamAPI_SteamParentalSettings_v001", (void*)steam_parental_obj_ptr},
     {"SteamAPI_SteamRemotePlay_v004", (void*)steam_remoteplay_obj_ptr},
     {"SteamAPI_SteamNetworkingMessages_SteamAPI_v002", (void*)steam_netmsg_obj_ptr},
+    {"SteamAPI_SteamNetworkingSockets_SteamAPI_v008", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamNetworkingSockets_SteamAPI_v009", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamNetworkingSockets_SteamAPI_v010", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamNetworkingSockets_SteamAPI_v011", (void*)steam_netsock_obj_ptr},
     {"SteamAPI_SteamNetworkingSockets_SteamAPI_v012", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamNetworkingUtils_SteamAPI_v003", (void*)steam_netutils_obj_ptr},
     {"SteamAPI_SteamNetworkingUtils_SteamAPI_v004", (void*)steam_netutils_obj_ptr},
     {"SteamAPI_ISteamClient_CreateSteamPipe", (void*)st_client_CreateSteamPipe},
     {"SteamAPI_ISteamClient_BReleaseSteamPipe", (void*)st_client_BReleaseSteamPipe},
@@ -4943,6 +5044,10 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamAPI_SteamGameServerInventory_v003", (void*)steam_inv_obj_ptr},
     {"SteamAPI_SteamRemotePlay_v003", (void*)steam_remoteplay_obj_ptr},
     {"SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002", (void*)steam_netmsg_obj_ptr},
+    {"SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v008", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v009", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v010", (void*)steam_netsock_obj_ptr},
+    {"SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v011", (void*)steam_netsock_obj_ptr},
     {"SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012", (void*)steam_netsock_obj_ptr},
     {"SteamAPI_SteamGameServer_v015", (void*)steam_gameserver_obj_ptr},
     {"SteamAPI_SteamGameServerStats_v001", (void*)steam_gsstats_obj_ptr},
@@ -6572,6 +6677,10 @@ static const char* const k_steam_noop_exports[] = {
     "SteamAPI_SteamNetworkingMessage_t_Release",
 };
 
+// Filled by trt_bridge_register_steam; read by trt_steam_lookup_export.
+static const trt_named_fn* g_steam_export_table = nullptr;
+static int g_steam_export_count = 0;
+
 int trt_bridge_register_steam(void) {
   static const trt_named_fn k_fns[] = {
       {"SteamAPI_Init", (void*)&trt_SteamAPI_Init},
@@ -6656,6 +6765,7 @@ int trt_bridge_register_steam(void) {
   };
   static trt_named_fn g_all_fns[4096];
   int n = 0;
+  g_steam_export_table = g_all_fns;
   auto add_fn = [&](const char* name, void* fn) {
     if (n >= 4096) return;
     for (int i = 0; i < n; ++i) {
@@ -6675,6 +6785,7 @@ int trt_bridge_register_steam(void) {
   for (int i = 0; i < (int)(sizeof(k_steam_noop_exports) / sizeof(k_steam_noop_exports[0])); ++i) {
     add_fn(k_steam_noop_exports[i], (void*)steam_noop_zero);
   }
+  g_steam_export_count = n;
   trt_module_register("steam_api64.dll", TRT_ROUTE_BUILTIN, g_all_fns, n);
   trt_module_register("steam_api.dll", TRT_ROUTE_BUILTIN, g_all_fns, n);
   // Nidhogg: the GameMaker wrapper gets the steam_api64 surface plus its
@@ -6704,6 +6815,19 @@ int trt_bridge_register_steam(void) {
                       (int)(sizeof(k_steamclient_fns) /
                             sizeof(k_steamclient_fns[0])));
   return 0;
+}
+
+// Resolve a steam_api64 export name to the function the guest import table
+// would get (nullptr when the name is absent). Host-side only: this is the
+// offline test's window into the same table trt_LoadLibraryW/GetProcAddress
+// use, so a regression in the versioned accessor surface fails loudly here.
+void* trt_steam_lookup_export(const char* name) {
+  if (!name || !name[0]) return nullptr;
+  for (int i = 0; i < g_steam_export_count; ++i) {
+    if (steam_streq(g_steam_export_table[i].name, name))
+      return g_steam_export_table[i].fn;
+  }
+  return nullptr;
 }
 
 
