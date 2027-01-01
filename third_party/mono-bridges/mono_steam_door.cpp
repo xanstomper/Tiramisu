@@ -594,12 +594,14 @@ void* ISteamClient_GetISteamVideo(int user, int pipe, const char* version) {
   return r;
 }
 
+#define SteamInternal_CreateInterface_ SteamInternal_CreateInterface_failvisible
 #define ISteamClient_GetISteamMusicRemote ISteamClient_GetISteamMusicRemote_failvisible
 #define ISteamClient_GetISteamHTMLSurface ISteamClient_GetISteamHTMLSurface_failvisible
 #define ISteamClient_GetISteamInventory ISteamClient_GetISteamInventory_failvisible
 #define ISteamClient_GetISteamVideo ISteamClient_GetISteamVideo_failvisible
 // ---- fail-visible: everything the bridge does not implement ----
 #include "gen/gen_steam_failvisible.inc"
+#undef SteamInternal_CreateInterface_
 #undef ISteamClient_GetISteamMusicRemote
 #undef ISteamClient_GetISteamHTMLSurface
 #undef ISteamClient_GetISteamInventory
