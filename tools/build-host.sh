@@ -251,13 +251,15 @@ cp -rL "$MONO_FW/4.5" "$out/layout/mono/"
 bash "$here/tools/check_mono_layout.sh" "$out/layout/mono" \
   || { echo "ERROR: Mono layout check failed; refusing to package a broken framework" >&2; exit 6; }
 [[ -f /etc/mono/config ]] && cp /etc/mono/config "$out/layout/etc/mono/config"
-# FNA substitutes for XNA 4.0 (Celeste and other managed XNA titles). The
-# offline gate sets mono_host.cfg.assemblies_path to third_party/fna/out;
-# the host falls back to <install>/fna, so ship the same DLLs there.
+# FNA substitutes for XNA 4.0 (Celeste and other managed XNA titles,
+# including Terraria's XACT assembly). The offline gate sets
+# mono_host.cfg.assemblies_path to third_party/fna/out; the host falls back
+# to <install>/fna, so ship the same DLLs there.
 FNA_OUT="$here/third_party/fna/out"
 [[ -f "$FNA_OUT/Microsoft.Xna.Framework.dll" &&
    -f "$FNA_OUT/Microsoft.Xna.Framework.Game.dll" &&
-   -f "$FNA_OUT/Microsoft.Xna.Framework.Graphics.dll" ]] \
+   -f "$FNA_OUT/Microsoft.Xna.Framework.Graphics.dll" &&
+   -f "$FNA_OUT/Microsoft.Xna.Framework.Xact.dll" ]] \
   || { echo "ERROR: FNA assemblies missing in $FNA_OUT (run third_party/build-fna-stack.sh)" >&2; exit 6; }
 rm -rf "$out/layout/fna"
 mkdir -p "$out/layout/fna"
