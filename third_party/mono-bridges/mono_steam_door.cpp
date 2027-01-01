@@ -178,11 +178,15 @@ void ISteamClient_ReleaseUser(int pipe, int user) {
   st_client_ReleaseUser(steam_client(), pipe, user);
 }
 void* ISteamClient_GetISteamUser(int user, int pipe, const char* version) {
-  return st_client_GetISteamUser(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamUser(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamUser ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamGameServer(int user, int pipe,
                                        const char* version) {
-  return st_client_GetISteamGameServer(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamGameServer(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamGameServer ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void ISteamClient_SetLocalIPBinding(unsigned int addr, unsigned short port) {
   // The bridge takes a pointer to the address; the managed API passes
@@ -191,49 +195,71 @@ void ISteamClient_SetLocalIPBinding(unsigned int addr, unsigned short port) {
   st_client_SetLocalIPBinding(steam_client(), &a, port);
 }
 void* ISteamClient_GetISteamFriends(int user, int pipe, const char* version) {
-  return st_client_GetISteamFriends(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamFriends(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamFriends ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamUtils(int pipe, const char* version) {
-  return st_client_GetISteamUtils(steam_client(), pipe, version);
+  void* r = st_client_GetISteamUtils(steam_client(), pipe, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamUtils ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamMatchmaking(int user, int pipe,
                                         const char* version) {
-  return st_client_GetISteamMatchmaking(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamMatchmaking(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamMatchmaking ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamMatchmakingServers(int user, int pipe,
                                                const char* version) {
-  return st_client_GetISteamMatchmakingServers(steam_client(), pipe, user,
+  void* r = st_client_GetISteamMatchmakingServers(steam_client(), pipe, user,
                                                version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamMatchmakingServers ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamGenericInterface(int user, int pipe,
                                              const char* version) {
-  return st_client_GetISteamGenericInterface(steam_client(), pipe, user,
+  void* r = st_client_GetISteamGenericInterface(steam_client(), pipe, user,
                                              version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamGenericInterface ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamUserStats(int user, int pipe,
                                       const char* version) {
-  return st_client_GetISteamUserStats(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamUserStats(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamUserStats ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamGameServerStats(int user, int pipe,
                                             const char* version) {
-  return st_client_GetISteamGameServerStats(steam_client(), pipe, user,
+  void* r = st_client_GetISteamGameServerStats(steam_client(), pipe, user,
                                             version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamGameServerStats ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamApps(int user, int pipe, const char* version) {
-  return st_client_GetISteamApps(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamApps(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamApps ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamNetworking(int user, int pipe,
                                        const char* version) {
-  return st_client_GetISteamNetworking(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamNetworking(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamNetworking ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamRemoteStorage(int user, int pipe,
                                           const char* version) {
-  return st_client_GetISteamRemoteStorage(steam_client(), pipe, user,
+  void* r = st_client_GetISteamRemoteStorage(steam_client(), pipe, user,
                                           version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamRemoteStorage ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamScreenshots(int user, int pipe,
                                         const char* version) {
-  return st_client_GetISteamScreenshots(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamScreenshots(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamScreenshots ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 unsigned int ISteamClient_GetIPCCallCount(void) {
   return st_client_GetIPCCallCount(steam_client());
@@ -245,25 +271,37 @@ int ISteamClient_BShutdownIfAllPipesClosed(void) {
   return st_client_BShutdownIfAllPipesClosed(steam_client());
 }
 void* ISteamClient_GetISteamHTTP(int user, int pipe, const char* version) {
-  return st_client_GetISteamHTTP(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamHTTP(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamHTTP ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamUnifiedMessages(int user, int pipe,
                                             const char* version) {
-  return st_client_GetISteamUnifiedMessages(steam_client(), pipe, user,
+  void* r = st_client_GetISteamUnifiedMessages(steam_client(), pipe, user,
                                             version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamUnifiedMessages ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamController(int user, int pipe,
                                        const char* version) {
-  return st_client_GetISteamController(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamController(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamController ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamUGC(int user, int pipe, const char* version) {
-  return st_client_GetISteamUGC(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamUGC(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamUGC ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamAppList(int user, int pipe, const char* version) {
-  return st_client_GetISteamAppList(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamAppList(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamAppList ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 void* ISteamClient_GetISteamMusic(int user, int pipe, const char* version) {
-  return st_client_GetISteamMusic(steam_client(), pipe, user, version);
+  void* r = st_client_GetISteamMusic(steam_client(), pipe, user, version);
+  char l[160]; std::snprintf(l,sizeof(l),"steam-door: GetISteamMusic ver=%.60s -> %s", version ? version : "(null)", r ? "ok" : "NULL"); trt_core_log(l);
+  return r;
 }
 
 // Newer Steamworks.NET interface getters: no bridge backend for these
