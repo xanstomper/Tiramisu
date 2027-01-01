@@ -17,6 +17,32 @@ not a guess. Rows are removed only when verified fixed on-device or in the gate.
   `tools/pack.sh` must not be published. Evidence: `docs/work-log.md` (2026-12-30);
   the two release MSIXes compared file-by-file.
 
+- **Steam games on Series X — issue #32 split into an ABI bug and Steam DRM.**
+  Two different failures were reported under one issue and they have different
+  causes:
+  - **Stick Fight: The Game (`0xC0000005` at `CSteamworks.dll+0xa380`) is an
+    ISteamUGC interface-version mismatch (FIXED IN TREE).** The Steamworks.NET
+    `CSteamworks.dll` shipped with this 2017 Unity title asks for
+    `STEAMUGC_INTERFACE_VERSION009`. The v9 vtable has
+    `SendQueryUGCRequest` at slot 3, `GetQueryUGCResult` at 4, and
+    `RequestUGCDetails` at 30; the modern SDK table the bridge returned puts
+    them at 4, 5 and 43, because `CreateQueryAllUGCRequest_2` and several other
+    methods were inserted after slot 1. A v9 caller therefore reached the wrong
+    bridge method on every UGC call after the first. `st_client_GetISteamUGC`,
+    `SteamInternal_CreateInterface` and the new `SteamAPI_SteamUGC_v009` now
+    hand back a v9-layout object for versions 1-9 (`src/trt/bridge_steam.cpp`,
+    `g_steam_ugc009_obj`); UGC calls are still named no-ops because there is no
+    Steam Workshop backend. Regression: `tests/test_steamworks_full.cpp`.
+  - **911 Operator (error `3:0000065432`) and Flashing Lights
+    (`3:0000065438`) are SteamStub-DRM builds.** That message is emitted by the
+    Steam DRM wrapper inside the game executable, not by Tiramisu: it means the
+    wrapper could not validate a Steam client license because there is no Steam
+    client. The Steam layer is an auth-only bridge and does not bypass DRM or
+    copy protection (by design); the launch preflight already blocks
+    copy-protected/DRM'd images. No workaround exists and none will be built.
+    These two titles remain unsupported; the Stick Fight fix does not change
+    that. Not yet proven on hardware with a 0.2.72.x build.
+
 - **Xbox One / One S / One X: untested on hardware.** The profile path is now
   offline-gated (`tests/test_console_profile`, 69 checks): family table, 5120 MB Dev
   Mode budget, 32 MB ESRAM ledger on One/One S, and a per-family D3D11 level list that

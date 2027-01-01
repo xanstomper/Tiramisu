@@ -1164,6 +1164,9 @@ extern const void* g_steam_http_vtbl[64];
 extern const void* g_steam_input_vtbl[64];
 extern const void* g_steam_controller_vtbl[64];
 extern const void* g_steam_ugc_vtbl[128];
+extern const void* g_steam_ugc009_vtbl[128];
+extern struct fake_steam_iface g_steam_ugc009_obj;
+static fake_steam_iface* steam_ugc_obj_for_version(const char* version);
 extern const void* g_steam_html_vtbl[64];
 extern const void* g_steam_inv_vtbl[64];
 extern const void* g_steam_timeline_vtbl[64];
@@ -4213,8 +4216,8 @@ void* TRT_GUEST_ABI st_client_GetISteamUnifiedMessages(void*, int, int, const ch
 void* TRT_GUEST_ABI st_client_GetISteamController(void*, int, int, const char*) {
   return &g_steam_controller_obj;
 }
-void* TRT_GUEST_ABI st_client_GetISteamUGC(void*, int, int, const char*) {
-  return &g_steam_ugc_obj;
+void* TRT_GUEST_ABI st_client_GetISteamUGC(void*, int, int, const char* ver) {
+  return steam_ugc_obj_for_version(ver);
 }
 void* TRT_GUEST_ABI st_client_GetISteamAppList(void*, int, int, const char*) {
   return steam_get_iface(14);
@@ -4389,7 +4392,7 @@ void* TRT_GUEST_ABI trt_SteamInternal_CreateInterface(const char* version) {
     return &g_steam_http_obj;
   if (strncmp(version, "SteamUGC", 8) == 0 ||
       strncmp(version, "STEAMUGC_INTERFACE_VERSION", 26) == 0)
-    return &g_steam_ugc_obj;
+    return steam_ugc_obj_for_version(version);
   if (strncmp(version, "SteamHTMLSurface", 16) == 0 ||
       strncmp(version, "STEAMHTMLSURFACE_INTERFACE_VERSION", 34) == 0)
     return &g_steam_html_obj;
@@ -4552,6 +4555,9 @@ static void* TRT_GUEST_ABI steam_http_obj_ptr(void) {
 }
 static void* TRT_GUEST_ABI steam_ugc_obj_ptr(void) {
   return &g_steam_ugc_obj;
+}
+static void* TRT_GUEST_ABI steam_ugc009_obj_ptr(void) {
+  return &g_steam_ugc009_obj;
 }
 static void* TRT_GUEST_ABI steam_html_obj_ptr(void) {
   return &g_steam_html_obj;
@@ -4844,6 +4850,7 @@ static const trt_named_fn k_steam_extra_fns[] = {
     {"SteamAPI_SteamInput_v005", (void*)steam_input_legacy_obj_ptr},
     {"SteamAPI_SteamInput_v006", (void*)steam_input_obj_ptr},
     {"SteamAPI_SteamUGC_v021", (void*)steam_ugc_obj_ptr},
+    {"SteamAPI_SteamUGC_v009", (void*)steam_ugc009_obj_ptr},
     {"SteamAPI_SteamHTMLSurface_v005", (void*)steam_html_obj_ptr},
     {"SteamAPI_SteamInventory_v003", (void*)steam_inv_obj_ptr},
     {"SteamAPI_SteamTimeline_v004", (void*)steam_timeline_obj_ptr},
@@ -13935,6 +13942,103 @@ const void* g_steam_ugc_vtbl[128] = {
 };
 
 fake_steam_iface g_steam_ugc_obj = {g_steam_ugc_vtbl};
+
+// ISteamUGC v9 (STEAMUGC_INTERFACE_VERSION009), the layout shipped by the
+// Steamworks.NET CSteamworks.dll of 2016-2019. The modern vtable above grew
+// by inserting CreateQueryAllUGCRequest_2 at slot 2 and several methods
+// before RequestUGCDetails, so every slot after 1 is shifted: a v9 caller
+// that reaches RequestUGCDetails (v9 slot 30) would land on
+// SetReturnAdditionalPreviews (modern slot 30) and every later call is
+// wrong. The bridge now hands back the layout the caller asked for; every
+// entry here is one of the no-op st_ugc_* functions (the host has no UGC
+// backend), so this is layout correctness, not new behavior.
+const void* g_steam_ugc009_vtbl[128] = {
+    (const void*)&st_ugc_CreateQueryUserUGCRequest,  // 0 CreateQueryUserUGCRequest
+    (const void*)&st_ugc_CreateQueryAllUGCRequest,  // 1 CreateQueryAllUGCRequest
+    (const void*)&st_ugc_CreateQueryUGCDetailsRequest,  // 2 CreateQueryUGCDetailsRequest
+    (const void*)&st_ugc_SendQueryUGCRequest,  // 3 SendQueryUGCRequest
+    (const void*)&st_ugc_GetQueryUGCResult,  // 4 GetQueryUGCResult
+    (const void*)&st_ugc_GetQueryUGCPreviewURL,  // 5 GetQueryUGCPreviewURL
+    (const void*)&st_ugc_GetQueryUGCMetadata,  // 6 GetQueryUGCMetadata
+    (const void*)&st_ugc_GetQueryUGCChildren,  // 7 GetQueryUGCChildren
+    (const void*)&st_ugc_GetQueryUGCStatistic,  // 8 GetQueryUGCStatistic
+    (const void*)&st_ugc_GetQueryUGCNumAdditionalPreviews,  // 9 GetQueryUGCNumAdditionalPreviews
+    (const void*)&st_ugc_GetQueryUGCAdditionalPreview,  // 10 GetQueryUGCAdditionalPreview
+    (const void*)&st_ugc_GetQueryUGCNumKeyValueTags,  // 11 GetQueryUGCNumKeyValueTags
+    (const void*)&st_ugc_GetQueryUGCKeyValueTag,  // 12 GetQueryUGCKeyValueTag
+    (const void*)&st_ugc_ReleaseQueryUGCRequest,  // 13 ReleaseQueryUGCRequest
+    (const void*)&st_ugc_AddRequiredTag,  // 14 AddRequiredTag
+    (const void*)&st_ugc_AddExcludedTag,  // 15 AddExcludedTag
+    (const void*)&st_ugc_SetReturnOnlyIDs,  // 16 SetReturnOnlyIDs
+    (const void*)&st_ugc_SetReturnKeyValueTags,  // 17 SetReturnKeyValueTags
+    (const void*)&st_ugc_SetReturnLongDescription,  // 18 SetReturnLongDescription
+    (const void*)&st_ugc_SetReturnMetadata,  // 19 SetReturnMetadata
+    (const void*)&st_ugc_SetReturnChildren,  // 20 SetReturnChildren
+    (const void*)&st_ugc_SetReturnAdditionalPreviews,  // 21 SetReturnAdditionalPreviews
+    (const void*)&st_ugc_SetReturnTotalOnly,  // 22 SetReturnTotalOnly
+    (const void*)&st_ugc_SetLanguage,  // 23 SetLanguage
+    (const void*)&st_ugc_SetAllowCachedResponse,  // 24 SetAllowCachedResponse
+    (const void*)&st_ugc_SetCloudFileNameFilter,  // 25 SetCloudFileNameFilter
+    (const void*)&st_ugc_SetMatchAnyTag,  // 26 SetMatchAnyTag
+    (const void*)&st_ugc_SetSearchText,  // 27 SetSearchText
+    (const void*)&st_ugc_SetRankedByTrendDays,  // 28 SetRankedByTrendDays
+    (const void*)&st_ugc_AddRequiredKeyValueTag,  // 29 AddRequiredKeyValueTag
+    (const void*)&st_ugc_RequestUGCDetails,  // 30 RequestUGCDetails
+    (const void*)&st_ugc_CreateItem,  // 31 CreateItem
+    (const void*)&st_ugc_StartItemUpdate,  // 32 StartItemUpdate
+    (const void*)&st_ugc_SetItemTitle,  // 33 SetItemTitle
+    (const void*)&st_ugc_SetItemDescription,  // 34 SetItemDescription
+    (const void*)&st_ugc_SetItemUpdateLanguage,  // 35 SetItemUpdateLanguage
+    (const void*)&st_ugc_SetItemMetadata,  // 36 SetItemMetadata
+    (const void*)&st_ugc_SetItemVisibility,  // 37 SetItemVisibility
+    (const void*)&st_ugc_SetItemTags,  // 38 SetItemTags
+    (const void*)&st_ugc_SetItemContent,  // 39 SetItemContent
+    (const void*)&st_ugc_SetItemPreview,  // 40 SetItemPreview
+    (const void*)&st_ugc_RemoveItemKeyValueTags,  // 41 RemoveItemKeyValueTags
+    (const void*)&st_ugc_AddItemKeyValueTag,  // 42 AddItemKeyValueTag
+    (const void*)&st_ugc_AddItemPreviewFile,  // 43 AddItemPreviewFile
+    (const void*)&st_ugc_AddItemPreviewVideo,  // 44 AddItemPreviewVideo
+    (const void*)&st_ugc_UpdateItemPreviewFile,  // 45 UpdateItemPreviewFile
+    (const void*)&st_ugc_UpdateItemPreviewVideo,  // 46 UpdateItemPreviewVideo
+    (const void*)&st_ugc_RemoveItemPreview,  // 47 RemoveItemPreview
+    (const void*)&st_ugc_SubmitItemUpdate,  // 48 SubmitItemUpdate
+    (const void*)&st_ugc_GetItemUpdateProgress,  // 49 GetItemUpdateProgress
+    (const void*)&st_ugc_SetUserItemVote,  // 50 SetUserItemVote
+    (const void*)&st_ugc_GetUserItemVote,  // 51 GetUserItemVote
+    (const void*)&st_ugc_AddItemToFavorites,  // 52 AddItemToFavorites
+    (const void*)&st_ugc_RemoveItemFromFavorites,  // 53 RemoveItemFromFavorites
+    (const void*)&st_ugc_SubscribeItem,  // 54 SubscribeItem
+    (const void*)&st_ugc_UnsubscribeItem,  // 55 UnsubscribeItem
+    (const void*)&st_ugc_GetNumSubscribedItems,  // 56 GetNumSubscribedItems
+    (const void*)&st_ugc_GetSubscribedItems,  // 57 GetSubscribedItems
+    (const void*)&st_ugc_GetItemState,  // 58 GetItemState
+    (const void*)&st_ugc_GetItemInstallInfo,  // 59 GetItemInstallInfo
+    (const void*)&st_ugc_GetItemDownloadInfo,  // 60 GetItemDownloadInfo
+    (const void*)&st_ugc_DownloadItem,  // 61 DownloadItem
+    (const void*)&st_ugc_BInitWorkshopForGameServer,  // 62 BInitWorkshopForGameServer
+    (const void*)&st_ugc_SuspendDownloads,  // 63 SuspendDownloads
+    (const void*)&st_ugc_StartPlaytimeTracking,  // 64 StartPlaytimeTracking
+    (const void*)&st_ugc_StopPlaytimeTracking,  // 65 StopPlaytimeTracking
+    (const void*)&st_ugc_StopPlaytimeTrackingForAllItems,  // 66 StopPlaytimeTrackingForAllItems
+};
+
+fake_steam_iface g_steam_ugc009_obj = {g_steam_ugc009_vtbl};
+
+// Version dispatch: v9 and older get the 2016-2019 layout; the current
+// SDK's own version (and anything newer than 9) gets the modern table.
+// The returned object is a stable singleton, so two callers asking for the
+// same version get the same pointer, the way the real SDK's interfaces are.
+static fake_steam_iface* steam_ugc_obj_for_version(const char* version) {
+  int vnum = 0;
+  const char* p = nullptr;
+  if (version && strncmp(version, "SteamUGC", 8) == 0) p = version + 8;
+  else if (version && strncmp(version, "STEAMUGC_INTERFACE_VERSION", 26) == 0)
+    p = version + 26;
+  if (p)
+    while (*p >= '0' && *p <= '9') { vnum = vnum * 10 + (*p - '0'); ++p; }
+  if (version && vnum >= 1 && vnum <= 9) return &g_steam_ugc009_obj;
+  return &g_steam_ugc_obj;
+}
 
 // ISteamHTMLSurface (SDK 1.62, new). Slots are the SDK order; every slot is a
 // correctly-typed function. Real where the host has data, honest

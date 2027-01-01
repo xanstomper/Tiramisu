@@ -99,6 +99,22 @@
   `tools/build-test.sh` runs `tests/py_tools/test_build_docs.py` so the guide
   cannot drift. Removed three empty root `diag-*.txt` runtime markers and
   gitignored future ones.
+- **Steamworks (issue #32):** `ISteamUGC` now honors the requested interface
+  version. The 2016-2019 `Steamworks.NET` `CSteamworks.dll` shipped with Stick
+  Fight: The Game and other Unity titles requests `STEAMUGC_INTERFACE_VERSION009`,
+  whose vtable differs from the modern SDK from slot 2 onward (v9
+  `RequestUGCDetails` is slot 30, not 43; `SendQueryUGCRequest` is 3, not 4).
+  The bridge returned the modern table for every version, so those calls landed
+  on the wrong method. `st_client_GetISteamUGC`,
+  `SteamInternal_CreateInterface`, and the new `SteamAPI_SteamUGC_v009` export
+  now return a v9-layout object (`g_steam_ugc009_obj`) for versions 1-9 and the
+  modern table for v10+. All UGC slots remain named no-ops (there is no Steam
+  UGC backend); this is layout correctness. Covered by `test_steamworks_full`.
+- **Docs (issue #32):** `docs/known-issues.md` records that the
+  "Steam application load error 3:0000065432/…38" games (911 Operator,
+  Flashing Lights) are SteamStub-DRM builds that need a real Steam client
+  license and cannot be run by an auth-only bridge, while the Stick Fight
+  `CSteamworks.dll` fault is the UGC ABI mismatch fixed above.
 
 ## [0.2.5.12] — Cuphead rendering and input
 

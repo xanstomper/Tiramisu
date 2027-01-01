@@ -43,6 +43,7 @@ extern struct fake_steam_iface g_steam_musicremote_obj;
 extern struct fake_steam_iface g_steam_http_obj;
 extern struct fake_steam_iface g_steam_controller_obj;
 extern struct fake_steam_iface g_steam_ugc_obj;
+extern struct fake_steam_iface g_steam_ugc009_obj;
 extern struct fake_steam_iface g_steam_html_obj;
 extern struct fake_steam_iface g_steam_inv_obj;
 extern struct fake_steam_iface g_steam_timeline_obj;

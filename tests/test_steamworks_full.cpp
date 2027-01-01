@@ -50,6 +50,10 @@ void st_client_GetISteamVideo();
 void st_gs_InitGameServer();
 void st_ugc_GetNumSubscribedItems();
 void st_ugc_SubscribeItem();
+void st_ugc_RequestUGCDetails();
+void st_ugc_RemoveItemPreview();
+void st_ugc_GetQueryUGCResult();
+void st_ugc_SendQueryUGCRequest();
 void st_http_CreateHTTPRequest();
 void st_shots_WriteScreenshot();
 void st_music_BIsEnabled();
@@ -264,6 +268,27 @@ int main() {
         "createinterface SteamUGC021");
   CHECK(trt_SteamInternal_CreateInterface("STEAMUGC_INTERFACE_VERSION021") == &g_steam_ugc_obj,
         "createinterface STEAMUGC_INTERFACE_VERSION021");
+  // Steamworks.NET 2016-2019 (CSteamworks.dll) requests UGC v9. The v9
+  // layout inserted nothing at slot 2, so every slot after 1 is shifted
+  // relative to the modern table: v9 RequestUGCDetails is slot 30, not 43.
+  // A v9 caller must get the v9 table, or every call lands on the wrong
+  // method (the reported Stick Fight CSteamworks.dll+0xa380 fault).
+  CHECK(trt_SteamInternal_CreateInterface("STEAMUGC_INTERFACE_VERSION009") == &g_steam_ugc009_obj,
+        "createinterface STEAMUGC_INTERFACE_VERSION009 uses the v9 layout");
+  CHECK(st_client_GetISteamUGC(nullptr, 0, 0, "STEAMUGC_INTERFACE_VERSION009") == &g_steam_ugc009_obj,
+        "GetISteamUGC honors the requested v9 version");
+  CHECK(st_client_GetISteamUGC(nullptr, 0, 0, "SteamUGC021") == &g_steam_ugc_obj,
+        "GetISteamUGC keeps the modern table for v21");
+  CHECK(slot_of(g_steam_ugc009_obj, 3) == (const void*)&st_ugc_SendQueryUGCRequest,
+        "ugc v9 slot 3 is SendQueryUGCRequest");
+  CHECK(slot_of(g_steam_ugc009_obj, 4) == (const void*)&st_ugc_GetQueryUGCResult,
+        "ugc v9 slot 4 is GetQueryUGCResult");
+  CHECK(slot_of(g_steam_ugc009_obj, 30) == (const void*)&st_ugc_RequestUGCDetails,
+        "ugc v9 slot 30 is RequestUGCDetails");
+  CHECK(slot_of(g_steam_ugc009_obj, 47) == (const void*)&st_ugc_RemoveItemPreview,
+        "ugc v9 slot 47 is RemoveItemPreview");
+  CHECK(slot_of(g_steam_ugc009_obj, 56) == (const void*)&st_ugc_GetNumSubscribedItems,
+        "ugc v9 slot 56 is GetNumSubscribedItems");
   CHECK(trt_SteamInternal_CreateInterface("SteamHTTP003") == &g_steam_http_obj,
         "createinterface SteamHTTP003");
   CHECK(trt_SteamInternal_CreateInterface("SteamScreenshots003") == &g_steam_shots_obj,
