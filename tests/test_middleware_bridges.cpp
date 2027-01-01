@@ -675,6 +675,243 @@ int main() {
     CHECK(true, "mangled MemoryMgr Free succeeds without fault");
   }
 
+  // Unity Wwise integration: the managed AkSoundEngine binding imports the
+  // CSharp_* entry points from AkSoundEngine.dll (EntryPoint="CSharp_*")
+  // instead of the MSVC-mangled AK::SoundEngine::* names. A title's import
+  // table must bind every high-frequency call, and the x86 dispatcher must
+  // have an exact arity for each or it would pop the guest return address.
+  {
+    printf("-- Wwise Unity CSharp_* P/Invoke surface\n");
+    static const struct { const char* sym; int arity; } k_csharp[] = {
+        {"CSharp_Init", 2},
+        {"CSharp_Term", 0},
+        {"CSharp_IsInitialized", 0},
+        {"CSharp_RenderAudio", 1},
+        {"CSharp_GetDefaultInitSettings", 1},
+        {"CSharp_GetDefaultPlatformInitSettings", 1},
+        {"CSharp_GetIDFromString", 1},
+        {"CSharp_GetBankIDFromString", 1},
+        {"CSharp_RegisterGameObj", 2},
+        {"CSharp_UnregisterGameObj", 1},
+        {"CSharp_UnregisterAllGameObj", 0},
+        {"CSharp_SetPosition", 2},
+        {"CSharp_SetDefaultListeners", 2},
+        {"CSharp_LoadBank", 2},
+        {"CSharp_LoadBankID", 1},
+        {"CSharp_LoadBankMemoryView", 3},
+        {"CSharp_LoadBankMemoryCopy", 3},
+        {"CSharp_UnloadBank", 2},
+        {"CSharp_UnloadBankID", 2},
+        {"CSharp_ClearBanks", 0},
+        {"CSharp_PostEvent", 5},
+        {"CSharp_PostEventID", 5},
+        {"CSharp_StopAll", 1},
+        {"CSharp_StopPlayingID", 3},
+        {"CSharp_SetRTPCValue", 5},
+        {"CSharp_SetRTPCValueID", 5},
+        {"CSharp_SetState", 2},
+        {"CSharp_SetStateID", 2},
+        {"CSharp_SetSwitch", 3},
+        {"CSharp_SetSwitchID", 3},
+        {"CSharp_SetGameObjectOutputBusVolume", 3},
+    };
+    bool all_resolve = true;
+    for (const auto& e : k_csharp) {
+      if (!trt_resolve_export("AkSoundEngine.dll", e.sym, 0)) {
+        printf("  missing Unity export: %s\n", e.sym);
+        all_resolve = false;
+      }
+      const int arity = trt_abi_arg_count("AkSoundEngine.dll", e.sym);
+      if (arity != e.arity) {
+        printf("  bad x86 arity for %s: %d (want %d)\n", e.sym, arity, e.arity);
+        all_resolve = false;
+      }
+    }
+    CHECK(all_resolve,
+          "every Unity CSharp_* export resolves with an exact x86 arity");
+
+    typedef int (TRT_GUEST_ABI *CsInitFn)(void*, void*);
+    typedef void (TRT_GUEST_ABI *CsTermFn)(void);
+    typedef unsigned (TRT_GUEST_ABI *CsIsInitFn)(void);
+    typedef int (TRT_GUEST_ABI *CsRenderFn)(int);
+    typedef unsigned (TRT_GUEST_ABI *CsGetIdFn)(const char*);
+    typedef int (TRT_GUEST_ABI *CsRegisterFn)(u32, const char*);
+    typedef int (TRT_GUEST_ABI *CsUnregisterFn)(u32);
+    typedef int (TRT_GUEST_ABI *CsSetRtpcFn)(const char*, float, u32, int, int);
+    typedef int (TRT_GUEST_ABI *CsSetStateFn)(const char*, const char*);
+    typedef int (TRT_GUEST_ABI *CsSetSwitchFn)(const char*, const char*, u32);
+    typedef int (TRT_GUEST_ABI *CsSetPosFn)(u32, const void*);
+    typedef int (TRT_GUEST_ABI *CsLoadMemFn)(const void*, u32, u32*);
+    typedef int (TRT_GUEST_ABI *CsLoadNameFn)(const char*, u32*);
+    typedef int (TRT_GUEST_ABI *CsUnloadNameFn)(const char*, const void*);
+    typedef unsigned (TRT_GUEST_ABI *CsPostFn)(const char*, u32, u32, void*, void*);
+    typedef int (TRT_GUEST_ABI *CsStopAllFn)(u32);
+    typedef int (TRT_GUEST_ABI *CsSetRtpcIdFn)(u32, float, u32, int, int);
+    typedef int (TRT_GUEST_ABI *CsSetStateIdFn)(u32, u32);
+    typedef int (TRT_GUEST_ABI *CsSetSwitchIdFn)(u32, u32, u32);
+
+    auto cs_init = (CsInitFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_Init", 0);
+    auto cs_term = (CsTermFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_Term", 0);
+    auto cs_isinit = (CsIsInitFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_IsInitialized", 0);
+    auto cs_render = (CsRenderFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_RenderAudio", 0);
+    auto cs_getid = (CsGetIdFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_GetIDFromString", 0);
+    auto cs_getbankid = (CsGetIdFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_GetBankIDFromString", 0);
+    auto cs_register = (CsRegisterFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_RegisterGameObj", 0);
+    auto cs_unregister = (CsUnregisterFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_UnregisterGameObj", 0);
+    auto cs_setrtpc = (CsSetRtpcFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetRTPCValue", 0);
+    auto cs_setstate = (CsSetStateFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetState", 0);
+    auto cs_setswitch = (CsSetSwitchFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetSwitch", 0);
+    auto cs_setpos = (CsSetPosFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetPosition", 0);
+    auto cs_loadmem = (CsLoadMemFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_LoadBankMemoryView", 0);
+    auto cs_loadname = (CsLoadNameFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_LoadBank", 0);
+    auto cs_unloadname = (CsUnloadNameFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_UnloadBank", 0);
+    auto cs_post = (CsPostFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_PostEvent", 0);
+    auto cs_stopall = (CsStopAllFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_StopAll", 0);
+    auto cs_setrtpcid = (CsSetRtpcIdFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetRTPCValueID", 0);
+    auto cs_setstateid = (CsSetStateIdFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetStateID", 0);
+    auto cs_setswitchid = (CsSetSwitchIdFn)trt_resolve_export("AkSoundEngine.dll", "CSharp_SetSwitchID", 0);
+
+    // Unity lifecycle: Init -> IsInitialized.
+    CHECK(cs_init(nullptr, nullptr) == 0 && cs_isinit() == 1,
+          "CSharp_Init/CSharp_IsInitialized report initialized");
+    CHECK(cs_getid("Play_UnityTest") == wwise_AK_SoundEngine_GetIDFromString("Play_UnityTest") &&
+              cs_getid("play_unitytest") == cs_getid("Play_UnityTest"),
+          "CSharp_GetIDFromString matches the Wwise FNV-1 hash (case-insensitive)");
+    CHECK(cs_getbankid("UnityBank") == cs_getid("UnityBank"),
+          "CSharp_GetBankIDFromString shares the string hash");
+
+    // Game object + RTPC / State / Switch / position wiring.
+    const u32 unity_obj = 0x55AA;
+    CHECK(cs_register(unity_obj, "UnityActor") == 0,
+          "CSharp_RegisterGameObj accepts a Unity game object");
+    CHECK(cs_setrtpc("UnityRTPC", 100.0f, unity_obj, 0, 0) == 0,
+          "CSharp_SetRTPCValue accepts a string-keyed RTPC");
+    CHECK(cs_setstate("GameState", "Combat") == 0,
+          "CSharp_SetState accepts a string state");
+    CHECK(cs_setswitch("Surface", "Wood", unity_obj) == 0,
+          "CSharp_SetSwitch accepts a string switch for an object");
+    float unity_pos[9] = {10, 20, 30, 0, 0, 1, 0, 1, 0};
+    CHECK(cs_setpos(unity_obj, unity_pos) == 0,
+          "CSharp_SetPosition accepts an AkSoundPosition");
+    float unity_get[9] = {};
+    typedef int (TRT_GUEST_ABI *CsGetPosFn)(u64, void*);
+    auto cs_getpos = (CsGetPosFn)trt_resolve_export(
+        "AkSoundEngine.dll",
+        "?GetPosition@Query@SoundEngine@AK@@YA?AW4AKRESULT@@_KAEAUAkSoundPosition@@@Z", 0);
+    CHECK(cs_getpos != nullptr && cs_getpos(unity_obj, unity_get) == 0 &&
+              unity_get[0] == 10 && unity_get[1] == 20 && unity_get[2] == 30,
+          "CSharp_SetPosition stores the position the query surface reads back");
+
+    // The Unity entry points must feed the same stored state as the native
+    // query surface, for both the string- and ID-keyed spellings.
+    typedef int (TRT_GUEST_ABI *CsGetRtpcFn)(const char*, u64, u32, float*, int*);
+    typedef int (TRT_GUEST_ABI *CsGetStateFn)(u32, u32*);
+    typedef int (TRT_GUEST_ABI *CsGetSwitchFn)(u32, u64, u32*);
+    auto cs_getrtpc = (CsGetRtpcFn)trt_resolve_export(
+        "AkSoundEngine.dll",
+        "?GetRTPCValue@Query@SoundEngine@AK@@YA?AW4AKRESULT@@PEBD_KIAEAMAEAW4RTPCValue_type@123@@Z", 0);
+    auto cs_getstate = (CsGetStateFn)trt_resolve_export(
+        "AkSoundEngine.dll",
+        "?GetState@Query@SoundEngine@AK@@YA?AW4AKRESULT@@IAEAI@Z", 0);
+    auto cs_getswitch = (CsGetSwitchFn)trt_resolve_export(
+        "AkSoundEngine.dll",
+        "?GetSwitch@Query@SoundEngine@AK@@YA?AW4AKRESULT@@I_KAEAI@Z", 0);
+    float rtpc_out = 0.0f;
+    int rtpc_type = -1;
+    u32 state_out = 0;
+    u32 switch_out = 0;
+    CHECK(cs_getrtpc != nullptr && cs_getstate != nullptr &&
+              cs_getswitch != nullptr &&
+              cs_getrtpc("UnityRTPC", unity_obj, 0, &rtpc_out, &rtpc_type) == 0 &&
+              rtpc_out == 100.0f &&
+              cs_getstate(cs_getid("GameState"), &state_out) == 0 &&
+              state_out == cs_getid("Combat") &&
+              cs_getswitch(cs_getid("Surface"), unity_obj, &switch_out) == 0 &&
+              switch_out == cs_getid("Wood"),
+          "CSharp_SetRTPCValue/SetState/SetSwitch store values the query surface reads back");
+    CHECK(cs_setrtpcid != nullptr && cs_setstateid != nullptr &&
+              cs_setswitchid != nullptr &&
+              cs_setrtpcid(cs_getid("UnityRTPC"), 37.5f, unity_obj, 0, 0) == 0 &&
+              cs_getrtpc("UnityRTPC", unity_obj, 0, &rtpc_out, &rtpc_type) == 0 &&
+              rtpc_out == 37.5f &&
+              cs_setstateid(cs_getid("GameState"), cs_getid("Explore")) == 0 &&
+              cs_getstate(cs_getid("GameState"), &state_out) == 0 &&
+              state_out == cs_getid("Explore") &&
+              cs_setswitchid(cs_getid("Surface"), cs_getid("Metal"), unity_obj) == 0 &&
+              cs_getswitch(cs_getid("Surface"), unity_obj, &switch_out) == 0 &&
+              switch_out == cs_getid("Metal"),
+          "CSharp_SetRTPCValueID/SetStateID/SetSwitchID share the string-keyed storage");
+
+    // A real .bnk (WAV media + HIRC Sound/Action/Event) posted through the
+    // Unity entry point must decode and reach the host mixer.
+    static int cs_cap_calls = 0;
+    static u32 cs_cap_bytes = 0, cs_cap_rate = 0, cs_cap_ch = 0;
+    trt_audio_set_voice_hook(
+        [](u64, const void*, u32 bytes, u32 rate, u32 ch, u32, u32, float, void*) -> int {
+          ++cs_cap_calls;
+          cs_cap_bytes = bytes;
+          cs_cap_rate = rate;
+          cs_cap_ch = ch;
+          return 0;
+        },
+        nullptr);
+
+    u8 cs_wav[44 + 256] = {};
+    memcpy(cs_wav, "RIFF", 4);
+    u32 cs_rsz = 36 + 256; memcpy(cs_wav + 4, &cs_rsz, 4);
+    memcpy(cs_wav + 8, "WAVEfmt ", 8);
+    u32 cs_fsz = 16; memcpy(cs_wav + 16, &cs_fsz, 4);
+    u16 cs_tag = 1, cs_ch = 1, cs_align = 2, cs_bits = 16;
+    u32 cs_rate = 44100, cs_br = 88200;
+    memcpy(cs_wav + 20, &cs_tag, 2); memcpy(cs_wav + 22, &cs_ch, 2);
+    memcpy(cs_wav + 24, &cs_rate, 4); memcpy(cs_wav + 28, &cs_br, 4);
+    memcpy(cs_wav + 32, &cs_align, 2); memcpy(cs_wav + 34, &cs_bits, 2);
+    memcpy(cs_wav + 36, "data", 4);
+    u32 cs_dsz = 256; memcpy(cs_wav + 40, &cs_dsz, 4);
+    for (int i = 0; i < 128; ++i) {
+      short s = (short)(i * 90);
+      memcpy(cs_wav + 44 + i * 2, &s, 2);
+    }
+
+    u8 cs_bnk[1024] = {};
+    size_t cs_bp = 0;
+    auto cs4 = [&](const char* s) { memcpy(cs_bnk + cs_bp, s, 4); cs_bp += 4; };
+    auto cs32 = [&](u32 v) { memcpy(cs_bnk + cs_bp, &v, 4); cs_bp += 4; };
+    auto cs8 = [&](u8 v) { cs_bnk[cs_bp++] = v; };
+    cs4("BKHD"); cs32(8); cs32(134); cs32(4244);
+    cs4("DIDX"); cs32(12); cs32(9101); cs32(0); cs32(sizeof(cs_wav));
+    cs4("DATA"); cs32(sizeof(cs_wav)); memcpy(cs_bnk + cs_bp, cs_wav, sizeof(cs_wav)); cs_bp += sizeof(cs_wav);
+    const u32 cs_ev = cs_getid("Play_UnityTest");
+    const u32 cs_hsz = 4 + (5 + 13) + (5 + 10) + (5 + 9);
+    cs4("HIRC"); cs32(cs_hsz); cs32(3);
+    cs8(2); cs32(13); cs32(7101); cs32(0x00010001u); cs8(0); cs32(9101);
+    cs8(3); cs32(10); cs32(8101); cs8(2); cs8(4 /*Play*/); cs32(7101);
+    cs8(4); cs32(9); cs32(cs_ev); cs8(1); cs32(8101);
+
+    u32 cs_bid = 0;
+    CHECK(cs_loadmem(cs_bnk, (u32)cs_bp, &cs_bid) == 0 && cs_bid == 4244,
+          "CSharp_LoadBankMemoryView parses BKHD/DIDX/DATA/HIRC");
+    const unsigned cs_pid = cs_post("Play_UnityTest", unity_obj, 0, nullptr, nullptr);
+    CHECK(cs_pid != 0, "CSharp_PostEvent returns a playing ID");
+    CHECK(cs_render(1) == 0 && cs_cap_calls == 1 && cs_cap_bytes == 256 &&
+              cs_cap_rate == 44100 && cs_cap_ch == 1,
+          "CSharp_RenderAudio flushes decoded .wem PCM to the host mixer");
+    trt_audio_set_voice_hook(nullptr, nullptr);
+
+    // Bank bookkeeping entry points reachable from the managed binding.
+    u32 cs_named_bid = 0;
+    CHECK(cs_loadname("UnityNamed.bnk", &cs_named_bid) == 0 && cs_named_bid != 0,
+          "CSharp_LoadBank loads a bank by name");
+    CHECK(cs_unloadname("UnityNamed.bnk", nullptr) == 0,
+          "CSharp_UnloadBank accepts a bank name");
+    CHECK(cs_stopall(unity_obj) == 0 && cs_unregister(unity_obj) == 0,
+          "CSharp_StopAll/CSharp_UnregisterGameObj accept a Unity object");
+
+    // Term tears the engine down through the Unity entry point.
+    cs_term();
+    CHECK(cs_isinit() == 0, "CSharp_Term clears the initialized flag");
+  }
+
   CHECK(wwise_AK_SoundEngine_Term() == 0, "wwise Term succeeds");
 
   // 2. Bink Video tests

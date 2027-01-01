@@ -798,7 +798,7 @@ int TRT_GUEST_ABI wwise_AK_SoundEngine_UnregisterAllGameObj(void) {
   return AK_Success;
 }
 int TRT_GUEST_ABI wwise_AK_SoundEngine_SetPosition(u32 id, const void* pos) {
-  (void)id; (void)pos; return AK_Success;
+  return se_set_position(fold_id(id), pos);
 }
 int TRT_GUEST_ABI wwise_AK_SoundEngine_SetDefaultListeners(const u32* ids, u32 count) {
   (void)ids; (void)count; return AK_Success;
@@ -916,6 +916,15 @@ void TRT_GUEST_ABI wwise_AK_SoundEngine_StopPlayingID(u32 playing_id, int fade_m
       std::remove_if(g_pending_voices.begin(), g_pending_voices.end(),
                      [&](const wwise_pending_voice& v) { return v.voice_id == vid; }),
       g_pending_voices.end());
+}
+
+// The managed Unity binding's StopAll import reads an AKRESULT return. The
+// legacy C entry point above is void (matching the old bridge contract), so
+// give CSharp_StopAll its own AKRESULT-returning wrapper instead of aliasing
+// it to a function whose return register the caller would read as garbage.
+int TRT_GUEST_ABI wwise_CSharp_StopAll(u32 game_obj) {
+  wwise_AK_SoundEngine_StopAll(game_obj);
+  return AK_Success;
 }
 
 // RTPCs, States, Switches
@@ -1687,12 +1696,43 @@ static const trt_named_fn k_wwise_fns[] = {
   {"AK_MusicEngine_Term", (void*)&wwise_AK_MusicEngine_Term},
   {"AK_MusicEngine_GetDefaultInitSettings", (void*)&wwise_AK_MusicEngine_GetDefaultInitSettings},
   {"AK_SoundEngine_GetIDFromString", (void*)&wwise_AK_SoundEngine_GetIDFromString},
+  // Unity Wwise integration P/Invoke surface. The managed AkSoundEngine
+  // binding imports these C entry points by name (EntryPoint = "CSharp_*")
+  // rather than the MSVC-mangled AK::SoundEngine::* names, so every
+  // high-frequency game-facing call is mirrored onto the same C impls above.
+  // String-keyed and ID-keyed variants are both present because the managed
+  // API exposes both spellings (e.g. PostEvent(string)/PostEvent(AkUniqueID)).
   {"CSharp_Init", (void*)&wwise_AK_SoundEngine_Init},
   {"CSharp_Term", (void*)&wwise_AK_SoundEngine_Term},
+  {"CSharp_IsInitialized", (void*)&wwise_AK_SoundEngine_IsInitialized},
   {"CSharp_RenderAudio", (void*)&wwise_AK_SoundEngine_RenderAudio},
-  {"CSharp_PostEvent", (void*)&wwise_AK_SoundEngine_PostEvent},
+  {"CSharp_GetDefaultInitSettings", (void*)&wwise_AK_SoundEngine_GetDefaultInitSettings},
+  {"CSharp_GetDefaultPlatformInitSettings", (void*)&wwise_AK_SoundEngine_GetDefaultPlatformInitSettings},
+  {"CSharp_GetIDFromString", (void*)&wwise_AK_SoundEngine_GetIDFromString},
+  {"CSharp_GetBankIDFromString", (void*)&wwise_AK_SoundEngine_GetIDFromString},
+  {"CSharp_RegisterGameObj", (void*)&wwise_AK_SoundEngine_RegisterGameObj},
+  {"CSharp_UnregisterGameObj", (void*)&wwise_AK_SoundEngine_UnregisterGameObj},
+  {"CSharp_UnregisterAllGameObj", (void*)&wwise_AK_SoundEngine_UnregisterAllGameObj},
+  {"CSharp_SetPosition", (void*)&wwise_AK_SoundEngine_SetPosition},
+  {"CSharp_SetDefaultListeners", (void*)&wwise_AK_SoundEngine_SetDefaultListeners},
   {"CSharp_LoadBank", (void*)&wwise_AK_SoundEngine_LoadBank},
+  {"CSharp_LoadBankID", (void*)&wwise_AK_SoundEngine_LoadBankID},
   {"CSharp_LoadBankMemoryView", (void*)&wwise_AK_SoundEngine_LoadBankMemoryView},
+  {"CSharp_LoadBankMemoryCopy", (void*)&wwise_AK_SoundEngine_LoadBankMemoryView},
+  {"CSharp_UnloadBank", (void*)&wwise_AK_SoundEngine_UnloadBank},
+  {"CSharp_UnloadBankID", (void*)&wwise_AK_SoundEngine_UnloadBankID},
+  {"CSharp_ClearBanks", (void*)&wwise_AK_SoundEngine_ClearBanks},
+  {"CSharp_PostEvent", (void*)&wwise_AK_SoundEngine_PostEvent},
+  {"CSharp_PostEventID", (void*)&wwise_AK_SoundEngine_PostEventID},
+  {"CSharp_StopAll", (void*)&wwise_CSharp_StopAll},
+  {"CSharp_StopPlayingID", (void*)&wwise_AK_SoundEngine_StopPlayingID},
+  {"CSharp_SetRTPCValue", (void*)&wwise_AK_SoundEngine_SetRTPCValue},
+  {"CSharp_SetRTPCValueID", (void*)&wwise_AK_SoundEngine_SetRTPCValueID},
+  {"CSharp_SetState", (void*)&wwise_AK_SoundEngine_SetState},
+  {"CSharp_SetStateID", (void*)&wwise_AK_SoundEngine_SetStateID},
+  {"CSharp_SetSwitch", (void*)&wwise_AK_SoundEngine_SetSwitch},
+  {"CSharp_SetSwitchID", (void*)&wwise_AK_SoundEngine_SetSwitchID},
+  {"CSharp_SetGameObjectOutputBusVolume", (void*)&wwise_AK_SoundEngine_SetGameObjectOutputBusVolume},
 };
 
 int trt_bridge_register_wwise(void) {

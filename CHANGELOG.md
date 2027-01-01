@@ -10,6 +10,24 @@
   so parallel Source/Steam threads cannot collide on a handle slot. Adds
   regression coverage in `tests/test_reg.cpp` for every predefined HKEY in both
   forms, HKCC subkeys, and concurrent open/close.
+- **Wwise Unity integration (audio):** `src/trt/bridge_wwise.cpp` now registers
+  the full high-frequency `AkSoundEngine.dll` managed-binding P/Invoke surface
+  (`CSharp_*`): lifecycle (`CSharp_Init`/`Term`/`IsInitialized`/`RenderAudio`/
+  default settings), game objects, bank load/unload by name, ID, memory view and
+  memory copy, events (`CSharp_PostEvent`/`PostEventID`), RTPC/State/Switch
+  string- and ID-keyed variants, `CSharp_SetPosition`, `CSharp_StopAll` and
+  `CSharp_SetGameObjectOutputBusVolume`. Each is wired onto the same
+  bank/HIRC/`.wem` decode and mixer engine as the native surface, and each has
+  an exact x86 ABI entry so the PE32 trap dispatcher never guesses an arity.
+  `CSharp_StopAll` gets an AKRESULT-returning wrapper (the legacy C StopAll is
+  void), and the C `AK_SoundEngine_SetPosition` stub now stores the position
+  (read back through `Query::GetPosition`). Offline tests in
+  `tests/test_middleware_bridges.cpp` resolve every `CSharp_*` export with its
+  arity and drive a full Unity lifecycle: init, game-object registration,
+  RTPC/State/Switch/position (string- and ID-keyed, read back through the
+  mangled Query surface), `CSharp_LoadBankMemoryView` of a crafted `.bnk`,
+  `CSharp_PostEvent` + `CSharp_RenderAudio` PCM submission, and `CSharp_Term`.
+  Audible output on Xbox hardware remains unverified.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
