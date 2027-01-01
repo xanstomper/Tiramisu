@@ -1102,6 +1102,103 @@ int main(int argc, char** argv) {
     if (dev) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)dev)[2])(dev);
   }
 
+  // Stay Out #19: Unity's D3D9 startup calls IDirect3DDevice9::GetSwapChain
+  // during device creation. The old slot-14 stub returned D3DERR_NOTIMPL and
+  // left *ppSwapChain untouched, so a caller that assumed success dereferenced
+  // a stale/null chain (the logged sogame.exe null-read). The primary chain
+  // must now be a real COM object, and CreateAdditionalSwapChain must work.
+  {
+    typedef void*(TRT_GUEST_ABI * d3d9_create_fn)(u32);
+    auto create9 = (d3d9_create_fn)trt_resolve_module(nullptr, "d3d9.dll",
+                                                      "Direct3DCreate9", 0);
+    void* d3d = create9 ? create9(32) : nullptr;
+    void* dev = nullptr;
+    if (d3d) {
+      void** vt = *(void***)d3d;
+      typedef int(TRT_GUEST_ABI * create_dev_fn)(void*, u32, u32, void*, u32,
+                                                 void*, void**);
+      u32 pp[16] = {800, 600, 21, 2, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      ((create_dev_fn)vt[16])(d3d, 0, 1, nullptr, 0x40, pp, &dev);
+    }
+    CHECK(dev != nullptr, "StayOut #19: device created for swap-chain test");
+    if (dev) {
+      void** dvt = *(void***)dev;
+      typedef int(TRT_GUEST_ABI * gsc_fn)(void*, u32, void**);
+      void* sc = (void*)0x1;
+      const int hr = ((gsc_fn)dvt[14])(dev, 0, &sc);
+      CHECK(hr == 0 && sc != nullptr && sc != (void*)0x1,
+            "StayOut #19: GetSwapChain(0) returns a real swap chain");
+      if (sc) {
+        void** svt = *(void***)sc;
+        typedef int(TRT_GUEST_ABI * sw_present_fn)(void*, const void*,
+                                                   const void*, void*,
+                                                   const void*);
+        const int before = g_presented;
+        CHECK(((sw_present_fn)svt[3])(sc, nullptr, nullptr, nullptr, nullptr) == 0 &&
+                  g_presented == before + 1,
+              "StayOut #19: swap-chain Present reaches the host hook");
+        typedef int(TRT_GUEST_ABI * sw_bb_fn)(void*, u32, u32, void**);
+        void* bb = nullptr;
+        CHECK(((sw_bb_fn)svt[5])(sc, 0, 0, &bb) == 0 && bb != nullptr,
+              "StayOut #19: swap-chain GetBackBuffer returns a surface");
+        if (bb) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)bb)[2])(bb);
+        typedef int(TRT_GUEST_ABI * sw_dm_fn)(void*, void*);
+        u32 dm[4] = {};
+        CHECK(((sw_dm_fn)svt[7])(sc, dm) == 0 && dm[0] == 800 && dm[1] == 600 &&
+                  dm[3] == 21,
+              "StayOut #19: GetDisplayMode reports the requested mode");
+        typedef int(TRT_GUEST_ABI * sw_pp_fn)(void*, void*);
+        u32 params[16] = {};
+        CHECK(((sw_pp_fn)svt[9])(sc, params) == 0 && params[0] == 800 &&
+                  params[1] == 600,
+              "StayOut #19: GetPresentParameters returns CreateDevice values");
+        typedef int(TRT_GUEST_ABI * reset_fn)(void*, void*);
+        u32 rpp[16] = {1024, 768, 21, 2, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+        CHECK(((reset_fn)dvt[16])(dev, rpp) == 0,
+              "StayOut #19: device Reset succeeds");
+        u32 params2[16] = {};
+        CHECK(((sw_pp_fn)svt[9])(sc, params2) == 0 && params2[0] == 1024 &&
+                  params2[1] == 768,
+              "StayOut #19: Reset refreshes the swap-chain parameters");
+        typedef int(TRT_GUEST_ABI * sw_dev_fn)(void*, void**);
+        void* got_dev = nullptr;
+        CHECK(((sw_dev_fn)svt[8])(sc, &got_dev) == 0 && got_dev == dev,
+              "StayOut #19: swap-chain GetDevice returns the owning device");
+        if (got_dev)
+          ((u32(TRT_GUEST_ABI*)(void*))(*(void***)got_dev)[2])(got_dev);
+        typedef int(TRT_GUEST_ABI * sw_rs_fn)(void*, void*);
+        u32 rs[2] = {7, 7};
+        CHECK(((sw_rs_fn)svt[6])(sc, rs) == 0 && rs[0] == 0 && rs[1] == 0,
+              "StayOut #19: swap-chain GetRasterStatus fills the struct");
+        ((u32(TRT_GUEST_ABI*)(void*))svt[2])(sc);
+      }
+      void* bad = (void*)0x1;
+      CHECK(((gsc_fn)dvt[14])(dev, 1, &bad) == (int)0x8876086C && bad == nullptr,
+            "StayOut #19: GetSwapChain rejects index 1 and nulls out");
+      typedef u32(TRT_GUEST_ABI * gnsc_fn)(void*);
+      CHECK(((gnsc_fn)dvt[15])(dev) == 1u,
+            "StayOut #19: GetNumberOfSwapChains == 1");
+      typedef int(TRT_GUEST_ABI * casc_fn)(void*, void*, void**);
+      void* extra = nullptr;
+      u32 epp[16] = {320, 240, 21, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      CHECK(((casc_fn)dvt[13])(dev, epp, &extra) == 0 && extra != nullptr,
+            "StayOut #19: CreateAdditionalSwapChain returns a chain");
+      if (extra) {
+        void** evt = *(void***)extra;
+        typedef int(TRT_GUEST_ABI * sw_present_fn)(void*, const void*,
+                                                   const void*, void*,
+                                                   const void*);
+        const int before = g_presented;
+        CHECK(((sw_present_fn)evt[3])(extra, nullptr, nullptr, nullptr, nullptr) == 0 &&
+                  g_presented == before + 1,
+              "StayOut #19: additional swap-chain Present reaches the host");
+        ((u32(TRT_GUEST_ABI*)(void*))evt[2])(extra);
+      }
+      ((u32(TRT_GUEST_ABI*)(void*))dvt[2])(dev);
+    }
+    if (d3d) ((u32(TRT_GUEST_ABI*)(void*))(*(void***)d3d)[2])(d3d);
+  }
+
   free(file);
   if (failures == 0) {
     printf("RESULT: ALL PASS\n");

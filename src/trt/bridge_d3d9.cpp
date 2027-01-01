@@ -67,7 +67,7 @@ struct d9_obj {
   const void** vtbl;
   u32 refcount;
   u32 handle;     // GPU object this wraps (0 = pure interface / sub-view)
-  u32 kind;       // 1 tex, 2 vb, 3 ib, 4 surf/rt/ds, 5 vs, 6 ps, 7 decl, 8 cube, 9 voltex, 10 vol, 11 sb
+  u32 kind;       // 1 tex, 2 vb, 3 ib, 4 surf/rt/ds, 5 vs, 6 ps, 7 decl, 8 cube, 9 voltex, 10 vol, 11 sb, 12 query, 13 swapchain
   u32 w, h, fmt;
   u32 sub_face;
   u32 sub_level;
@@ -77,6 +77,16 @@ struct d9_obj {
   void* extra;
   u32 priority;        // IDirect3DResource9 Set/GetPriority store (default 0)
   u32 autogen_filter;  // IDirect3DBaseTexture9 auto-gen mip filter (default LINEAR)
+};
+
+// IDirect3DSwapChain9 backing: the caller's full D3DPRESENT_PARAMETERS
+// (64 bytes on x64) plus the device that owns the chain. The guest's own
+// copy is authoritative; this is the bridge's snapshot for GetDisplayMode /
+// GetPresentParameters and for validating GetBackBuffer indices.
+constexpr size_t k_d9_present_params_bytes = 64;
+struct d9_swapchain {
+  u8 pp[k_d9_present_params_bytes];
+  d9_obj* device;
 };
 
 // Free-list object pool (never invalidates live pointers returned to guests)
@@ -307,6 +317,7 @@ d9_obj* g_d3d9ex_root = nullptr;  // IDirect3D9Ex (22-slot vtable)
 d9_obj* g_devex = nullptr;        // IDirect3DDevice9Ex (133-slot vtable)
 d9_obj* g_backbuffer = nullptr;  // IDirect3DSurface9
 d9_obj* g_default_ds = nullptr;  // IDirect3DSurface9
+d9_obj* g_swapchain = nullptr;   // primary IDirect3DSwapChain9
 
 // SetMaximumFrameLatency value (accepted; the console backend presents
 // synchronously through the swapchain, so there is no queue to bound)
@@ -718,6 +729,7 @@ extern const void* g_offscreen_surf9_vtbl[17];
 extern const void* g_vol9_vtbl[11];
 extern const void* g_sb9_vtbl[6];
 extern const void* g_query9_vtbl[8];
+extern const void* g_swap9_vtbl[10];
 // Builds the Ex vtables once from the base vtables (defined below, next to
 // the vtable tables); called from Direct3DCreate9Ex / CreateDeviceEx and
 // from trt_bridge_register_d3d9.
@@ -741,7 +753,7 @@ u32 TRT_GUEST_ABI d9_Rel(void* self) {
   if (o->refcount == 0 && o != (d9_obj*)g_d3d9_root &&
       o != (d9_obj*)g_dev && o != (d9_obj*)g_d3d9ex_root &&
       o != (d9_obj*)g_devex && o != (d9_obj*)g_backbuffer &&
-      o != (d9_obj*)g_default_ds) {
+      o != (d9_obj*)g_default_ds && o != (d9_obj*)g_swapchain) {
     if (o->parent_tex) {
       d9_Rel(o->parent_tex);
     } else {
@@ -766,6 +778,9 @@ u32 TRT_GUEST_ABI d9_Rel(void* self) {
         o->extra = nullptr;
       } else if (o->kind == 12 && o->extra) {
         delete (d9_query*)o->extra;
+        o->extra = nullptr;
+      } else if (o->kind == 13 && o->extra) {
+        delete (d9_swapchain*)o->extra;
         o->extra = nullptr;
       }
       d9_forget_object(o);
@@ -1084,6 +1099,47 @@ int TRT_GUEST_ABI trt_Direct3DCreate9Ex(u32 sdk_version, void** out) {
   return D3D_OK_;
 }
 
+// D3DPRESENT_PARAMETERS field readers (x64 layout; the struct is 64 bytes).
+// Width/Height/Format/Count share the same offsets as D3DPRESENT_PARAMETERS8.
+u32 d9_pp_u32(const void* pp, size_t off) {
+  u32 v = 0;
+  if (pp) memcpy(&v, (const u8*)pp + off, sizeof(v));
+  return v;
+}
+
+d9_obj* d9_swapchain_create(d9_obj* dev, const void* pp) {
+  if (!pp) return nullptr;
+  auto* sc = new d9_swapchain();
+  memset(sc->pp, 0, sizeof(sc->pp));
+  memcpy(sc->pp, pp, sizeof(sc->pp));
+  sc->device = dev;
+  const u32 w = d9_pp_u32(pp, 0) ? d9_pp_u32(pp, 0)
+                                 : (g_hooks.width ? g_hooks.width : 1280u);
+  const u32 h = d9_pp_u32(pp, 4) ? d9_pp_u32(pp, 4)
+                                 : (g_hooks.height ? g_hooks.height : 720u);
+  const u32 fmt = d9_pp_u32(pp, 8) ? d9_pp_u32(pp, 8) : 21u;
+  d9_obj* o = obj_alloc(g_swap9_vtbl, 0, 13, w, h, fmt);
+  if (!o) {
+    delete sc;
+    return nullptr;
+  }
+  o->extra = sc;
+  return o;
+}
+
+void d9_swapchain_update(d9_obj* o, d9_obj* dev, const void* pp) {
+  if (!o || !pp) return;
+  auto* sc = (d9_swapchain*)o->extra;
+  if (!sc) return;
+  memcpy(sc->pp, pp, sizeof(sc->pp));
+  sc->device = dev;
+  o->w = d9_pp_u32(pp, 0) ? d9_pp_u32(pp, 0)
+                          : (g_hooks.width ? g_hooks.width : 1280u);
+  o->h = d9_pp_u32(pp, 4) ? d9_pp_u32(pp, 4)
+                          : (g_hooks.height ? g_hooks.height : 720u);
+  o->fmt = d9_pp_u32(pp, 8) ? d9_pp_u32(pp, 8) : 21u;
+}
+
 // Shared device creation for CreateDevice / CreateDeviceEx. The two flavors
 // share all state, the backbuffer and the depth-stencil surface; they differ
 // only in the device object's vtable (119 vs 133 slots) and singleton.
@@ -1113,6 +1169,7 @@ int d9_CreateDeviceImpl(u32 adapter, u32 dev_type, void* hwnd, u32 flags,
   else { g_backbuffer->w = bw; g_backbuffer->h = bh; }
   if (!g_default_ds) g_default_ds = obj_alloc(g_surf9_vtbl, 0, 4, bw, bh, 75 /*D24S8*/);
   else { g_default_ds->w = bw; g_default_ds->h = bh; }
+  d9_obj* dev_obj;
   if (ex) {
     ensure_ex_vtbls();
     if (!g_devex) {
@@ -1120,15 +1177,26 @@ int d9_CreateDeviceImpl(u32 adapter, u32 dev_type, void* hwnd, u32 flags,
       if (!g_devex) return D3DERR_NOTIMPL_;
     }
     ++g_devex->refcount;
-    *out_dev = g_devex;
+    dev_obj = g_devex;
   } else {
     if (!g_dev) {
       g_dev = obj_alloc(g_dev9_vtbl, 0, 0);
       if (!g_dev) return D3DERR_NOTIMPL_;
     }
     ++g_dev->refcount;
-    *out_dev = g_dev;
+    dev_obj = g_dev;
   }
+  // The primary swap chain is a real COM object (Stay Out #19: Unity calls
+  // IDirect3DDevice9::GetSwapChain during device startup). It snapshots the
+  // presentation parameters so GetDisplayMode / GetPresentParameters answer
+  // from the guest's own request instead of the host display mode.
+  if (!g_swapchain) {
+    g_swapchain = d9_swapchain_create(dev_obj, pp);
+    if (!g_swapchain) return D3DERR_NOTIMPL_;
+  } else {
+    d9_swapchain_update(g_swapchain, dev_obj, pp);
+  }
+  *out_dev = dev_obj;
   return D3D_OK_;
 }
 
@@ -1941,6 +2009,10 @@ int TRT_GUEST_ABI dev_Reset(void*, void* pp) {
     const u32 bh = p[1] ? p[1] : (g_hooks.height ? g_hooks.height : 720u);
     g_vp = {0, 0, bw, bh, 0.f, 1.f};
     g_scissor[0] = 0; g_scissor[1] = 0; g_scissor[2] = (i32)bw; g_scissor[3] = (i32)bh;
+    if (g_swapchain) {
+      d9_swapchain* sc = (d9_swapchain*)g_swapchain->extra;
+      d9_swapchain_update(g_swapchain, sc ? sc->device : g_dev, pp);
+    }
   }
   return D3D_OK_;
 }
@@ -1954,6 +2026,89 @@ int TRT_GUEST_ABI dev_GetBackBuffer(void*, u32, u32, u32, void** out) {
   *out = g_backbuffer;
   return D3D_OK_;
 }
+
+// ---- IDirect3DSwapChain9 (vtable slots 0-9) ----
+// Stay Out #19: Unity's D3D9 startup calls GetSwapChain(0) and then uses the
+// returned chain. The former slot-14 stub returned D3DERR_NOTIMPL without
+// touching *ppSwapChain, so a caller that assumed success dereferenced an
+// uninitialised pointer (the logged null-read AV in sogame.exe).
+int TRT_GUEST_ABI swap9_Present(void*, const void*, const void*, void*,
+                                const void*) {
+  if (g_hooks.present) g_hooks.present(g_hooks.user);
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI swap9_GetFrontBuffer(void*, void*) {
+  // The console backend has no readable front buffer (the host owns the
+  // CoreWindow swapchain); report that honestly instead of fake-copying.
+  return D3DERR_NOTIMPL_;
+}
+int TRT_GUEST_ABI swap9_GetBackBuffer(void* self, u32 index, u32 type,
+                                      void** out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  *out = nullptr;
+  const d9_swapchain* sc = (const d9_swapchain*)((d9_obj*)self)->extra;
+  if (!sc || type != 0u /*D3DBACKBUFFER_TYPE_MONO*/) return D3DERR_INVALIDCALL_;
+  const u32 count = d9_pp_u32(sc->pp, 12) ? d9_pp_u32(sc->pp, 12) : 1u;
+  if (index >= count) return D3DERR_INVALIDCALL_;
+  return dev_GetBackBuffer(nullptr, index, type, 0u, out);
+}
+int TRT_GUEST_ABI swap9_GetRasterStatus(void*, void* out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  u32* p = (u32*)out;
+  p[0] = 0;  // InVBlank
+  p[1] = 0;  // ScanLine
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI swap9_GetDisplayMode(void* self, void* out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  const d9_obj* o = (const d9_obj*)self;
+  const d9_swapchain* sc = (const d9_swapchain*)o->extra;
+  u32* p = (u32*)out;
+  p[0] = o->w;
+  p[1] = o->h;
+  p[2] = sc ? d9_pp_u32(sc->pp, 56) : 0u;  // FullScreen_RefreshRateInHz
+  if (!p[2]) p[2] = 60u;
+  p[3] = o->fmt ? o->fmt : 21u;
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI swap9_GetDevice(void* self, void** out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  const d9_swapchain* sc = (const d9_swapchain*)((d9_obj*)self)->extra;
+  d9_obj* dev = sc ? sc->device : nullptr;
+  if (!dev) dev = g_dev ? g_dev : g_devex;
+  if (!dev) { *out = nullptr; return D3DERR_NOTFOUND_; }
+  ++dev->refcount;
+  *out = dev;
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI swap9_GetPresentParameters(void* self, void* out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  const d9_swapchain* sc = (const d9_swapchain*)((d9_obj*)self)->extra;
+  if (!sc) return D3DERR_NOTFOUND_;
+  memcpy(out, sc->pp, sizeof(sc->pp));
+  return D3D_OK_;
+}
+
+int TRT_GUEST_ABI dev_GetSwapChain(void*, u32 index, void** out) {
+  if (!out) return D3DERR_INVALIDCALL_;
+  *out = nullptr;
+  if (index != 0u || !g_swapchain) return D3DERR_INVALIDCALL_;
+  ++g_swapchain->refcount;
+  *out = g_swapchain;
+  return D3D_OK_;
+}
+int TRT_GUEST_ABI dev_CreateAdditionalSwapChain(void* self, void* pp,
+                                                void** out) {
+  if (!pp || !out) return D3DERR_INVALIDCALL_;
+  *out = nullptr;
+  d9_obj* dev = (d9_obj*)self;
+  if (!dev) dev = g_dev ? g_dev : g_devex;
+  d9_obj* sc = d9_swapchain_create(dev, pp);
+  if (!sc) return D3DERR_NOTIMPL_;
+  *out = sc;
+  return D3D_OK_;
+}
+
 int TRT_GUEST_ABI dev_TestCooperativeLevel(void*) { return D3D_OK_; }
 int TRT_GUEST_ABI dev_GetDirect3D(void* self, void** out) {
   // An Ex device answers with the Ex root: its vtable is a strict superset
@@ -2836,8 +2991,6 @@ int TRT_GUEST_ABI decl_GetDeclaration(void* self, void* elems_out,
     return D3DERR_NOTIMPL_;                                               \
   }
 
-DEV_STUB_FN(13, "CreateAdditionalSwapChain")
-DEV_STUB_FN(14, "GetSwapChain")
 DEV_STUB_FN(33, "GetFrontBufferData")
 DEV_STUB_FN(72, "GetPaletteEntries")
 DEV_STUB_FN(85, "ProcessVertices")
@@ -3268,8 +3421,8 @@ const void* g_dev9_vtbl[119] = {
     (const void*)&dev_SetCursorProperties,            // 10
     (const void*)&dev_SetCursorPosition,              // 11
     (const void*)&dev_ShowCursor,                     // 12
-    (const void*)&dev_stub_13,      // 13
-    (const void*)&dev_stub_14,                   // 14
+    (const void*)&dev_CreateAdditionalSwapChain,  // 13
+    (const void*)&dev_GetSwapChain,               // 14
     (const void*)&dev_GetNumberOfSwapChains,          // 15
     (const void*)&dev_Reset,                          // 16
     (const void*)&dev_Present,                        // 17
@@ -3616,6 +3769,19 @@ const void* g_query9_vtbl[8] = {
     (const void*)&query_GetDataSize,      // 5
     (const void*)&query_Issue,            // 6
     (const void*)&query_GetData,          // 7
+};
+
+// IDirect3DSwapChain9: IUnknown + Present, GetFrontBuffer, GetBackBuffer,
+// GetRasterStatus, GetDisplayMode, GetDevice, GetPresentParameters.
+const void* g_swap9_vtbl[10] = {
+    (const void*)&d9_QI, (const void*)&d9_AR, (const void*)&d9_Rel,
+    (const void*)&swap9_Present,              // 3
+    (const void*)&swap9_GetFrontBuffer,       // 4
+    (const void*)&swap9_GetBackBuffer,        // 5
+    (const void*)&swap9_GetRasterStatus,      // 6
+    (const void*)&swap9_GetDisplayMode,       // 7
+    (const void*)&swap9_GetDevice,            // 8
+    (const void*)&swap9_GetPresentParameters, // 9
 };
 
 u32 TRT_GUEST_ABI trt_D3DPERF_GetStatus(void* dev) { (void)dev; return 0; }

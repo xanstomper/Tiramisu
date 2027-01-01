@@ -8,6 +8,16 @@
   are missing, symlinked, or under 64 KB; `tools/pack.sh` repeats the check on the
   packed MSIX round-trip. Without this, Celeste and every FNA/managed XNA title
   dies at startup with `BadImageFormatException ('System, Version=4.0.0.0')`.
+- **D3D9 (Stay Out #19):** implement `IDirect3DSwapChain9` and the device's
+  `GetSwapChain` / `CreateAdditionalSwapChain`. Unity queries the primary
+  swap chain during D3D9 device startup; the old slot-14 stub returned
+  `D3DERR_NOTIMPL` without writing `*ppSwapChain`, so a caller that assumed
+  success could dereference a stale/null chain (the logged `sogame.exe`
+  null-read). The chain now answers `Present`, `GetBackBuffer`,
+  `GetDisplayMode`, `GetPresentParameters`, `GetDevice`, `GetRasterStatus`
+  and `GetFrontBuffer` (honest `NOTIMPL`) from the guest's own
+  `D3DPRESENT_PARAMETERS`; `Reset` refreshes the snapshot. Regression tests
+  cover the Unity startup sequence offline; console verification pending.
 - **Docs:** added the 2026-12-30 entry to `docs/work-log.md` and
   corrected the README/known-issues claims that still described Celeste as
   playable on 0.2.71.0.
