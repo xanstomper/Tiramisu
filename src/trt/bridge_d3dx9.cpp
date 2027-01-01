@@ -557,7 +557,7 @@ void TRT_GUEST_ABI dx_QuatSlerp(vec4 out, const vec4 a, const vec4 b,
 // container is out of scope here (M6); BMP and TGA headers are trivial
 // and cover most 2D engines, DDS covers most 3D ones. Unparsed
 // containers fail visibly.
-struct tex_peek { u32 w, h, bpp; const u8* px; };
+struct tex_peek { u32 w, h, bpp, stride; const u8* px; };
 
 // bridge_img.cpp: PNG + DDS -> RGBA8, plus the BC DDS header parser
 // used for native pass-through below.
@@ -591,16 +591,21 @@ static void dx_record_tex_size(d3d9_handle handle, u32 w, u32 h) {
 static int tex_upload_rgba(u32 w, u32 h, const u8* rgba, void** out_tex) {
   const d3d9_hooks* hk = trt_d3d9_hooks_get();
   if (!hk || !hk->create_tex) return E_NOTIMPL_DX;
-  // D3DFMT_A8R8G8B8 = 21
+  // D3DFMT_A8R8G8B8 = 21. The host backend maps it to
+  // DXGI_FORMAT_B8G8R8A8_UNORM and uploads the locked bytes verbatim, so
+  // the texture's memory order is B,G,R,A (little-endian 0xAARRGGBB),
+  // not the decoder's R,G,B,A.
   const d3d9_handle th = hk->create_tex(w, h, 1, 0, 21, hk->user);
   if (th == D3D9_HANDLE_NULL) return E_NOTIMPL_DX;
   void* bits = hk->lock(th, 0, 0, w * h * 4, hk->user);
   if (bits) {
-    // RGBA8 (memory order R,G,B,A) -> the backend's A8R8G8B8 expectation
-    // is RGBA bytes in memory order; hooks marshal as-is (RGBA8 = the
-    // D3D convention where byte 0 is channel 0 of the format name read
-    // left-to-right). The d3d9 hooks doc says "RGBA8, top-down".
-    memcpy(bits, rgba, (size_t)w * h * 4);
+    u8* dst = (u8*)bits;
+    for (size_t i = 0; i < (size_t)w * h; ++i) {
+      dst[i * 4 + 0] = rgba[i * 4 + 2];
+      dst[i * 4 + 1] = rgba[i * 4 + 1];
+      dst[i * 4 + 2] = rgba[i * 4 + 0];
+      dst[i * 4 + 3] = rgba[i * 4 + 3];
+    }
     hk->unlock(th, hk->user);
   }
   // record the size for the sprite batch (D3DXCreateSprite's Draw needs
@@ -693,7 +698,8 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileInMemory(void* dev,
     if (w && h32 != 0 && (bpp == 24 || bpp == 32)) {
       t.w = w;
       t.h = (u32)(h32 < 0 ? -h32 : h32);
-      t.bpp = 4;  // expand 24bpp to 32
+      t.bpp = bpp / 8;  // bytes per pixel for the row walk below
+      t.stride = ((w * bpp + 31) / 32) * 4;  // BMP rows are 4-byte aligned
       t.px = d + off;
       char line[96];
       snprintf(line, sizeof(line), "d3dx9: BMP texture %ux%u %u-bpp",
@@ -706,6 +712,7 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileInMemory(void* dev,
     t.w = (u32)d[12] | ((u32)d[13] << 8);
     t.h = (u32)d[14] | ((u32)d[15] << 8);
     t.bpp = d[16] >= 32 ? 4 : (d[16] == 24 ? 3 : 0);
+    t.stride = t.w * t.bpp;
     t.px = d + 18 + d[0];  // + id length
     char line[96];
     snprintf(line, sizeof(line), "d3dx9: TGA texture %ux%u", t.w, t.h);
@@ -732,17 +739,14 @@ int TRT_GUEST_ABI dx_CreateTextureFromFileInMemory(void* dev,
   for (u32 y = 0; y < t.h; ++y) {
     // BMP bottom-up rows; TGA rows come top-down when the descriptor
     // bit says so — M6 treats both as top-down (t.px already normalized)
-    const u8* src = t.px + (size_t)y * t.w * t.bpp;
+    const u8* src = t.px + (size_t)y * t.stride;
     u8* dst = rgba + (size_t)y * t.w * 4;
-    if (t.bpp == 4) {
-      memcpy(dst, src, (size_t)t.w * 4);
-    } else {
-      for (u32 x = 0; x < t.w; ++x) {
-        dst[x*4+0] = src[x*3+2];  // B -> R? No: BMP is B,G,R in memory;
-        dst[x*4+1] = src[x*3+1];  // RGBA memory order needs R,G,B
-        dst[x*4+2] = src[x*3+0];
-        dst[x*4+3] = 0xFF;
-      }
+    // BMP/TGA store B,G,R(,A); the shared upload takes R,G,B,A.
+    for (u32 x = 0; x < t.w; ++x) {
+      dst[x*4+0] = src[x*t.bpp+2];
+      dst[x*4+1] = src[x*t.bpp+1];
+      dst[x*4+2] = src[x*t.bpp+0];
+      dst[x*4+3] = (t.bpp == 4) ? src[x*4+3] : 0xFF;
     }
   }
   const int up = tex_upload_rgba(t.w, t.h, rgba, out_tex);

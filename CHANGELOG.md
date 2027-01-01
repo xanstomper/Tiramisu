@@ -2,6 +2,12 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Graphics (issue #14):** fixed red/blue channel swaps in texture uploads.
+  The OpenGL bridge writes `GL_BGRA` client pixels in BGRA order when the
+  target is a `B8G8R8A8` texture (Sonic 3D Blast / OpenSpindrift), and D3DX9
+  file textures (PNG/JPG/BMP/TGA/DDS) now upload BGRA bytes to
+  `D3DFMT_A8R8G8B8` instead of passing decoder RGBA through. Offline
+  pixel-level tests cover both upload paths; not verified on console hardware.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
