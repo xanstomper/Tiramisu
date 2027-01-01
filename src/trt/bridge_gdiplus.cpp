@@ -2138,6 +2138,42 @@ i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatHotkeyPrefix(void* format, i32* pre
   *prefix = 0;
   return 0;
 }
+i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatTabStops(void* format, float first, i32 count, const float* stops) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f || count < 0 || (count > 0 && !stops)) return 2;
+  (void)first;
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatTabStops(void* format, i32 count, float* first, float* stops) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f) return 2;
+  if (first) *first = 0;
+  if (stops) for (i32 i = 0; i < count; ++i) stops[i] = 0;
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatTabStopCount(void* format, i32* count) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f || !count) return 2;
+  *count = 0;
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatDigitSubstitution(void* format, u16 language, i32 substitute) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f) return 2;
+  (void)language; (void)substitute;
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatMeasurableCharacterRanges(void* format, i32 count, const void* ranges) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f || count < 0 || (count > 0 && !ranges)) return 2;
+  return 0;
+}
+i32 TRT_GUEST_ABI gdiplus_GdipGetStringFormatMeasurableCharacterRangeCount(void* format, i32* count) {
+  gp_obj* f = obj_get(format, GP_FORMAT);
+  if (!f || !count) return 2;
+  *count = 0;
+  return 0;
+}
 i32 TRT_GUEST_ABI gdiplus_GdipSetStringFormatAlign(void* format, i32 align) {
   gp_obj* f = obj_get(format, GP_FORMAT);
   if (!f) return 2;

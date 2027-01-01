@@ -102,6 +102,11 @@ int SteamInternal_SteamAPI_Init(const char* ver, char* out_err) {
   steam_read_appid_file();
   const int r = trt_SteamAPI_Init();
   if (out_err) out_err[0] = 0;
+  char line[256];
+  std::snprintf(line, sizeof(line),
+                "steam-door: SteamInternal_SteamAPI_Init ver=%.80s -> %d",
+                ver ? ver : "(null)", r ? 0 : 1);
+  trt_core_log(line);
   return r ? 0 : 1;  // k_ESteamAPIInitResult_OK / FailedGeneric
 }
 int IsSteamRunning(void) {
