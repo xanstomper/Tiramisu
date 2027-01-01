@@ -5,9 +5,9 @@
 #
 # NOTE: Steamworks.NET uses the OLD ISteamController_* names for the input
 # API (not ISteamInput_*). The bridge's input object serves both.
-# NOTE: ISteamUserStats_RequestCurrentStats / RequestGlobalStats are
-# deliberately NOT real: the bridge has no stats backend (vtable slots are
-# NULL), so the door returns false with a loud log rather than crashing.
+# NOTE: ISteamUserStats_* are real doors to the bridge local stats backend
+# (0.2.102; Terraria Sleep-looped in AchievementsSocialModule.Initialize
+# when RequestCurrentStats was fail-visible false).
 # NOTE: the three ISteamController_*ActionData struct returns are real
 # doors returning zeroed structs with a loud one-time log: no action
 # backend exists, so "no input" is the honest answer.
@@ -110,3 +110,43 @@ ISteamController_TriggerVibration
 ISteamController_GetDigitalActionData
 ISteamController_GetAnalogActionData
 ISteamController_GetMotionData
+ISteamUserStats_RequestCurrentStats
+ISteamUserStats_GetStat
+ISteamUserStats_GetStat_
+ISteamUserStats_SetStat
+ISteamUserStats_SetStat_
+ISteamUserStats_UpdateAvgRateStat
+ISteamUserStats_GetAchievement
+ISteamUserStats_SetAchievement
+ISteamUserStats_ClearAchievement
+ISteamUserStats_GetAchievementAndUnlockTime
+ISteamUserStats_StoreStats
+ISteamUserStats_GetAchievementIcon
+ISteamUserStats_IndicateAchievementProgress
+ISteamUserStats_GetNumAchievements
+ISteamUserStats_RequestUserStats
+ISteamUserStats_GetUserStat
+ISteamUserStats_GetUserStat_
+ISteamUserStats_GetUserAchievement
+ISteamUserStats_GetUserAchievementAndUnlockTime
+ISteamUserStats_ResetAllStats
+ISteamUserStats_FindOrCreateLeaderboard
+ISteamUserStats_FindLeaderboard
+ISteamUserStats_GetLeaderboardEntryCount
+ISteamUserStats_GetLeaderboardSortMethod
+ISteamUserStats_GetLeaderboardDisplayType
+ISteamUserStats_DownloadLeaderboardEntries
+ISteamUserStats_DownloadLeaderboardEntriesForUsers
+ISteamUserStats_GetDownloadedLeaderboardEntry
+ISteamUserStats_UploadLeaderboardScore
+ISteamUserStats_AttachLeaderboardUGC
+ISteamUserStats_GetNumberOfCurrentPlayers
+ISteamUserStats_RequestGlobalAchievementPercentages
+ISteamUserStats_GetMostAchievedAchievementInfo
+ISteamUserStats_GetNextMostAchievedAchievementInfo
+ISteamUserStats_GetAchievementAchievedPercent
+ISteamUserStats_RequestGlobalStats
+ISteamUserStats_GetGlobalStat
+ISteamUserStats_GetGlobalStat_
+ISteamUserStats_GetGlobalStatHistory
+ISteamUserStats_GetGlobalStatHistory_

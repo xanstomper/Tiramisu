@@ -227,9 +227,48 @@ const char* TRT_GUEST_ABI st_friends_GetFriendRichPresence(void* self,
 const char* TRT_GUEST_ABI st_friends_GetFriendRichPresenceKeyByIndex(
     void* self, u64 steam_id, int index);
 
-// ---- ISteamUserStats (only the string getters are real; Request* /
-// GetStat / SetStat / StoreStats have NO backend — the door returns safe
-// failure for those rather than calling the NULL vtable slots) ----
+// ---- ISteamUserStats (real local stats/achievements backend in
+// bridge_steam.cpp; RequestCurrentStats queues UserStatsReceived 1101) ----
+int TRT_GUEST_ABI st_userstats_RequestCurrentStats(void*);
+int TRT_GUEST_ABI st_userstats_GetStatInt32(void*, const char*, i32*);
+int TRT_GUEST_ABI st_userstats_GetStatFloat(void*, const char*, float*);
+int TRT_GUEST_ABI st_userstats_SetStatInt32(void*, const char*, i32);
+int TRT_GUEST_ABI st_userstats_SetStatFloat(void*, const char*, float);
+int TRT_GUEST_ABI st_userstats_UpdateAvgRateStat(void*, const char*, float, double);
+int TRT_GUEST_ABI st_userstats_GetAchievement(void*, const char*, u8*);
+int TRT_GUEST_ABI st_userstats_SetAchievement(void*, const char*);
+int TRT_GUEST_ABI st_userstats_ClearAchievement(void*, const char*);
+int TRT_GUEST_ABI st_userstats_GetAchievementAndUnlockTime(void*, const char*, u8*, u32*);
+int TRT_GUEST_ABI st_userstats_StoreStats(void*);
+int TRT_GUEST_ABI st_userstats_GetAchievementIcon(void*, const char*);
+int TRT_GUEST_ABI st_userstats_IndicateAchievementProgress(void*, const char*, u32, u32);
+u32 TRT_GUEST_ABI st_userstats_GetNumAchievements(void*);
+u64 TRT_GUEST_ABI st_userstats_RequestUserStats(void*, u64);
+int TRT_GUEST_ABI st_userstats_GetUserStatInt32(void*, u64, const char*, i32*);
+int TRT_GUEST_ABI st_userstats_GetUserStatFloat(void*, u64, const char*, float*);
+int TRT_GUEST_ABI st_userstats_GetUserAchievement(void*, u64, const char*, u8*);
+int TRT_GUEST_ABI st_userstats_GetUserAchievementAndUnlockTime(void*, u64, const char*, void*, void*);
+int TRT_GUEST_ABI st_userstats_ResetAllStats(void*, int);
+u64 TRT_GUEST_ABI st_userstats_FindOrCreateLeaderboard(void*, const char*, int, int);
+u64 TRT_GUEST_ABI st_userstats_FindLeaderboard(void*, const char*);
+int TRT_GUEST_ABI st_userstats_GetLeaderboardEntryCount(void*, u64);
+int TRT_GUEST_ABI st_userstats_GetLeaderboardSortMethod(void*, u64);
+int TRT_GUEST_ABI st_userstats_GetLeaderboardDisplayType(void*, u64);
+u64 TRT_GUEST_ABI st_userstats_DownloadLeaderboardEntries(void*, u64, int, i32, i32);
+u64 TRT_GUEST_ABI st_userstats_DownloadLeaderboardEntriesForUsers(void*, u64, void*, i32);
+int TRT_GUEST_ABI st_userstats_GetDownloadedLeaderboardEntry(void*, u64, i32, void*, void*, i32);
+u64 TRT_GUEST_ABI st_userstats_UploadLeaderboardScore(void*, u64, int, i32, void*, i32);
+u64 TRT_GUEST_ABI st_userstats_AttachLeaderboardUGC(void*, u64, u64);
+u64 TRT_GUEST_ABI st_userstats_GetNumberOfCurrentPlayers(void*);
+u64 TRT_GUEST_ABI st_userstats_RequestGlobalAchievementPercentages(void*);
+i32 TRT_GUEST_ABI st_userstats_GetMostAchievedAchievementInfo(void*, char*, u32, void*, void*);
+i32 TRT_GUEST_ABI st_userstats_GetNextMostAchievedAchievementInfo(void*, i32, char*, u32, void*, void*);
+int TRT_GUEST_ABI st_userstats_GetAchievementAchievedPercent(void*, const char*, void*);
+u64 TRT_GUEST_ABI st_userstats_RequestGlobalStats(void*, i32);
+int TRT_GUEST_ABI st_userstats_GetGlobalStat(void*, const char*, void*);
+int TRT_GUEST_ABI st_userstats_GetGlobalStat_2(void*, const char*, void*);
+i32 TRT_GUEST_ABI st_userstats_GetGlobalStatHistory(void*, const char*, void*, u32);
+i32 TRT_GUEST_ABI st_userstats_GetGlobalStatHistory_2(void*, const char*, void*, u32);
 const char* TRT_GUEST_ABI st_userstats_GetAchievementDisplayAttribute(
     void* self, const char* name, const char* key);
 const char* TRT_GUEST_ABI st_userstats_GetAchievementName(void* self,

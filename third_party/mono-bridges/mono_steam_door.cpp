@@ -21,8 +21,8 @@
 // Functions the bridge does NOT implement get a fail-visible function
 // from gen/gen_steam_failvisible.inc (loud log + safe failure value),
 // never a silent stub that pretends success. Notably
-// ISteamUserStats_RequestCurrentStats / RequestGlobalStats have no stats
-// backend (the bridge's vtable slots are NULL) and return false.
+// ISteamUserStats_* route to the bridge's local stats backend
+// (RequestCurrentStats queues UserStatsReceived 1101).
 //
 // Marker exports (the harness asserts these exist to prove the REAL .so
 // is loaded — the old stubs export neither):
@@ -617,8 +617,49 @@ int ISteamUser_GetUserDataFolder(char* buf, int size) {
   return st_user_GetUserDataFolder(steam_user(), buf, size);
 }
 
-// ---- ISteamUserStats (string getters only; the stats backend does not
-// exist, so RequestCurrentStats etc. are fail-visible false) ----
+// ---- ISteamUserStats (real local backend; Terraria
+// AchievementsSocialModule.Initialize Sleep-loops until
+// RequestCurrentStats succeeds + UserStatsReceived arrives) ----
+int ISteamUserStats_RequestCurrentStats(void) { int r = st_userstats_RequestCurrentStats(steam_userstats()); trt_core_log(r ? "steam-door: RequestCurrentStats -> 1" : "steam-door: RequestCurrentStats -> 0"); return r; }
+int ISteamUserStats_GetStat(const char* n, i32* p) { return st_userstats_GetStatInt32(steam_userstats(), n, p); }
+int ISteamUserStats_GetStat_(const char* n, float* p) { return st_userstats_GetStatFloat(steam_userstats(), n, p); }
+int ISteamUserStats_SetStat(const char* n, i32 v) { return st_userstats_SetStatInt32(steam_userstats(), n, v); }
+int ISteamUserStats_SetStat_(const char* n, float v) { return st_userstats_SetStatFloat(steam_userstats(), n, v); }
+int ISteamUserStats_UpdateAvgRateStat(const char* n, float c, double s) { return st_userstats_UpdateAvgRateStat(steam_userstats(), n, c, s); }
+int ISteamUserStats_GetAchievement(const char* n, u8* p) { return st_userstats_GetAchievement(steam_userstats(), n, p); }
+int ISteamUserStats_SetAchievement(const char* n) { return st_userstats_SetAchievement(steam_userstats(), n); }
+int ISteamUserStats_ClearAchievement(const char* n) { return st_userstats_ClearAchievement(steam_userstats(), n); }
+int ISteamUserStats_GetAchievementAndUnlockTime(const char* n, u8* p, u32* t) { return st_userstats_GetAchievementAndUnlockTime(steam_userstats(), n, p, t); }
+int ISteamUserStats_StoreStats(void) { return st_userstats_StoreStats(steam_userstats()); }
+int ISteamUserStats_GetAchievementIcon(const char* n) { return st_userstats_GetAchievementIcon(steam_userstats(), n); }
+int ISteamUserStats_IndicateAchievementProgress(const char* n, u32 c, u32 m) { return st_userstats_IndicateAchievementProgress(steam_userstats(), n, c, m); }
+u32 ISteamUserStats_GetNumAchievements(void) { return st_userstats_GetNumAchievements(steam_userstats()); }
+u64 ISteamUserStats_RequestUserStats(u64 u) { return st_userstats_RequestUserStats(steam_userstats(), u); }
+int ISteamUserStats_GetUserStat(u64 u, const char* n, i32* p) { return st_userstats_GetUserStatInt32(steam_userstats(), u, n, p); }
+int ISteamUserStats_GetUserStat_(u64 u, const char* n, float* p) { return st_userstats_GetUserStatFloat(steam_userstats(), u, n, p); }
+int ISteamUserStats_GetUserAchievement(u64 u, const char* n, u8* p) { return st_userstats_GetUserAchievement(steam_userstats(), u, n, p); }
+int ISteamUserStats_GetUserAchievementAndUnlockTime(u64 u, const char* n, u8* p, u32* t) { return st_userstats_GetUserAchievementAndUnlockTime(steam_userstats(), u, n, p, t); }
+int ISteamUserStats_ResetAllStats(int a) { return st_userstats_ResetAllStats(steam_userstats(), a); }
+u64 ISteamUserStats_FindOrCreateLeaderboard(const char* n, int s, int d) { return st_userstats_FindOrCreateLeaderboard(steam_userstats(), n, s, d); }
+u64 ISteamUserStats_FindLeaderboard(const char* n) { return st_userstats_FindLeaderboard(steam_userstats(), n); }
+int ISteamUserStats_GetLeaderboardEntryCount(u64 h) { return st_userstats_GetLeaderboardEntryCount(steam_userstats(), h); }
+int ISteamUserStats_GetLeaderboardSortMethod(u64 h) { return st_userstats_GetLeaderboardSortMethod(steam_userstats(), h); }
+int ISteamUserStats_GetLeaderboardDisplayType(u64 h) { return st_userstats_GetLeaderboardDisplayType(steam_userstats(), h); }
+u64 ISteamUserStats_DownloadLeaderboardEntries(u64 h, int r, i32 a, i32 b) { return st_userstats_DownloadLeaderboardEntries(steam_userstats(), h, r, a, b); }
+u64 ISteamUserStats_DownloadLeaderboardEntriesForUsers(u64 h, void* u, i32 c) { return st_userstats_DownloadLeaderboardEntriesForUsers(steam_userstats(), h, u, c); }
+int ISteamUserStats_GetDownloadedLeaderboardEntry(u64 h, i32 i, void* e, void* d, i32 c) { return st_userstats_GetDownloadedLeaderboardEntry(steam_userstats(), h, i, e, d, c); }
+u64 ISteamUserStats_UploadLeaderboardScore(u64 h, int m, i32 s, void* d, i32 c) { return st_userstats_UploadLeaderboardScore(steam_userstats(), h, m, s, d, c); }
+u64 ISteamUserStats_AttachLeaderboardUGC(u64 h, u64 u) { return st_userstats_AttachLeaderboardUGC(steam_userstats(), h, u); }
+u64 ISteamUserStats_GetNumberOfCurrentPlayers(void) { return st_userstats_GetNumberOfCurrentPlayers(steam_userstats()); }
+u64 ISteamUserStats_RequestGlobalAchievementPercentages(void) { return st_userstats_RequestGlobalAchievementPercentages(steam_userstats()); }
+i32 ISteamUserStats_GetMostAchievedAchievementInfo(char* n, u32 l, float* p, u8* a) { return st_userstats_GetMostAchievedAchievementInfo(steam_userstats(), n, l, p, a); }
+i32 ISteamUserStats_GetNextMostAchievedAchievementInfo(i32 i, char* n, u32 l, float* p, u8* a) { return st_userstats_GetNextMostAchievedAchievementInfo(steam_userstats(), i, n, l, p, a); }
+int ISteamUserStats_GetAchievementAchievedPercent(const char* n, float* p) { return st_userstats_GetAchievementAchievedPercent(steam_userstats(), n, p); }
+u64 ISteamUserStats_RequestGlobalStats(i32 d) { return st_userstats_RequestGlobalStats(steam_userstats(), d); }
+int ISteamUserStats_GetGlobalStat(const char* n, i64* p) { return st_userstats_GetGlobalStat(steam_userstats(), n, p); }
+int ISteamUserStats_GetGlobalStat_(const char* n, double* p) { return st_userstats_GetGlobalStat_2(steam_userstats(), n, p); }
+i32 ISteamUserStats_GetGlobalStatHistory(const char* n, void* p, u32 c) { return st_userstats_GetGlobalStatHistory(steam_userstats(), n, p, c); }
+i32 ISteamUserStats_GetGlobalStatHistory_(const char* n, void* p, u32 c) { return st_userstats_GetGlobalStatHistory_2(steam_userstats(), n, p, c); }
 const char* ISteamUserStats_GetAchievementDisplayAttribute(const char* ach,
                                                            const char* key) {
   return st_userstats_GetAchievementDisplayAttribute(steam_userstats(), ach,
