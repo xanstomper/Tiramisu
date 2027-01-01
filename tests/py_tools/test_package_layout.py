@@ -8,6 +8,8 @@ dropped must fail here, not as a 0 MB shell on the console.
     python3 -m unittest tests/py_tools/test_package_layout.py
 """
 
+import contextlib
+import io
 import os
 import shutil
 import struct
@@ -172,9 +174,19 @@ class PackageLayoutTest(unittest.TestCase):
                         errors)
 
     def test_cli_exit_codes(self):
-        self.assertEqual(checker.main([self.layout]), 0)
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(checker.main([self.layout]), 0)
+        self.assertIn("OK package layout:", out.getvalue())
         os.remove(os.path.join(self.layout, "tiramisu.exe"))
-        self.assertEqual(checker.main([self.layout]), 6)
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(checker.main([self.layout]), 6)
+        self.assertIn("FAIL package layout: tiramisu.exe is missing",
+                      err.getvalue())
+        self.assertNotIn("FAIL package layout:", out.getvalue())
 
     def test_build_and_pack_use_the_shared_checker(self):
         for script in ("build-host.sh", "pack.sh"):
