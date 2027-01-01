@@ -126,9 +126,7 @@ void GameServer_RunCallbacks(void) { trt_SteamAPI_RunCallbacks(); }
 void* SteamClient_(void) { return steam_client(); }
 
 // ---- ISteamApps ----
-int ISteamApps_BIsSubscribed(void) {
-  return st_apps_BIsSubscribed(steam_apps());
-}
+int ISteamApps_BIsSubscribed(void) { int r = st_apps_BIsSubscribed(steam_apps()); trt_core_log(r ? "steam-door: BIsSubscribed -> 1" : "steam-door: BIsSubscribed -> 0"); return r; }
 int ISteamApps_BIsLowViolence(void) {
   return st_apps_BIsLowViolence(steam_apps());
 }
@@ -144,9 +142,7 @@ const char* ISteamApps_GetCurrentGameLanguage(void) {
 const char* ISteamApps_GetAvailableGameLanguages(void) {
   return st_apps_GetAvailLangs(steam_apps());
 }
-int ISteamApps_BIsSubscribedApp(unsigned int appid) {
-  return st_apps_BIsSubscribedApp(steam_apps(), appid);
-}
+int ISteamApps_BIsSubscribedApp(unsigned int appid) { int r = st_apps_BIsSubscribedApp(steam_apps(), appid); char l[96]; std::snprintf(l,sizeof(l),"steam-door: BIsSubscribedApp(%u) -> %d",appid,r); trt_core_log(l); return r; }
 int ISteamApps_BIsDlcInstalled(unsigned int appid) {
   return st_apps_BIsDlcInstalled(steam_apps(), appid);
 }
@@ -469,7 +465,9 @@ u64 ISteamUser_GetSteamID(void) {
   // vtable function ALSO writes the hidden sret slot and returns the id
   // in RAX; call it directly and return the value.
   u64 tmp = 0;
-  return st_user_GetSteamID(steam_user(), &tmp);
+  u64 r = st_user_GetSteamID(steam_user(), &tmp);
+  char l[96]; std::snprintf(l,sizeof(l),"steam-door: GetSteamID -> %llu",(unsigned long long)r); trt_core_log(l);
+  return r;
 }
 int ISteamUser_GetUserDataFolder(char* buf, int size) {
   return st_user_GetUserDataFolder(steam_user(), buf, size);
@@ -508,9 +506,7 @@ const char* ISteamUtils_GetIPCountry(void) {
 unsigned char ISteamUtils_GetCurrentBatteryPower(void) {
   return st_utils_GetCurrentBatteryPower(steam_utils());
 }
-unsigned int ISteamUtils_GetAppID(void) {
-  return st_utils_GetAppID(steam_utils());
-}
+unsigned int ISteamUtils_GetAppID(void) { unsigned int r = st_utils_GetAppID(steam_utils()); char l[96]; std::snprintf(l,sizeof(l),"steam-door: GetAppID -> %u",r); trt_core_log(l); return r; }
 const char* ISteamUtils_GetSteamUILanguage(void) {
   return st_utils_GetSteamUILanguage(steam_utils());
 }
