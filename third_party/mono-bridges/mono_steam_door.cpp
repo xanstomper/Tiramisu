@@ -265,6 +265,19 @@ void* ISteamClient_GetISteamMusic(int user, int pipe, const char* version) {
   return st_client_GetISteamMusic(steam_client(), pipe, user, version);
 }
 
+// Newer Steamworks.NET interface getters: no bridge backend for these
+// interfaces; return the client object as a non-null placeholder so
+// CSteamAPIContext.Init completes (method calls fail visibly by name).
+void* ISteamClient_GetISteamGameSearch(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamGameSearch placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamParties(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamParties placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamRemotePlay(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamRemotePlay placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamTimeline(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamTimeline placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamInput(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamInput placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamParentalSettings(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamParentalSettings placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamNetworkingMessages(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamNetworkingMessages placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamNetworkingSockets(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamNetworkingSockets placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamNetworkingUtils(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamNetworkingUtils placeholder"); return steam_client(); }
+void* ISteamClient_GetISteamGameCoordinator(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamGameCoordinator placeholder"); return steam_client(); }
 // ---- ISteamController (old Steamworks.NET names for the input API) ----
 int ISteamController_Init(void) {
   // bExplicitlyCallRunFrame=false: the bridge runs its own frame pump.
@@ -1338,4 +1351,14 @@ uintptr_t SteamAPI_ISteamVideo_GetOPFStringForApp(void* self, uintptr_t a, uintp
 uintptr_t SteamAPI_ISteamVideo_GetVideoURL(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamVideo_GetVideoURL)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamVideo_IsBroadcasting(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamVideo_IsBroadcasting)(a, b, c, d, e, f); }
 
+uintptr_t SteamAPI_ISteamClient_GetISteamGameSearch(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamGameSearch)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamParties(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamParties)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamRemotePlay(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamRemotePlay)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamTimeline(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamTimeline)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamInput(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamInput)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamParentalSettings(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamParentalSettings)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamNetworkingMessages(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamNetworkingMessages)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamNetworkingSockets(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamNetworkingSockets)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamNetworkingUtils(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamNetworkingUtils)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamClient_GetISteamGameCoordinator(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamGameCoordinator)(a, b, c, d, e, f); }
 }  // extern "C"

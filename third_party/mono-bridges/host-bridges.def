@@ -1467,6 +1467,26 @@ EXPORTS
   SteamAPI_GetHSteamPipe=GetHSteamPipe_
   SteamAPI_GetHSteamUser=GetHSteamUser_
   SteamInternal_CreateInterface=SteamInternal_CreateInterface_
+  ISteamClient_GetISteamGameSearch
+  SteamAPI_ISteamClient_GetISteamGameSearch
+  ISteamClient_GetISteamParties
+  SteamAPI_ISteamClient_GetISteamParties
+  ISteamClient_GetISteamRemotePlay
+  SteamAPI_ISteamClient_GetISteamRemotePlay
+  ISteamClient_GetISteamTimeline
+  SteamAPI_ISteamClient_GetISteamTimeline
+  ISteamClient_GetISteamInput
+  SteamAPI_ISteamClient_GetISteamInput
+  ISteamClient_GetISteamParentalSettings
+  SteamAPI_ISteamClient_GetISteamParentalSettings
+  ISteamClient_GetISteamNetworkingMessages
+  SteamAPI_ISteamClient_GetISteamNetworkingMessages
+  ISteamClient_GetISteamNetworkingSockets
+  SteamAPI_ISteamClient_GetISteamNetworkingSockets
+  ISteamClient_GetISteamNetworkingUtils
+  SteamAPI_ISteamClient_GetISteamNetworkingUtils
+  ISteamClient_GetISteamGameCoordinator
+  SteamAPI_ISteamClient_GetISteamGameCoordinator
   SteamAPI_ISteamAppList_GetAppBuildId
   SteamAPI_ISteamAppList_GetAppInstallDir
   SteamAPI_ISteamAppList_GetAppName
