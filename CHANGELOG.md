@@ -19,6 +19,15 @@
 - **Docs:** added the 2026-12-30 entry to `docs/work-log.md` and
   corrected the README/known-issues claims that still described Celeste as
   playable on 0.2.71.0.
+- **advapi32 CryptoAPI (Unity Mono):** added the missing
+  `CryptSetKeyParam`/`CryptGetKeyParam` exports (KP_IV, KP_MODE, KP_ALGID,
+  KP_BLOCKLEN, KP_KEYLEN/effective key length) and kept legacy AES keys
+  usable off-Windows with an in-bridge AES-CBC path. Importing a
+  `PLAINTEXTKEYBLOB`, setting the IV and calling `CryptEncrypt`/`CryptDecrypt`
+  now follows the NIST SP 800-38A AES-256-CBC vector instead of falling through
+  to the OS, which is the call shape in the ULTRAKILL/Muck exit-127 telemetry
+  rows. Offline regression test covers the vector, PKCS#7 padding and
+  honest-failure paths; no Xbox hardware claim.
 - **Internal storage installs (issue #28):** LAN uploads, Device Portal ZIP
   imports, direct URL downloads and USB copies now all use the selected
   internal games root (D: Dev Drive when available, else LocalState/U:) and
