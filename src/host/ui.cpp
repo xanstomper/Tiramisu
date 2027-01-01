@@ -882,8 +882,9 @@ void draw_clipped_cover(ID2D1Bitmap* bmp, float x, float y, float w, float h, fl
   if (fit) {
     const auto box = fit_cover(w, h, bs.width, bs.height);
     if (box.x > .5f || box.y > .5f) {
-      g_ctx->DrawBitmap(bmp, &dst, 1, D2D1_INTERPOLATION_MODE_LINEAR, &src);
-      g_ctx->FillRectangle(&dst, g_br_shadow);
+      // Plain dark side bars. Drawing the same art again, cropped to fill
+      // and darkened, showed a second offset copy beside the fitted image.
+      g_ctx->FillRectangle(&dst, g_br_ink);
     }
     dst = {x + box.x, y + box.y, x + box.x + box.w, y + box.y + box.h};
     src = {0, 0, bs.width, bs.height};

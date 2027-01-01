@@ -1,6 +1,7 @@
 // tiramisu/src/host/cover_art.cpp
 // Automatic local + Steam CDN game cover art loader (premultiplied BGRA for D2D).
 #include "cover_art.h"
+#include "ui_controller.h"
 #include "host_log.h"
 #include "vendor/stb_image.h"
 
@@ -301,6 +302,18 @@ bool try_load_local_cover(const std::string& game_name,
   return false;
 }
 
+// True when the cached card for this title is a legacy 616x353 Steam capsule
+// stored in the covers cache (not art the user placed in the game folder).
+bool cached_cover_is_legacy_capsule(const std::string& game_name) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  auto it = g_cache.find(lower_key(game_name));
+  if (it == g_cache.end() || g_covers_dir.empty()) return false;
+  if (!cover_art_is_legacy_capsule_card(it->second.w, it->second.h)) return false;
+  const std::string& path = it->second.disk_path;
+  return path.size() > g_covers_dir.size() &&
+         path.compare(0, g_covers_dir.size(), g_covers_dir) == 0;
+}
+
 bool try_load_local_hero(const std::string& game_name,
                          const std::string& game_dir) {
   std::string covers_dir;
@@ -499,8 +512,16 @@ void cover_worker_loop() {
       continue;
     }
 
-    const bool have_cover = try_load_local_cover(job.game_name, job.game_dir);
+    bool have_cover = try_load_local_cover(job.game_name, job.game_dir);
     const bool have_hero = try_load_local_hero(job.game_name, job.game_dir);
+    if (have_cover && cached_cover_is_legacy_capsule(job.game_name)) {
+      have_cover = false;
+      char msg[192];
+      snprintf(msg, sizeof(msg),
+               "cover_art: refreshing legacy 616x353 capsule card for %s",
+               job.game_name.c_str());
+      log_line(msg);
+    }
     if (have_cover && have_hero) continue;
 
     // Resolve Steam AppID (ignore 0 and Spacewar 480 placeholder)
@@ -762,7 +783,10 @@ void cover_art_request(const std::string& game_name,
   // Fast synchronous disk check for both card & HD hero
   const bool local_cov = try_load_local_cover(game_name, game_dir);
   const bool local_hero = try_load_local_hero(game_name, game_dir);
-  if (local_cov && local_hero) return;
+  // A legacy 616x353 capsule left in the covers cache by older builds is
+  // shown right away, but the worker still refreshes it from the header.
+  if (local_cov && local_hero && !cached_cover_is_legacy_capsule(game_name))
+    return;
 
   {
     std::lock_guard<std::mutex> lk(g_mu);

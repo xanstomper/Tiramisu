@@ -104,6 +104,15 @@ constexpr cover_fit fit_cover(float w, float h, float image_w, float image_h) {
   return {(w - fw) * .5f, (h - fh) * .5f, fw, fh};
 }
 
+// Steam's 616x353 "main capsule" was the preferred library-card download
+// before the shelf switched to the 460x215 header. A cache file of exactly
+// that size left in the covers directory is such a legacy download: on the
+// wide shelf tile it is pillarboxed, and the old fit path drew darkened
+// copies of the art in the side bars. Header art (460x215) fills the tile.
+constexpr bool cover_art_is_legacy_capsule_card(unsigned w, unsigned h) {
+  return w == 616 && h == 353;
+}
+
 // A vertical mod list never inherits root-grid navigation.
 inline int tool_neighbor(int index, int count, bool grid, int dx, int dy) {
   const int cols = grid ? tool_columns : 1;

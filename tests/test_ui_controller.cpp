@@ -521,7 +521,26 @@ static void test_dashboard_art_limits() {
   }
 }
 
+static void test_legacy_capsule_card_detection() {
+  CHECK(cover_art_is_legacy_capsule_card(616, 353),
+        "a 616x353 Steam main capsule cached as a card is legacy");
+  CHECK(!cover_art_is_legacy_capsule_card(460, 215),
+        "the 460x215 header is the current card art");
+  CHECK(!cover_art_is_legacy_capsule_card(300, 450),
+        "a 600x900 portrait is not a legacy card");
+  CHECK(!cover_art_is_legacy_capsule_card(1232, 706),
+        "a larger image with the capsule aspect is left alone");
+  CHECK(!cover_art_is_legacy_capsule_card(0, 0), "empty dimensions are not legacy");
+  // The shelf tile is about 2.14:1 like the header; the capsule is 1.745:1
+  // and is pillarboxed, which is where the duplicated side bars showed.
+  const auto capsule = fit_cover(432, 202, 616, 353);
+  const auto header = fit_cover(432, 202, 460, 215);
+  CHECK(capsule.x > 30.f, "legacy capsule is pillarboxed on the shelf tile");
+  CHECK(header.x < 1.f && header.y < 1.f, "header art fills the shelf tile");
+}
+
 int main() {
+  test_legacy_capsule_card_detection();
   test_audio_tool();
   test_appearance_pages();
   test_dashboard_art_limits();
