@@ -2,6 +2,18 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Bink 2 (`bridge_bink.cpp`):** restored `BinkGetRealtime` to RAD's declared
+  3-arg `BinkGetRealtime(HBINK, BINKREALTIME*, U32 frames)` ABI (retail x86
+  `_BinkGetRealtime@12`, x64 undecorated; `@8` kept as a legacy 2-arg alias)
+  and restored the PE32 x86 arity table to 3. `BINKREALTIME` reports the
+  requested sample window (`0` = whole movie, clamped to a parsed Bink 1
+  movie's frame count) with non-zero `FrameRate`/`FrameRateDiv`, the configured
+  IO buffer size, and the movie's average byte rate. `BinkGetFrameBuffersInfo`
+  was already implemented on master and its 216-byte x64 `BINKFRAMEBUFFERS`
+  contract is covered alongside `BinkGetRealtime` in `tests/test_bink_gap.cpp`,
+  `tests/test_bink_audit.cpp`, and the middleware bridge tests. Frame decoding
+  remains named-silent.
+
 - **Kernel32 / W^X JIT write-back demotion:** added thread-safe, 4 KB
   page-granular RX -> RW demotion on write faults (`trt_va_try_demote_rw_at`)
   for pages originally requested as RWX (`PAGE_EXECUTE_READWRITE` /

@@ -91,8 +91,8 @@ int TRT_GUEST_ABI bink_BinkSetSpeakerVolumes(void* bnk, int track, int* vols,
 int TRT_GUEST_ABI bink_BinkGetVideoInfo(void* bnk, void* info);
 int TRT_GUEST_ABI bink_BinkGetAudioInfo(void* bnk, void* info);
 int TRT_GUEST_ABI bink_BinkGetSummary(void* bnk, void* summary);
-unsigned int TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt);
-int TRT_GUEST_ABI bink_BinkGetFrameBuffersInfo(void* bnk, void* fb_set);
+void TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt, unsigned frames);
+void TRT_GUEST_ABI bink_BinkGetFrameBuffersInfo(void* bnk, void* fb_set);
 int TRT_GUEST_ABI bink_BinkCopyToBuffer(void* bnk, void* buf, int pitch,
                                        int desth, int destx, int desty,
                                        unsigned flags);
@@ -308,22 +308,24 @@ int main() {
   printf("INFO BinkGetSummary rc=%d zeroed=%d\n", rsm,
          summ[0] == 0 && summ[95] == 0);
 
-  // Named-silent: frame decode / frame-buffer info / realtime. Informational only.
+  // Frame decode stays honest named-silent black; the frame-buffer layout and
+  // realtime structs are real and must fit their exact 216/56-byte SDK sizes.
   unsigned char cb[64];
   memset(cb, 0xAA, sizeof(cb));
   int rcb = bink_BinkCopyToBuffer(hg, cb, 16, 4, 0, 0, 0);
-  printf("INFO named-silent BinkCopyToBuffer rc=%d zeroed=%d (no decode claimed)\n", rcb,
+  printf("INFO BinkCopyToBuffer rc=%d zeroed=%d (no decode claimed)\n", rcb,
          cb[0] == 0 && cb[63] == 0);
-  unsigned char fbi[128];
+  unsigned char fbi[216];
   memset(fbi, 0xAA, sizeof(fbi));
-  int rfbi = bink_BinkGetFrameBuffersInfo(hg, fbi);
-  printf("INFO named-silent BinkGetFrameBuffersInfo rc=%d zeroed=%d\n", rfbi,
-         fbi[0] == 0 && fbi[127] == 0);
-  unsigned char rt[64];
+  bink_BinkGetFrameBuffersInfo(hg, fbi);
+  unsigned fb_total = 0;
+  memcpy(&fb_total, fbi, sizeof(fb_total));
+  CHECK(fb_total == 2, "BinkGetFrameBuffersInfo fills the 216-byte set (2 frames)");
+  unsigned rt[14];
   memset(rt, 0xAA, sizeof(rt));
-  unsigned rrt = bink_BinkGetRealtime(hg, rt);
-  printf("INFO named-silent BinkGetRealtime rc=%u zeroed=%d\n", rrt,
-         rt[0] == 0 && rt[63] == 0);
+  bink_BinkGetRealtime(hg, rt, 2);
+  CHECK(rt[0] == 1 && rt[1] == 30000 && rt[2] == 1001 && rt[3] == 2,
+        "BinkGetRealtime fills the 56-byte struct from the header");
 
   bink_BinkClose(hg);
   remove(a_path);

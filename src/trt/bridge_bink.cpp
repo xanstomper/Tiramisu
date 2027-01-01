@@ -137,7 +137,7 @@ struct BinkInstance {
   // frame pacing: the wall-clock instant the current frame stops being the
   // one on screen (steady_clock nanoseconds). Zero means "no pacing yet".
   unsigned long long next_frame_ns;
-  unsigned int last_realtime_frame;  // FrameNum at last BinkGetRealtime
+  unsigned int last_realtime_frame;  // FrameNum at last legacy @_BinkGetRealtime@8 call
 };
 
 constexpr unsigned int k_bink_magic = 0x42494E4Bu;  // 'BINK'
@@ -522,37 +522,26 @@ struct BinkRealtime {
 };
 static_assert(sizeof(BinkRealtime) == 56, "BINKREALTIME is 14 U32s");
 
-// void BinkGetRealtime(HBINK bink, BINKREALTIME* run): fills the playback
-// telemetry for the frames played since the last BinkGetRealtime call (the
-// SDK's sample period; the old 3-arg shape invented a frames parameter the
-// real export does not take, so a PE32 title's stack was popped 4 bytes too
-// far). Everything the bridge can know is answered from the handle: the
-// current frame, the header's raw fps pair, the nominal duration of the
-// sample at that rate, the IO buffer size the title configured and the
-// movie's average byte rate (file size over its duration). The decode, read
-// and blit timers stay 0: this bridge decodes nothing, so it spent no time
-// there, and inventing timings would be a lie a profiler would act on.
-void TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt) {
-  if (!rt) return;
+static void bink_fill_realtime(const BinkInstance* inst, void* rt,
+                               unsigned int sample) {
   BinkRealtime out = {};
-  if (auto* inst = as_bink(bnk)) {
+  if (inst) {
     const unsigned int rate = inst->hdr.FrameRate ? inst->hdr.FrameRate : 30u;
     const unsigned int div = inst->hdr.FrameRateDiv ? inst->hdr.FrameRateDiv : 1u;
     const unsigned int movie_frames = inst->hdr.Frames ? inst->hdr.Frames : 1u;
-    unsigned int sample = inst->hdr.FrameNum > inst->last_realtime_frame
-                              ? inst->hdr.FrameNum - inst->last_realtime_frame
-                              : 0u;
-    inst->last_realtime_frame = inst->hdr.FrameNum;
+    // A Bink 1 header carries a real frame count; Bink 2 leaves Frames at the
+    // one-frame placeholder until a decoder walks the frame table.
+    const bool have_frame_count = inst->hdr.BinkType == 1;
     out.FrameNum = inst->hdr.FrameNum;
-    out.FrameRate = inst->hdr.FrameRate;
-    out.FrameRateDiv = inst->hdr.FrameRateDiv;
+    out.FrameRate = rate;
+    out.FrameRateDiv = div;
     out.Frames = sample;
     const unsigned long long ms =
         static_cast<unsigned long long>(sample) * 1000ull * div / rate;
     out.FramesTime = ms > 0xFFFFFFFFull ? 0xFFFFFFFFu
                                         : static_cast<unsigned int>(ms);
     out.ReadBufferSize = inst->io_size ? inst->io_size : g_bink_io_size;
-    if (inst->file_size) {
+    if (have_frame_count && inst->file_size) {
       const unsigned long long bps = inst->file_size * rate /
                                      (static_cast<unsigned long long>(movie_frames) * div);
       out.FramesDataRate = bps > 0xFFFFFFFFull ? 0xFFFFFFFFu
@@ -560,6 +549,53 @@ void TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt) {
     }
   }
   memcpy(rt, &out, sizeof(out));
+}
+
+// void BinkGetRealtime(HBINK bink, BINKREALTIME* run, U32 frames): fills the
+// playback telemetry for a sample period of 'frames' frames (0 = the whole
+// movie). RAD's bink.h declares this 3-arg shape for both Bink 1 and Bink 2
+// (BinkGetRealtime(HBINK, BINKREALTIME*, U32 frames)); the retail x86 export
+// is decorated for it (_BinkGetRealtime@12), while bink2w64 exports the
+// undecorated name. Everything the bridge can know is answered from the
+// handle: the current frame, the header's raw fps pair, the nominal duration
+// of the sample at that rate, the IO buffer size the title configured and the
+// movie's average byte rate (file size over its duration). The decode, read
+// and blit timers stay 0: this bridge decodes nothing, so it spent no time
+// there, and inventing timings would be a lie a profiler would act on.
+void TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt, unsigned frames) {
+  if (!rt) return;
+  BinkInstance* inst = as_bink(bnk);
+  unsigned int sample = 0;
+  if (inst) {
+    const bool have_frame_count = inst->hdr.BinkType == 1;
+    unsigned int movie_frames = 1;
+    if (have_frame_count)
+      movie_frames = inst->hdr.Frames ? inst->hdr.Frames : 1u;
+    else if (frames)
+      movie_frames = frames;
+    sample = frames ? frames : movie_frames;
+    if (have_frame_count && sample > movie_frames) sample = movie_frames;
+    inst->last_realtime_frame = inst->hdr.FrameNum;
+  }
+  bink_fill_realtime(inst, rt, sample);
+}
+
+// Legacy two-argument spelling registered only for callers importing the old
+// decorated _BinkGetRealtime@8 name: sample the frames played since the last
+// call. It is an alias, not the SDK shape the shipped Bink 2 DLLs export.
+void TRT_GUEST_ABI bink_BinkGetRealtime2(void* bnk, void* rt) {
+  if (!rt) return;
+  BinkInstance* inst = as_bink(bnk);
+  unsigned int sample = 0;
+  if (inst) {
+    const unsigned int movie_frames = inst->hdr.Frames ? inst->hdr.Frames : 1u;
+    sample = inst->hdr.FrameNum > inst->last_realtime_frame
+                 ? inst->hdr.FrameNum - inst->last_realtime_frame
+                 : 0u;
+    if (sample > movie_frames) sample = movie_frames;
+    inst->last_realtime_frame = inst->hdr.FrameNum;
+  }
+  bink_fill_realtime(inst, rt, sample);
 }
 
 int TRT_GUEST_ABI bink_BinkGoto(void* bnk, unsigned frame, int flags) {
@@ -1010,7 +1046,8 @@ extern "C" int trt_bridge_register_bink(void) {
       {"_BinkShouldSkip@4", (void*)&bink_BinkShouldSkip},
       {"_BinkGetVideoInfo@8", (void*)&bink_BinkGetVideoInfo},
       {"_BinkGetAudioInfo@8", (void*)&bink_BinkGetAudioInfo},
-      {"_BinkGetRealtime@8", (void*)&bink_BinkGetRealtime},
+      {"_BinkGetRealtime@12", (void*)&bink_BinkGetRealtime},
+      {"_BinkGetRealtime@8", (void*)&bink_BinkGetRealtime2},
       {"_BinkGoto@12", (void*)&bink_BinkGoto},
       {"_BinkGetSummary@8", (void*)&bink_BinkGetSummary},
       {"_BinkRegisterFrameBuffers@8", (void*)&bink_BinkRegisterFrameBuffers},

@@ -245,7 +245,7 @@ int TRT_GUEST_ABI miles_AIL_set_error(const char* msg);
 const char* TRT_GUEST_ABI bink_BinkGetError(void);
 int TRT_GUEST_ABI bink_BinkGetRects(void* bnk, unsigned flags);
 unsigned TRT_GUEST_ABI bink_BinkGetKeyFrame(void* bnk, unsigned frame, int flags);
-void TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt);
+void TRT_GUEST_ABI bink_BinkGetRealtime(void* bnk, void* rt, unsigned frames);
 
 int TRT_GUEST_ABI cri_CriAtom_Initialize(const void* config);
 int TRT_GUEST_ABI cri_CriAtom_Finalize(void);
@@ -819,20 +819,25 @@ int main() {
             bink_BinkGetKeyFrame(bnk_err, 1, 0) == 1 &&
             bink_BinkGetKeyFrame(nullptr, 10, 0) == 0,
         "BinkGetKeyFrame(bnk, frame, flags) answers frame 1, 0 for frame 0/null");
-  // BinkGetRealtime is 2-arg: sample = frames since the last call.
+  // BinkGetRealtime is the SDK's 3-arg shape; an unreadable handle keeps the
+  // bridge's one-frame placeholder and honours a requested sample window.
   {
     unsigned rt[14];
     memset(rt, 0xAA, sizeof(rt));
-    bink_BinkGetRealtime(bnk_err, rt);
-    CHECK(rt[0] == 1 && rt[3] == 1,
-          "BinkGetRealtime first sample covers frame 1");
-    bink_BinkGetRealtime(bnk_err, rt);
-    CHECK(rt[3] == 0, "BinkGetRealtime with no new frames samples 0");
+    bink_BinkGetRealtime(bnk_err, rt, 4);
+    CHECK(rt[0] == 1 && rt[1] == 30 && rt[2] == 1 && rt[3] == 4,
+          "BinkGetRealtime(bnk, run, 4) reports frame 1 and a 4-frame sample");
+    bink_BinkGetRealtime(bnk_err, rt, 0);
+    CHECK(rt[3] == 1, "BinkGetRealtime(bnk, run, 0) samples the whole movie");
   }
   CHECK(bink_BinkClose(bnk_err) == 0, "BinkClose releases the error handle");
   // Decorated stdcall spellings bind on the 32-bit DLLs (no name
   // normalization in the resolver, so these are registered explicitly).
+  // Retail Bink exports the 3-arg _BinkGetRealtime@12; @8 stays resolvable as
+  // a legacy 2-arg alias.
   CHECK(trt_resolve_module(nullptr, "binkw32.dll", "_BinkOpen@8", 0) != nullptr &&
+            trt_resolve_module(nullptr, "bink2w32.dll", "_BinkGetRealtime@12", 0) !=
+                nullptr &&
             trt_resolve_module(nullptr, "bink2w32.dll", "_BinkGetRealtime@8", 0) !=
                 nullptr &&
             trt_resolve_module(nullptr, "binkw32.dll", "_BinkGetError@0", 0) !=

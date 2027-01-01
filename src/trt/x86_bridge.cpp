@@ -3543,7 +3543,7 @@ static int lookup_arg_count(const char* module, const char* symbol) {
         {"bink","BinkCopyToBuffer",7},{"bink","BinkDoFrame",1},
         {"bink","BinkFreeFrameBuffers",1},{"bink","BinkGetAudioInfo",2},
         {"bink","BinkGetError",0},{"bink","BinkGetFrameNum",1},
-        {"bink","BinkGetKeyFrame",3},{"bink","BinkGetRealtime",2},
+        {"bink","BinkGetKeyFrame",3},{"bink","BinkGetRealtime",3},
         {"bink","BinkGetRects",2},{"bink","BinkGetSummary",2},
         {"bink","BinkGetVideoInfo",2},{"bink","BinkGoto",3},
         {"bink","BinkNextFrame",1},{"bink","BinkOpen",2},

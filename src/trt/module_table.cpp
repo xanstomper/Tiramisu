@@ -744,6 +744,7 @@ const impl_override k_impl_classes[] = {
     {"bink2w64.dll", "_BinkWaitStopAsyncThread@4", TRT_IMPL_REAL},
     {"bink2w64.dll", "_BinkDoFrameAsyncMulti@12", TRT_IMPL_REAL},
     {"bink2w64.dll", "_BinkDoFrameAsyncWait@8", TRT_IMPL_REAL},
+    {"bink2w64.dll", "_BinkGetRealtime@12", TRT_IMPL_REAL},
     {"bink2w64.dll", "_BinkGetRealtime@8", TRT_IMPL_REAL},
     {"bink2w64.dll", "_BinkGetFrameBuffersInfo@8", TRT_IMPL_REAL},
     {"bink2w64.dll", "_BinkGetError@0", TRT_IMPL_REAL},
