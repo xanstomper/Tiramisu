@@ -3539,4 +3539,61 @@ int trt_bridge_register_gdiplus(void) {
   return 0;
 }
 
+// uxtheme flat exports for managed WinForms P/Invoke (classic, unthemed).
+int TRT_GUEST_ABI uxtheme_IsAppThemed(void) { return 0; }
+int TRT_GUEST_ABI uxtheme_IsThemeActive(void) { return 0; }
+void* TRT_GUEST_ABI uxtheme_OpenThemeData(void*, const u16*) { return nullptr; }
+void* TRT_GUEST_ABI uxtheme_OpenThemeDataEx(void*, const u16*, u32) { return nullptr; }
+i32 TRT_GUEST_ABI uxtheme_CloseThemeData(void*) { return 0; }
+i32 TRT_GUEST_ABI uxtheme_DrawThemeBackground(void*, void*, int, int, const void*, const void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_DrawThemeText(void*, void*, int, int, const u16*, int, u32, u32, const void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeColor(void*, int, int, int, u32* c) { if (c) *c = 0; return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeInt(void*, int, int, int, int* v) { if (v) *v = 0; return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeBool(void*, int, int, int, int* v) { if (v) *v = 0; return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeMargins(void*, void*, int, int, int, const void*, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemePartSize(void*, void*, int, int, const void*, int, void*) { return (i32)0x80004001u; }
+u32 TRT_GUEST_ABI uxtheme_GetThemeSysColor(void*, int) { return 0; }
+int TRT_GUEST_ABI uxtheme_IsThemePartDefined(void*, int, int) { return 0; }
+int TRT_GUEST_ABI uxtheme_IsThemeBackgroundPartiallyTransparent(void*, int, int) { return 0; }
+i32 TRT_GUEST_ABI uxtheme_EnableThemeDialogTexture(void*, u32) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_SetWindowTheme(void*, const u16*, const u16*) { return (i32)0x80004001u; }
+void TRT_GUEST_ABI uxtheme_SetThemeAppProperties(u32) {}
+u32 TRT_GUEST_ABI uxtheme_GetThemeAppProperties(void) { return 3; }
+i32 TRT_GUEST_ABI uxtheme_GetCurrentThemeName(u16*, int, u16*, int, u16*, int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_DrawThemeEdge(void*, void*, int, int, const void*, u32, u32, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeBackgroundContentRect(void*, void*, int, int, const void*, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeBackgroundExtent(void*, void*, int, int, const void*, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeTextExtent(void*, void*, int, int, const u16*, int, u32, const void*, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeTextMetrics(void*, void*, int, int, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeFont(void*, void*, int, int, int, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeString(void*, int, int, int, u16*, int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeEnumValue(void*, int, int, int, int* v) { if (v) *v = 0; return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemePosition(void*, int, int, int, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeRect(void*, int, int, int, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeStream(void*, int, int, int, void**, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeFilename(void*, int, int, int, u16*, int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeSysBool(void*, int) { return 0; }
+u32 TRT_GUEST_ABI uxtheme_GetThemeSysColorBrush(void*, int) { return 0; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeSysFont(void*, int, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeSysInt(void*, int, int* v) { if (v) *v = 0; return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeSysSize(void*, int) { return 0; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeSysString(void*, int, u16*, int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_DrawThemeIcon(void*, void*, int, int, const void*, void*, int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_HitTestThemeBackground(void*, void*, int, int, u32, const void*, void*, int, int, int* v) { if (v) *v = 0; return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_DrawThemeParentBackground(void*, void*, void*) { return (i32)0x80004001u; }
+int TRT_GUEST_ABI uxtheme_IsThemeDialogTextureEnabled(void*) { return 0; }
+i32 TRT_GUEST_ABI uxtheme_EnableTheming(int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_BufferedPaintInit(void) { return 0; }
+i32 TRT_GUEST_ABI uxtheme_BufferedPaintUnInit(void) { return 0; }
+void* TRT_GUEST_ABI uxtheme_BeginBufferedPaint(void*, const void*, int, void*, void**) { return nullptr; }
+i32 TRT_GUEST_ABI uxtheme_EndBufferedPaint(void*, int) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_BufferedPaintClear(void*, const void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_BufferedPaintSetAlpha(void*, const void*, unsigned char) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetBufferedPaintBits(void*, void**, int* v) { if (v) *v = 0; return (i32)0x80004001u; }
+void* TRT_GUEST_ABI uxtheme_GetBufferedPaintDC(void*) { return nullptr; }
+void* TRT_GUEST_ABI uxtheme_GetBufferedPaintTargetDC(void*) { return nullptr; }
+i32 TRT_GUEST_ABI uxtheme_GetBufferedPaintTargetRect(void*, void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_DrawThemeTextEx(void*, void*, int, int, const u16*, int, u32, void*, const void*) { return (i32)0x80004001u; }
+i32 TRT_GUEST_ABI uxtheme_GetThemeTransitionDuration(void*, int, int, int, int, u32* v) { if (v) *v = 0; return (i32)0x80004001u; }
+
 }  // extern "C"
