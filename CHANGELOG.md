@@ -163,6 +163,21 @@
   CSteamworks door (`tests/probe_steamworks.cs`, section 46b). Console
   XACT output with Terraria's real content remains
   console-verification-pending.
+- **Steamworks.NET flat C API (P0, issue #32):** complete the versioned
+  accessor surface CSteamworks.dll imports. `SteamAPI_SteamUser_v022`,
+  `SteamAPI_SteamFriends_v016`, `SteamAPI_SteamRemoteStorage_v015`,
+  `SteamAPI_SteamInput_v003/004`, `SteamAPI_SteamNetworkingSockets_SteamAPI_v008..v011`,
+  `SteamAPI_SteamNetworkingUtils_SteamAPI_v003`, and the matching game-server
+  networking names now resolve to the layout-correct interface instead of being
+  missing (a missing accessor is a null call that faults inside CSteamworks.dll,
+  reported as `0xC0000005 at CSteamworks.dll+0xa380`). `SteamInput_v005` is
+  corrected from the legacy controller layout to the SteamInput006 layout it
+  actually uses. `SteamAPI_Init/InitEx/InitFlat` now resolve and publish the
+  AppID from `SteamAppId`/`SteamGameId` or `steam_appid.txt` (game dir, exe dir,
+  then cwd) before guest entry, so non-DRM Steamworks.NET titles get a real
+  AppID and Spacewar's 480 placeholder is never adopted. New offline test
+  `tests/test_steam_flat_api.cpp` proves all 54 checks. SteamStub DRM is still
+  never circumvented: the log keeps naming it as an auth-only refusal.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and calls the shared `tools/check_mono_layout.sh`, which requires

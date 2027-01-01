@@ -661,6 +661,16 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_steam_stats_cloud"
 "$out/test_steam_stats_cloud"
 
+# --- 11f. Steamworks.NET flat C API: versioned accessors + AppID -----------
+# Every SteamAPI_Steam*_v0XX accessor a CSteamworks.dll build may import
+# resolves to the layout-correct interface (issue #32: a missing accessor is
+# a null call -> 0xC0000005). AppID comes from SteamAppId/SteamGameId or
+# steam_appid.txt before entry, never from a Spacewar placeholder.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_steam_flat_api.cpp "$out/libtrt.a" \
+  -o "$out/test_steam_flat_api"
+"$out/test_steam_flat_api"
+
 # --- 12. winmm timing: the clock games schedule their frames on -------------
 rm -f "$out/winmm.lib"
 "$LLD_LINK" /lib /def:src/guest/winmm.def /out:"$out/winmm.lib" /machine:x64 /noentry
