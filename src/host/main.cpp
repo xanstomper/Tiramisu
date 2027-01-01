@@ -2923,7 +2923,23 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
     checkpoint_phase(longan::launch_phase::managed_runtime);
     longan::telemetry_perf_mark_phase(longan::perf_phase::load);
     longan::launch_stage_set(longan::launch_stage::starting);
+    // One managed run per process is the Mono contract (mono_host.cpp):
+    // a second trt_mono_run after mono_jit_cleanup heap-corrupts the
+    // whole app (Terraria relaunch, 0xc0000374). Fail visibly instead.
+    static bool managed_run_done = false;
+    if (managed_run_done) {
+      longan::log_line(
+          "trt: managed runtime already used in this process; "
+          "restart Tiramisu to launch another managed game");
+      r.map_rc = TRT_ERR_FNA3D;
+      strncpy(r.detail,
+              "managed runtime already used; restart Tiramisu",
+              sizeof(r.detail) - 1);
+      return r;
+    }
+    managed_run_done = true;
     r.map_rc = trt_mono_run(&mcfg, nullptr, 0, nullptr);
+    trt_fna3d_detach();
     if (r.map_rc != TRT_OK) {
       strncpy(r.detail, trt_mono_last_error(), sizeof(r.detail) - 1);
     }

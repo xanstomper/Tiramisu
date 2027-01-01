@@ -1087,6 +1087,47 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
                   exec_rc);
     mono_log(line);
   }
+  // Surface game-dir diagnostics (mono-stderr.log / client-crashlog.txt)
+  // into tiramisu.log: titles that swallow their startup exception and
+  // return 0 (Terraria) otherwise leave no retrievable evidence, since
+  // the game dir is not reachable through Device Portal.
+  {
+    const char* slash = nullptr;
+    for (const char* q = cfg->exe_path; *q; ++q)
+      if (*q == 47 || *q == 92) slash = q;
+    const char* names[2] = {"mono-stderr.log", "client-crashlog.txt"};
+    for (const char* nm : names) {
+      char path[1300];
+      if (slash) {
+        const size_t n = (size_t)(slash - cfg->exe_path);
+        std::snprintf(path, sizeof(path), "%.*s\%s", (int)n,
+                      cfg->exe_path, nm);
+      } else {
+        std::snprintf(path, sizeof(path), "%s", nm);
+      }
+      std::FILE* f = std::fopen(path, "rb");
+      if (!f) continue;
+      std::fseek(f, 0, SEEK_END);
+      long sz = std::ftell(f);
+      long start = sz > 4096 ? sz - 4096 : 0;
+      std::fseek(f, start, SEEK_SET);
+      char buf[4097];
+      size_t got = std::fread(buf, 1, 4096, f);
+      std::fclose(f);
+      buf[got] = 0;
+      char hdr[160];
+      std::snprintf(hdr, sizeof(hdr), "game-diag %s (%ld bytes, tail):", nm, sz);
+      mono_log(hdr);
+      char* line = buf;
+      for (size_t i = 0; i <= got; ++i) {
+        if (buf[i] == 10 || buf[i] == 0) {
+          buf[i] = 0;
+          if (*line) mono_log(line);
+          line = buf + i + 1;
+        }
+      }
+    }
+  }
   mono_jit_cleanup(domain);
   return TRT_OK;
 }
