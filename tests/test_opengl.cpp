@@ -1534,6 +1534,346 @@ int main(int argc, char** argv) {
               "glReadPixels zero-width is a silent no-op");
       }
     }
+    // GLEW 2.1 + Cocos2d-x startup path: the extension string GLEW parses,
+    // every core/ARB/EXT name its loader probes, and the real FBO/VBO/shader
+    // path the renderer uses (offsets, aliases, completeness).
+    {
+      using p_getstr = const u8*(TRT_GUEST_ABI*)(u32);
+      using p_getstr_i = const u8*(TRT_GUEST_ABI*)(u32, u32);
+      using p_geterr = u32(TRT_GUEST_ABI*)();
+      using p_getint = void(TRT_GUEST_ABI*)(u32, int*);
+      auto get_str = (p_getstr)resolve_gl("opengl32.dll", "glGetString");
+      auto get_str_i = (p_getstr_i)gpa("glGetStringi");
+      auto get_int = (p_getint)resolve_gl("opengl32.dll", "glGetIntegerv");
+      auto get_err = (p_geterr)resolve_gl("opengl32.dll", "glGetError");
+      CHECK(get_str && get_str_i && get_int && get_err,
+            "GLEW/Cocos2d-x extension query procs resolve");
+      const u8* exts = get_str ? get_str(0x1F03u) : nullptr;
+      const char* required_exts[] = {
+          "GL_EXT_framebuffer_object", "GL_ARB_vertex_buffer_object",
+          "GL_ARB_shader_objects", "GL_ARB_multitexture",
+          "GL_ARB_texture_non_power_of_two", "GL_EXT_framebuffer_blit",
+      };
+      for (const char* e : required_exts) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "GL_EXTENSIONS advertises %s", e);
+        CHECK(exts && strstr((const char*)exts, e) != nullptr, msg);
+      }
+      int n_ext = 0;
+      if (get_int) get_int(0x821Du /*GL_NUM_EXTENSIONS*/, &n_ext);
+      bool enumerated = n_ext > 0;
+      for (int i = 0; i < n_ext; ++i) {
+        const u8* e = get_str_i ? get_str_i(0x1F03u, (u32)i) : nullptr;
+        if (!e || !*e) enumerated = false;
+      }
+      CHECK(enumerated && n_ext >= 30,
+            "glGetStringi enumerates the full advertised extension list");
+
+      // Names GLEW loads on GL 2.1: core 2.1 + the ARB/EXT suffixed aliases
+      // for every extension this bridge advertises. A NULL here makes a
+      // Cocos2d-x renderer call a null function pointer.
+      const char* procs[] = {
+          "glActiveTexture", "glBlendFuncSeparate", "glBlendEquationSeparate",
+          "glScissor", "glPixelStorei", "glGenerateMipmap",
+          "glGetActiveAttrib", "glGetActiveUniform", "glVertexAttribPointer",
+          "glEnableVertexAttribArray", "glDisableVertexAttribArray",
+          "glBindAttribLocation", "glGetAttribLocation", "glGetUniformLocation",
+          "glCreateShader", "glShaderSource", "glCompileShader",
+          "glCreateProgram", "glAttachShader", "glLinkProgram", "glUseProgram",
+          "glGetShaderiv", "glGetProgramiv", "glGetShaderInfoLog",
+          "glGetProgramInfoLog", "glGetShaderSource", "glGetAttachedShaders",
+          "glGenBuffers", "glBindBuffer", "glBufferData", "glDeleteBuffers",
+          "glGetBufferParameteriv", "glGetBufferPointerv",
+          "glGenTextures", "glBindTexture", "glTexImage2D",
+          "glTexParameteri", "glViewport", "glClear", "glDrawArrays",
+          "glDrawElements", "glCheckFramebufferStatus", "glBlitFramebuffer",
+          // EXT_framebuffer_object + EXT_framebuffer_blit
+          "glGenFramebuffersEXT", "glBindFramebufferEXT",
+          "glFramebufferTexture2DEXT", "glCheckFramebufferStatusEXT",
+          "glDeleteFramebuffersEXT", "glGenRenderbuffersEXT",
+          "glBindRenderbufferEXT", "glRenderbufferStorageEXT",
+          "glFramebufferRenderbufferEXT", "glGenerateMipmapEXT",
+          "glGetFramebufferAttachmentParameterivEXT",
+          "glGetRenderbufferParameterivEXT", "glIsFramebufferEXT",
+          "glIsRenderbufferEXT", "glFramebufferTexture1DEXT",
+          "glFramebufferTexture3DEXT", "glBlitFramebufferEXT",
+          // ARB_vertex_buffer_object
+          "glGenBuffersARB", "glBindBufferARB", "glBufferDataARB",
+          "glBufferSubDataARB", "glGetBufferSubDataARB",
+          "glGetBufferParameterivARB", "glGetBufferPointervARB",
+          "glIsBufferARB", "glMapBufferARB", "glUnmapBufferARB",
+          // ARB_shader_objects + ARB_vertex_shader
+          "glCreateShaderObjectARB", "glShaderSourceARB",
+          "glCompileShaderARB", "glCreateProgramObjectARB",
+          "glAttachObjectARB", "glDetachObjectARB", "glLinkProgramARB",
+          "glUseProgramObjectARB", "glValidateProgramARB",
+          "glGetObjectParameterivARB", "glGetObjectParameterfvARB",
+          "glGetInfoLogARB", "glGetAttachedObjectsARB", "glGetHandleARB",
+          "glGetShaderSourceARB", "glGetActiveUniformARB",
+          "glGetActiveAttribARB", "glGetUniformLocationARB",
+          "glGetAttribLocationARB", "glBindAttribLocationARB",
+          "glGetUniformfvARB", "glGetUniformivARB", "glUniform1fARB",
+          "glUniform2fARB", "glUniform3fARB", "glUniform4fARB",
+          "glUniform1iARB", "glUniform2iARB", "glUniform3iARB",
+          "glUniform4iARB", "glUniform1fvARB", "glUniform2fvARB",
+          "glUniform3fvARB", "glUniform4fvARB", "glUniform1ivARB",
+          "glUniform2ivARB", "glUniform3ivARB", "glUniform4ivARB",
+          "glUniformMatrix2fvARB", "glUniformMatrix3fvARB",
+          "glUniformMatrix4fvARB",
+          // ARB_multitexture
+          "glActiveTextureARB", "glClientActiveTextureARB",
+          "glMultiTexCoord1fARB", "glMultiTexCoord1fvARB",
+          "glMultiTexCoord2fARB", "glMultiTexCoord2fvARB",
+          "glMultiTexCoord3fARB", "glMultiTexCoord3fvARB",
+          "glMultiTexCoord4fARB", "glMultiTexCoord4fvARB",
+          "glMultiTexCoord1dARB", "glMultiTexCoord2dARB",
+          "glMultiTexCoord3dARB", "glMultiTexCoord4dARB",
+          "glMultiTexCoord1iARB", "glMultiTexCoord2iARB",
+          "glMultiTexCoord3iARB", "glMultiTexCoord4iARB",
+          "glMultiTexCoord1sARB", "glMultiTexCoord2sARB",
+          "glMultiTexCoord3sARB", "glMultiTexCoord4sARB",
+          // EXT_timer_query
+          "glGetQueryObjecti64vEXT", "glGetQueryObjectui64vEXT",
+      };
+      bool all_procs = true;
+      std::string missing_proc;
+      for (const char* nm : procs) {
+        if (!gpa(nm)) { all_procs = false; missing_proc = nm; break; }
+      }
+      CHECK(all_procs,
+            ("every GLEW OpenGL 2.1 core/ARB/EXT entry point resolves"
+             + (missing_proc.empty() ? "" : " (missing " + missing_proc + ")"))
+                .c_str());
+
+      using p_genbuf = void(TRT_GUEST_ABI*)(int, u32*);
+      using p_bindbuf = void(TRT_GUEST_ABI*)(u32, u32);
+      using p_bufdata = void(TRT_GUEST_ABI*)(u32, i64, const void*, u32);
+      using p_bufiv = void(TRT_GUEST_ABI*)(u32, u32, int*);
+      using p_bufptr = void(TRT_GUEST_ABI*)(u32, u32, void**);
+      using p_mapbuf = void*(TRT_GUEST_ABI*)(u32, u32);
+      using p_unmapbuf = u8(TRT_GUEST_ABI*)(u32);
+      using p_isbuf = u8(TRT_GUEST_ABI*)(u32);
+      using p_delbuf = void(TRT_GUEST_ABI*)(int, const u32*);
+      auto gen_buf = (p_genbuf)gpa("glGenBuffersARB");
+      auto bind_buf = (p_bindbuf)gpa("glBindBufferARB");
+      auto buf_data = (p_bufdata)gpa("glBufferDataARB");
+      auto buf_iv = (p_bufiv)gpa("glGetBufferParameterivARB");
+      auto buf_ptr = (p_bufptr)gpa("glGetBufferPointervARB");
+      auto map_buf = (p_mapbuf)gpa("glMapBufferARB");
+      auto unmap_buf = (p_unmapbuf)gpa("glUnmapBufferARB");
+      auto is_buf = (p_isbuf)gpa("glIsBufferARB");
+      auto del_buf = (p_delbuf)gpa("glDeleteBuffersARB");
+      if (gen_buf && bind_buf && buf_data && buf_iv && buf_ptr && map_buf &&
+          unmap_buf && is_buf && del_buf) {
+        constexpr u32 array_buffer = 0x8892u;
+        u32 vbo = 0;
+        gen_buf(1, &vbo);
+        bind_buf(array_buffer, vbo);
+        const float verts[6] = {0, 0, 1, 0, 0, 1};
+        get_err();
+        buf_data(array_buffer, (i64)sizeof(verts), verts, 0x88E4u);
+        int size = -1;
+        buf_iv(array_buffer, 0x8764u, &size);
+        CHECK(size == (int)sizeof(verts) && is_buf(vbo) == 1,
+              "ARB VBO upload + size query + glIsBufferARB");
+        void* mapped = map_buf(array_buffer, 0x88BAu /*GL_READ_ONLY*/);
+        void* ptr = nullptr;
+        buf_ptr(array_buffer, 0x88BDu, &ptr);
+        CHECK(mapped && !memcmp(mapped, verts, sizeof(verts)),
+              "glMapBufferARB maps the uploaded vertex data");
+        CHECK(ptr == mapped, "glGetBufferPointervARB reports the mapped span");
+        if (mapped) CHECK(unmap_buf(array_buffer) == 1, "glUnmapBufferARB unmaps");
+        buf_ptr(array_buffer, 0x88BDu, &ptr);
+        CHECK(ptr == nullptr, "glGetBufferPointervARB is NULL after unmap");
+        del_buf(1, &vbo);
+        CHECK(is_buf(vbo) == 0, "glDeleteBuffersARB removes the buffer");
+        bind_buf(array_buffer, 0);
+        CHECK(get_err() == 0, "ARB VBO path leaves no GL error");
+      }
+
+      // ARB_shader_objects with GLSL 120 attribute/varying/texture2D, as
+      // Cocos2d-x compiles it.
+      using p_shsrc = void(TRT_GUEST_ABI*)(u32, int, const char* const*, const int*);
+      using p_voidu = void(TRT_GUEST_ABI*)(u32);
+      using p_u2 = void(TRT_GUEST_ABI*)(u32, u32);
+      using p_getiv = void(TRT_GUEST_ABI*)(u32, u32, int*);
+      using p_getfv = void(TRT_GUEST_ABI*)(u32, u32, float*);
+      using p_getau = void(TRT_GUEST_ABI*)(u32, u32, int, int*, int*, u32*, char*);
+      using p_getsrc = void(TRT_GUEST_ABI*)(u32, int, int*, char*);
+      using p_attach = void(TRT_GUEST_ABI*)(u32, int, int*, u32*);
+      using p_getloc = int(TRT_GUEST_ABI*)(u32, const char*);
+      using p_uni1i = void(TRT_GUEST_ABI*)(int, int);
+      using p_getunifiv = void(TRT_GUEST_ABI*)(u32, int, int*);
+      using p_gethandle = u32(TRT_GUEST_ABI*)(u32);
+      auto cr_sh_arb = (u32(TRT_GUEST_ABI*)(u32))gpa("glCreateShaderObjectARB");
+      auto sh_src_arb = (p_shsrc)gpa("glShaderSourceARB");
+      auto cmp_sh_arb = (p_voidu)gpa("glCompileShaderARB");
+      auto mk_pr_arb = (u32(TRT_GUEST_ABI*)())gpa("glCreateProgramObjectARB");
+      auto attach_arb = (p_u2)gpa("glAttachObjectARB");
+      auto detach_arb = (p_u2)gpa("glDetachObjectARB");
+      auto link_arb = (p_voidu)gpa("glLinkProgramARB");
+      auto use_arb = (p_voidu)gpa("glUseProgramObjectARB");
+      auto get_obj_iv = (p_getiv)gpa("glGetObjectParameterivARB");
+      auto get_obj_fv = (p_getfv)gpa("glGetObjectParameterfvARB");
+      auto get_att_arb = (p_attach)gpa("glGetAttachedObjectsARB");
+      auto get_src_arb = (p_getsrc)gpa("glGetShaderSourceARB");
+      auto get_au_arb = (p_getau)gpa("glGetActiveUniformARB");
+      auto get_uloc_arb = (p_getloc)gpa("glGetUniformLocationARB");
+      auto uni1i_arb = (p_uni1i)gpa("glUniform1iARB");
+      auto get_unifiv_arb = (p_getunifiv)gpa("glGetUniformivARB");
+      auto get_handle = (p_gethandle)gpa("glGetHandleARB");
+      if (cr_sh_arb && sh_src_arb && cmp_sh_arb && mk_pr_arb && attach_arb &&
+          detach_arb && link_arb && use_arb && get_obj_iv && get_obj_fv &&
+          get_att_arb && get_src_arb && get_au_arb && get_uloc_arb &&
+          uni1i_arb && get_unifiv_arb && get_handle) {
+        const char* c3_vs =
+            "#version 120\n"
+            "attribute vec2 a_pos;\n"
+            "varying vec2 v_uv;\n"
+            "void main() { v_uv = a_pos; gl_Position = vec4(a_pos, 0.0, 1.0); }\n";
+        const char* c3_fs =
+            "#version 120\n"
+            "uniform sampler2D u_tex;\n"
+            "varying vec2 v_uv;\n"
+            "void main() { gl_FragColor = texture2D(u_tex, v_uv); }\n";
+        u32 avs = cr_sh_arb(0x8B31u), afs = cr_sh_arb(0x8B30u);
+        const char* vs_arr[1] = {c3_vs};
+        const char* fs_arr[1] = {c3_fs};
+        sh_src_arb(avs, 1, vs_arr, nullptr);
+        sh_src_arb(afs, 1, fs_arr, nullptr);
+        char src_back[128] = {};
+        int src_len = 0;
+        get_src_arb(avs, (int)sizeof(src_back), &src_len, src_back);
+        CHECK(src_len > 0 && strstr(src_back, "#version 120") != nullptr,
+              "glGetShaderSourceARB returns the attached GLSL 120 source");
+        cmp_sh_arb(avs);
+        cmp_sh_arb(afs);
+        int vs_ok = 0, fs_ok = 0;
+        get_obj_iv(avs, 0x8B81u, &vs_ok);
+        get_obj_iv(afs, 0x8B81u, &fs_ok);
+        CHECK(vs_ok == 1 && fs_ok == 1, "ARB shader objects compile GLSL 120");
+        u32 apr = mk_pr_arb();
+        attach_arb(apr, avs);
+        attach_arb(apr, afs);
+        link_arb(apr);
+        int linked = 0;
+        float linked_f = 0.0f;
+        get_obj_iv(apr, 0x8B82u, &linked);
+        get_obj_fv(apr, 0x8B82u, &linked_f);
+        CHECK(linked == 1 && linked_f == 1.0f,
+              "ARB program links; float/iv object queries agree");
+        u32 attached[4] = {};
+        int n_attached = 0;
+        get_att_arb(apr, 4, &n_attached, attached);
+        bool has_vs = false, has_fs = false;
+        for (int i = 0; i < n_attached && i < 4; ++i) {
+          has_vs = has_vs || attached[i] == avs;
+          has_fs = has_fs || attached[i] == afs;
+        }
+        CHECK(n_attached == 2 && has_vs && has_fs,
+              "glGetAttachedObjectsARB enumerates both stages");
+        use_arb(apr);
+        CHECK(get_handle(0x8B40u /*GL_PROGRAM_OBJECT_ARB*/) == apr,
+              "glGetHandleARB returns the program in use");
+        int loc = get_uloc_arb(apr, "u_tex");
+        uni1i_arb(loc, 2);
+        int unit = -1;
+        get_unifiv_arb(apr, loc, &unit);
+        CHECK(loc >= 0 && unit == 2, "glGetUniformLocationARB/glUniform1iARB round-trip");
+        int n_uniforms = 0;
+        get_obj_iv(apr, 0x8B86u /*GL_ACTIVE_UNIFORMS*/, &n_uniforms);
+        char uname[64] = {};
+        int ulen = 0, usize = 0;
+        u32 utype = 0;
+        if (n_uniforms > 0)
+          get_au_arb(apr, 0, (int)sizeof(uname), &ulen, &usize, &utype, uname);
+        CHECK(n_uniforms > 0 && utype == 0x8B5Eu /*GL_SAMPLER_2D*/,
+              "glGetActiveUniformARB reports the sampler type");
+        detach_arb(apr, afs);
+        n_attached = 0;
+        get_att_arb(apr, 4, &n_attached, attached);
+        CHECK(n_attached == 1 && attached[0] == avs,
+              "glDetachObjectARB removes one stage");
+        CHECK(get_err() == 0, "ARB shader path leaves no GL error");
+        use_arb(0);
+      }
+
+      // EXT_framebuffer_object startup: texture + renderbuffer attachments,
+      // completeness, and mipmap generation.
+      using p_genf = void(TRT_GUEST_ABI*)(int, u32*);
+      using p_bindf = void(TRT_GUEST_ABI*)(u32, u32);
+      using p_fbtex = void(TRT_GUEST_ABI*)(u32, u32, u32, u32, int);
+      using p_fbrb = void(TRT_GUEST_ABI*)(u32, u32, u32, u32);
+      using p_rbstorage = void(TRT_GUEST_ABI*)(u32, u32, int, int);
+      using p_checkf = u32(TRT_GUEST_ABI*)(u32);
+      using p_genmip = void(TRT_GUEST_ABI*)(u32);
+      auto gen_fbo_ext = (p_genf)gpa("glGenFramebuffersEXT");
+      auto bind_fbo_ext = (p_bindf)gpa("glBindFramebufferEXT");
+      auto fb_tex_ext = (p_fbtex)gpa("glFramebufferTexture2DEXT");
+      auto fb_rb_ext = (p_fbrb)gpa("glFramebufferRenderbufferEXT");
+      auto gen_rb_ext = (p_genf)gpa("glGenRenderbuffersEXT");
+      auto bind_rb_ext = (p_bindf)gpa("glBindRenderbufferEXT");
+      auto rb_storage_ext = (p_rbstorage)gpa("glRenderbufferStorageEXT");
+      auto check_fbo_ext = (p_checkf)gpa("glCheckFramebufferStatusEXT");
+      auto gen_mip_ext = (p_genmip)gpa("glGenerateMipmapEXT");
+      auto gen_tex = (p_genf)gpa("glGenTextures");
+      auto bind_tex = (p_bindf)gpa("glBindTexture");
+      auto tex_img = (void(TRT_GUEST_ABI*)(u32, int, int, int, int, int,
+                                           u32, u32, const void*))
+          gpa("glTexImage2D");
+      if (gen_fbo_ext && bind_fbo_ext && fb_tex_ext && fb_rb_ext &&
+          gen_rb_ext && bind_rb_ext && rb_storage_ext && check_fbo_ext &&
+          gen_mip_ext && gen_tex && bind_tex && tex_img) {
+        u32 fbo = 0, rbo = 0, tex = 0;
+        gen_fbo_ext(1, &fbo);
+        bind_fbo_ext(0x8D40u, fbo);
+        gen_tex(1, &tex);
+        bind_tex(0x0DE1u, tex);
+        u8 px[64 * 64 * 4] = {};
+        tex_img(0x0DE1u, 0, 0x1908u, 64, 64, 0, 0x1908u, 0x1401u, px);
+        get_err();
+        fb_tex_ext(0x8D40u, 0x8CE0u, 0x0DE1u, tex, 0);
+        gen_rb_ext(1, &rbo);
+        bind_rb_ext(0x8D41u, rbo);
+        rb_storage_ext(0x8D41u, 0x8058u /*GL_RGBA8*/, 64, 64);
+        fb_rb_ext(0x8D40u, 0x8CE1u /*GL_COLOR_ATTACHMENT1*/, 0x8D41u, rbo);
+        CHECK(check_fbo_ext(0x8D40u) == 0x8CD5u /*GL_FRAMEBUFFER_COMPLETE_EXT*/,
+              "EXT FBO texture+renderbuffer attachments are complete");
+        gen_mip_ext(0x0DE1u);
+        CHECK(get_err() == 0, "EXT FBO + glGenerateMipmapEXT leave no GL error");
+        bind_fbo_ext(0x8D40u, 0);
+      }
+
+      // Core draw path used after FBO/shader setup; the draw hook must see it
+      // and no GL error may be pending.
+      {
+        auto vbo = (p_bindbuf)gpa("glBindBuffer");
+        auto va_ptr = (void(TRT_GUEST_ABI*)(u32, int, u32, u8, int, const void*))
+            gpa("glVertexAttribPointer");
+        auto en_attr = (p_voidu)gpa("glEnableVertexAttribArray");
+        auto draw_arrays = (void(TRT_GUEST_ABI*)(u32, int, int))gpa("glDrawArrays");
+        if (vbo && va_ptr && en_attr && draw_arrays) {
+          int before = g_obs.draws;
+          get_err();
+          draw_arrays(0x0004u /*GL_TRIANGLES*/, 0, 3);
+          CHECK(g_obs.draws == before + 1 && get_err() == 0,
+                "Cocos2d-x draw call reaches the host without GL_INVALID_OPERATION");
+        }
+      }
+
+      // The generated core stubs are part of the lookup surface (not omitted
+      // from the proc table): a core name this bridge cannot run resolves to
+      // a named no-op that sets GL_INVALID_OPERATION, never NULL.
+      auto stub_begin_tf = (p_voidu)gpa("glBeginTransformFeedback");
+      CHECK(stub_begin_tf != nullptr,
+            "unimplemented core GL name still resolves to a named stub");
+      if (stub_begin_tf) {
+        get_err();
+        stub_begin_tf(0x8C8Eu /*GL_TRIANGLES*/);
+        CHECK(get_err() == 0x502u,
+              "named core stub fails visibly with GL_INVALID_OPERATION");
+      }
+    }
     mkcur(nullptr, nullptr);
     delctx(ctx);
   }

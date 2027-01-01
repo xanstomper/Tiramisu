@@ -115,7 +115,7 @@ def render(missing: list[str], header: Path) -> str:
         "  line +=",
         "      \"' not implemented -> named no-op (GL_INVALID_OPERATION). \"",
         "      \"Work item: implement it or lower the advertised GL version.\";",
-        "  gl_log_once(line.c_str());",
+        "  opengl_log(line.c_str());",
         "}",
         "",
         "// Every stub has the same (void) signature and returns 0: the guest",
@@ -165,19 +165,25 @@ def main() -> int:
     still_missing = sorted(core - have - stubbed)
     stale = stubbed - (core - have)
 
-    if still_missing:
-        print("FAIL gl core coverage: unimplemented and not stubbed (a guest "
-              "looking these up gets NULL -> pc=0):")
-        for n in still_missing:
-            print("  " + n)
-        print("run tools/gen_gl_core_stubs.py to regenerate")
-        return 1
-    if stale:
-        print(f"FAIL gl core stubs stale: {len(stale)} stubs cover names the "
-              "bridge now implements (or that are not core)")
-        for n in sorted(stale)[:10]:
-            print("  " + n)
-        return 1
+    if still_missing or stale:
+        if check:
+            if still_missing:
+                print("FAIL gl core coverage: unimplemented and not stubbed "
+                      "(a guest looking these up gets NULL -> pc=0):")
+                for n in still_missing:
+                    print("  " + n)
+            if stale:
+                print(f"FAIL gl core stubs stale: {len(stale)} stubs cover "
+                      "names the bridge now implements (or that are not core)")
+                for n in sorted(stale)[:10]:
+                    print("  " + n)
+            print("run tools/gen_gl_core_stubs.py to regenerate")
+            return 1
+        missing = sorted(core - have)
+        print(f"regenerating {INC.relative_to(ROOT)}: {len(missing)} named "
+              f"stubs, {len(stale)} stale removed")
+        INC.write_text(render(missing, header))
+        return 0
     if check:
         print(f"gl core coverage: {len(core)} core names, {len(have & core)} "
               f"implemented, {len(stubbed)} named stubs, 0 gaps")

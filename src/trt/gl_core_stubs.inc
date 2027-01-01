@@ -32,7 +32,7 @@ static void trt_gl_core_stub_hit(const char* name) {
   line +=
       "' not implemented -> named no-op (GL_INVALID_OPERATION). "
       "Work item: implement it or lower the advertised GL version.";
-  gl_log_once(line.c_str());
+  opengl_log(line.c_str());
 }
 
 // Every stub has the same (void) signature and returns 0: the guest
@@ -40,6 +40,7 @@ static void trt_gl_core_stub_hit(const char* name) {
 static u64 TRT_GUEST_ABI trt_gl_stub_glActiveShaderProgram() { trt_gl_core_stub_hit("glActiveShaderProgram"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glBeginConditionalRender() { trt_gl_core_stub_hit("glBeginConditionalRender"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glBeginQueryIndexed() { trt_gl_core_stub_hit("glBeginQueryIndexed"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glBeginTransformFeedback() { trt_gl_core_stub_hit("glBeginTransformFeedback"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glBindBuffersBase() { trt_gl_core_stub_hit("glBindBuffersBase"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glBindBuffersRange() { trt_gl_core_stub_hit("glBindBuffersRange"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glBindFragDataLocationIndexed() { trt_gl_core_stub_hit("glBindFragDataLocationIndexed"); return 0; }
@@ -60,6 +61,10 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glBufferStorage() { trt_gl_core_stub_hit("g
 static u64 TRT_GUEST_ABI trt_gl_stub_glCheckNamedFramebufferStatus() { trt_gl_core_stub_hit("glCheckNamedFramebufferStatus"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glClampColor() { trt_gl_core_stub_hit("glClampColor"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glClearBufferData() { trt_gl_core_stub_hit("glClearBufferData"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glClearBufferfi() { trt_gl_core_stub_hit("glClearBufferfi"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glClearBufferfv() { trt_gl_core_stub_hit("glClearBufferfv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glClearBufferiv() { trt_gl_core_stub_hit("glClearBufferiv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glClearBufferuiv() { trt_gl_core_stub_hit("glClearBufferuiv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glClearNamedBufferData() { trt_gl_core_stub_hit("glClearNamedBufferData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glClearNamedBufferSubData() { trt_gl_core_stub_hit("glClearNamedBufferSubData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glClearNamedFramebufferfi() { trt_gl_core_stub_hit("glClearNamedFramebufferfi"); return 0; }
@@ -71,14 +76,18 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glClearTexSubImage() { trt_gl_core_stub_hit
 static u64 TRT_GUEST_ABI trt_gl_stub_glClipControl() { trt_gl_core_stub_hit("glClipControl"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glColorMaski() { trt_gl_core_stub_hit("glColorMaski"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTexImage1D() { trt_gl_core_stub_hit("glCompressedTexImage1D"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTexImage3D() { trt_gl_core_stub_hit("glCompressedTexImage3D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTexSubImage1D() { trt_gl_core_stub_hit("glCompressedTexSubImage1D"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTexSubImage3D() { trt_gl_core_stub_hit("glCompressedTexSubImage3D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTextureSubImage1D() { trt_gl_core_stub_hit("glCompressedTextureSubImage1D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTextureSubImage2D() { trt_gl_core_stub_hit("glCompressedTextureSubImage2D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCompressedTextureSubImage3D() { trt_gl_core_stub_hit("glCompressedTextureSubImage3D"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glCopyBufferSubData() { trt_gl_core_stub_hit("glCopyBufferSubData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyImageSubData() { trt_gl_core_stub_hit("glCopyImageSubData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyNamedBufferSubData() { trt_gl_core_stub_hit("glCopyNamedBufferSubData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyTexImage1D() { trt_gl_core_stub_hit("glCopyTexImage1D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyTexSubImage1D() { trt_gl_core_stub_hit("glCopyTexSubImage1D"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glCopyTexSubImage3D() { trt_gl_core_stub_hit("glCopyTexSubImage3D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyTextureSubImage1D() { trt_gl_core_stub_hit("glCopyTextureSubImage1D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyTextureSubImage2D() { trt_gl_core_stub_hit("glCopyTextureSubImage2D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glCopyTextureSubImage3D() { trt_gl_core_stub_hit("glCopyTextureSubImage3D"); return 0; }
@@ -114,6 +123,7 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glEnableVertexArrayAttrib() { trt_gl_core_s
 static u64 TRT_GUEST_ABI trt_gl_stub_glEnablei() { trt_gl_core_stub_hit("glEnablei"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glEndConditionalRender() { trt_gl_core_stub_hit("glEndConditionalRender"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glEndQueryIndexed() { trt_gl_core_stub_hit("glEndQueryIndexed"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glEndTransformFeedback() { trt_gl_core_stub_hit("glEndTransformFeedback"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glFlushMappedNamedBufferRange() { trt_gl_core_stub_hit("glFlushMappedNamedBufferRange"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glFramebufferParameteri() { trt_gl_core_stub_hit("glFramebufferParameteri"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGenProgramPipelines() { trt_gl_core_stub_hit("glGenProgramPipelines"); return 0; }
@@ -123,12 +133,13 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveAtomicCounterBufferiv() { trt_gl
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveSubroutineName() { trt_gl_core_stub_hit("glGetActiveSubroutineName"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveSubroutineUniformName() { trt_gl_core_stub_hit("glGetActiveSubroutineUniformName"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveSubroutineUniformiv() { trt_gl_core_stub_hit("glGetActiveSubroutineUniformiv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveUniformBlockName() { trt_gl_core_stub_hit("glGetActiveUniformBlockName"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveUniformBlockiv() { trt_gl_core_stub_hit("glGetActiveUniformBlockiv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveUniformName() { trt_gl_core_stub_hit("glGetActiveUniformName"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetActiveUniformsiv() { trt_gl_core_stub_hit("glGetActiveUniformsiv"); return 0; }
-static u64 TRT_GUEST_ABI trt_gl_stub_glGetAttachedShaders() { trt_gl_core_stub_hit("glGetAttachedShaders"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetBooleani_v() { trt_gl_core_stub_hit("glGetBooleani_v"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetBufferParameteri64v() { trt_gl_core_stub_hit("glGetBufferParameteri64v"); return 0; }
-static u64 TRT_GUEST_ABI trt_gl_stub_glGetBufferPointerv() { trt_gl_core_stub_hit("glGetBufferPointerv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glGetCompressedTexImage() { trt_gl_core_stub_hit("glGetCompressedTexImage"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetCompressedTextureImage() { trt_gl_core_stub_hit("glGetCompressedTextureImage"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetCompressedTextureSubImage() { trt_gl_core_stub_hit("glGetCompressedTextureSubImage"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetDebugMessageLog() { trt_gl_core_stub_hit("glGetDebugMessageLog"); return 0; }
@@ -152,6 +163,7 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glGetNamedRenderbufferParameteriv() { trt_g
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetObjectLabel() { trt_gl_core_stub_hit("glGetObjectLabel"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetObjectPtrLabel() { trt_gl_core_stub_hit("glGetObjectPtrLabel"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetPointerv() { trt_gl_core_stub_hit("glGetPointerv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glGetProgramBinary() { trt_gl_core_stub_hit("glGetProgramBinary"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetProgramInterfaceiv() { trt_gl_core_stub_hit("glGetProgramInterfaceiv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetProgramPipelineInfoLog() { trt_gl_core_stub_hit("glGetProgramPipelineInfoLog"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetProgramPipelineiv() { trt_gl_core_stub_hit("glGetProgramPipelineiv"); return 0; }
@@ -202,8 +214,10 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glGetnUniformiv() { trt_gl_core_stub_hit("g
 static u64 TRT_GUEST_ABI trt_gl_stub_glGetnUniformuiv() { trt_gl_core_stub_hit("glGetnUniformuiv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateBufferData() { trt_gl_core_stub_hit("glInvalidateBufferData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateBufferSubData() { trt_gl_core_stub_hit("glInvalidateBufferSubData"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateFramebuffer() { trt_gl_core_stub_hit("glInvalidateFramebuffer"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateNamedFramebufferData() { trt_gl_core_stub_hit("glInvalidateNamedFramebufferData"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateNamedFramebufferSubData() { trt_gl_core_stub_hit("glInvalidateNamedFramebufferSubData"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateSubFramebuffer() { trt_gl_core_stub_hit("glInvalidateSubFramebuffer"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateTexImage() { trt_gl_core_stub_hit("glInvalidateTexImage"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glInvalidateTexSubImage() { trt_gl_core_stub_hit("glInvalidateTexSubImage"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glIsEnabledi() { trt_gl_core_stub_hit("glIsEnabledi"); return 0; }
@@ -235,8 +249,12 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glObjectLabel() { trt_gl_core_stub_hit("glO
 static u64 TRT_GUEST_ABI trt_gl_stub_glObjectPtrLabel() { trt_gl_core_stub_hit("glObjectPtrLabel"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glPatchParameterfv() { trt_gl_core_stub_hit("glPatchParameterfv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glPatchParameteri() { trt_gl_core_stub_hit("glPatchParameteri"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glPauseTransformFeedback() { trt_gl_core_stub_hit("glPauseTransformFeedback"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glPolygonOffsetClamp() { trt_gl_core_stub_hit("glPolygonOffsetClamp"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glPopDebugGroup() { trt_gl_core_stub_hit("glPopDebugGroup"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glPrimitiveRestartIndex() { trt_gl_core_stub_hit("glPrimitiveRestartIndex"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glProgramBinary() { trt_gl_core_stub_hit("glProgramBinary"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glProgramParameteri() { trt_gl_core_stub_hit("glProgramParameteri"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniform1d() { trt_gl_core_stub_hit("glProgramUniform1d"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniform1dv() { trt_gl_core_stub_hit("glProgramUniform1dv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniform1f() { trt_gl_core_stub_hit("glProgramUniform1f"); return 0; }
@@ -287,9 +305,11 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniformMatrix4x2dv() { trt_gl_core
 static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniformMatrix4x2fv() { trt_gl_core_stub_hit("glProgramUniformMatrix4x2fv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniformMatrix4x3dv() { trt_gl_core_stub_hit("glProgramUniformMatrix4x3dv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glProgramUniformMatrix4x3fv() { trt_gl_core_stub_hit("glProgramUniformMatrix4x3fv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glProvokingVertex() { trt_gl_core_stub_hit("glProvokingVertex"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glPushDebugGroup() { trt_gl_core_stub_hit("glPushDebugGroup"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glReadnPixels() { trt_gl_core_stub_hit("glReadnPixels"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glReleaseShaderCompiler() { trt_gl_core_stub_hit("glReleaseShaderCompiler"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glResumeTransformFeedback() { trt_gl_core_stub_hit("glResumeTransformFeedback"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glSampleCoverage() { trt_gl_core_stub_hit("glSampleCoverage"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glSampleMaski() { trt_gl_core_stub_hit("glSampleMaski"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glScissorArrayv() { trt_gl_core_stub_hit("glScissorArrayv"); return 0; }
@@ -301,9 +321,13 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glSpecializeShader() { trt_gl_core_stub_hit
 static u64 TRT_GUEST_ABI trt_gl_stub_glTexBuffer() { trt_gl_core_stub_hit("glTexBuffer"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTexBufferRange() { trt_gl_core_stub_hit("glTexBufferRange"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTexImage2DMultisample() { trt_gl_core_stub_hit("glTexImage2DMultisample"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glTexImage3D() { trt_gl_core_stub_hit("glTexImage3D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTexImage3DMultisample() { trt_gl_core_stub_hit("glTexImage3DMultisample"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glTexStorage1D() { trt_gl_core_stub_hit("glTexStorage1D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTexStorage2DMultisample() { trt_gl_core_stub_hit("glTexStorage2DMultisample"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glTexStorage3D() { trt_gl_core_stub_hit("glTexStorage3D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTexStorage3DMultisample() { trt_gl_core_stub_hit("glTexStorage3DMultisample"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glTexSubImage3D() { trt_gl_core_stub_hit("glTexSubImage3D"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTextureBarrier() { trt_gl_core_stub_hit("glTextureBarrier"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTextureBuffer() { trt_gl_core_stub_hit("glTextureBuffer"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTextureBufferRange() { trt_gl_core_stub_hit("glTextureBufferRange"); return 0; }
@@ -324,6 +348,7 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glTextureSubImage3D() { trt_gl_core_stub_hi
 static u64 TRT_GUEST_ABI trt_gl_stub_glTextureView() { trt_gl_core_stub_hit("glTextureView"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTransformFeedbackBufferBase() { trt_gl_core_stub_hit("glTransformFeedbackBufferBase"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glTransformFeedbackBufferRange() { trt_gl_core_stub_hit("glTransformFeedbackBufferRange"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glTransformFeedbackVaryings() { trt_gl_core_stub_hit("glTransformFeedbackVaryings"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glUniform1d() { trt_gl_core_stub_hit("glUniform1d"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glUniform1dv() { trt_gl_core_stub_hit("glUniform1dv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glUniform2d() { trt_gl_core_stub_hit("glUniform2d"); return 0; }
@@ -351,6 +376,13 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glUniformSubroutinesuiv() { trt_gl_core_stu
 static u64 TRT_GUEST_ABI trt_gl_stub_glUnmapNamedBuffer() { trt_gl_core_stub_hit("glUnmapNamedBuffer"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glUseProgramStages() { trt_gl_core_stub_hit("glUseProgramStages"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glValidateProgramPipeline() { trt_gl_core_stub_hit("glValidateProgramPipeline"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayAttribBinding() { trt_gl_core_stub_hit("glVertexArrayAttribBinding"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayAttribFormat() { trt_gl_core_stub_hit("glVertexArrayAttribFormat"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayAttribIFormat() { trt_gl_core_stub_hit("glVertexArrayAttribIFormat"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayAttribLFormat() { trt_gl_core_stub_hit("glVertexArrayAttribLFormat"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayBindingDivisor() { trt_gl_core_stub_hit("glVertexArrayBindingDivisor"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayElementBuffer() { trt_gl_core_stub_hit("glVertexArrayElementBuffer"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayVertexBuffer() { trt_gl_core_stub_hit("glVertexArrayVertexBuffer"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexArrayVertexBuffers() { trt_gl_core_stub_hit("glVertexArrayVertexBuffers"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttrib1d() { trt_gl_core_stub_hit("glVertexAttrib1d"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttrib1dv() { trt_gl_core_stub_hit("glVertexAttrib1dv"); return 0; }
@@ -388,8 +420,11 @@ static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI3iv() { trt_gl_core_stub_hit
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI3ui() { trt_gl_core_stub_hit("glVertexAttribI3ui"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI3uiv() { trt_gl_core_stub_hit("glVertexAttribI3uiv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4bv() { trt_gl_core_stub_hit("glVertexAttribI4bv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4i() { trt_gl_core_stub_hit("glVertexAttribI4i"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4iv() { trt_gl_core_stub_hit("glVertexAttribI4iv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4sv() { trt_gl_core_stub_hit("glVertexAttribI4sv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4ubv() { trt_gl_core_stub_hit("glVertexAttribI4ubv"); return 0; }
+static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4ui() { trt_gl_core_stub_hit("glVertexAttribI4ui"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4uiv() { trt_gl_core_stub_hit("glVertexAttribI4uiv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribI4usv() { trt_gl_core_stub_hit("glVertexAttribI4usv"); return 0; }
 static u64 TRT_GUEST_ABI trt_gl_stub_glVertexAttribIFormat() { trt_gl_core_stub_hit("glVertexAttribIFormat"); return 0; }
@@ -420,6 +455,7 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glActiveShaderProgram", (void*)&trt_gl_stub_glActiveShaderProgram},
     {"glBeginConditionalRender", (void*)&trt_gl_stub_glBeginConditionalRender},
     {"glBeginQueryIndexed", (void*)&trt_gl_stub_glBeginQueryIndexed},
+    {"glBeginTransformFeedback", (void*)&trt_gl_stub_glBeginTransformFeedback},
     {"glBindBuffersBase", (void*)&trt_gl_stub_glBindBuffersBase},
     {"glBindBuffersRange", (void*)&trt_gl_stub_glBindBuffersRange},
     {"glBindFragDataLocationIndexed", (void*)&trt_gl_stub_glBindFragDataLocationIndexed},
@@ -440,6 +476,10 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glCheckNamedFramebufferStatus", (void*)&trt_gl_stub_glCheckNamedFramebufferStatus},
     {"glClampColor", (void*)&trt_gl_stub_glClampColor},
     {"glClearBufferData", (void*)&trt_gl_stub_glClearBufferData},
+    {"glClearBufferfi", (void*)&trt_gl_stub_glClearBufferfi},
+    {"glClearBufferfv", (void*)&trt_gl_stub_glClearBufferfv},
+    {"glClearBufferiv", (void*)&trt_gl_stub_glClearBufferiv},
+    {"glClearBufferuiv", (void*)&trt_gl_stub_glClearBufferuiv},
     {"glClearNamedBufferData", (void*)&trt_gl_stub_glClearNamedBufferData},
     {"glClearNamedBufferSubData", (void*)&trt_gl_stub_glClearNamedBufferSubData},
     {"glClearNamedFramebufferfi", (void*)&trt_gl_stub_glClearNamedFramebufferfi},
@@ -451,14 +491,18 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glClipControl", (void*)&trt_gl_stub_glClipControl},
     {"glColorMaski", (void*)&trt_gl_stub_glColorMaski},
     {"glCompressedTexImage1D", (void*)&trt_gl_stub_glCompressedTexImage1D},
+    {"glCompressedTexImage3D", (void*)&trt_gl_stub_glCompressedTexImage3D},
     {"glCompressedTexSubImage1D", (void*)&trt_gl_stub_glCompressedTexSubImage1D},
+    {"glCompressedTexSubImage3D", (void*)&trt_gl_stub_glCompressedTexSubImage3D},
     {"glCompressedTextureSubImage1D", (void*)&trt_gl_stub_glCompressedTextureSubImage1D},
     {"glCompressedTextureSubImage2D", (void*)&trt_gl_stub_glCompressedTextureSubImage2D},
     {"glCompressedTextureSubImage3D", (void*)&trt_gl_stub_glCompressedTextureSubImage3D},
+    {"glCopyBufferSubData", (void*)&trt_gl_stub_glCopyBufferSubData},
     {"glCopyImageSubData", (void*)&trt_gl_stub_glCopyImageSubData},
     {"glCopyNamedBufferSubData", (void*)&trt_gl_stub_glCopyNamedBufferSubData},
     {"glCopyTexImage1D", (void*)&trt_gl_stub_glCopyTexImage1D},
     {"glCopyTexSubImage1D", (void*)&trt_gl_stub_glCopyTexSubImage1D},
+    {"glCopyTexSubImage3D", (void*)&trt_gl_stub_glCopyTexSubImage3D},
     {"glCopyTextureSubImage1D", (void*)&trt_gl_stub_glCopyTextureSubImage1D},
     {"glCopyTextureSubImage2D", (void*)&trt_gl_stub_glCopyTextureSubImage2D},
     {"glCopyTextureSubImage3D", (void*)&trt_gl_stub_glCopyTextureSubImage3D},
@@ -494,6 +538,7 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glEnablei", (void*)&trt_gl_stub_glEnablei},
     {"glEndConditionalRender", (void*)&trt_gl_stub_glEndConditionalRender},
     {"glEndQueryIndexed", (void*)&trt_gl_stub_glEndQueryIndexed},
+    {"glEndTransformFeedback", (void*)&trt_gl_stub_glEndTransformFeedback},
     {"glFlushMappedNamedBufferRange", (void*)&trt_gl_stub_glFlushMappedNamedBufferRange},
     {"glFramebufferParameteri", (void*)&trt_gl_stub_glFramebufferParameteri},
     {"glGenProgramPipelines", (void*)&trt_gl_stub_glGenProgramPipelines},
@@ -503,12 +548,13 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glGetActiveSubroutineName", (void*)&trt_gl_stub_glGetActiveSubroutineName},
     {"glGetActiveSubroutineUniformName", (void*)&trt_gl_stub_glGetActiveSubroutineUniformName},
     {"glGetActiveSubroutineUniformiv", (void*)&trt_gl_stub_glGetActiveSubroutineUniformiv},
+    {"glGetActiveUniformBlockName", (void*)&trt_gl_stub_glGetActiveUniformBlockName},
+    {"glGetActiveUniformBlockiv", (void*)&trt_gl_stub_glGetActiveUniformBlockiv},
     {"glGetActiveUniformName", (void*)&trt_gl_stub_glGetActiveUniformName},
     {"glGetActiveUniformsiv", (void*)&trt_gl_stub_glGetActiveUniformsiv},
-    {"glGetAttachedShaders", (void*)&trt_gl_stub_glGetAttachedShaders},
     {"glGetBooleani_v", (void*)&trt_gl_stub_glGetBooleani_v},
     {"glGetBufferParameteri64v", (void*)&trt_gl_stub_glGetBufferParameteri64v},
-    {"glGetBufferPointerv", (void*)&trt_gl_stub_glGetBufferPointerv},
+    {"glGetCompressedTexImage", (void*)&trt_gl_stub_glGetCompressedTexImage},
     {"glGetCompressedTextureImage", (void*)&trt_gl_stub_glGetCompressedTextureImage},
     {"glGetCompressedTextureSubImage", (void*)&trt_gl_stub_glGetCompressedTextureSubImage},
     {"glGetDebugMessageLog", (void*)&trt_gl_stub_glGetDebugMessageLog},
@@ -532,6 +578,7 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glGetObjectLabel", (void*)&trt_gl_stub_glGetObjectLabel},
     {"glGetObjectPtrLabel", (void*)&trt_gl_stub_glGetObjectPtrLabel},
     {"glGetPointerv", (void*)&trt_gl_stub_glGetPointerv},
+    {"glGetProgramBinary", (void*)&trt_gl_stub_glGetProgramBinary},
     {"glGetProgramInterfaceiv", (void*)&trt_gl_stub_glGetProgramInterfaceiv},
     {"glGetProgramPipelineInfoLog", (void*)&trt_gl_stub_glGetProgramPipelineInfoLog},
     {"glGetProgramPipelineiv", (void*)&trt_gl_stub_glGetProgramPipelineiv},
@@ -582,8 +629,10 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glGetnUniformuiv", (void*)&trt_gl_stub_glGetnUniformuiv},
     {"glInvalidateBufferData", (void*)&trt_gl_stub_glInvalidateBufferData},
     {"glInvalidateBufferSubData", (void*)&trt_gl_stub_glInvalidateBufferSubData},
+    {"glInvalidateFramebuffer", (void*)&trt_gl_stub_glInvalidateFramebuffer},
     {"glInvalidateNamedFramebufferData", (void*)&trt_gl_stub_glInvalidateNamedFramebufferData},
     {"glInvalidateNamedFramebufferSubData", (void*)&trt_gl_stub_glInvalidateNamedFramebufferSubData},
+    {"glInvalidateSubFramebuffer", (void*)&trt_gl_stub_glInvalidateSubFramebuffer},
     {"glInvalidateTexImage", (void*)&trt_gl_stub_glInvalidateTexImage},
     {"glInvalidateTexSubImage", (void*)&trt_gl_stub_glInvalidateTexSubImage},
     {"glIsEnabledi", (void*)&trt_gl_stub_glIsEnabledi},
@@ -615,8 +664,12 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glObjectPtrLabel", (void*)&trt_gl_stub_glObjectPtrLabel},
     {"glPatchParameterfv", (void*)&trt_gl_stub_glPatchParameterfv},
     {"glPatchParameteri", (void*)&trt_gl_stub_glPatchParameteri},
+    {"glPauseTransformFeedback", (void*)&trt_gl_stub_glPauseTransformFeedback},
     {"glPolygonOffsetClamp", (void*)&trt_gl_stub_glPolygonOffsetClamp},
     {"glPopDebugGroup", (void*)&trt_gl_stub_glPopDebugGroup},
+    {"glPrimitiveRestartIndex", (void*)&trt_gl_stub_glPrimitiveRestartIndex},
+    {"glProgramBinary", (void*)&trt_gl_stub_glProgramBinary},
+    {"glProgramParameteri", (void*)&trt_gl_stub_glProgramParameteri},
     {"glProgramUniform1d", (void*)&trt_gl_stub_glProgramUniform1d},
     {"glProgramUniform1dv", (void*)&trt_gl_stub_glProgramUniform1dv},
     {"glProgramUniform1f", (void*)&trt_gl_stub_glProgramUniform1f},
@@ -667,9 +720,11 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glProgramUniformMatrix4x2fv", (void*)&trt_gl_stub_glProgramUniformMatrix4x2fv},
     {"glProgramUniformMatrix4x3dv", (void*)&trt_gl_stub_glProgramUniformMatrix4x3dv},
     {"glProgramUniformMatrix4x3fv", (void*)&trt_gl_stub_glProgramUniformMatrix4x3fv},
+    {"glProvokingVertex", (void*)&trt_gl_stub_glProvokingVertex},
     {"glPushDebugGroup", (void*)&trt_gl_stub_glPushDebugGroup},
     {"glReadnPixels", (void*)&trt_gl_stub_glReadnPixels},
     {"glReleaseShaderCompiler", (void*)&trt_gl_stub_glReleaseShaderCompiler},
+    {"glResumeTransformFeedback", (void*)&trt_gl_stub_glResumeTransformFeedback},
     {"glSampleCoverage", (void*)&trt_gl_stub_glSampleCoverage},
     {"glSampleMaski", (void*)&trt_gl_stub_glSampleMaski},
     {"glScissorArrayv", (void*)&trt_gl_stub_glScissorArrayv},
@@ -681,9 +736,13 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glTexBuffer", (void*)&trt_gl_stub_glTexBuffer},
     {"glTexBufferRange", (void*)&trt_gl_stub_glTexBufferRange},
     {"glTexImage2DMultisample", (void*)&trt_gl_stub_glTexImage2DMultisample},
+    {"glTexImage3D", (void*)&trt_gl_stub_glTexImage3D},
     {"glTexImage3DMultisample", (void*)&trt_gl_stub_glTexImage3DMultisample},
+    {"glTexStorage1D", (void*)&trt_gl_stub_glTexStorage1D},
     {"glTexStorage2DMultisample", (void*)&trt_gl_stub_glTexStorage2DMultisample},
+    {"glTexStorage3D", (void*)&trt_gl_stub_glTexStorage3D},
     {"glTexStorage3DMultisample", (void*)&trt_gl_stub_glTexStorage3DMultisample},
+    {"glTexSubImage3D", (void*)&trt_gl_stub_glTexSubImage3D},
     {"glTextureBarrier", (void*)&trt_gl_stub_glTextureBarrier},
     {"glTextureBuffer", (void*)&trt_gl_stub_glTextureBuffer},
     {"glTextureBufferRange", (void*)&trt_gl_stub_glTextureBufferRange},
@@ -704,6 +763,7 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glTextureView", (void*)&trt_gl_stub_glTextureView},
     {"glTransformFeedbackBufferBase", (void*)&trt_gl_stub_glTransformFeedbackBufferBase},
     {"glTransformFeedbackBufferRange", (void*)&trt_gl_stub_glTransformFeedbackBufferRange},
+    {"glTransformFeedbackVaryings", (void*)&trt_gl_stub_glTransformFeedbackVaryings},
     {"glUniform1d", (void*)&trt_gl_stub_glUniform1d},
     {"glUniform1dv", (void*)&trt_gl_stub_glUniform1dv},
     {"glUniform2d", (void*)&trt_gl_stub_glUniform2d},
@@ -731,6 +791,13 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glUnmapNamedBuffer", (void*)&trt_gl_stub_glUnmapNamedBuffer},
     {"glUseProgramStages", (void*)&trt_gl_stub_glUseProgramStages},
     {"glValidateProgramPipeline", (void*)&trt_gl_stub_glValidateProgramPipeline},
+    {"glVertexArrayAttribBinding", (void*)&trt_gl_stub_glVertexArrayAttribBinding},
+    {"glVertexArrayAttribFormat", (void*)&trt_gl_stub_glVertexArrayAttribFormat},
+    {"glVertexArrayAttribIFormat", (void*)&trt_gl_stub_glVertexArrayAttribIFormat},
+    {"glVertexArrayAttribLFormat", (void*)&trt_gl_stub_glVertexArrayAttribLFormat},
+    {"glVertexArrayBindingDivisor", (void*)&trt_gl_stub_glVertexArrayBindingDivisor},
+    {"glVertexArrayElementBuffer", (void*)&trt_gl_stub_glVertexArrayElementBuffer},
+    {"glVertexArrayVertexBuffer", (void*)&trt_gl_stub_glVertexArrayVertexBuffer},
     {"glVertexArrayVertexBuffers", (void*)&trt_gl_stub_glVertexArrayVertexBuffers},
     {"glVertexAttrib1d", (void*)&trt_gl_stub_glVertexAttrib1d},
     {"glVertexAttrib1dv", (void*)&trt_gl_stub_glVertexAttrib1dv},
@@ -768,8 +835,11 @@ static const gl_proc_entry k_gl_core_stub_procs[] = {
     {"glVertexAttribI3ui", (void*)&trt_gl_stub_glVertexAttribI3ui},
     {"glVertexAttribI3uiv", (void*)&trt_gl_stub_glVertexAttribI3uiv},
     {"glVertexAttribI4bv", (void*)&trt_gl_stub_glVertexAttribI4bv},
+    {"glVertexAttribI4i", (void*)&trt_gl_stub_glVertexAttribI4i},
+    {"glVertexAttribI4iv", (void*)&trt_gl_stub_glVertexAttribI4iv},
     {"glVertexAttribI4sv", (void*)&trt_gl_stub_glVertexAttribI4sv},
     {"glVertexAttribI4ubv", (void*)&trt_gl_stub_glVertexAttribI4ubv},
+    {"glVertexAttribI4ui", (void*)&trt_gl_stub_glVertexAttribI4ui},
     {"glVertexAttribI4uiv", (void*)&trt_gl_stub_glVertexAttribI4uiv},
     {"glVertexAttribI4usv", (void*)&trt_gl_stub_glVertexAttribI4usv},
     {"glVertexAttribIFormat", (void*)&trt_gl_stub_glVertexAttribIFormat},

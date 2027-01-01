@@ -2,6 +2,25 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **OpenGL 2.1 / GLEW / Cocos2d-x bridge:** closed the GLEW startup surface
+  for Cocos2d-x renderers. `GL_EXTENSIONS` now advertises the EXT/ARB
+  extensions GLEW probes (`GL_EXT_framebuffer_object`,
+  `GL_EXT_framebuffer_blit`, `GL_ARB_vertex_buffer_object`,
+  `GL_ARB_shader_objects`, `GL_ARB_multitexture`,
+  `GL_ARB_texture_non_power_of_two`), every probed core/ARB/EXT entry point
+  resolves (FBO, VBO, shader-object, multitexture 1D-4D aliases), missing
+  core lookups (`glGetBufferPointerv`, `glGetShaderSource`,
+  `glGetAttachedShaders`, uniform accessors) are implemented, and the
+  generated named core stubs are wired into `wglGetProcAddress` and the
+  `opengl32.dll` module exports as fail-visible `GL_INVALID_OPERATION`
+  no-ops instead of NULL. `tools/gen_gl_core_stubs.py` now regenerates the
+  `.inc` on a normal run when drift is detected and logs through the
+  bridge's existing logger. `tests/test_opengl.cpp` adds an offline
+  GLEW/Cocos2d-x path covering extension enumeration, the full probed proc
+  list, ARB VBO upload/map/pointer queries, GLSL 120 compile/link/reflection
+  through ARB shader objects, EXT FBO completeness with texture + renderbuffer
+  attachments, `glGenerateMipmapEXT`, and a draw call with no pending GL
+  error. Offline tests only; no Xbox console hardware proof is claimed.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
