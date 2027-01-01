@@ -1496,6 +1496,17 @@ u32 TRT_GUEST_ABI nt_NtQueryVirtualMemory(void* proc, const void* addr, u32 cls,
 extern "C" int TRT_STDCALL trt_WaitOnAddress(volatile void*, void*, u32, u32);
 extern "C" void TRT_STDCALL trt_WakeByAddressSingle(volatile void*);
 extern "C" void TRT_STDCALL trt_WakeByAddressAll(volatile void*);
+extern "C" int TRT_STDCALL trt_InitializeSynchronizationBarrier(void*, i32, i32);
+extern "C" int TRT_STDCALL trt_EnterSynchronizationBarrier(void*, u32);
+extern "C" int TRT_STDCALL trt_DeleteSynchronizationBarrier(void*);
+extern "C" int TRT_STDCALL trt_InitializeSListHead(void*);
+extern "C" void* TRT_STDCALL trt_FirstEntrySList(const void*);
+extern "C" void* TRT_STDCALL trt_InterlockedPushEntrySList(void*, void*);
+extern "C" void* TRT_STDCALL trt_InterlockedPopEntrySList(void*);
+extern "C" void* TRT_STDCALL trt_InterlockedFlushSList(void*);
+extern "C" u16 TRT_STDCALL trt_QueryDepthSList(void*);
+extern "C" void* TRT_STDCALL trt_InterlockedPushListSList(void*, void*, void*, u32);
+extern "C" void* TRT_STDCALL trt_InterlockedPushListSListEx(void*, void*, void*, u32);
 
 static u64 nt_now_filetime() {
   const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1980,6 +1991,49 @@ static void TRT_GUEST_ABI nt_RtlWakeConditionVariable(void* cv) {
 }
 static void TRT_GUEST_ABI nt_RtlWakeAllConditionVariable(void* cv) {
   trt_WakeAllConditionVariable(cv);
+}
+
+// RTL_BARRIER (same 32-byte block the kernel32 barrier uses).
+static u32 TRT_GUEST_ABI nt_RtlInitBarrier(void* barrier, i32 total, i32 spin) {
+  if (!barrier) return k_status_invalid_parameter;
+  return trt_InitializeSynchronizationBarrier(barrier, total, spin)
+             ? k_status_ok
+             : k_status_invalid_parameter;
+}
+static u8 TRT_GUEST_ABI nt_RtlBarrier(void* barrier, u32 flags) {
+  if (!barrier) return 0u;
+  return trt_EnterSynchronizationBarrier(barrier, flags) ? 1u : 0u;
+}
+static void TRT_GUEST_ABI nt_RtlDeleteBarrier(void* barrier) {
+  trt_DeleteSynchronizationBarrier(barrier);
+}
+
+// Native SList names (kernel32 forwards to these on desktop Windows).
+static void TRT_GUEST_ABI nt_RtlInitializeSListHead(void* head) {
+  trt_InitializeSListHead(head);
+}
+static void* TRT_GUEST_ABI nt_RtlFirstEntrySList(const void* head) {
+  return trt_FirstEntrySList(head);
+}
+static void* TRT_GUEST_ABI nt_RtlInterlockedPushEntrySList(void* head, void* entry) {
+  return trt_InterlockedPushEntrySList(head, entry);
+}
+static void* TRT_GUEST_ABI nt_RtlInterlockedPopEntrySList(void* head) {
+  return trt_InterlockedPopEntrySList(head);
+}
+static void* TRT_GUEST_ABI nt_RtlInterlockedFlushSList(void* head) {
+  return trt_InterlockedFlushSList(head);
+}
+static u16 TRT_GUEST_ABI nt_RtlQueryDepthSList(void* head) {
+  return trt_QueryDepthSList(head);
+}
+static void* TRT_GUEST_ABI nt_RtlInterlockedPushListSList(void* head, void* entry,
+                                                          void* last, u32 count) {
+  return trt_InterlockedPushListSList(head, entry, last, count);
+}
+static void* TRT_GUEST_ABI nt_RtlInterlockedPushListSListEx(void* head, void* entry,
+                                                            void* last, u32 count) {
+  return trt_InterlockedPushListSListEx(head, entry, last, count);
 }
 
 static u32 TRT_GUEST_ABI nt_RtlInitializeCriticalSection(void* cs) {
@@ -2898,6 +2952,17 @@ int trt_bridge_register_ntdll(void) {
       {"RtlSleepConditionVariableCS", (void*)&nt_RtlSleepConditionVariableCS},
       {"RtlWakeConditionVariable", (void*)&nt_RtlWakeConditionVariable},
       {"RtlWakeAllConditionVariable", (void*)&nt_RtlWakeAllConditionVariable},
+      {"RtlInitBarrier", (void*)&nt_RtlInitBarrier},
+      {"RtlBarrier", (void*)&nt_RtlBarrier},
+      {"RtlDeleteBarrier", (void*)&nt_RtlDeleteBarrier},
+      {"RtlInitializeSListHead", (void*)&nt_RtlInitializeSListHead},
+      {"RtlFirstEntrySList", (void*)&nt_RtlFirstEntrySList},
+      {"RtlInterlockedPushEntrySList", (void*)&nt_RtlInterlockedPushEntrySList},
+      {"RtlInterlockedPopEntrySList", (void*)&nt_RtlInterlockedPopEntrySList},
+      {"RtlInterlockedFlushSList", (void*)&nt_RtlInterlockedFlushSList},
+      {"RtlQueryDepthSList", (void*)&nt_RtlQueryDepthSList},
+      {"RtlInterlockedPushListSList", (void*)&nt_RtlInterlockedPushListSList},
+      {"RtlInterlockedPushListSListEx", (void*)&nt_RtlInterlockedPushListSListEx},
       {"RtlInitializeCriticalSection", (void*)&nt_RtlInitializeCriticalSection},
       {"RtlInitializeCriticalSectionAndSpinCount", (void*)&nt_RtlInitializeCriticalSectionAndSpinCount},
       {"RtlInitializeCriticalSectionEx", (void*)&nt_RtlInitializeCriticalSectionEx},

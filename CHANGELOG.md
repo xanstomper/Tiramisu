@@ -2,6 +2,28 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **Threading/synchronization:** implemented the Win32 Synchronization Barrier
+  family (`InitializeSynchronizationBarrier` / `EnterSynchronizationBarrier` /
+  `DeleteSynchronizationBarrier`) and its native ntdll twins
+  (`RtlInitBarrier` / `RtlBarrier` / `RtlDeleteBarrier`) on top of real
+  `WaitOnAddress` waits. The barrier blocks (rather than spins a core), is
+  reusable across generations, names exactly one completing thread per
+  generation, honours `SPIN_ONLY` / `BLOCK_ONLY` and validates its arguments.
+  MSVC's `std::barrier` (C++20) and engines that build on it now link instead
+  of resolving to a return-zero stub.
+- **Threading/synchronization:** filled the native SList surface — kernel32
+  `InterlockedPushListSList` / `InterlockedPushListSListEx` plus the ntdll
+  `RtlInitializeSListHead` / `RtlFirstEntrySList` /
+  `RtlInterlockedPushEntrySList` / `RtlInterlockedPopEntrySList` /
+  `RtlInterlockedFlushSList` / `RtlQueryDepthSList` /
+  `RtlInterlockedPushListSList[Ex]` names (kernel32 forwards to these on
+  desktop Windows; runtimes that bind ntdll directly previously missed them).
+- **Threading/synchronization:** `GetThreadTimes` / `GetProcessTimes` now report
+  real CPU time (`RUSAGE_THREAD` / `RUSAGE_SELF` on POSIX, `GetThreadTimes` /
+  `GetProcessTimes` on Windows) instead of fabricated constants.
+- **Tests:** added `tests/test_sync.cpp` (multi-threaded barrier generations,
+  ntdll `RtlBarrier`, SList chain push, thread/process times), wired into
+  `tools/build-test.sh`. Offline only; no Xbox hardware claim.
 - **Kernel32 / W^X JIT write-back demotion:** added thread-safe, 4 KB
   page-granular RX -> RW demotion on write faults (`trt_va_try_demote_rw_at`)
   for pages originally requested as RWX (`PAGE_EXECUTE_READWRITE` /

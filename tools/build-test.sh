@@ -1097,6 +1097,12 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_wave1"
 "$out/test_wave1"
 
+# --- 29b. Sync suite (Synchronization Barrier, ntdll RtlBarrier, times, SList) ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_sync.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_sync"
+"$out/test_sync"
+
 # --- 30. Wave 2 suite (D3D12 / DXGI 1.6; extended with MojoShader/d3d8to9/gl4es/MF) ---
 clang++ -std=c++20 -O2 -Wall -no-pie \
   tests/test_wave2.cpp "$out/libtrt.a" -lpthread \

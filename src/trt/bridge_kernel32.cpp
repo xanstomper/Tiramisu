@@ -10467,6 +10467,39 @@ u16 TRT_STDCALL trt_QueryDepthSList(void* head) {
   return d;
 }
 
+void* TRT_STDCALL trt_FirstEntrySList(const void* head) {
+  if (!head) return nullptr;
+  slist_lock();
+  trt_slist_entry* first = ((const trt_slist_header*)head)->first;
+  slist_unlock();
+  return first;
+}
+
+// Push an already-linked chain [entry, list_end] of `count` entries onto the
+// head in one atomic step (the chain's tail is relinked to the old head).
+void* TRT_STDCALL trt_InterlockedPushListSList(void* head, void* entry,
+                                               void* list_end, u32 count) {
+  if (!head || !entry) return nullptr;
+  trt_slist_header* h = (trt_slist_header*)head;
+  trt_slist_entry* first = (trt_slist_entry*)entry;
+  trt_slist_entry* last = (trt_slist_entry*)list_end;
+  if (!last) last = first;
+  const u16 n = (u16)(count ? count : 1u);
+  slist_lock();
+  trt_slist_entry* old_first = h->first;
+  last->Next = old_first;
+  h->first = first;
+  h->depth = (u16)(h->depth + n);
+  ++h->seq;
+  slist_unlock();
+  return old_first;
+}
+
+void* TRT_STDCALL trt_InterlockedPushListSListEx(void* head, void* entry,
+                                                 void* list_end, u32 count) {
+  return trt_InterlockedPushListSList(head, entry, list_end, count);
+}
+
 // Shared with bridge_thread.cpp: initialises the documented
 // RTL_CRITICAL_SECTION layout (LockCount = -1, SpinCount at its real offset).
 extern "C" void trt_cs_init_layout(void* cs, u32 spin);
@@ -11474,6 +11507,120 @@ void TRT_STDCALL trt_WakeConditionVariable(void* cv) {
   pthread_cond_signal(&s->cv);
   pthread_mutex_unlock(&s->mu);
 #endif
+}
+
+// ---- Synchronization barriers (kernel32 + ntdll RtlBarrier) ----
+// RTL_BARRIER / SYNCHRONIZATION_BARRIER is an opaque 32-byte block on x64
+// (DWORD Reserved1; DWORD Reserved2; ULONG_PTR Reserved3[2]; DWORD Reserved4;
+// DWORD Reserved5). The guest never inspects it, so the state lives in those
+// bytes: total thread count, spin count, threads arrived this generation,
+// threads currently inside Enter, and the release flag for this generation.
+// The barrier is reusable: the last thread to leave a generation resets the
+// state so the next generation starts clean. Waiters park in WaitOnAddress
+// (no busy core under contention) and re-check the predicate on wake, so a
+// wake that lands before the park is never lost.
+struct barrier_state {
+  std::atomic<u32> total;
+  std::atomic<u32> spin;
+  std::atomic<u32> arrived;
+  std::atomic<u32> waiting;
+  std::atomic<u32> release;
+  u32 pad[3];
+};
+static_assert(sizeof(barrier_state) == 32, "RTL_BARRIER is 32 bytes on x64");
+
+namespace {
+inline void barrier_cpu_relax() {
+#if defined(_WIN32)
+  YieldProcessor();
+#elif defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#else
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
+// Spin up to spin_count iterations while the wait predicate holds, then block
+// in WaitOnAddress until addr changes. spin_only spins forever (the
+// SYNCHRONIZATION_BARRIER_FLAGS_SPIN_ONLY contract: never block).
+enum barrier_wait_mode { k_barrier_wait_arrived, k_barrier_wait_release };
+void barrier_wait(std::atomic<u32>* addr, barrier_wait_mode mode, u32 total,
+                  u32 spin_count, bool spin_only) {
+  u32 spun = 0;
+  for (;;) {
+    const u32 v = addr->load(std::memory_order_acquire);
+    const bool waiting =
+        (mode == k_barrier_wait_arrived) ? (v >= total) : (v == 0);
+    if (!waiting) return;
+    if (!spin_only && spun >= spin_count) {
+      u32 cur = addr->load(std::memory_order_relaxed);
+      trt_WaitOnAddress((volatile void*)addr, &cur, sizeof(u32), 0xFFFFFFFFu);
+      spun = 0;
+    } else {
+      ++spun;
+      if ((spun & 0x3Fu) == 0) trt_Sleep(0);
+      else barrier_cpu_relax();
+    }
+  }
+}
+}  // namespace
+
+int TRT_STDCALL trt_InitializeSynchronizationBarrier(void* barrier, i32 total,
+                                                     i32 spin) {
+  if (!barrier || total <= 0 || spin < -1) {
+    err_ref_for_current_thread() = 87;  // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  auto* b = (barrier_state*)barrier;
+  b->total.store((u32)total, std::memory_order_relaxed);
+  b->spin.store((u32)spin, std::memory_order_relaxed);
+  b->arrived.store(0, std::memory_order_relaxed);
+  b->waiting.store(0, std::memory_order_relaxed);
+  b->release.store(0, std::memory_order_relaxed);
+  return 1;
+}
+
+int TRT_STDCALL trt_EnterSynchronizationBarrier(void* barrier, u32 flags) {
+  constexpr u32 k_spin_only = 0x01u;
+  constexpr u32 k_block_only = 0x02u;
+  if (!barrier) { err_ref_for_current_thread() = 87; return 0; }
+  auto* b = (barrier_state*)barrier;
+  const u32 total = b->total.load(std::memory_order_acquire);
+  if (total == 0) { err_ref_for_current_thread() = 87; return 0; }
+  bool spin_only = (flags & k_spin_only) != 0;
+  u32 spin_count = b->spin.load(std::memory_order_relaxed);
+  if (spin_count == 0xFFFFFFFFu) spin_count = 0;  // lSpinCount == -1
+  if ((flags & k_block_only) != 0) { spin_only = false; spin_count = 0; }
+
+  // Wait for the previous generation to drain before joining this one.
+  barrier_wait(&b->arrived, k_barrier_wait_arrived, total, spin_count,
+               spin_only);
+  // Register as arrived in this generation.
+  b->waiting.fetch_add(1, std::memory_order_acq_rel);
+  const u32 mine = b->arrived.fetch_add(1, std::memory_order_acq_rel) + 1;
+  int completed = 0;
+  if (mine >= total) {
+    b->release.store(1, std::memory_order_release);
+    trt_WakeByAddressAll(&b->release);
+    completed = 1;
+  } else {
+    barrier_wait(&b->release, k_barrier_wait_release, total, spin_count,
+                 spin_only);
+  }
+  // The last thread to leave resets the barrier for the next generation.
+  // release stays 1 until then, which stops a late arrival from mistaking
+  // the previous release for its own.
+  if (b->waiting.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    b->release.store(0, std::memory_order_release);
+    b->arrived.store(0, std::memory_order_release);
+    trt_WakeByAddressAll(&b->arrived);
+  }
+  return completed;
+}
+
+int TRT_STDCALL trt_DeleteSynchronizationBarrier(void* barrier) {
+  (void)barrier;  // guest owns the storage; no host resource to release
+  return 1;
 }
 
 // ---- file surface extensions the CRT init uses ----
@@ -13341,6 +13488,8 @@ static const trt_named_fn k_kernel32_fns[] = {
   {"InterlockedPushEntrySList", (void*)&trt_InterlockedPushEntrySList},
   {"InterlockedPopEntrySList", (void*)&trt_InterlockedPopEntrySList},
   {"InterlockedFlushSList", (void*)&trt_InterlockedFlushSList},
+  {"InterlockedPushListSList", (void*)&trt_InterlockedPushListSList},
+  {"InterlockedPushListSListEx", (void*)&trt_InterlockedPushListSListEx},
   // Sprint 1 gap batch (master prompt 1B + 1C): interlocked primitives and
   // the Rtl memory macros-as-functions games reach through GetProcAddress
   {"InterlockedIncrement", (void*)&trt_InterlockedIncrement},
@@ -13375,6 +13524,10 @@ static const trt_named_fn k_kernel32_fns[] = {
   {"WakeByAddressAll", (void*)&trt_WakeByAddressAll},
   {"WakeAllConditionVariable", (void*)&trt_WakeAllConditionVariable},
   {"WakeConditionVariable", (void*)&trt_WakeConditionVariable},
+  {"InitializeSynchronizationBarrier",
+   (void*)&trt_InitializeSynchronizationBarrier},
+  {"EnterSynchronizationBarrier", (void*)&trt_EnterSynchronizationBarrier},
+  {"DeleteSynchronizationBarrier", (void*)&trt_DeleteSynchronizationBarrier},
   {"FindFirstFileExW", (void*)&trt_FindFirstFileExW},
   {"FindFirstFileExA", (void*)&trt_FindFirstFileExA},
   {"FindFirstFileW", (void*)&trt_FindFirstFileW},

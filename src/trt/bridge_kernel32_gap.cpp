@@ -3765,16 +3765,61 @@ int TRT_STDCALL trt_GetProcessTimes(void* proc, u64* creation, u64* exit_t,
   (void)proc;
   u64 now = 0;
   trt_GetSystemTimeAsFileTime(&now);
-  if (creation) *creation = now > 10000000ULL ? (now - 10000000ULL) : now;
+  u64 user_100ns = 0, kernel_100ns = 0;
+#if defined(_WIN32)
+  FILETIME c, e, k, u;
+  if (::GetProcessTimes(::GetCurrentProcess(), &c, &e, &k, &u)) {
+    memcpy(&kernel_100ns, &k, 8);
+    memcpy(&user_100ns, &u, 8);
+  }
+#else
+  struct rusage ru;
+  if (::getrusage(RUSAGE_SELF, &ru) == 0) {
+    user_100ns = (u64)ru.ru_utime.tv_sec * 10000000ull +
+                 (u64)ru.ru_utime.tv_usec * 10ull;
+    kernel_100ns = (u64)ru.ru_stime.tv_sec * 10000000ull +
+                   (u64)ru.ru_stime.tv_usec * 10ull;
+  }
+#endif
+  // Creation time is the process start approximation (now), exit time stays 0
+  // while the process runs. Kernel/user are the real CPU times.
+  if (creation) *creation = now;
   if (exit_t) *exit_t = 0;
-  if (kernel_t) *kernel_t = 100000ULL;
-  if (user_t) *user_t = 250000ULL;
+  if (kernel_t) *kernel_t = kernel_100ns;
+  if (user_t) *user_t = user_100ns;
   return 1;
 }
 
 int TRT_STDCALL trt_GetThreadTimes(void* thread, u64* creation, u64* exit_t,
                                    u64* kernel_t, u64* user_t) {
-  return trt_GetProcessTimes(thread, creation, exit_t, kernel_t, user_t);
+  // The bridge has no per-guest-thread handle -> host-thread map, so this
+  // reports the CALLING thread's real CPU time (the common GetThreadTimes
+  // use). Kernel/user come from RUSAGE_THREAD / GetThreadTimes, not a
+  // fabricated constant; creation is the observed call time.
+  (void)thread;
+  u64 now = 0;
+  trt_GetSystemTimeAsFileTime(&now);
+  u64 user_100ns = 0, kernel_100ns = 0;
+#if defined(_WIN32)
+  FILETIME c, e, k, u;
+  if (::GetThreadTimes(::GetCurrentThread(), &c, &e, &k, &u)) {
+    memcpy(&user_100ns, &u, 8);
+    memcpy(&kernel_100ns, &k, 8);
+  }
+#elif defined(RUSAGE_THREAD)
+  struct rusage ru;
+  if (::getrusage(RUSAGE_THREAD, &ru) == 0) {
+    user_100ns = (u64)ru.ru_utime.tv_sec * 10000000ull +
+                 (u64)ru.ru_utime.tv_usec * 10ull;
+    kernel_100ns = (u64)ru.ru_stime.tv_sec * 10000000ull +
+                   (u64)ru.ru_stime.tv_usec * 10ull;
+  }
+#endif
+  if (creation) *creation = now;
+  if (exit_t) *exit_t = 0;
+  if (kernel_t) *kernel_t = kernel_100ns;
+  if (user_t) *user_t = user_100ns;
+  return 1;
 }
 
 int TRT_STDCALL trt_GetThreadIOPendingFlag(void* thread, int* pending) {
