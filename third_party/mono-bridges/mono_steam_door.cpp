@@ -149,7 +149,7 @@ void GameServer_RunCallbacks(void) { door_tick(g_run_cb, "GameServer_RunCallback
 void* SteamClient_(void) { return steam_client(); }
 void SteamAPI_ManualDispatch_Init(void) { trt_core_log("steam-door: ManualDispatch_Init"); trt_SteamAPI_ManualDispatch_Init(); }
 void SteamAPI_ManualDispatch_RunFrame(int pipe) { door_tick(g_md_frame, "ManualDispatch_RunFrame", pipe); trt_SteamAPI_ManualDispatch_RunFrame(pipe); }
-int SteamAPI_ManualDispatch_GetNextCallback(int pipe, void* msg) { int r = trt_SteamAPI_ManualDispatch_GetNextCallback(pipe, msg); door_tick(g_md_next, "ManualDispatch_GetNextCallback", r); return r; }
+int SteamAPI_ManualDispatch_GetNextCallback(int pipe, void* msg) { int r = trt_SteamAPI_ManualDispatch_GetNextCallback(pipe, msg); door_tick(g_md_next, "ManualDispatch_GetNextCallback", r); if (r && msg) { char l[128]; std::snprintf(l,sizeof(l),"steam-door: delivered callback id=%d size=%d", *(int*)((char*)msg+4), *(int*)((char*)msg+16)); trt_core_log(l); } return r; }
 void SteamAPI_ManualDispatch_FreeLastCallback(int pipe) { door_tick(g_md_free, "ManualDispatch_FreeLastCallback", pipe); trt_SteamAPI_ManualDispatch_FreeLastCallback(pipe); }
 int SteamAPI_ManualDispatch_GetAPICallResult(int pipe, unsigned long long call, void* buf, int buf_sz, int expected_cb, int* failed) {
   (void)pipe;
@@ -626,7 +626,7 @@ int ISteamUserStats_GetStat_(const char* n, float* p) { return st_userstats_GetS
 int ISteamUserStats_SetStat(const char* n, i32 v) { return st_userstats_SetStatInt32(steam_userstats(), n, v); }
 int ISteamUserStats_SetStat_(const char* n, float v) { return st_userstats_SetStatFloat(steam_userstats(), n, v); }
 int ISteamUserStats_UpdateAvgRateStat(const char* n, float c, double s) { return st_userstats_UpdateAvgRateStat(steam_userstats(), n, c, s); }
-int ISteamUserStats_GetAchievement(const char* n, u8* p) { return st_userstats_GetAchievement(steam_userstats(), n, p); }
+int ISteamUserStats_GetAchievement(const char* n, u8* p) { int r = st_userstats_GetAchievement(steam_userstats(), n, p); char l[192]; std::snprintf(l,sizeof(l),"steam-door: GetAchievement(%s) -> %d achieved=%d", n?n:"(null)", r, p?*p:-1); trt_core_log(l); return r; }
 int ISteamUserStats_SetAchievement(const char* n) { return st_userstats_SetAchievement(steam_userstats(), n); }
 int ISteamUserStats_ClearAchievement(const char* n) { return st_userstats_ClearAchievement(steam_userstats(), n); }
 int ISteamUserStats_GetAchievementAndUnlockTime(const char* n, u8* p, u32* t) { return st_userstats_GetAchievementAndUnlockTime(steam_userstats(), n, p, t); }

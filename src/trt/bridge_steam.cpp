@@ -172,6 +172,16 @@ struct steam_queued_cb {
 static std::mutex g_steam_evt_mu;
 static std::vector<steam_queued_cb> g_steam_evt_queue;      // callback pump
 static std::vector<steam_queued_cb> g_steam_evt_manual;     // manual dispatch
+// UserStatsReceived re-delivery: a title may register its managed
+// callback AFTER RequestCurrentStats (Terraria AchievementsSocialModule);
+// real Steam delivery is async so registration wins, our synchronous
+// queue can be pumped+ dropped before registration. Re-queue every 2s
+// (max 30) until a stats read acknowledges receipt.
+static int g_stats_recv_pending = 0;
+static int g_stats_recv_result = 1;
+static u64 g_stats_recv_sid = 0;
+static long long g_stats_recv_last = 0;
+static int g_stats_recv_tries = 0;
 
 struct steam_call_done {
   u64 handle;
@@ -1208,7 +1218,32 @@ int trt_steam_callback_count(void) {
 }
 
 void TRT_GUEST_ABI trt_SteamAPI_ManualDispatch_Init(void) {}
-void TRT_GUEST_ABI trt_SteamAPI_ManualDispatch_RunFrame(int pipe) { (void)pipe; }
+void TRT_GUEST_ABI trt_SteamAPI_ManualDispatch_RunFrame(int pipe) {
+  (void)pipe;
+  int requeue = 0, result = 1;
+  u64 sid = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_steam_evt_mu);
+    long long now = (long long)time(nullptr);
+    if (g_stats_recv_pending && g_stats_recv_tries < 30 &&
+        now - g_stats_recv_last >= 2) {
+      g_stats_recv_last = now;
+      ++g_stats_recv_tries;
+      requeue = 1;
+      result = g_stats_recv_result;
+      sid = g_stats_recv_sid;
+    }
+  }
+  if (requeue) {
+    unsigned char ev[24] = {};
+    u64 gid = (u64)g_app_id;
+    memcpy(ev + 0, &gid, 8);
+    *(i32*)(ev + 8) = result;
+    memcpy(ev + 16, &sid, 8);
+    steam_queue_event(1101, ev, sizeof(ev));
+    trt_core_log("steam: re-queued UserStatsReceived (1101, awaiting stats read)");
+  }
+}
 // CallbackMsg_t (Windows x64): int m_hSteamUser @0; int m_iCallback @4;
 // uint8* m_pubParam @8; int m_cubParam @16. The param pointer stays valid
 // until FreeLastCallback, as the SDK promises.
@@ -2843,6 +2878,14 @@ int trt_steam_get_achievement_at(int idx, trt_steam_achievement_info* out) {
 // UserStatsReceived_t (1101): uint64 m_nGameID @0; EResult m_eResult @8;
 // CSteamID m_steamIDUser @16.
 static void steam_queue_stats_received(int result, u64 sid) {
+  {
+    std::lock_guard<std::mutex> lk(g_steam_evt_mu);
+    g_stats_recv_pending = 1;
+    g_stats_recv_result = result;
+    g_stats_recv_sid = sid;
+    g_stats_recv_last = (long long)time(nullptr);
+    g_stats_recv_tries = 0;
+  }
   unsigned char ev[24] = {};
   u64 gid = (u64)g_app_id;
   memcpy(ev + 0, &gid, 8);
@@ -2862,6 +2905,7 @@ int TRT_GUEST_ABI st_userstats_RequestCurrentStats(void*) {
 }
 int TRT_GUEST_ABI st_userstats_GetStatInt32(void*, const char* name, i32* pData) {
   if (!name || !pData) return 0;
+  { std::lock_guard<std::mutex> lk(g_steam_evt_mu); g_stats_recv_pending = 0; }
   std::lock_guard<std::mutex> lk(g_stats_mu);
   stats_load_locked();
   for (const auto& s : g_stats_list) {
@@ -2928,6 +2972,7 @@ static steam_ach_entry& ach_get_or_add_locked(const char* name) {
 }
 int TRT_GUEST_ABI st_userstats_GetAchievement(void*, const char* name, u8* pbAchieved) {
   if (!name || !pbAchieved) return 0;
+  { std::lock_guard<std::mutex> lk(g_steam_evt_mu); g_stats_recv_pending = 0; }
   std::lock_guard<std::mutex> lk(g_stats_mu);
   stats_load_locked();
   for (const auto& a : g_ach_list) {
