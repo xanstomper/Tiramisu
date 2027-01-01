@@ -73,11 +73,12 @@ struct Guarded {
 };
 
 static bool write_bik(const char* path, unsigned w, unsigned h, unsigned frames,
-                      unsigned rate, unsigned div) {
+                      unsigned rate, unsigned div,
+                      const char* magic = "BIKi") {
   FILE* f = fopen(path, "wb");
   if (!f) return false;
   unsigned char bh[44] = {};
-  memcpy(bh, "BIKi", 4);
+  memcpy(bh, magic, 4);
   auto put = [&](size_t off, unsigned v) { memcpy(bh + off, &v, 4); };
   put(4, 44u + 1024u);
   put(8, frames);
@@ -114,6 +115,14 @@ int main() {
     trt_symbol_class("bink2w64.dll", "BinkGetRealtime", &crt);
     trt_symbol_class("bink2w64.dll", "BinkGetFrameBuffersInfo", &cfb);
     printf("  INFO class BinkGetRealtime=%d BinkGetFrameBuffersInfo=%d (0=REAL, 2=named-silent)\n", crt, cfb);
+    CHECK(crt == 0 && cfb == 0,
+          "both gap symbols classify REAL (they must not reappear in gap-worklist)");
+    // The 32-bit stdcall spellings share the same handlers/classification.
+    int crt32 = -1, cfb32 = -1;
+    trt_symbol_class("bink2w32.dll", "_BinkGetRealtime@8", &crt32);
+    trt_symbol_class("bink2w32.dll", "_BinkGetFrameBuffersInfo@8", &cfb32);
+    CHECK(crt32 == 0 && cfb32 == 0,
+          "decorated 32-bit spellings classify REAL too");
   }
 
   // ---- null-argument safety -------------------------------------------------
@@ -240,6 +249,42 @@ int main() {
   CHECK(other.get()->Frames[1].Y.Buffer == nullptr && other.get()->FrameNum == 0 &&
             other.get()->YABufferWidth == 1280 && other.canary_intact(0xAA),
         "a fresh set is described from scratch");
+
+  // ---- Bink 2 (.bk2): same geometry/fps/frame-count header prefix ---------
+  // The frame payload and index table differ, but BinkGetRealtime and
+  // BinkGetFrameBuffersInfo only consume the header fields a Bink 2 file
+  // shares with Bink 1, so they must not report a zero-size movie.
+  printf("-- Bink 2 .bk2 header\n");
+  bink_BinkClose(bnk);
+  CHECK(write_bik(path, 1920, 1080, 60, 24000, 1001, "KB2i"),
+        "wrote a probe .bk2 header");
+  bnk = bink_BinkOpen(path, 0);
+  CHECK(bnk != nullptr, "BinkOpen on the probe .bk2 returns a handle");
+  {
+    trt_bink_snapshot bk2 = {};
+    CHECK(trt_bink_snapshot_state(bnk, &bk2) == 1 && bk2.bink_type == 2,
+          "the handle reports Bink 2 container type");
+    CHECK(bk2.width == 1920 && bk2.height == 1080 && bk2.frames == 60,
+          "Bink 2 geometry and frame count come from the shared header prefix");
+    CHECK(bk2.frame_rate == 24000 && bk2.frame_rate_div == 1001,
+          "Bink 2 keeps the raw 24000/1001 fps pair");
+  }
+  rt.fill(0xAA);
+  bink_BinkGetRealtime(bnk, rt.get());
+  CHECK(r->FrameNum == 1 && r->FrameRate == 24000 && r->FrameRateDiv == 1001 &&
+            r->Frames == 1 && r->FramesTime == 41,
+        "BinkGetRealtime fills from a .bk2 header (1 frame @ 24000/1001 = 41 ms)");
+  CHECK(r->FramesDataRate == (44u + 1024u) * 24000u / (60u * 1001u),
+        "BinkGetRealtime data rate uses the .bk2 file size and frame count");
+  CHECK(rt.canary_intact(0xAA), "Bink 2 BinkGetRealtime stays within 56 bytes");
+  fb.fill(0xAA);
+  bink_BinkGetFrameBuffersInfo(bnk, fb.get());
+  CHECK(b->TotalFrames == 2 && b->YABufferWidth == 1920 &&
+            b->YABufferHeight == 1080 && b->cRcBBufferWidth == 960 &&
+            b->cRcBBufferHeight == 540 &&
+            b->Frames[0].Y.Allocate == 1 && b->Frames[1].Y.Allocate == 1,
+        "BinkGetFrameBuffersInfo describes the .bk2 1920x1080 frame buffers");
+  CHECK(fb.canary_intact(0xAA), "Bink 2 frame-buffer info stays within 216 bytes");
 
   bink_BinkClose(bnk);
   remove(path);

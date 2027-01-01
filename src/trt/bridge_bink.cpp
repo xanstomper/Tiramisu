@@ -184,13 +184,15 @@ static FILE* bink_open_guest_file(const char* name) {
   return fopen(open_p, "rb");
 }
 
-// Parse the Bink container header. Bik1 (.bik) starts with 'BIK' (the fourth
-// byte distinguishes variants: i = Bink 1 with audio, b = Bink 1.0 beta) and
-// carries 44-byte header: file size, frame count, largest frame, duplicate
-// frame count, width, height, fps numerator/denominator, flags, audio tracks.
-// Bink 2 (.bk2) starts with 'KB2' and its frame count lives elsewhere, so the
-// bridge reports the container as Bink 2 and leaves the geometry unset rather
-// than inventing numbers.
+// Parse the Bink container header. Both Bink 1 (.bik, magic "BIK") and
+// Bink 2 (.bk2, magic "KB2") use the same 44-byte prefix for the fields the
+// bridge exposes: the u32 at 4 is the container size minus 8, 8 is the frame
+// count, 12 the largest frame, 20/24 the width/height, 28/32 the raw fps
+// numerator/denominator, 36 is a 4-byte codec extra field (Bink 2 uses it for
+// its codec id; Bink 1 calls it flags), and 40 is the audio track count.
+// Bink 2's *frame payload* and frame-index table differ from Bink 1, but the
+// geometry/frame-count/rate fields the guest asks about do not, so a .bk2
+// header can be reported honestly instead of leaving every dimension zero.
 static int bink_parse_header(FILE* fp, BinkHeader* hdr,
                              unsigned long long* file_size_out) {
   unsigned char header[44] = {};
@@ -206,18 +208,10 @@ static int bink_parse_header(FILE* fp, BinkHeader* hdr,
     if (off + 4 <= got) memcpy(&v, header + off, 4);
     return v;
   };
-  if (memcmp(header, "KB2", 3) == 0) {
-    hdr->BinkType = 2;
-    hdr->Size = static_cast<unsigned int>(*file_size_out > 0xFFFFFFFFull
-                                              ? 0xFFFFFFFFu
-                                              : *file_size_out);
-    hdr->Frames = 1;  // unknown until a decoder walks the frame table
-    hdr->FrameNum = 1;
-    hdr->LastFrameNum = 1;
-    return 1;
-  }
-  if (memcmp(header, "BIK", 3) != 0 || got < 44) return 0;
-  hdr->BinkType = 1;
+  const bool bink2 = memcmp(header, "KB2", 3) == 0;
+  if (!bink2 && memcmp(header, "BIK", 3) != 0) return 0;
+  if (got < 44) return 0;
+  hdr->BinkType = bink2 ? 2 : 1;
   hdr->Size = u32_at(4);
   hdr->Frames = u32_at(8) ? u32_at(8) : 1;
   hdr->FrameSize = u32_at(12);
