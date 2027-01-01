@@ -545,48 +545,6 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   }
 }
 
-#ifdef _WIN32
-// Managed P/Invoke entry points for kernel32 (Terraria's WindowsLaunch
-// Preload calls LoadLibraryEx before the game's managed Main). The UWP
-// AppContainer cannot LoadLibrary the desktop kernel32.dll, so these are
-// exported from tiramisu.exe and reached through Mono's __Internal dllmap;
-// they route into Tiramisu's own guest loader / built-in module table.
-extern "C" {
-void* __stdcall trt_LoadLibraryExW(const u16* path, void* file, u32 flags);
-int __stdcall trt_FreeLibrary(void* handle);
-void* __stdcall trt_GetProcAddress(void* handle, const char* name);
-
-// Exported under their Win32 names via host-bridges.def aliases; internal
-// names avoid clashing with libloaderapi.h's dllimport declarations.
-void* __stdcall trt_mono_k32_LoadLibraryExW(const u16* path, void* file,
-                                            u32 flags) {
-  return trt_LoadLibraryExW(path, file, flags);
-}
-void* __stdcall trt_mono_k32_LoadLibraryExA(const char* path, void* file,
-                                            u32 flags) {
-  if (!path) return trt_LoadLibraryExW(nullptr, file, flags);
-  u16 wide[1024];
-  size_t i = 0;
-  for (; path[i] && i + 1 < sizeof(wide) / sizeof(wide[0]); ++i)
-    wide[i] = (u16)(unsigned char)path[i];
-  wide[i] = 0;
-  return trt_LoadLibraryExW(wide, file, flags);
-}
-void* __stdcall trt_mono_k32_LoadLibraryW(const u16* path) {
-  return trt_LoadLibraryExW(path, nullptr, 0);
-}
-void* __stdcall trt_mono_k32_LoadLibraryA(const char* path) {
-  return trt_mono_k32_LoadLibraryExA(path, nullptr, 0);
-}
-int __stdcall trt_mono_k32_FreeLibrary(void* handle) {
-  return trt_FreeLibrary(handle);
-}
-void* __stdcall trt_mono_k32_GetProcAddress(void* handle, const char* name) {
-  return trt_GetProcAddress(handle, name);
-}
-}  // extern "C"
-#endif
-
 MonoAssembly* mod_assembly_preload_uwp(MonoAssemblyName* aname,
                                        char** assemblies_path,
                                        void* user_data) {

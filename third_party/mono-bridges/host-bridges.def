@@ -1,10 +1,41 @@
 EXPORTS
-  FreeLibrary=trt_mono_k32_FreeLibrary
-  GetProcAddress=trt_mono_k32_GetProcAddress
-  LoadLibraryA=trt_mono_k32_LoadLibraryA
-  LoadLibraryW=trt_mono_k32_LoadLibraryW
-  LoadLibraryExA=trt_mono_k32_LoadLibraryExA
-  LoadLibraryExW=trt_mono_k32_LoadLibraryExW
+  FreeLibrary=trt_FreeLibrary
+  GetProcAddress=trt_GetProcAddress
+  LoadLibraryA=trt_LoadLibraryA
+  LoadLibraryW=trt_LoadLibraryW
+  LoadLibraryExA=trt_LoadLibraryExA
+  LoadLibraryExW=trt_LoadLibraryExW
+  GetStdHandle=trt_GetStdHandle
+  SetStdHandle=trt_SetStdHandle
+  GetConsoleMode=trt_GetConsoleMode
+  SetConsoleMode=trt_SetConsoleMode
+  GetConsoleCP=trt_GetConsoleCP
+  GetLastError=trt_GetLastError
+  SetLastError=trt_SetLastError
+  GetCurrentProcess=trt_GetCurrentProcess
+  GetCurrentThreadId=trt_GetCurrentThreadId
+  GetTickCount=trt_GetTickCount
+  GetTickCount64=trt_GetTickCount64
+  QueryPerformanceCounter=trt_QueryPerformanceCounter
+  QueryPerformanceFrequency=trt_QueryPerformanceFrequency
+  Sleep=trt_Sleep
+  GetCommandLineA=trt_GetCommandLineA
+  GetCommandLineW=trt_GetCommandLineW
+  GetModuleHandleW=trt_GetModuleHandleW
+  GetModuleFileNameW=trt_GetModuleFileNameW
+  CreateFileW=trt_CreateFileW
+  ReadFile=trt_ReadFile
+  WriteFile=trt_WriteFile
+  CloseHandle=trt_CloseHandle
+  GetFileSize=trt_GetFileSize
+  SetFilePointer=trt_SetFilePointer
+  GetCurrentDirectoryW=trt_GetCurrentDirectoryW
+  GetEnvironmentStringsW=trt_GetEnvironmentStringsW
+  FreeEnvironmentStringsW=trt_FreeEnvironmentStringsW
+  FormatMessageW=trt_FormatMessageW
+  ExitProcess=trt_ExitProcess
+  GetStartupInfoW=trt_GetStartupInfoW
+  GetSystemDirectoryW=trt_GetSystemDirectoryW
   FMOD_ChannelGroup_AddDSP
   FMOD_ChannelGroup_AddFadePoint
   FMOD_ChannelGroup_AddGroup
