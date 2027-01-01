@@ -13,6 +13,7 @@
 #include "trt.h"
 #include "thunk.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -26,6 +27,18 @@
 #include <unordered_set>
 #include <utility>
 #include <cctype>
+#ifndef _WIN32
+#  include <dlfcn.h>
+#  include <openssl/ssl.h>
+#  include <openssl/bio.h>
+#  include <openssl/err.h>
+#  include <openssl/pem.h>
+#else
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 #include "bridge_crypt32.h"
 
 extern "C" {
@@ -1986,9 +1999,22 @@ constexpr i32 SEC_E_MESSAGE_ALTERED_ = (i32)0x8009030Fu;
 constexpr i32 SEC_E_LOGON_DENIED_ = (i32)0x8009030Cu;
 constexpr i32 SEC_E_BUFFER_TOO_SMALL_ = (i32)0x80090321u;
 constexpr i32 SEC_E_INVALID_PARAMETER_ = (i32)0x8009030Du;
+constexpr i32 SEC_E_INCOMPLETE_MESSAGE_ = (i32)0x80090318u;
+constexpr i32 SEC_E_ILLEGAL_MESSAGE_ = (i32)0x80090326u;
+constexpr i32 SEC_E_CERT_UNKNOWN_ = (i32)0x80090327u;
 constexpr u32 SECPKG_CRED_INBOUND_ = 1, SECPKG_CRED_OUTBOUND_ = 2;
 constexpr u32 SECBUFFER_TOKEN_ = 2, SECBUFFER_DATA_ = 1;
+constexpr u32 SECBUFFER_EXTRA_ = 5, SECBUFFER_STREAM_TRAILER_ = 6,
+              SECBUFFER_STREAM_HEADER_ = 7;
 constexpr u32 ISC_REQ_ALLOCATE_ = 0x00000100u;
+constexpr u32 ISC_REQ_MANUAL_CRED_VALIDATION_ = 0x00008000u;
+// SCH_CREDENTIALS_VERSION and SCHANNEL_CRED_VERSION flag words.
+constexpr u32 SCH_CREDENTIALS_VERSION_ = 5, SCHANNEL_CRED_VERSION_ = 4;
+constexpr u32 SCH_CRED_MANUAL_CRED_VALIDATION_ = 0x00000008u;
+// Schannel TLS stream framing advertised by SECPKG_ATTR_STREAM_SIZES.
+constexpr u32 SCH_STREAM_HEADER_ = 5, SCH_STREAM_TRAILER_ = 36,
+              SCH_STREAM_MAX_MSG_ = 16384, SCH_STREAM_BUFFERS_ = 4,
+              SCH_STREAM_BLOCK_ = 1;
 // NTLMSSP negotiate flags (MS-NLMP 2.2.2.5).
 constexpr u32 NT_UNICODE = 0x00000001u, NT_REQ_TARGET = 0x00000004u;
 constexpr u32 NT_SIGN = 0x00000010u, NT_SEAL = 0x00000020u;
@@ -2175,8 +2201,9 @@ void sec_append_version(std::vector<u8>& msg, size_t off) {
 // ---- credentials / contexts -------------------------------------------------
 struct sec_cred {
   u32 magic = 0x53435244u;  // SCRD
-  int pkg = 0;              // 0=NTLM 1=Negotiate
+  int pkg = 0;              // 0=NTLM 1=Negotiate 2=Schannel
   bool inbound = false, outbound = false, has_auth = false;
+  bool schannel = false, manual_cred = false;
   std::u16string user, domain, password;
 };
 struct sec_ctx {
@@ -2194,6 +2221,14 @@ struct sec_ctx {
   u8 send_sign[16] = {}, recv_sign[16] = {};
   u32 send_seq = 0, recv_seq = 0;
   i64 start_ft = 0, expiry_ft = 0;
+  // Schannel (TLS) contexts: opaque OpenSSL objects on the Linux test host,
+  // unused on the Windows/UWP path (which forwards to the real SSPI).
+  bool schannel = false, manual_cred = false;
+  bool ssl_started = false;
+  void* ssl = nullptr;       // SSL*
+  void* ssl_ctx = nullptr;   // SSL_CTX*
+  void* rbio = nullptr;      // BIO* (memory, peer -> TLS)
+  void* wbio = nullptr;      // BIO* (memory, TLS -> peer)
 };
 sec_cred* sec_cred_from(void* handle) {
   if (!handle) return nullptr;
@@ -2287,10 +2322,30 @@ bool sec_input_token(void* in_desc, std::vector<u8>* tok) {
 
 // ---- package info -----------------------------------------------------------
 struct sec_pkg_def { const char* name; const char* comment; u16 rpcid; };
-const sec_pkg_def k_sec_pkgs[2] = {
+constexpr int k_sec_pkg_count = 3;
+const sec_pkg_def k_sec_pkgs[k_sec_pkg_count] = {
   {"NTLM", "NTLM Security Package (NTLMv2 only)", 10},
   {"Negotiate", "Microsoft Package Negotiator (NTLM only; no Kerberos)", 9},
+  {"Microsoft Unified Security Protocol Provider",
+   "Microsoft Schannel (TLS 1.2/1.3) via the host TLS stack", 0},
 };
+// Schannel is addressable by its short name as well as the canonical UNISP
+// name that .NET SslStream and WinHTTP pass to AcquireCredentialsHandle.
+constexpr int k_sec_pkg_schannel = 2;
+bool sec_pkg_name_eq(int pkg, const std::string& name) {
+  const char* n = k_sec_pkgs[pkg].name;
+  size_t len = strlen(n);
+  bool eq = len == name.size();
+  for (size_t i = 0; eq && i < len; ++i)
+    eq = tolower((u8)n[i]) == tolower((u8)name[i]);
+  if (!eq && pkg == k_sec_pkg_schannel) {
+    static const char k_short[] = "schannel";
+    eq = strlen(k_short) == name.size();
+    for (size_t i = 0; eq && i < name.size(); ++i)
+      eq = tolower((u8)k_short[i]) == tolower((u8)name[i]);
+  }
+  return eq;
+}
 constexpr u32 SECPKG_CAPS = 0x1u /*INTEGRITY*/ | 0x2u /*PRIVACY*/ |
                             0x10u /*CONNECTION*/ | 0x200u /*ACCEPT_WIN32_NAME*/;
 // Build one SecPkgInfo (W or A) plus its strings in a single tracked block.
@@ -2321,22 +2376,23 @@ void* sec_make_pkg_info(int pkg, bool wide, size_t* block_size) {
 }
 i32 sec_enumerate(u32* count, void** pkgs, bool wide) {
   if (!count || !pkgs) return SEC_E_INVALID_PARAMETER_;
-  // One block: array of 2 SecPkgInfo + strings, freed via FreeContextBuffer.
-  size_t sizes[2]={0,0};
-  void* infos[2]={nullptr,nullptr};
-  for (int i=0;i<2;++i){
+  // One block: array of k_sec_pkg_count SecPkgInfo + strings, freed via
+  // FreeContextBuffer. The infos are separate tracked blocks; the array
+  // block references copies so a single FreeContextBuffer(array) is the
+  // documented contract. Rebuild as one contiguous block instead:
+  size_t sizes[k_sec_pkg_count] = {};
+  void* infos[k_sec_pkg_count] = {};
+  size_t total = (size_t)k_sec_pkg_count * 32;
+  for (int i=0;i<k_sec_pkg_count;++i){
     infos[i]=sec_make_pkg_info(i,wide,&sizes[i]);
     if (!infos[i]) return SEC_E_BUFFER_TOO_SMALL_;
+    total += sizes[i]-32;
   }
-  // The two infos are separate tracked blocks; the array block references
-  // copies so a single FreeContextBuffer(array) is the documented contract.
-  // Rebuild as one contiguous block instead:
-  size_t total = 64 + (sizes[0]-32) + (sizes[1]-32);
   u8* blk=(u8*)sec_tracked_alloc(total);
   if (!blk) return SEC_E_BUFFER_TOO_SMALL_;
   memset(blk,0,total);
-  size_t str_off=64;
-  for (int i=0;i<2;++i){
+  size_t str_off=(size_t)k_sec_pkg_count*32;
+  for (int i=0;i<k_sec_pkg_count;++i){
     memcpy(blk+i*32, infos[i], 32);
     size_t str_bytes=sizes[i]-32;
     memcpy(blk+str_off,(u8*)infos[i]+32,str_bytes);
@@ -2350,7 +2406,7 @@ i32 sec_enumerate(u32* count, void** pkgs, bool wide) {
     { std::lock_guard<std::mutex> lk(g_sec_mu); g_sec_allocs.erase(infos[i]); }
     free(infos[i]);
   }
-  *count=2; *pkgs=blk;
+  *count=k_sec_pkg_count; *pkgs=blk;
   return SEC_E_OK_;
 }
 i32 TRT_GUEST_ABI sec_EnumerateSecurityPackagesW(u32* c, void** p) {
@@ -2369,12 +2425,8 @@ i32 TRT_GUEST_ABI sec_FreeContextBuffer(void* p) {
 i32 sec_query_pkg_info(const std::string& name, void** pkg, bool wide) {
   if (!pkg) return SEC_E_INVALID_PARAMETER_;
   *pkg=nullptr;
-  for (int i=0;i<2;++i){
-    std::string n=k_sec_pkgs[i].name;
-    bool eq = n.size()==name.size();
-    for (size_t k=0;eq&&k<n.size();++k)
-      eq = tolower((u8)n[k])==tolower((u8)name[k]);
-    if (eq){ *pkg=sec_make_pkg_info(i,wide,nullptr);
+  for (int i=0;i<k_sec_pkg_count;++i){
+    if (sec_pkg_name_eq(i,name)){ *pkg=sec_make_pkg_info(i,wide,nullptr);
              return *pkg?SEC_E_OK_:SEC_E_BUFFER_TOO_SMALL_; }
   }
   trt_core_log("secur32: QuerySecurityPackageInfo unknown/unimplemented "
@@ -2399,6 +2451,46 @@ i32 TRT_GUEST_ABI sec_QuerySecurityPackageInfoW(void* name, void** pkg) {
 i32 TRT_GUEST_ABI sec_QuerySecurityPackageInfoA(void* name, void** pkg) {
   return sec_query_pkg_info(sec_read_name_a(name),pkg,false);
 }
+
+// ---- Schannel (TLS) ---------------------------------------------------------
+// The guest asks for the "Microsoft Unified Security Protocol Provider"
+// (short name "Schannel"). On the Windows/UWP host that is the real OS
+// Schannel, so the bridge forwards the SSPI calls through the loaded
+// secur32/sspicli exports. On the Linux offline test host there is no OS
+// Schannel, so the client path is driven by OpenSSL (Apache-2.0) through
+// memory BIOs, resolved at runtime so the static library keeps no link-time
+// dependency and the Windows build needs no extra libraries.
+//
+// Honest limits: inbound Schannel (AcceptSecurityContext) is not implemented
+// here (the loopback test drives the peer with OpenSSL directly), and the
+// caller's certificate is validated unless it asked for manual validation.
+
+constexpr u32 SCH_CREDENTIALS_DWFLAGS_OFF_ = 52;  // SCH_CREDENTIALS.dwFlags
+constexpr u32 SCHANNEL_CRED_DWFLAGS_OFF_ = 72;    // SCHANNEL_CRED.dwFlags
+// Read SCH_CRED_MANUAL_CRED_VALIDATION from either SCH_CREDENTIALS (v5) or
+// the older SCHANNEL_CRED (v2). Returns false for a NULL/unknown blob.
+bool sec_schannel_manual_flag(void* auth) {
+  if (!auth) return false;
+  u8* a = (u8*)auth;
+  u32 ver = 0;
+  memcpy(&ver, a, 4);
+  if (ver != SCH_CREDENTIALS_VERSION_ && ver != SCHANNEL_CRED_VERSION_)
+    return false;
+  u32 flags = 0;
+  memcpy(&flags, a + (ver == SCH_CREDENTIALS_VERSION_
+                          ? SCH_CREDENTIALS_DWFLAGS_OFF_
+                          : SCHANNEL_CRED_DWFLAGS_OFF_), 4);
+  return (flags & SCH_CRED_MANUAL_CRED_VALIDATION_) != 0;
+}
+
+#ifdef _WIN32
+// Forward declarations: the host-forwarding implementations live below, but
+// the credential-handle entry points are defined before them.
+i32 sec_host_acquire(bool wide, void* principal, void* package, u32 use,
+                     void* logon, void* auth, void* getkey, void* getkeyarg,
+                     void* cred, void* expiry);
+i32 sec_host_free_cred(void* handle);
+#endif
 
 // ---- AcquireCredentialsHandle ----------------------------------------------
 // SEC_WINNT_AUTH_IDENTITY: User@0 UserLength@8 Domain@16 DomainLength@24
@@ -2436,12 +2528,37 @@ i32 sec_acquire(const std::string& package, u32 cred_use, void* auth,
   int pkg=-1;
   std::string low=package;
   for (char& c:low) c=(char)tolower((u8)c);
+  if (sec_pkg_name_eq(k_sec_pkg_schannel, low)) {
+#ifdef _WIN32
+    // The exported W/A wrappers forward Schannel to the real host SSPI
+    // before reaching here; this is the honest fallback if they did not.
+    return SEC_E_SECPKG_NOT_FOUND_;
+#else
+    if (!(cred_use & SECPKG_CRED_OUTBOUND_)) {
+      trt_core_log("secur32: inbound Schannel credential -> "
+                   "SEC_E_UNSUPPORTED_FUNCTION (server mode not implemented)");
+      return SEC_E_UNSUPPORTED_;
+    }
+    sec_cred* cred = new sec_cred();
+    cred->pkg = k_sec_pkg_schannel;
+    cred->schannel = true;
+    cred->outbound = true;
+    cred->inbound = (cred_use & SECPKG_CRED_INBOUND_) != 0;
+    cred->manual_cred = sec_schannel_manual_flag(auth);
+    { std::lock_guard<std::mutex> lk(g_sec_mu); g_sec_creds.insert(cred); }
+    sec_write_handle(cred_handle, cred, cred->magic);
+    if (expiry) {
+      i64 e = sec_filetime_now() + 8LL * 3600 * 10000000LL;
+      memcpy(expiry, &e, 8);
+    }
+    return SEC_E_OK_;
+#endif
+  }
   if (low=="ntlm") pkg=0;
   else if (low=="negotiate") pkg=1;
   else {
     trt_core_log("secur32: AcquireCredentialsHandle package not implemented "
-                 "(Kerberos needs a KDC, Schannel parked) -> "
-                 "SEC_E_SECPKG_NOT_FOUND");
+                 "(Kerberos needs a KDC) -> SEC_E_SECPKG_NOT_FOUND");
     return SEC_E_SECPKG_NOT_FOUND_;
   }
   if (!(cred_use & (SECPKG_CRED_INBOUND_|SECPKG_CRED_OUTBOUND_)))
@@ -2465,17 +2582,39 @@ i32 sec_acquire(const std::string& package, u32 cred_use, void* auth,
                memcpy(expiry,&e,8); }
   return SEC_E_OK_;
 }
-i32 TRT_GUEST_ABI sec_AcquireCredentialsHandleW(void*, void* package, u32 use,
-    void*, void* auth, void*, void*, void* cred, void* expiry) {
+i32 TRT_GUEST_ABI sec_AcquireCredentialsHandleW(void* principal, void* package,
+    u32 use, void* logon, void* auth, void* getkey, void* getkeyarg,
+    void* cred, void* expiry) {
+#ifdef _WIN32
+  if (sec_pkg_name_eq(k_sec_pkg_schannel, sec_read_name_w(package)))
+    return sec_host_acquire(true, principal, package, use, logon, auth, getkey,
+                            getkeyarg, cred, expiry);
+#else
+  (void)principal; (void)logon; (void)getkey; (void)getkeyarg;
+#endif
   return sec_acquire(sec_read_name_w(package),use,auth,true,cred,expiry);
 }
-i32 TRT_GUEST_ABI sec_AcquireCredentialsHandleA(void*, void* package, u32 use,
-    void*, void* auth, void*, void*, void* cred, void* expiry) {
+i32 TRT_GUEST_ABI sec_AcquireCredentialsHandleA(void* principal, void* package,
+    u32 use, void* logon, void* auth, void* getkey, void* getkeyarg,
+    void* cred, void* expiry) {
+#ifdef _WIN32
+  if (sec_pkg_name_eq(k_sec_pkg_schannel, sec_read_name_a(package)))
+    return sec_host_acquire(false, principal, package, use, logon, auth,
+                            getkey, getkeyarg, cred, expiry);
+#else
+  (void)principal; (void)logon; (void)getkey; (void)getkeyarg;
+#endif
   return sec_acquire(sec_read_name_a(package),use,auth,false,cred,expiry);
 }
 i32 TRT_GUEST_ABI sec_FreeCredentialsHandle(void* handle) {
   sec_cred* cred=sec_cred_from(handle);
-  if (!cred) return SEC_E_INVALID_HANDLE_;
+  if (!cred) {
+#ifdef _WIN32
+    if (handle && !sec_handle_is_zero(handle))
+      return sec_host_free_cred(handle);
+#endif
+    return SEC_E_INVALID_HANDLE_;
+  }
   { std::lock_guard<std::mutex> lk(g_sec_mu); g_sec_creds.erase(cred); }
   // Scrub the password before freeing.
   std::fill(cred->password.begin(),cred->password.end(),(char16_t)0);
@@ -2832,6 +2971,424 @@ void sec_finish_call(sec_ctx* ctx, void* ctx_out, void* attr_out,
   if (expiry){ i64 e=sec_filetime_now()+8LL*3600*10000000LL;
                memcpy(expiry,&e,8); }
 }
+
+// ---- Schannel client --------------------------------------------------------
+#ifndef _WIN32
+// Linux offline test host: OpenSSL client over memory BIOs. OpenSSL is
+// resolved at runtime so libtrt.a keeps no link-time dependency on libssl
+// (every test that pulls bridge_kernel32.o would otherwise need -lssl).
+// Without a usable libssl the acquire still succeeds but the first token
+// fails named SEC_E_SECPKG_NOT_FOUND rather than faking a handshake.
+struct SecOssl {
+  const SSL_METHOD* (*TLS_client_method)() = nullptr;
+  SSL_CTX* (*SSL_CTX_new)(const SSL_METHOD*) = nullptr;
+  void (*SSL_CTX_free)(SSL_CTX*) = nullptr;
+  void (*SSL_CTX_set_verify)(SSL_CTX*, int, int (*)(int, X509_STORE_CTX*)) = nullptr;
+  int (*SSL_CTX_set_default_verify_paths)(SSL_CTX*) = nullptr;
+  long (*SSL_CTX_ctrl)(SSL_CTX*, int, long, void*) = nullptr;
+  SSL* (*SSL_new)(SSL_CTX*) = nullptr;
+  void (*SSL_free)(SSL*) = nullptr;
+  void (*SSL_set_bio)(SSL*, BIO*, BIO*) = nullptr;
+  void (*SSL_set_connect_state)(SSL*) = nullptr;
+  int (*SSL_connect)(SSL*) = nullptr;
+  int (*SSL_read)(SSL*, void*, int) = nullptr;
+  int (*SSL_write)(SSL*, const void*, int) = nullptr;
+  int (*SSL_get_error)(const SSL*, int) = nullptr;
+  long (*SSL_get_verify_result)(const SSL*) = nullptr;
+  long (*SSL_ctrl)(SSL*, int, long, void*) = nullptr;
+  int (*SSL_set1_host)(SSL*, const char*) = nullptr;
+  BIO* (*BIO_new)(const BIO_METHOD*) = nullptr;
+  void (*BIO_free)(BIO*) = nullptr;
+  const BIO_METHOD* (*BIO_s_mem)() = nullptr;
+  int (*BIO_write)(BIO*, const void*, int) = nullptr;
+  int (*BIO_read)(BIO*, void*, int) = nullptr;
+  long (*BIO_ctrl)(BIO*, int, long, void*) = nullptr;
+  unsigned long (*ERR_get_error)() = nullptr;
+  void (*ERR_error_string_n)(unsigned long, char*, size_t) = nullptr;
+};
+SecOssl g_ossl;
+bool g_ossl_ready = false, g_ossl_tried = false;
+
+#define SEC_OSSL_GET(lib, field)                                              \
+  do {                                                                        \
+    g_ossl.field = reinterpret_cast<decltype(g_ossl.field)>(dlsym(lib, #field)); \
+    if (!g_ossl.field) {                                                      \
+      trt_core_log("secur32: host TLS stack missing " #field                  \
+                   " -> SEC_E_SECPKG_NOT_FOUND");                             \
+      return false;                                                           \
+    }                                                                         \
+  } while (0)
+
+bool sec_ossl_load() {
+  if (g_ossl_tried) return g_ossl_ready;
+  g_ossl_tried = true;
+  void* ssl = dlopen("libssl.so.3", RTLD_NOW | RTLD_LOCAL);
+  if (!ssl) ssl = dlopen("libssl.so", RTLD_NOW | RTLD_LOCAL);
+  void* crypto = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL);
+  if (!crypto) crypto = dlopen("libcrypto.so", RTLD_NOW | RTLD_LOCAL);
+  if (!ssl || !crypto) {
+    trt_core_log("secur32: Schannel needs libssl/libcrypto on the Linux test "
+                 "host -> SEC_E_SECPKG_NOT_FOUND");
+    return false;
+  }
+  SEC_OSSL_GET(ssl, TLS_client_method);
+  SEC_OSSL_GET(ssl, SSL_CTX_new);
+  SEC_OSSL_GET(ssl, SSL_CTX_free);
+  SEC_OSSL_GET(ssl, SSL_CTX_set_verify);
+  SEC_OSSL_GET(ssl, SSL_CTX_set_default_verify_paths);
+  SEC_OSSL_GET(ssl, SSL_CTX_ctrl);
+  SEC_OSSL_GET(ssl, SSL_new);
+  SEC_OSSL_GET(ssl, SSL_free);
+  SEC_OSSL_GET(ssl, SSL_set_bio);
+  SEC_OSSL_GET(ssl, SSL_set_connect_state);
+  SEC_OSSL_GET(ssl, SSL_connect);
+  SEC_OSSL_GET(ssl, SSL_read);
+  SEC_OSSL_GET(ssl, SSL_write);
+  SEC_OSSL_GET(ssl, SSL_get_error);
+  SEC_OSSL_GET(ssl, SSL_get_verify_result);
+  SEC_OSSL_GET(ssl, SSL_ctrl);
+  SEC_OSSL_GET(ssl, SSL_set1_host);
+  SEC_OSSL_GET(crypto, BIO_new);
+  SEC_OSSL_GET(crypto, BIO_free);
+  SEC_OSSL_GET(crypto, BIO_s_mem);
+  SEC_OSSL_GET(crypto, BIO_write);
+  SEC_OSSL_GET(crypto, BIO_read);
+  SEC_OSSL_GET(crypto, BIO_ctrl);
+  SEC_OSSL_GET(crypto, ERR_get_error);
+  SEC_OSSL_GET(crypto, ERR_error_string_n);
+  g_ossl_ready = true;
+  return true;
+}
+#undef SEC_OSSL_GET
+
+// Drain everything the TLS stack produced into a token.
+void sec_ossl_drain(sec_ctx* ctx, std::vector<u8>* out) {
+  out->clear();
+  BIO* b = (BIO*)ctx->wbio;
+  char tmp[4096];
+  for (;;) {
+    long pend = g_ossl.BIO_ctrl(b, BIO_CTRL_PENDING, 0, nullptr);
+    if (pend <= 0) break;
+    int n = g_ossl.BIO_read(b, tmp, (int)sizeof(tmp));
+    if (n <= 0) break;
+    out->insert(out->end(), tmp, tmp + n);
+  }
+}
+
+i32 sec_ossl_handshake(sec_ctx* ctx, const std::string& target, u32 req,
+                       void* in_desc, void* out_desc, void* ctx_out,
+                       void* attr_out, void* expiry) {
+  std::vector<u8> in;
+  if (!sec_input_token(in_desc, &in)) return SEC_E_INVALID_PARAMETER_;
+  if (!ctx->ssl_started) {
+    if (!sec_ossl_load()) return SEC_E_SECPKG_NOT_FOUND_;
+    if (!in.empty()) return SEC_E_INVALID_TOKEN_;  // server hello before hello
+    SSL_CTX* c = g_ossl.SSL_CTX_new(g_ossl.TLS_client_method());
+    if (!c) return SEC_E_BUFFER_TOO_SMALL_;
+    if (ctx->manual_cred) {
+      g_ossl.SSL_CTX_set_verify(c, SSL_VERIFY_NONE, nullptr);
+    } else {
+      g_ossl.SSL_CTX_set_verify(c, SSL_VERIFY_PEER, nullptr);
+      g_ossl.SSL_CTX_set_default_verify_paths(c);
+    }
+    g_ossl.SSL_CTX_ctrl(c, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
+                        nullptr);
+    SSL* s = g_ossl.SSL_new(c);
+    BIO* rb = s ? g_ossl.BIO_new(g_ossl.BIO_s_mem()) : nullptr;
+    BIO* wb = s ? g_ossl.BIO_new(g_ossl.BIO_s_mem()) : nullptr;
+    if (!s || !rb || !wb) {
+      if (rb) g_ossl.BIO_free(rb);
+      if (wb) g_ossl.BIO_free(wb);
+      if (s) g_ossl.SSL_free(s);
+      g_ossl.SSL_CTX_free(c);
+      return SEC_E_BUFFER_TOO_SMALL_;
+    }
+    g_ossl.SSL_set_bio(s, rb, wb);
+    g_ossl.SSL_set_connect_state(s);
+    if (!target.empty()) {
+      g_ossl.SSL_ctrl(s, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name,
+                      (void*)target.c_str());
+      if (!ctx->manual_cred && g_ossl.SSL_set1_host)
+        g_ossl.SSL_set1_host(s, target.c_str());
+    }
+    ctx->ssl = s; ctx->ssl_ctx = c; ctx->rbio = rb; ctx->wbio = wb;
+    ctx->ssl_started = true;
+  }
+  if (!in.empty()) {
+    size_t off = 0;
+    while (off < in.size()) {
+      int n = g_ossl.BIO_write((BIO*)ctx->rbio, in.data() + off,
+                               (int)(in.size() - off));
+      if (n <= 0) {
+        trt_core_log("secur32: Schannel peer token rejected -> "
+                     "SEC_E_INVALID_TOKEN");
+        return SEC_E_INVALID_TOKEN_;
+      }
+      off += (size_t)n;
+    }
+  }
+  int ret = g_ossl.SSL_connect((SSL*)ctx->ssl);
+  if (ret == 1) {
+    std::vector<u8> tok;
+    sec_ossl_drain(ctx, &tok);
+    bool allocated = false;
+    i32 st = sec_emit_token(out_desc, tok, req, &allocated);
+    if (st != SEC_E_OK_) return st;
+    ctx->established = true;
+    ctx->start_ft = sec_filetime_now();
+    ctx->expiry_ft = ctx->start_ft + 8LL * 3600 * 10000000LL;
+    sec_finish_call(ctx, ctx_out, attr_out, expiry, allocated);
+    return SEC_E_OK_;
+  }
+  int err = g_ossl.SSL_get_error((SSL*)ctx->ssl, ret);
+  if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+    std::vector<u8> tok;
+    sec_ossl_drain(ctx, &tok);
+    if (tok.empty()) return SEC_E_INCOMPLETE_MESSAGE_;
+    bool allocated = false;
+    i32 st = sec_emit_token(out_desc, tok, req, &allocated);
+    if (st != SEC_E_OK_) return st;
+    sec_finish_call(ctx, ctx_out, attr_out, expiry, allocated);
+    return SEC_I_CONTINUE_;
+  }
+  long vr = g_ossl.SSL_get_verify_result((SSL*)ctx->ssl);
+  unsigned long e = g_ossl.ERR_get_error();
+  char ebuf[256] = {};
+  if (e) g_ossl.ERR_error_string_n(e, ebuf, sizeof(ebuf));
+  if (vr != 0) {
+    char line[320];
+    snprintf(line, sizeof(line),
+             "secur32: Schannel certificate validation failed (0x%lx) -> "
+             "SEC_E_CERT_UNKNOWN", vr);
+    trt_core_log(line);
+    return SEC_E_CERT_UNKNOWN_;
+  }
+  char line[384];
+  snprintf(line, sizeof(line),
+           "secur32: Schannel handshake failed (%s) -> SEC_E_ILLEGAL_MESSAGE",
+           ebuf);
+  trt_core_log(line);
+  return SEC_E_ILLEGAL_MESSAGE_;
+}
+
+i32 sec_ossl_encrypt(sec_ctx* ctx, void* desc) {
+  std::vector<sec_buf> bufs;
+  if (!sec_read_desc(desc, &bufs)) return SEC_E_INVALID_PARAMETER_;
+  std::vector<u8> plain;
+  for (auto& b : bufs) {
+    if (b.type != SECBUFFER_DATA_) continue;
+    if (b.cb && !b.pv) return SEC_E_INVALID_PARAMETER_;
+    if (b.cb) plain.insert(plain.end(), b.pv, b.pv + b.cb);
+  }
+  int n = g_ossl.SSL_write((SSL*)ctx->ssl, plain.data(), (int)plain.size());
+  if (n <= 0) {
+    int err = g_ossl.SSL_get_error((SSL*)ctx->ssl, n);
+    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+      return SEC_E_INCOMPLETE_MESSAGE_;
+    trt_core_log("secur32: Schannel EncryptMessage failed -> "
+                 "SEC_E_MESSAGE_ALTERED");
+    return SEC_E_MESSAGE_ALTERED_;
+  }
+  std::vector<u8> wire;
+  sec_ossl_drain(ctx, &wire);
+  // Repack the TLS record contiguously from the header buffer (or the first
+  // DATA buffer when the caller supplied no header), the layout Schannel
+  // itself uses: header | ciphertext | trailer, each buffer's cb updated.
+  int hdr = sec_find_buf(bufs, SECBUFFER_STREAM_HEADER_);
+  int trl = sec_find_buf(bufs, SECBUFFER_STREAM_TRAILER_);
+  std::vector<int> data_idx;
+  for (size_t i = 0; i < bufs.size(); ++i)
+    if (bufs[i].type == SECBUFFER_DATA_) data_idx.push_back((int)i);
+  size_t hcap = hdr >= 0 ? (size_t)bufs[hdr].cb : 0;
+  size_t htake = std::min(hcap, wire.size());
+  if (hdr >= 0) {
+    if (wire.empty() && !bufs[hdr].pv) return SEC_E_INVALID_PARAMETER_;
+    if (htake && !bufs[hdr].pv) return SEC_E_INVALID_PARAMETER_;
+    if (htake) memcpy(bufs[hdr].pv, wire.data(), htake);
+    sec_write_buf(desc, hdr, (u32)htake, bufs[hdr].pv);
+  }
+  size_t off = htake;
+  for (int i : data_idx) {
+    size_t take = std::min((size_t)bufs[i].cb, wire.size() - off);
+    if (bufs[i].pv && take) memcpy(bufs[i].pv, wire.data() + off, take);
+    sec_write_buf(desc, i, (u32)take, bufs[i].pv);
+    off += take;
+  }
+  if (trl >= 0) sec_write_buf(desc, trl, 0, bufs[trl].pv);
+  if (off < wire.size()) {
+    trt_core_log("secur32: EncryptMessage output buffers too small -> "
+                 "SEC_E_BUFFER_TOO_SMALL");
+    return SEC_E_BUFFER_TOO_SMALL_;
+  }
+  return SEC_E_OK_;
+}
+
+i32 sec_ossl_decrypt(sec_ctx* ctx, void* desc) {
+  std::vector<sec_buf> bufs;
+  if (!sec_read_desc(desc, &bufs)) return SEC_E_INVALID_PARAMETER_;
+  std::vector<u8> wire;
+  for (auto& b : bufs) {
+    if (b.type != SECBUFFER_STREAM_HEADER_ && b.type != SECBUFFER_DATA_ &&
+        b.type != SECBUFFER_STREAM_TRAILER_)
+      continue;
+    if (b.cb && !b.pv) return SEC_E_INVALID_PARAMETER_;
+    if (b.cb) wire.insert(wire.end(), b.pv, b.pv + b.cb);
+  }
+  if (wire.empty()) return SEC_E_INVALID_TOKEN_;
+  size_t off = 0;
+  while (off < wire.size()) {
+    int n = g_ossl.BIO_write((BIO*)ctx->rbio, wire.data() + off,
+                             (int)(wire.size() - off));
+    if (n <= 0) return SEC_E_INVALID_TOKEN_;
+    off += (size_t)n;
+  }
+  int di = sec_find_buf(bufs, SECBUFFER_DATA_);
+  if (di < 0 || !bufs[di].pv) return SEC_E_INVALID_PARAMETER_;
+  int n = g_ossl.SSL_read((SSL*)ctx->ssl, bufs[di].pv, (int)bufs[di].cb);
+  if (n <= 0) {
+    int err = g_ossl.SSL_get_error((SSL*)ctx->ssl, n);
+    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+      return SEC_E_INCOMPLETE_MESSAGE_;
+    trt_core_log("secur32: Schannel DecryptMessage integrity failed -> "
+                 "SEC_E_MESSAGE_ALTERED");
+    return SEC_E_MESSAGE_ALTERED_;
+  }
+  sec_write_buf(desc, di, (u32)n, bufs[di].pv);
+  int ei = sec_find_buf(bufs, SECBUFFER_EXTRA_);
+  if (ei >= 0 && bufs[ei].pv) {
+    long pend = g_ossl.BIO_ctrl((BIO*)ctx->rbio, BIO_CTRL_PENDING, 0, nullptr);
+    int e = 0;
+    if (pend > 0)
+      e = g_ossl.BIO_read((BIO*)ctx->rbio, bufs[ei].pv,
+                          (int)std::min<long>(pend, (long)bufs[ei].cb));
+    if (e > 0) sec_write_buf(desc, ei, (u32)e, bufs[ei].pv);
+    else sec_write_buf(desc, ei, 0, bufs[ei].pv);
+  }
+  return SEC_E_OK_;
+}
+
+void sec_ossl_free(sec_ctx* ctx) {
+  if (ctx->ssl) {
+    g_ossl.SSL_free((SSL*)ctx->ssl);  // releases the attached memory BIOs
+    ctx->ssl = nullptr;
+  }
+  if (ctx->ssl_ctx) {
+    g_ossl.SSL_CTX_free((SSL_CTX*)ctx->ssl_ctx);
+    ctx->ssl_ctx = nullptr;
+  }
+  ctx->rbio = ctx->wbio = nullptr;
+  ctx->ssl_started = false;
+}
+
+i32 sec_schannel_initialize(sec_ctx* ctx, const std::string& target, u32 req,
+                            void* in_desc, void* out_desc, void* ctx_out,
+                            void* attr_out, void* expiry) {
+  return sec_ossl_handshake(ctx, target, req, in_desc, out_desc, ctx_out,
+                            attr_out, expiry);
+}
+#else  // _WIN32
+// Windows/UWP host: forward Schannel to the genuine system SSPI. The guest's
+// SecHandle/SecBufferDesc are the same ABI, so the calls pass straight
+// through. Handles issued by this bridge (NTLM/Negotiate) are recognised by
+// sec_cred_from/sec_ctx_from and never take this path.
+struct SecHostApi {
+  bool tried = false, ready = false;
+  HMODULE mod = nullptr;
+  i32 (*AcquireCredentialsHandleW)(void*, void*, u32, void*, void*, void*,
+                                   void*, void*, void*) = nullptr;
+  i32 (*AcquireCredentialsHandleA)(void*, void*, u32, void*, void*, void*,
+                                   void*, void*, void*) = nullptr;
+  i32 (*InitializeSecurityContextW)(void*, void*, void*, u32, u32, u32, void*,
+                                    u32, void*, void*, u32*, void*) = nullptr;
+  i32 (*InitializeSecurityContextA)(void*, void*, void*, u32, u32, u32, void*,
+                                    u32, void*, void*, u32*, void*) = nullptr;
+  i32 (*AcceptSecurityContext)(void*, void*, void*, u32, u32, void*, void*,
+                               u32*, void*) = nullptr;
+  i32 (*DeleteSecurityContext)(void*) = nullptr;
+  i32 (*FreeCredentialsHandle)(void*) = nullptr;
+  i32 (*QueryContextAttributesW)(void*, u32, void*) = nullptr;
+  i32 (*QueryContextAttributesA)(void*, u32, void*) = nullptr;
+  i32 (*QueryCredentialsAttributesW)(void*, u32, void*) = nullptr;
+  i32 (*QueryCredentialsAttributesA)(void*, u32, void*) = nullptr;
+  i32 (*EncryptMessage)(void*, u32, void*, u64) = nullptr;
+  i32 (*DecryptMessage)(void*, void*, u64, u32*) = nullptr;
+  i32 (*MakeSignature)(void*, u32, void*, u64) = nullptr;
+  i32 (*VerifySignature)(void*, void*, u64, u32*) = nullptr;
+};
+SecHostApi g_schost;
+
+#define SEC_HOST_GET(fn)                                                      \
+  do {                                                                        \
+    g_schost.fn = reinterpret_cast<decltype(g_schost.fn)>(                    \
+        GetProcAddress(g_schost.mod, #fn));                                   \
+    if (!g_schost.fn) {                                                       \
+      trt_core_log("secur32: host Schannel lacks " #fn " -> "                 \
+                   "SEC_E_SECPKG_NOT_FOUND");                                 \
+      return false;                                                           \
+    }                                                                         \
+  } while (0)
+
+bool sec_host_load() {
+  if (g_schost.tried) return g_schost.ready;
+  g_schost.tried = true;
+  g_schost.mod = LoadLibraryW(L"secur32.dll");
+  if (!g_schost.mod) g_schost.mod = GetModuleHandleW(L"secur32.dll");
+  if (!g_schost.mod) g_schost.mod = LoadLibraryW(L"sspicli.dll");
+  if (!g_schost.mod) {
+    trt_core_log("secur32: host Schannel unavailable (secur32/sspicli not "
+                 "loadable) -> SEC_E_SECPKG_NOT_FOUND");
+    return false;
+  }
+  SEC_HOST_GET(AcquireCredentialsHandleW);
+  SEC_HOST_GET(AcquireCredentialsHandleA);
+  SEC_HOST_GET(InitializeSecurityContextW);
+  SEC_HOST_GET(InitializeSecurityContextA);
+  SEC_HOST_GET(AcceptSecurityContext);
+  SEC_HOST_GET(DeleteSecurityContext);
+  SEC_HOST_GET(FreeCredentialsHandle);
+  SEC_HOST_GET(QueryContextAttributesW);
+  SEC_HOST_GET(QueryContextAttributesA);
+  SEC_HOST_GET(QueryCredentialsAttributesW);
+  SEC_HOST_GET(QueryCredentialsAttributesA);
+  SEC_HOST_GET(EncryptMessage);
+  SEC_HOST_GET(DecryptMessage);
+  SEC_HOST_GET(MakeSignature);
+  SEC_HOST_GET(VerifySignature);
+  g_schost.ready = true;
+  return true;
+}
+#undef SEC_HOST_GET
+
+i32 sec_host_acquire(bool wide, void* principal, void* package, u32 use,
+                     void* logon, void* auth, void* getkey, void* getkeyarg,
+                     void* cred, void* expiry) {
+  if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+  return wide ? g_schost.AcquireCredentialsHandleW(principal, package, use,
+                                                   logon, auth, getkey,
+                                                   getkeyarg, cred, expiry)
+              : g_schost.AcquireCredentialsHandleA(principal, package, use,
+                                                   logon, auth, getkey,
+                                                   getkeyarg, cred, expiry);
+}
+i32 sec_host_isc(bool wide, void* cred, void* ctx_in, void* target, u32 req,
+                 u32 cb, u32 datarep, void* in_desc, u32 in_seq, void* ctx_out,
+                 void* out_desc, u32* attr, void* expiry) {
+  if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+  return wide ? g_schost.InitializeSecurityContextW(
+                    cred, ctx_in, target, req, cb, datarep, in_desc, in_seq,
+                    ctx_out, out_desc, attr, expiry)
+              : g_schost.InitializeSecurityContextA(
+                    cred, ctx_in, target, req, cb, datarep, in_desc, in_seq,
+                    ctx_out, out_desc, attr, expiry);
+}
+i32 sec_host_free_cred(void* handle) {
+  if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+  i32 st = g_schost.FreeCredentialsHandle(handle);
+  sec_write_handle(handle, nullptr, 0);
+  return st;
+}
+#endif  // _WIN32
+
 i32 sec_initialize(void* cred_h, void* ctx_in, const std::string& target,
                    u32 req, void* in_desc, void* ctx_out, void* out_desc,
                    void* attr_out, void* expiry) {
@@ -2840,12 +3397,28 @@ i32 sec_initialize(void* cred_h, void* ctx_in, const std::string& target,
     if (ctx_in && !sec_handle_is_zero(ctx_in)) return SEC_E_INVALID_HANDLE_;
     sec_cred* cred=sec_cred_from(cred_h);
     if (!cred) return SEC_E_INVALID_HANDLE_;
+#ifndef _WIN32
+    if (cred->schannel) {
+      ctx=sec_new_ctx(cred,false,req);
+      ctx->schannel=true;
+      ctx->manual_cred=cred->manual_cred ||
+                       ((req & ISC_REQ_MANUAL_CRED_VALIDATION_) != 0);
+      ctx->target=target;
+      return sec_schannel_initialize(ctx,target,req,in_desc,out_desc,ctx_out,
+                                     attr_out,expiry);
+    }
+#endif
     if (!cred->outbound || !cred->has_auth) return SEC_E_NO_CREDENTIALS_;
     ctx=sec_new_ctx(cred,false,req);
     ctx->target=target;
   }
   if (ctx->server || ctx->established) return SEC_E_INVALID_HANDLE_;
   ctx->req_flags=req;
+#ifndef _WIN32
+  if (ctx->schannel)
+    return sec_schannel_initialize(ctx,ctx->target,req,in_desc,out_desc,
+                                   ctx_out,attr_out,expiry);
+#endif
   std::vector<u8> in;
   if (!sec_input_token(in_desc,&in)) return SEC_E_INVALID_PARAMETER_;
   bool allocated=false;
@@ -2874,21 +3447,53 @@ i32 sec_initialize(void* cred_h, void* ctx_in, const std::string& target,
   sec_finish_call(ctx,ctx_out,attr_out,expiry,allocated);
   return SEC_E_OK_;
 }
+#ifdef _WIN32
+// A Schannel context/credential lives in the host SSPI, not in our registry.
+bool sec_isc_is_host(void* cred, void* ctx_in) {
+  if (sec_ctx_from(ctx_in)) return false;                  // our NTLM context
+  if (ctx_in && !sec_handle_is_zero(ctx_in)) return true;  // host context
+  return !sec_cred_from(cred);                             // new: host cred?
+}
+#endif
 i32 TRT_GUEST_ABI sec_InitializeSecurityContextW(void* cred, void* ctx_in,
-    void* target, u32 req, u32, u32, void* in_desc, u32, void* ctx_out,
-    void* out_desc, u32* attr_out, void* expiry) {
+    void* target, u32 req, u32 cb, u32 datarep, void* in_desc, u32 in_seq,
+    void* ctx_out, void* out_desc, u32* attr_out, void* expiry) {
+#ifdef _WIN32
+  if (sec_isc_is_host(cred, ctx_in))
+    return sec_host_isc(true, cred, ctx_in, target, req, cb, datarep, in_desc,
+                        in_seq, ctx_out, out_desc, attr_out, expiry);
+#else
+  (void)cb; (void)datarep; (void)in_seq;
+#endif
   return sec_initialize(cred,ctx_in,sec_read_name_w(target),req,in_desc,
                         ctx_out,out_desc,attr_out,expiry);
 }
 i32 TRT_GUEST_ABI sec_InitializeSecurityContextA(void* cred, void* ctx_in,
-    void* target, u32 req, u32, u32, void* in_desc, u32, void* ctx_out,
-    void* out_desc, u32* attr_out, void* expiry) {
+    void* target, u32 req, u32 cb, u32 datarep, void* in_desc, u32 in_seq,
+    void* ctx_out, void* out_desc, u32* attr_out, void* expiry) {
+#ifdef _WIN32
+  if (sec_isc_is_host(cred, ctx_in))
+    return sec_host_isc(false, cred, ctx_in, target, req, cb, datarep, in_desc,
+                        in_seq, ctx_out, out_desc, attr_out, expiry);
+#else
+  (void)cb; (void)datarep; (void)in_seq;
+#endif
   return sec_initialize(cred,ctx_in,sec_read_name_a(target),req,in_desc,
                         ctx_out,out_desc,attr_out,expiry);
 }
 i32 TRT_GUEST_ABI sec_AcceptSecurityContext(void* cred_h, void* ctx_in,
-    void* in_desc, u32 req, u32, void* ctx_out, void* out_desc,
+    void* in_desc, u32 req, u32 cb, void* ctx_out, void* out_desc,
     u32* attr_out, void* expiry) {
+#ifdef _WIN32
+  if (!sec_ctx_from(ctx_in) &&
+      ((ctx_in && !sec_handle_is_zero(ctx_in)) || !sec_cred_from(cred_h))) {
+    if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+    return g_schost.AcceptSecurityContext(cred_h, ctx_in, in_desc, req, cb,
+                                          ctx_out, out_desc, attr_out, expiry);
+  }
+#else
+  (void)cb;
+#endif
   sec_ctx* ctx=sec_ctx_from(ctx_in);
   if (!ctx){
     if (ctx_in && !sec_handle_is_zero(ctx_in)) return SEC_E_INVALID_HANDLE_;
@@ -2938,8 +3543,21 @@ i32 TRT_GUEST_ABI sec_AcceptSecurityContext(void* cred_h, void* ctx_in,
 }
 i32 TRT_GUEST_ABI sec_DeleteSecurityContext(void* handle) {
   sec_ctx* ctx=sec_ctx_from(handle);
-  if (!ctx) return SEC_E_INVALID_HANDLE_;
+  if (!ctx) {
+#ifdef _WIN32
+    if (handle && !sec_handle_is_zero(handle)) {
+      if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+      i32 st = g_schost.DeleteSecurityContext(handle);
+      sec_write_handle(handle, nullptr, 0);
+      return st;
+    }
+#endif
+    return SEC_E_INVALID_HANDLE_;
+  }
   { std::lock_guard<std::mutex> lk(g_sec_mu); g_sec_ctxs.erase(ctx); }
+#ifndef _WIN32
+  if (ctx->schannel) sec_ossl_free(ctx);
+#endif
   std::fill(ctx->password.begin(),ctx->password.end(),(char16_t)0);
   memset(ctx->exported,0,16);
   delete ctx;
@@ -2966,6 +3584,42 @@ i32 sec_query_ctx_attrs(void* ctx_h, u32 attr, void* buf, bool wide) {
   sec_ctx* ctx=sec_ctx_from(ctx_h);
   if (!ctx) return SEC_E_INVALID_HANDLE_;
   if (!buf) return SEC_E_INVALID_PARAMETER_;
+  if (ctx->schannel) {
+    switch (attr) {
+      case 4: {  // SECPKG_ATTR_STREAM_SIZES: SecPkgContext_StreamSizes
+        u32 v[5] = {SCH_STREAM_HEADER_, SCH_STREAM_TRAILER_, SCH_STREAM_MAX_MSG_,
+                    SCH_STREAM_BUFFERS_, SCH_STREAM_BLOCK_};
+        memcpy(buf, v, sizeof(v));
+        return SEC_E_OK_;
+      }
+      case 0: {  // SECPKG_ATTR_SIZES
+        u32 v[4] = {SCH_STREAM_MAX_MSG_, 0, SCH_STREAM_BLOCK_,
+                    SCH_STREAM_TRAILER_};
+        memcpy(buf, v, sizeof(v));
+        return SEC_E_OK_;
+      }
+      case 2: {  // SECPKG_ATTR_LIFESPAN
+        i64 v[2] = {ctx->start_ft ? ctx->start_ft : sec_filetime_now(),
+                    ctx->expiry_ft ? ctx->expiry_ft
+                                   : sec_filetime_now() + 8LL * 3600 * 10000000LL};
+        memcpy(buf, v, sizeof(v));
+        return SEC_E_OK_;
+      }
+      case 10: {  // SECPKG_ATTR_PACKAGE_INFO
+        void* info = sec_make_pkg_info(k_sec_pkg_schannel, wide, nullptr);
+        if (!info) return SEC_E_BUFFER_TOO_SMALL_;
+        memcpy(buf, &info, sizeof(info));
+        return SEC_E_OK_;
+      }
+      case 14: {  // SECPKG_ATTR_FLAGS
+        u32 f = sec_ret_flags(ctx, false);
+        memcpy(buf, &f, 4);
+        return SEC_E_OK_;
+      }
+      default:
+        return SEC_E_UNSUPPORTED_;
+    }
+  }
   switch (attr){
     case 0: {  // SECPKG_ATTR_SIZES
       u32 v[4]={SEC_MAX_TOKEN,SEC_SIG_SIZE,0,SEC_SIG_SIZE};
@@ -3012,13 +3666,31 @@ i32 sec_query_ctx_attrs(void* ctx_h, u32 attr, void* buf, bool wide) {
   }
 }
 i32 TRT_GUEST_ABI sec_QueryContextAttributesW(void* ctx, u32 attr, void* buf) {
+#ifdef _WIN32
+  if (!sec_ctx_from(ctx) && ctx && !sec_handle_is_zero(ctx)) {
+    if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+    return g_schost.QueryContextAttributesW(ctx, attr, buf);
+  }
+#endif
   return sec_query_ctx_attrs(ctx,attr,buf,true);
 }
 i32 TRT_GUEST_ABI sec_QueryContextAttributesA(void* ctx, u32 attr, void* buf) {
+#ifdef _WIN32
+  if (!sec_ctx_from(ctx) && ctx && !sec_handle_is_zero(ctx)) {
+    if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+    return g_schost.QueryContextAttributesA(ctx, attr, buf);
+  }
+#endif
   return sec_query_ctx_attrs(ctx,attr,buf,false);
 }
 i32 TRT_GUEST_ABI sec_QueryCredentialsAttributesW(void* cred_h, u32 attr,
                                                   void* buf) {
+#ifdef _WIN32
+  if (!sec_cred_from(cred_h) && cred_h && !sec_handle_is_zero(cred_h)) {
+    if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+    return g_schost.QueryCredentialsAttributesW(cred_h, attr, buf);
+  }
+#endif
   sec_cred* cred=sec_cred_from(cred_h);
   // Preserve the long-standing contract probed by test_telemetry_fixes:
   // an unusable credential handle answers UNSUPPORTED and touches nothing.
@@ -3034,6 +3706,12 @@ i32 TRT_GUEST_ABI sec_QueryCredentialsAttributesW(void* cred_h, u32 attr,
 }
 i32 TRT_GUEST_ABI sec_QueryCredentialsAttributesA(void* cred_h, u32 attr,
                                                   void* buf) {
+#ifdef _WIN32
+  if (!sec_cred_from(cred_h) && cred_h && !sec_handle_is_zero(cred_h)) {
+    if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+    return g_schost.QueryCredentialsAttributesA(cred_h, attr, buf);
+  }
+#endif
   sec_cred* cred=sec_cred_from(cred_h);
   if (!cred) return SEC_E_UNSUPPORTED_;
   if (!buf) return SEC_E_INVALID_PARAMETER_;
@@ -3083,9 +3761,20 @@ bool sec_gather_data(const std::vector<sec_buf>& bufs, std::vector<u8>* data,
   }
   return true;
 }
-i32 TRT_GUEST_ABI sec_MakeSignature(void* ctx_h, u32, void* desc, u64) {
+i32 TRT_GUEST_ABI sec_MakeSignature(void* ctx_h, u32 qop,
+                                    void* desc, u64 qop2) {
+  (void)qop; (void)qop2;
   sec_ctx* ctx=sec_ctx_from(ctx_h);
-  if (!ctx || !ctx->established) return SEC_E_INVALID_HANDLE_;
+  if (!ctx) {
+#ifdef _WIN32
+    if (ctx_h && !sec_handle_is_zero(ctx_h)) {
+      if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+      return g_schost.MakeSignature(ctx_h, qop, desc, qop2);
+    }
+#endif
+    return SEC_E_INVALID_HANDLE_;
+  }
+  if (!ctx->established) return SEC_E_INVALID_HANDLE_;
   std::vector<sec_buf> bufs;
   if (!sec_read_desc(desc,&bufs)) return SEC_E_INVALID_PARAMETER_;
   int tok=sec_find_buf(bufs,SECBUFFER_TOKEN_);
@@ -3098,9 +3787,20 @@ i32 TRT_GUEST_ABI sec_MakeSignature(void* ctx_h, u32, void* desc, u64) {
   sec_write_buf(desc,tok,16,bufs[tok].pv);
   return SEC_E_OK_;
 }
-i32 TRT_GUEST_ABI sec_VerifySignature(void* ctx_h, void* desc, u64, u32* qop) {
+i32 TRT_GUEST_ABI sec_VerifySignature(void* ctx_h, void* desc,
+                                      u64 qop2, u32* qop) {
+  (void)qop2;
   sec_ctx* ctx=sec_ctx_from(ctx_h);
-  if (!ctx || !ctx->established) return SEC_E_INVALID_HANDLE_;
+  if (!ctx) {
+#ifdef _WIN32
+    if (ctx_h && !sec_handle_is_zero(ctx_h)) {
+      if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+      return g_schost.VerifySignature(ctx_h, desc, qop2, qop);
+    }
+#endif
+    return SEC_E_INVALID_HANDLE_;
+  }
+  if (!ctx->established) return SEC_E_INVALID_HANDLE_;
   std::vector<sec_buf> bufs;
   if (!sec_read_desc(desc,&bufs)) return SEC_E_INVALID_PARAMETER_;
   int tok=sec_find_buf(bufs,SECBUFFER_TOKEN_);
@@ -3115,9 +3815,26 @@ i32 TRT_GUEST_ABI sec_VerifySignature(void* ctx_h, void* desc, u64, u32* qop) {
   if (qop) *qop=0;
   return SEC_E_OK_;
 }
-i32 TRT_GUEST_ABI sec_EncryptMessage(void* ctx_h, u32, void* desc, u64) {
+i32 TRT_GUEST_ABI sec_EncryptMessage(void* ctx_h, u32 qop,
+                                     void* desc, u64 qop2) {
+  (void)qop; (void)qop2;
   sec_ctx* ctx=sec_ctx_from(ctx_h);
-  if (!ctx || !ctx->established) return SEC_E_INVALID_HANDLE_;
+  if (!ctx) {
+#ifdef _WIN32
+    if (ctx_h && !sec_handle_is_zero(ctx_h)) {
+      if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+      return g_schost.EncryptMessage(ctx_h, qop, desc, qop2);
+    }
+#endif
+    return SEC_E_INVALID_HANDLE_;
+  }
+#ifndef _WIN32
+  if (ctx->schannel) {
+    if (!ctx->established) return SEC_E_INVALID_HANDLE_;
+    return sec_ossl_encrypt(ctx, desc);
+  }
+#endif
+  if (!ctx->established) return SEC_E_INVALID_HANDLE_;
   std::vector<sec_buf> bufs;
   if (!sec_read_desc(desc,&bufs)) return SEC_E_INVALID_PARAMETER_;
   int tok=sec_find_buf(bufs,SECBUFFER_TOKEN_);
@@ -3139,9 +3856,26 @@ i32 TRT_GUEST_ABI sec_EncryptMessage(void* ctx_h, u32, void* desc, u64) {
   sec_write_buf(desc,tok,16,bufs[tok].pv);
   return SEC_E_OK_;
 }
-i32 TRT_GUEST_ABI sec_DecryptMessage(void* ctx_h, void* desc, u64, u32* qop) {
+i32 TRT_GUEST_ABI sec_DecryptMessage(void* ctx_h, void* desc,
+                                     u64 qop2, u32* qop) {
+  (void)qop2;
   sec_ctx* ctx=sec_ctx_from(ctx_h);
-  if (!ctx || !ctx->established) return SEC_E_INVALID_HANDLE_;
+  if (!ctx) {
+#ifdef _WIN32
+    if (ctx_h && !sec_handle_is_zero(ctx_h)) {
+      if (!sec_host_load()) return SEC_E_SECPKG_NOT_FOUND_;
+      return g_schost.DecryptMessage(ctx_h, desc, qop2, qop);
+    }
+#endif
+    return SEC_E_INVALID_HANDLE_;
+  }
+#ifndef _WIN32
+  if (ctx->schannel) {
+    if (!ctx->established) return SEC_E_INVALID_HANDLE_;
+    return sec_ossl_decrypt(ctx, desc);
+  }
+#endif
+  if (!ctx->established) return SEC_E_INVALID_HANDLE_;
   std::vector<sec_buf> bufs;
   if (!sec_read_desc(desc,&bufs)) return SEC_E_INVALID_PARAMETER_;
   int tok=sec_find_buf(bufs,SECBUFFER_TOKEN_);

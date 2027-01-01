@@ -1526,11 +1526,12 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_conformance"
 "$out/test_conformance"
 
-# --- 50b. SSPI: real NTLMv2 client+server for NTLM/Negotiate; enumeration
-#         lists only implemented packages, wrong password / tampered MIC /
-#         signature / sealed message fail, Kerberos/Schannel named-fail ---
+# --- 50b. SSPI: real NTLMv2 client+server for NTLM/Negotiate and a real
+#         Schannel TLS client (OpenSSL loopback on the Linux test host);
+#         enumeration lists implemented packages, wrong password / tampered
+#         MIC / signature / sealed message / certificate fail named ---
 clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
-  tests/test_sspi.cpp "$out/libtrt.a" -lpthread \
+  tests/test_sspi.cpp "$out/libtrt.a" -lpthread -lssl -lcrypto \
   -o "$out/test_sspi"
 "$out/test_sspi"
 

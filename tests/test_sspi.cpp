@@ -15,6 +15,13 @@
 #include <string>
 #include <vector>
 
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+
 static int failures = 0, checks = 0;
 #define CHECK(cond, what)                                                  \
   do {                                                                     \
@@ -128,6 +135,356 @@ struct TokenBuf {
   }
 };
 
+// ---- Schannel (TLS) loopback ----------------------------------------------
+// The Linux bridge drives a real TLS client through OpenSSL (memory BIOs).
+// The peer here is a raw OpenSSL server so the test never needs the bridge's
+// inbound Schannel path (which is honestly unimplemented). The certificate is
+// a throwaway self-signed P-256 fixture, not a secret.
+static const char kTestCertPem[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBmjCCAT+gAwIBAgIUCxxnrQ6gnHYR/Sy0CQF2S1/JalswCgYIKoZIzj0EAwIw\n"
+    "FDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI3MDEwMTA0NDgyMFoXDTM2MTIyOTA0\n"
+    "NDgyMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\n"
+    "AQcDQgAEHlwEv0e/hgqjjbE5E13ouXyYsX5U6vY8mr27N9UokJ5K3oArrVWJo1pj\n"
+    "5Y23W7s/LFi52NOzoFCalYpgA6Hg/KNvMG0wHQYDVR0OBBYEFKGqayUJE6OkoPCb\n"
+    "8NjUCnnB2eHgMB8GA1UdIwQYMBaAFKGqayUJE6OkoPCb8NjUCnnB2eHgMA8GA1Ud\n"
+    "EwEB/wQFMAMBAf8wGgYDVR0RBBMwEYIJbG9jYWxob3N0hwR/AAABMAoGCCqGSM49\n"
+    "BAMCA0kAMEYCIQDbEkSufu2GkeGkgdqLTh9A3MwZYLugotzvhsJCO0niCAIhAO2X\n"
+    "LJh61VBdr8Dgd5IGyiclIIvbFjCBL1JWeT2G+2t2\n"
+    "-----END CERTIFICATE-----\n";
+static const char kTestKeyPem[] =
+    "-----BEGIN EC PRIVATE KEY-----\n"
+    "MHcCAQEEIAyw1w2j73MvNEf+9EKzNZCOtJ/sScCqAYU/rhUlr1u4oAoGCCqGSM49\n"
+    "AwEHoUQDQgAEHlwEv0e/hgqjjbE5E13ouXyYsX5U6vY8mr27N9UokJ5K3oArrVWJ\n"
+    "o1pj5Y23W7s/LFi52NOzoFCalYpgA6Hg/A==\n"
+    "-----END EC PRIVATE KEY-----\n";
+
+struct SchBuf {
+  std::vector<u8> storage = std::vector<u8>(65536);
+  SecBuffer buf{0, 2, nullptr};
+  SecBufferDesc desc{0, 1, &buf};
+  SchBuf() { buf.pv = storage.data(); }
+  void reset() { buf.cb = (u32)storage.size(); buf.pv = storage.data(); }
+  std::vector<u8> token() const {
+    return std::vector<u8>(storage.begin(), storage.begin() + buf.cb);
+  }
+  void set(const std::vector<u8>& t) {
+    if (t.size() > storage.size()) storage.resize(t.size());
+    if (!t.empty()) memcpy(storage.data(), t.data(), t.size());
+    buf.cb = (u32)t.size();
+    buf.pv = storage.data();
+  }
+};
+
+struct OsslPeer {
+  SSL_CTX* ctx = nullptr;
+  SSL* ssl = nullptr;
+  BIO* rbio = nullptr;
+  BIO* wbio = nullptr;
+  ~OsslPeer() {
+    if (ssl) SSL_free(ssl);  // releases the attached memory BIOs
+    if (ctx) SSL_CTX_free(ctx);
+  }
+};
+
+static void drain_bio(BIO* b, std::vector<u8>* out) {
+  out->clear();
+  char tmp[4096];
+  for (;;) {
+    int pend = (int)BIO_ctrl(b, BIO_CTRL_PENDING, 0, nullptr);
+    if (pend <= 0) break;
+    int n = BIO_read(b, tmp, (int)sizeof(tmp));
+    if (n <= 0) break;
+    out->insert(out->end(), tmp, tmp + n);
+  }
+}
+
+static bool ossl_peer_init(OsslPeer* p) {
+  p->ctx = SSL_CTX_new(TLS_server_method());
+  if (!p->ctx) return false;
+  BIO* cb = BIO_new_mem_buf(kTestCertPem, -1);
+  X509* cert = cb ? PEM_read_bio_X509(cb, nullptr, nullptr, nullptr) : nullptr;
+  if (cb) BIO_free(cb);
+  BIO* kb = BIO_new_mem_buf(kTestKeyPem, -1);
+  EVP_PKEY* key =
+      kb ? PEM_read_bio_PrivateKey(kb, nullptr, nullptr, nullptr) : nullptr;
+  if (kb) BIO_free(kb);
+  bool ok = cert && key && SSL_CTX_use_certificate(p->ctx, cert) == 1 &&
+            SSL_CTX_use_PrivateKey(p->ctx, key) == 1;
+  if (cert) X509_free(cert);
+  if (key) EVP_PKEY_free(key);
+  if (!ok) return false;
+  p->ssl = SSL_new(p->ctx);
+  if (!p->ssl) return false;
+  p->rbio = BIO_new(BIO_s_mem());
+  p->wbio = BIO_new(BIO_s_mem());
+  if (!p->rbio || !p->wbio) return false;
+  SSL_set_bio(p->ssl, p->rbio, p->wbio);
+  SSL_set_accept_state(p->ssl);
+  return true;
+}
+
+// 1 = handshake done, 0 = needs more, -1 = fatal.
+static int ossl_peer_step(OsslPeer* p, const std::vector<u8>& in,
+                          std::vector<u8>* out) {
+  if (!in.empty()) BIO_write(p->rbio, in.data(), (int)in.size());
+  int r = SSL_accept(p->ssl);
+  drain_bio(p->wbio, out);
+  if (r == 1) return 1;
+  int e = SSL_get_error(p->ssl, r);
+  if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) return 0;
+  return -1;
+}
+
+static void test_schannel() {
+  auto acquire = resolve_fn<AcquireFn>("AcquireCredentialsHandleW");
+  auto isc = resolve_fn<IscFn>("InitializeSecurityContextW");
+  auto free_cred = resolve_fn<FreeHandleFn>("FreeCredentialsHandle");
+  auto delete_ctx = resolve_fn<FreeHandleFn>("DeleteSecurityContext");
+  auto query_ctx = resolve_fn<QueryCtxFn>("QueryContextAttributesW");
+  auto query_pkg = resolve_fn<QueryPkgFn>("QuerySecurityPackageInfoW");
+  auto encrypt = resolve_fn<MsgFn>("EncryptMessage");
+  auto decrypt = resolve_fn<VerifyFn>("DecryptMessage");
+  auto free_buf = resolve_fn<FreeBufFn>("FreeContextBuffer");
+  if (!acquire || !isc || !query_ctx || !encrypt || !decrypt) {
+    CHECK(false, "secur32 Schannel exports resolve");
+    return;
+  }
+  auto unisp = u16s("Microsoft Unified Security Protocol Provider");
+  auto sch = u16s("Schannel");
+  auto target = u16s("localhost");
+  const u32 req = 0x10 | 0x10000;  // CONFIDENTIALITY | INTEGRITY
+
+  void* info = nullptr;
+  CHECK(query_pkg(unisp.data(), &info) == 0 &&
+            pkg_name(info) == "Microsoft Unified Security Protocol Provider",
+        "QuerySecurityPackageInfo(UNISP) -> Schannel package info");
+  free_buf(info);
+
+  // SCH_CREDENTIALS v5 blob: dwVersion@0, dwFlags@52.
+  std::vector<u8> cred_blob(72, 0);
+  u32 ver = 5;
+  memcpy(cred_blob.data(), &ver, 4);
+  u32 flags = 0x8;  // SCH_CRED_MANUAL_CRED_VALIDATION
+  memcpy(cred_blob.data() + 52, &flags, 4);
+  SecHandle cred{};
+  CHECK(acquire(nullptr, sch.data(), 2, nullptr, cred_blob.data(), nullptr,
+                nullptr, &cred, nullptr) == 0,
+        "AcquireCredentialsHandle(Schannel outbound, manual validation)");
+  SecHandle in_cred{};
+  CHECK(acquire(nullptr, sch.data(), 1, nullptr, nullptr, nullptr, nullptr,
+                &in_cred, nullptr) == (i32)0x80090302u,
+        "AcquireCredentialsHandle(Schannel inbound) -> UNSUPPORTED (no server)");
+
+  OsslPeer peer;
+  CHECK(ossl_peer_init(&peer), "OpenSSL loopback server initialised");
+  SecHandle ctx{};
+  u32 attr = 0;
+  SchBuf in_tok, out_tok;
+  bool done = false;
+  i32 st = 0;
+  std::vector<u8> post_handshake;  // server NewSessionTicket after the flight
+  for (int i = 0; i < 40; ++i) {
+    out_tok.reset();
+    st = isc(&cred, &ctx, target.data(), req, 0, 0,
+             i == 0 ? nullptr : &in_tok.desc, 0, &ctx, &out_tok.desc, &attr,
+             nullptr);
+    std::vector<u8> c2s = out_tok.token();
+    if (st != 0 && st != (i32)0x00090312) break;
+    std::vector<u8> srv_out;
+    int sr = ossl_peer_step(&peer, c2s, &srv_out);
+    if (sr < 0) break;
+    if (st == 0 && SSL_is_init_finished(peer.ssl)) {
+      post_handshake = srv_out;
+      done = true;
+      break;
+    }
+    if (st == (i32)0x00090312 && srv_out.empty()) break;  // stalled
+    in_tok.set(srv_out);
+  }
+  CHECK(done, "Schannel loopback handshake completes (TLS)");
+
+  u32 sizes[5] = {};
+  CHECK(query_ctx(&ctx, 4, sizes) == 0 && sizes[0] >= 5 && sizes[1] > 0 &&
+            sizes[2] >= 1024 && sizes[4] >= 1,
+        "SECPKG_ATTR_STREAM_SIZES(Schannel) is sane");
+
+  auto encrypt_msg = [&](const char* msg) {
+    std::vector<u8> plain(msg, msg + strlen(msg));
+    std::vector<u8> hdr(64, 0), data(16384, 0), trl(64, 0);
+    memcpy(data.data(), plain.data(), plain.size());
+    SecBuffer bufs[4] = {{(u32)hdr.size(), 7, hdr.data()},
+                         {(u32)plain.size(), 1, data.data()},
+                         {(u32)trl.size(), 6, trl.data()},
+                         {0, 0, nullptr}};
+    SecBufferDesc desc{0, 4, bufs};
+    i32 e = encrypt(&ctx, 0, &desc, 0);
+    std::vector<u8> wire;
+    for (int k = 0; k < 4; ++k)
+      if (bufs[k].type && bufs[k].cb)
+        wire.insert(wire.end(), (u8*)bufs[k].pv, (u8*)bufs[k].pv + bufs[k].cb);
+    return std::pair<i32, std::vector<u8>>(e, wire);
+  };
+
+  // client -> server
+  {
+    const char* msg = "hello schannel";
+    std::vector<u8> plain(msg, msg + strlen(msg));
+    auto r = encrypt_msg(msg);
+    CHECK(r.first == 0, "EncryptMessage over Schannel context");
+    BIO_write(peer.rbio, r.second.data(), (int)r.second.size());
+    char out[16384];
+    int n = SSL_read(peer.ssl, out, sizeof(out));
+    CHECK(n == (int)plain.size() && !memcmp(out, plain.data(), plain.size()),
+          "client EncryptMessage -> TLS peer decrypts");
+  }
+
+  // The server's post-handshake NewSessionTicket is a separate TLS record the
+  // client must drain before application data; a token with no application
+  // data yet is honestly INCOMPLETE_MESSAGE, not success.
+  if (!post_handshake.empty()) {
+    std::vector<u8> d0(16384, 0);
+    memcpy(d0.data(), post_handshake.data(), post_handshake.size());
+    SecBuffer b0[1] = {{(u32)post_handshake.size(), 1, d0.data()}};
+    SecBufferDesc desc0{0, 1, b0};
+    i32 d = decrypt(&ctx, &desc0, 0, nullptr);
+    CHECK(d == (i32)0x80090318u,
+          "post-handshake record alone -> SEC_E_INCOMPLETE_MESSAGE");
+  }
+
+  // server -> client application data
+  {
+    const char* msg = "reply schannel";
+    std::vector<u8> plain(msg, msg + strlen(msg));
+    CHECK(SSL_write(peer.ssl, plain.data(), (int)plain.size()) ==
+              (int)plain.size(),
+          "TLS peer writes application data");
+    std::vector<u8> wire;
+    drain_bio(peer.wbio, &wire);
+    std::vector<u8> d2(16384, 0);
+    memcpy(d2.data(), wire.data(), wire.size());
+    SecBuffer b2[1] = {{(u32)wire.size(), 1, d2.data()}};
+    SecBufferDesc desc2{0, 1, b2};
+    i32 d = decrypt(&ctx, &desc2, 0, nullptr);
+    CHECK(d == 0 && b2[0].cb == plain.size() &&
+              !memcmp(d2.data(), plain.data(), plain.size()),
+          "Schannel DecryptMessage single feed -> plaintext");
+  }
+
+  // a truncated record must report INCOMPLETE_MESSAGE, then complete
+  {
+    const char* msg = "truncated feed";
+    std::vector<u8> plain(msg, msg + strlen(msg));
+    SSL_write(peer.ssl, plain.data(), (int)plain.size());
+    std::vector<u8> wire;
+    drain_bio(peer.wbio, &wire);
+    CHECK(wire.size() > 4, "peer produced a record to split");
+    size_t half = wire.size() / 2;
+    std::vector<u8> first(wire.begin(), wire.begin() + half);
+    std::vector<u8> fbuf(16384, 0);
+    memcpy(fbuf.data(), first.data(), first.size());
+    SecBuffer fb[1] = {{(u32)first.size(), 1, fbuf.data()}};
+    SecBufferDesc fdesc{0, 1, fb};
+    i32 df = decrypt(&ctx, &fdesc, 0, nullptr);
+    CHECK(df == (i32)0x80090318u,
+          "truncated Schannel record -> SEC_E_INCOMPLETE_MESSAGE");
+    std::vector<u8> rest(wire.begin() + half, wire.end());
+    std::vector<u8> rbuf(16384, 0);
+    memcpy(rbuf.data(), rest.data(), rest.size());
+    SecBuffer rb[1] = {{(u32)rest.size(), 1, rbuf.data()}};
+    SecBufferDesc rdesc{0, 1, rb};
+    i32 dr = decrypt(&ctx, &rdesc, 0, nullptr);
+    CHECK(dr == 0 && rb[0].cb == plain.size() &&
+              !memcmp(rbuf.data(), plain.data(), plain.size()),
+          "completed Schannel record -> plaintext");
+  }
+
+  // tampered ciphertext must fail integrity
+  {
+    const char* msg = "tamper schannel";
+    std::vector<u8> plain(msg, msg + strlen(msg));
+    SSL_write(peer.ssl, plain.data(), (int)plain.size());
+    std::vector<u8> wire;
+    drain_bio(peer.wbio, &wire);
+    if (!wire.empty()) wire[wire.size() - 1] ^= 0xff;
+    std::vector<u8> data(16384, 0);
+    memcpy(data.data(), wire.data(), wire.size());
+    SecBuffer bufs[1] = {{(u32)wire.size(), 1, data.data()}};
+    SecBufferDesc desc{0, 1, bufs};
+    i32 d = decrypt(&ctx, &desc, 0, nullptr);
+    CHECK(d == (i32)0x8009030Fu,
+          "tampered Schannel ciphertext -> SEC_E_MESSAGE_ALTERED");
+  }
+
+  // untrusted certificate must fail when manual validation is NOT requested
+  {
+    OsslPeer peer2;
+    ossl_peer_init(&peer2);
+    SecHandle cred2{};
+    acquire(nullptr, sch.data(), 2, nullptr, nullptr, nullptr, nullptr, &cred2,
+            nullptr);
+    SecHandle ctx2{};
+    SchBuf in2, out2;
+    bool cert_failed = false;
+    for (int i = 0; i < 20; ++i) {
+      out2.reset();
+      i32 s = isc(&cred2, &ctx2, target.data(), req, 0, 0,
+                  i == 0 ? nullptr : &in2.desc, 0, &ctx2, &out2.desc, &attr,
+                  nullptr);
+      if (s == (i32)0x80090327u) { cert_failed = true; break; }
+      if (s != 0 && s != (i32)0x00090312) break;
+      std::vector<u8> so;
+      int sr = ossl_peer_step(&peer2, out2.token(), &so);
+      if (sr < 0) break;
+      in2.set(so);
+    }
+    CHECK(cert_failed,
+          "Schannel client rejects untrusted cert -> SEC_E_CERT_UNKNOWN");
+    delete_ctx(&ctx2);
+    free_cred(&cred2);
+  }
+
+  // The older SCHANNEL_CRED v4 blob carries SCH_CRED_MANUAL_CRED_VALIDATION at
+  // offset 72 (dwFlags), distinct from SCH_CREDENTIALS v5 (offset 52). Both
+  // must honour the manual flag, so this handshake against the same untrusted
+  // cert succeeds instead of returning SEC_E_CERT_UNKNOWN.
+  {
+    OsslPeer peer4;
+    CHECK(ossl_peer_init(&peer4), "OpenSSL loopback server initialised (v4)");
+    std::vector<u8> cred_blob(80, 0);
+    u32 ver = 4;  // SCHANNEL_CRED_VERSION
+    memcpy(cred_blob.data(), &ver, 4);
+    u32 flags = 0x8;  // SCH_CRED_MANUAL_CRED_VALIDATION
+    memcpy(cred_blob.data() + 72, &flags, 4);
+    SecHandle cred4{};
+    CHECK(acquire(nullptr, sch.data(), 2, nullptr, cred_blob.data(), nullptr,
+                  nullptr, &cred4, nullptr) == 0,
+          "AcquireCredentialsHandle(Schannel, SCHANNEL_CRED v4)");
+    SecHandle ctx4{};
+    SchBuf in4, out4;
+    bool v4_ok = false;
+    for (int i = 0; i < 40; ++i) {
+      out4.reset();
+      i32 s = isc(&cred4, &ctx4, target.data(), req, 0, 0,
+                  i == 0 ? nullptr : &in4.desc, 0, &ctx4, &out4.desc, &attr,
+                  nullptr);
+      if (s == 0) { v4_ok = true; break; }
+      if (s != (i32)0x00090312) break;
+      std::vector<u8> so;
+      int sr = ossl_peer_step(&peer4, out4.token(), &so);
+      if (sr < 0) break;
+      in4.set(so);
+    }
+    CHECK(v4_ok,
+          "SCHANNEL_CRED v4 manual-validation flag honoured (TLS handshake)");
+    delete_ctx(&ctx4);
+    free_cred(&cred4);
+  }
+
+  CHECK(delete_ctx(&ctx) == 0, "DeleteSecurityContext(Schannel)");
+  CHECK(free_cred(&cred) == 0, "FreeCredentialsHandle(Schannel)");
+}
+
 int main() {
   trt_bridge_register_sys_extras();
   auto enumerate = resolve_fn<EnumFn>("EnumerateSecurityPackagesW");
@@ -146,21 +503,23 @@ int main() {
   CHECK(enumerate && acquire && isc && asc && make_sig && encrypt,
         "secur32 exports resolve");
 
-  // --- enumeration truthfulness: only NTLM + Negotiate, nothing else ---
+  // --- enumeration truthfulness: NTLM + Negotiate + Schannel ---
   u32 count = 0; void* pkgs = nullptr;
-  CHECK(enumerate(&count, &pkgs) == 0 && count == 2 && pkgs,
-        "EnumerateSecurityPackages lists exactly 2 packages");
+  CHECK(enumerate(&count, &pkgs) == 0 && count == 3 && pkgs,
+        "EnumerateSecurityPackages lists exactly 3 packages");
   std::string names;
   for (u32 i = 0; i < count; ++i) names += pkg_name((u8*)pkgs + i * 32) + ",";
-  CHECK(names == "NTLM,Negotiate,",
-        "enumerated packages are NTLM,Negotiate (no Kerberos/Schannel)");
+  CHECK(names == "NTLM,Negotiate,Microsoft Unified Security Protocol Provider,",
+        "enumerated packages are NTLM,Negotiate,Schannel (no Kerberos)");
   CHECK(free_buf(pkgs) == 0, "FreeContextBuffer frees enumeration");
   void* info = nullptr;
   auto kerb = u16s("Kerberos"), schannel = u16s("Schannel"), ntlm_name = u16s("NTLM");
   CHECK(query_pkg(kerb.data(), &info) == (i32)0x80090305u && !info,
         "QuerySecurityPackageInfo(Kerberos) -> SECPKG_NOT_FOUND");
-  CHECK(query_pkg(schannel.data(), &info) == (i32)0x80090305u && !info,
-        "QuerySecurityPackageInfo(Schannel) -> SECPKG_NOT_FOUND");
+  CHECK(query_pkg(schannel.data(), &info) == 0 && info &&
+            pkg_name(info) == "Microsoft Unified Security Protocol Provider",
+        "QuerySecurityPackageInfo(Schannel) -> Schannel package info");
+  free_buf(info);
   CHECK(query_pkg(ntlm_name.data(), &info) == 0 && pkg_name(info) == "NTLM",
         "QuerySecurityPackageInfo(NTLM) works");
   free_buf(info);
@@ -182,8 +541,9 @@ int main() {
                 &bad_cred, nullptr) == (i32)0x80090305u,
         "AcquireCredentialsHandle(Kerberos) -> SECPKG_NOT_FOUND (no KDC)");
   CHECK(acquire(nullptr, schannel.data(), 2, nullptr, nullptr, nullptr,
-                nullptr, &bad_cred, nullptr) == (i32)0x80090305u,
-        "AcquireCredentialsHandle(Schannel) -> SECPKG_NOT_FOUND (parked)");
+                nullptr, &bad_cred, nullptr) == 0,
+        "AcquireCredentialsHandle(Schannel outbound) succeeds (host TLS)");
+  free_cred(&bad_cred);
   CHECK(acquire(nullptr, ntlm_name.data(), 2, nullptr, nullptr, nullptr,
                 nullptr, &bad_cred, nullptr) == (i32)0x8009030Eu,
         "outbound NTLM without credentials -> NO_CREDENTIALS (no invented pw)");
@@ -429,6 +789,9 @@ int main() {
 
   CHECK(free_cred(&client_cred) == 0 && free_cred(&server_cred) == 0,
         "FreeCredentialsHandle");
+
+  test_schannel();
+
   printf("%s: %d/%d checks passed\n", failures ? "FAIL" : "PASS",
          checks - failures, checks);
   return failures ? 1 : 0;

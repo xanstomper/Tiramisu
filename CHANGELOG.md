@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **secur32 / Schannel (TLS 1.2/1.3 client):** `AcquireCredentialsHandle`,
+  `InitializeSecurityContext`, `QueryContextAttributes`, `EncryptMessage`,
+  `DecryptMessage`, `DeleteSecurityContext` and `FreeCredentialsHandle` now
+  serve the "Microsoft Unified Security Protocol Provider" package for the
+  outbound client path, so Unity/.NET `SslStream`, Photon Cloud (PEAK, R.E.P.O.,
+  ROUNDS) and HTTPS clients can complete a TLS handshake. On a Windows/UWP host
+  the calls forward to the genuine system SSPI; on the Linux test host the
+  client runs over OpenSSL memory BIOs resolved at runtime (no link-time
+  dependency, Apache-2.0). Certificates are validated unless the caller sets
+  `SCH_CRED_MANUAL_CRED_VALIDATION`; inbound (server) Schannel is still not
+  implemented and fails named with `SEC_E_UNSUPPORTED_FUNCTION`.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`
