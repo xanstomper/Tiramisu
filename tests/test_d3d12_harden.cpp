@@ -682,12 +682,19 @@ int main() {
     int hr_good_reset = ((cl_reset_fn)cvt[10])(cl, alloc, nullptr);
     CHECK(hr_good_reset == 0, "GraphicsCommandList::Reset succeeds with live allocator");
 
-    // Barrier state transition updates resource current_state
+    // Barrier state transition is recorded, then applied when the list executes
     barrier_pod tr{};
     tr.type = 0; tr.flags = 0; tr.p0 = res_buf; tr.p1 = nullptr; tr.s0 = 4 /*RENDER_TARGET*/;
     ((barrier_fn)cvt[26])(cl, 1, &tr);
-    CHECK(trt_d3d12_resource_state(res_buf) == 4u && trt_d3d12_cmdlist_barriers(cl) == 1u,
-          "ResourceBarrier(TRANSITION) updates resource state and barrier count");
+    CHECK(trt_d3d12_resource_state(res_buf) == 0u && trt_d3d12_cmdlist_barriers(cl) == 1u,
+          "ResourceBarrier(TRANSITION) records without mutating state yet");
+    ((cl_close_fn)cvt[9])(cl);
+    {
+      void* exec[1] = {cl};
+      ((ecl_fn)vtbl_of(q)[8])(q, 1, exec);
+    }
+    CHECK(trt_d3d12_resource_state(res_buf) == 4u,
+          "ResourceBarrier(TRANSITION) applies resource state on execution");
 
     // ExecuteIndirect (slot 59)
     void* cmdsig = nullptr;

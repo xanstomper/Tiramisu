@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.2.72.0 candidate
 
+- **D3D12 command lists execute real copies and barriers offline:** `CopyBufferRegion`,
+  `CopyTextureRegion` (subresource + placed-footprint) and `CopyResource` now validate
+  their ranges/descriptors at record time and move the shared resource backing store in
+  list order when `ExecuteCommandLists` lands, with subresource-correct layouts shared by
+  `Map`/`WriteToSubresource`/`ReadFromSubresource` (mips, array slices, planes and BC
+  blocks). `ResourceBarrier` tracks per-subresource `D3D12_RESOURCE_STATES` (including
+  `ALL_SUBRESOURCES`), applies transitions on execution, and rejects bad subresource
+  indices. Descriptor views now require a matching heap type, NULL-descriptor init clears
+  the slot, root-signature slot/type binding is validated when the layout is known, and
+  `ExecuteCommandLists` refuses unclosed lists visibly. Covered by the new offline
+  `tests/test_d3d12_copies.cpp` regression suite.
 - **Kernel32 / W^X JIT write-back demotion:** added thread-safe, 4 KB
   page-granular RX -> RW demotion on write faults (`trt_va_try_demote_rw_at`)
   for pages originally requested as RWX (`PAGE_EXECUTE_READWRITE` /

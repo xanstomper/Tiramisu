@@ -415,12 +415,21 @@ int main() {
   CHECK(trt_d3d12_heap_record_count(heap) == 8,
         "CreateRenderTargetView(out-of-range handle) fails visibly, no OOB write");
 
+  heap_desc_pod ddesc{3, 4, 0, 0};  // DSV heap, 4 descriptors
+  void* dsv_heap = nullptr;
+  hr = ((descheap_fn)dvt[14])(dev, &ddesc, nullptr, &dsv_heap);
+  CHECK(hr == 0 && dsv_heap != nullptr, "CreateDescriptorHeap(DSV x4) -> S_OK");
+  u64 dsv_start = 0;
+  ((hstart_fn)vtbl_of(dsv_heap)[9])(dsv_heap, &dsv_start);
   dsv_desc_pod dsv{};
   dsv.format = 43;  // DXGI_FORMAT_D32_FLOAT
   dsv.view_dimension = 2;  // DSV_DIMENSION_TEXTURE2D
-  ((dsv_fn)dvt[21])(dev, tex_res, &dsv, cpu_start + 2 * 64);
-  CHECK(trt_d3d12_heap_record_kind(heap, 2) == K_DSV,
+  ((dsv_fn)dvt[21])(dev, tex_res, &dsv, dsv_start);
+  CHECK(trt_d3d12_heap_record_kind(dsv_heap, 0) == K_DSV,
         "CreateDepthStencilView -> typed record (kind DSV)");
+  ((dsv_fn)dvt[21])(dev, tex_res, &dsv, cpu_start + 0 * 64);
+  CHECK(trt_d3d12_heap_record_kind(heap, 0) == K_RTV,
+        "CreateDepthStencilView into an RTV heap fails visibly, slot intact");
 
   // CSU heap (shader-visible) for CBV/SRV/UAV/sampler.
   heap_desc_pod cdesc{0, 32, 1, 0};  // CBV_SRV_UAV, 32, SHADER_VISIBLE
@@ -499,32 +508,41 @@ int main() {
   CHECK(trt_d3d12_heap_record_kind(csu, 6) == K_EMPTY,
         "CreateUnorderedAccessView(bogus counter resource) fails visibly, slot empty");
 
+  heap_desc_pod sdesc{1, 8, 1, 0};  // SAMPLER heap, 8, shader-visible
+  void* samp_heap = nullptr;
+  hr = ((descheap_fn)dvt[14])(dev, &sdesc, nullptr, &samp_heap);
+  CHECK(hr == 0 && samp_heap != nullptr, "CreateDescriptorHeap(SAMPLER x8) -> S_OK");
+  u64 samp_start = 0;
+  ((hstart_fn)vtbl_of(samp_heap)[9])(samp_heap, &samp_start);
   sampler_desc_pod samp{};
   samp.filter = 0x55;  // D3D12_FILTER_ANISOTROPIC
   samp.address_u = samp.address_v = samp.address_w = 1;  // WRAP
   samp.comparison_func = 5;
   samp.max_anisotropy = 8;
   samp.max_lod = 16.0f;
-  ((sampler_fn)dvt[22])(dev, &samp, csu_start + 4 * 32);
-  CHECK(trt_d3d12_heap_record_kind(csu, 4) == K_SAMPLER,
+  ((sampler_fn)dvt[22])(dev, &samp, samp_start + 0 * 32);
+  CHECK(trt_d3d12_heap_record_kind(samp_heap, 0) == K_SAMPLER,
         "CreateSampler -> typed record (kind SAMPLER)");
+  ((sampler_fn)dvt[22])(dev, &samp, csu_start + 4 * 32);
+  CHECK(trt_d3d12_heap_record_kind(csu, 4) == K_EMPTY,
+        "CreateSampler into a CSU heap fails visibly, slot empty");
 
   sampler_desc_pod samp_bad = samp;
   samp_bad.filter = 0x1d6;  // one past D3D12_FILTER_MAXIMUM_ANISOTROPIC
-  ((sampler_fn)dvt[22])(dev, &samp_bad, csu_start + 5 * 32);
-  CHECK(trt_d3d12_heap_record_kind(csu, 5) == K_EMPTY,
+  ((sampler_fn)dvt[22])(dev, &samp_bad, samp_start + 1 * 32);
+  CHECK(trt_d3d12_heap_record_kind(samp_heap, 1) == K_EMPTY,
         "CreateSampler(invalid Filter) fails visibly, slot empty");
 
   samp_bad = samp;
   samp_bad.address_u = 0;  // outside D3D12_TEXTURE_ADDRESS_MODE
-  ((sampler_fn)dvt[22])(dev, &samp_bad, csu_start + 5 * 32);
-  CHECK(trt_d3d12_heap_record_kind(csu, 5) == K_EMPTY,
+  ((sampler_fn)dvt[22])(dev, &samp_bad, samp_start + 1 * 32);
+  CHECK(trt_d3d12_heap_record_kind(samp_heap, 1) == K_EMPTY,
         "CreateSampler(AddressU 0) fails visibly, slot empty");
 
   samp_bad = samp;
   samp_bad.max_anisotropy = 17;
-  ((sampler_fn)dvt[22])(dev, &samp_bad, csu_start + 5 * 32);
-  CHECK(trt_d3d12_heap_record_kind(csu, 5) == K_EMPTY,
+  ((sampler_fn)dvt[22])(dev, &samp_bad, samp_start + 1 * 32);
+  CHECK(trt_d3d12_heap_record_kind(samp_heap, 1) == K_EMPTY,
         "CreateSampler(MaxAnisotropy 17) fails visibly, slot empty");
 
   // ---- D. CopyDescriptors / CopyDescriptorsSimple (slots 23-24) --------------

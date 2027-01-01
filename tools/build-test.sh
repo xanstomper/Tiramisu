@@ -1250,6 +1250,17 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_d3d12_desc"
 "$out/test_d3d12_desc"
 
+# --- 39b. D3D12 command-list copies + execution: CopyBufferRegion /
+#         CopyTextureRegion (subresource + placed footprint) / CopyResource
+#         move resource backing bytes on ExecuteCommandLists; per-subresource
+#         ResourceBarrier state tracking; fence Signal/SetEventOnCompletion
+#         synchronization; descriptor heap type / NULL-init / root-signature
+#         slot+type validation; indexed draw snapshot; unclosed-list refusal.
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_d3d12_copies.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_d3d12_copies"
+"$out/test_d3d12_copies"
+
 # --- 40. memory ceiling + MapViewOfFile LRU eviction (item 35) and
 #         SetUnhandledExceptionFilter + fatal-path filter wiring (item 46) ---
 clang++ -std=c++20 -O2 -Wall -no-pie \

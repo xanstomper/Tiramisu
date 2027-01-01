@@ -497,6 +497,20 @@ struct d3d12_tex_copy_loc_t {      // D3D12_TEXTURE_COPY_LOCATION (48)
 };
 static_assert(sizeof(d3d12_tex_copy_loc_t) == 48, "tex copy location 48");
 
+// D3D12_RESOURCE_BARRIER (32 bytes): Type@0, Flags@4, union@8.
+//   TRANSITION: pResource@8, Subresource@16, StateBefore@20, StateAfter@24
+//   ALIASING:   pResourceBefore@8, pResourceAfter@16
+//   UAV:        pResource@8 (NULL = all UAV accesses)
+struct d3d12_barrier_t {
+  u32 type;
+  u32 flags;
+  void* p0;
+  void* p1;
+  u32 s0;
+  u32 s1;
+};
+static_assert(sizeof(d3d12_barrier_t) == 32, "D3D12_RESOURCE_BARRIER is 32 bytes");
+
 // Forward declare offline COM object types so AddRef/Release/Destroy compose
 struct d3d12_blob;
 struct d3d12_device;
@@ -1524,6 +1538,9 @@ struct d3d12_resource : com_base {
   std::unordered_map<u32, d3d12_range_t> last_read_range;
   std::unordered_map<u32, d3d12_range_t> last_written_range;
   std::vector<u8> backing;
+  // Per-subresource D3D12_RESOURCE_STATES, guarded by map_mu. Empty only for
+  // absurdly large arrays; current_state is still the subresource-0 state.
+  std::vector<u32> subresource_states;
 };
 
 static u32 resource_subresource_count(const d3d12_resource_desc_t& d) {
@@ -1533,6 +1550,149 @@ static u32 resource_subresource_count(const d3d12_resource_desc_t& d) {
   const auto fm = dxgi_format_metrics(d.format);
   return mips * slices * (u32)fm.planes;
 }
+
+// Linear layout of one subresource inside the resource's backing store. The
+// layout is internal to the offline bridge and shared by Map/Unmap,
+// WriteToSubresource, ReadFromSubresource and every command-list copy so a
+// copy into subresource N lands exactly where a later read of N looks. The
+// subresource index order matches D3D12 (plane * (mips * array) + slice * mips
+// + mip).
+struct subres_layout_t {
+  u64 offset = 0;
+  u64 size = 0;
+  u32 row_bytes = 0;
+  u32 rows = 0;
+  u32 slices = 0;
+  u32 width = 0;
+  u32 height = 0;
+  u32 depth = 0;
+  u32 format = 0;
+  u32 block_dim = 1;
+  u32 block_bytes = 1;
+  bool is_buffer = false;
+};
+
+constexpr u64 k_max_resource_backing = 16ULL * 1024ULL * 1024ULL;
+constexpr u64 k_max_subresource_count = 1ULL << 20;
+
+static bool compute_subres_layout(const d3d12_resource_desc_t& d, u32 subres,
+                                  subres_layout_t* out, u64* out_total) {
+  if (!out) return false;
+  const u64 w = d.width ? d.width : 1;
+  const u64 h = d.height ? d.height : 1;
+  const u32 mips = d.mip_levels ? (u32)d.mip_levels : 1u;
+  const u32 depth = d.depth_or_array ? (u32)d.depth_or_array : 1u;
+  if (d.dimension == 1) {  // BUFFER
+    if (subres != 0) return false;
+    const u64 bytes = w;
+    *out = subres_layout_t{};
+    out->offset = 0;
+    out->size = bytes;
+    out->row_bytes = (u32)(bytes > 0xffffffffULL ? 0xffffffffULL : bytes);
+    out->rows = 1;
+    out->slices = 1;
+    out->width = (u32)(w > 0xffffffffULL ? 0xffffffffULL : w);
+    out->height = 1;
+    out->depth = 1;
+    out->format = d.format;
+    out->block_dim = 1;
+    out->block_bytes = 1;
+    out->is_buffer = true;
+    if (out_total) *out_total = bytes;
+    return true;
+  }
+  const auto fm = dxgi_format_metrics(d.format);
+  const u32 array_slices = (d.dimension == 4) ? 1u : depth;
+  const u32 planes = fm.planes ? fm.planes : 1u;
+  const u64 sub_count = (u64)mips * array_slices * planes;
+  if (sub_count == 0 || sub_count > k_max_subresource_count) return false;
+  if (subres >= sub_count) return false;
+  const u32 per_plane = mips * array_slices;
+  const u32 plane = subres / per_plane;
+  const u32 rem = subres % per_plane;
+  const u32 slice_idx = rem / mips;
+  const u32 mip = rem % mips;
+  (void)plane;
+  (void)slice_idx;
+  const u64 mw = (mip < 32 && (w >> mip)) ? (w >> mip) : 1u;
+  const u64 mh = (d.dimension == 2)
+                     ? 1u
+                     : ((mip < 32 && (h >> mip)) ? (h >> mip) : 1u);
+  const u64 md = (d.dimension == 4)
+                     ? ((mip < 32 && (depth >> mip)) ? (u64)(depth >> mip) : 1u)
+                     : 1u;
+  const u64 bw = (mw + fm.block_dim - 1) / fm.block_dim;
+  const u64 bh = (mh + fm.block_dim - 1) / fm.block_dim;
+  const u64 row_bytes = bw * fm.block_bytes;
+  const u64 size = row_bytes * bh * md;
+  // Prefix sum in subresource order: plane -> array slice -> mip.
+  u64 total = 0;
+  u64 offset = 0;
+  for (u32 p = 0; p < planes; ++p) {
+    for (u32 s = 0; s < array_slices; ++s) {
+      for (u32 m = 0; m < mips; ++m) {
+        const u64 tw = (m < 32 && (w >> m)) ? (w >> m) : 1u;
+        const u64 th = (d.dimension == 2)
+                           ? 1u
+                           : ((m < 32 && (h >> m)) ? (h >> m) : 1u);
+        const u64 td = (d.dimension == 4)
+                           ? ((m < 32 && (depth >> m)) ? (u64)(depth >> m) : 1u)
+                           : 1u;
+        const u64 rb =
+            ((tw + fm.block_dim - 1) / fm.block_dim) * fm.block_bytes;
+        const u64 rs =
+            rb * ((th + fm.block_dim - 1) / fm.block_dim) * td;
+        if (p * per_plane + s * mips + m == subres) offset = total;
+        total += rs;
+      }
+    }
+  }
+  *out = subres_layout_t{};
+  out->offset = offset;
+  out->size = size;
+  out->row_bytes = (u32)row_bytes;
+  out->rows = (u32)bh;
+  out->slices = (u32)md;
+  out->width = (u32)mw;
+  out->height = (u32)mh;
+  out->depth = (u32)md;
+  out->format = d.format;
+  out->block_dim = fm.block_dim;
+  out->block_bytes = fm.block_bytes;
+  if (out_total) *out_total = total;
+  return true;
+}
+
+static bool ensure_backing_locked(d3d12_resource* r, char* reason,
+                                  size_t reason_sz) {
+  if (!r->backing.empty()) return true;
+  subres_layout_t lay;
+  u64 total = 0;
+  if (!compute_subres_layout(r->desc, 0, &lay, &total)) {
+    snprintf(reason, reason_sz,
+             "resource desc has no computable subresource layout");
+    return false;
+  }
+  u64 sz = total;
+  if (sz > k_max_resource_backing) sz = k_max_resource_backing;
+  if (sz == 0) sz = 256;
+  r->backing.assign((size_t)sz, 0);
+  return true;
+}
+
+struct resource_lock {
+  std::unique_lock<std::mutex> a;
+  std::unique_lock<std::mutex> b;
+  resource_lock(d3d12_resource* x, d3d12_resource* y) {
+    if (!y || x == y) {
+      a = std::unique_lock<std::mutex>(x->map_mu);
+    } else {
+      a = std::unique_lock<std::mutex>(x->map_mu, std::defer_lock);
+      b = std::unique_lock<std::mutex>(y->map_mu, std::defer_lock);
+      std::lock(a, b);
+    }
+  }
+};
 
 void resource_destroy(com_base* b) {
   auto* r = (d3d12_resource*)b;
@@ -1544,11 +1704,11 @@ void resource_destroy(com_base* b) {
 }
 
 size_t estimate_res_bytes(const d3d12_resource_desc_t& d) {
-  u64 w = d.width ? d.width : 1;
-  u64 h = d.height ? d.height : 1;
-  u64 bytes = (d.dimension == 1) ? w : (w * h * 4);
-  if (bytes > 16u * 1024u * 1024u) bytes = 16u * 1024u * 1024u;
-  return (size_t)bytes;
+  subres_layout_t lay;
+  u64 total = 0;
+  if (!compute_subres_layout(d, 0, &lay, &total) || total == 0) return 256;
+  if (total > k_max_resource_backing) total = k_max_resource_backing;
+  return (size_t)total;
 }
 
 int TRT_GUEST_ABI res_map(void* self, u32 subres, const void* read_range, void** ppData) {
@@ -1565,6 +1725,15 @@ int TRT_GUEST_ABI res_map(void* self, u32 subres, const void* read_range, void**
     view_fail("ID3D12Resource::Map", reason);
     return k_e_invalidarg;
   }
+  subres_layout_t lay;
+  u64 total = 0;
+  if (!compute_subres_layout(r->desc, subres, &lay, &total)) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "Subresource %u has no computable backing layout", subres);
+    view_fail("ID3D12Resource::Map", reason);
+    return k_e_invalidarg;
+  }
   d3d12_range_t rr{0, 0};
   if (read_range) {
     rr = *(const d3d12_range_t*)read_range;
@@ -1574,13 +1743,22 @@ int TRT_GUEST_ABI res_map(void* self, u32 subres, const void* read_range, void**
     }
   }
   std::lock_guard<std::mutex> lk(r->map_mu);
-  if (r->backing.empty()) {
-    const size_t sz = estimate_res_bytes(r->desc);
-    r->backing.resize(sz ? sz : 256);
+  char why[128];
+  if (!ensure_backing_locked(r, why, sizeof(why))) {
+    view_fail("ID3D12Resource::Map", why);
+    return k_e_invalidarg;
+  }
+  if (lay.offset >= r->backing.size()) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "Subresource %u (offset %llu) is beyond the %zu-byte backing store",
+             subres, (unsigned long long)lay.offset, r->backing.size());
+    view_fail("ID3D12Resource::Map", reason);
+    return k_e_invalidarg;
   }
   ++r->map_counts[subres];
   r->last_read_range[subres] = rr;
-  *ppData = r->backing.data();
+  *ppData = r->backing.data() + lay.offset;
   return k_s_ok;
 }
 
@@ -1612,13 +1790,67 @@ u64 TRT_GUEST_ABI res_gpu_va(void* self) {
   return ((d3d12_resource*)self)->gpu_va;
 }
 
+struct box_plan_t {
+  u64 row_bytes = 0;
+  u64 rows = 0;
+  u64 slices = 0;
+  u64 x_byte_off = 0;
+  u64 y0 = 0;
+  u64 z0 = 0;
+  u64 row_stride = 0;
+  u64 slice_stride = 0;
+};
+
+// Translates a D3D12_BOX into byte/row/slice offsets for `lay`. Box columns
+// are bytes for a buffer and texels for a texture (block-rounded for BC).
+static bool box_plan(const subres_layout_t& lay, const d3d12_box_t& b,
+                     box_plan_t* out, char* why, size_t why_sz) {
+  if (b.right < b.left || b.bottom < b.top || b.back < b.front) {
+    snprintf(why, why_sz,
+             "D3D12_BOX is not monotonic (right %u < left %u, bottom %u < "
+             "top %u or back %u < front %u)",
+             b.right, b.left, b.bottom, b.top, b.back, b.front);
+    return false;
+  }
+  const u32 bd = lay.block_dim ? lay.block_dim : 1u;
+  if ((u64)b.right > lay.width || (u64)b.bottom > lay.height ||
+      (u64)b.back > lay.slices) {
+    snprintf(why, why_sz,
+             "D3D12_BOX (right %u, bottom %u, back %u) exceeds subresource "
+             "dimensions (%u x %u x %u)",
+             b.right, b.bottom, b.back, lay.width, lay.height, lay.slices);
+    return false;
+  }
+  const u64 bx0 = b.left / bd;
+  const u64 bx1 = ((u64)b.right + bd - 1) / bd;
+  const u64 by0 = b.top / bd;
+  const u64 by1 = ((u64)b.bottom + bd - 1) / bd;
+  const u64 row_bytes = (bx1 - bx0) * lay.block_bytes;
+  const u64 rows = by1 - by0;
+  const u64 slices = (u64)(b.back - b.front);
+  if (bx0 * lay.block_bytes + row_bytes > lay.row_bytes || by0 + rows > lay.rows ||
+      (u64)b.front + slices > lay.slices) {
+    snprintf(why, why_sz,
+             "D3D12_BOX maps past the subresource's row/slice layout");
+    return false;
+  }
+  *out = box_plan_t{};
+  out->row_bytes = row_bytes;
+  out->rows = rows;
+  out->slices = slices;
+  out->x_byte_off = bx0 * lay.block_bytes;
+  out->y0 = by0;
+  out->z0 = b.front;
+  out->row_stride = lay.row_bytes;
+  out->slice_stride = (u64)lay.row_bytes * lay.rows;
+  return true;
+}
+
 // Box-aware subresource copies for WriteToSubresource (slot 12) and
-// ReadFromSubresource (slot 13). box == null -> one row of min(pitch, cap)
-// bytes at offset 0; box != null -> rows [top,bottom) x slices [front,back),
-// row_bytes = right-left, linearized into the backing store as
-// (slice * rows + row) * row_bytes. Every mismatch fails VISIBLY with
-// E_INVALIDARG and a named log line; an empty box is an S_OK no-op.
-int TRT_GUEST_ABI res_write_sub(void* self, u32, const void* box,
+// ReadFromSubresource (slot 13). The layout is subresource-correct (mips,
+// array slices, planes and BC blocks); every mismatch fails VISIBLY with
+// E_INVALIDARG and a named log line, and an empty box is an S_OK no-op.
+int TRT_GUEST_ABI res_write_sub(void* self, u32 subres, const void* box,
                                 const void* src, u32 src_row_pitch,
                                 u32 src_depth_pitch) {
   auto* r = (d3d12_resource*)self;
@@ -1627,7 +1859,22 @@ int TRT_GUEST_ABI res_write_sub(void* self, u32, const void* box,
     view_fail(api, "pSrcData is null");
     return k_e_invalidarg;
   }
-  if (r->backing.empty()) r->backing.resize(estimate_res_bytes(r->desc));
+  subres_layout_t lay;
+  u64 total = 0;
+  if (!compute_subres_layout(r->desc, subres, &lay, &total)) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "Subresource %u is outside the resource's %u subresources", subres,
+             resource_subresource_count(r->desc));
+    view_fail(api, reason);
+    return k_e_invalidarg;
+  }
+  std::lock_guard<std::mutex> lk(r->map_mu);
+  char why[160];
+  if (!ensure_backing_locked(r, why, sizeof(why))) {
+    view_fail(api, why);
+    return k_e_invalidarg;
+  }
   const size_t cap = r->backing.size();
   u8* dstp = r->backing.data();
   if (!box) {
@@ -1635,70 +1882,58 @@ int TRT_GUEST_ABI res_write_sub(void* self, u32, const void* box,
       view_fail(api, "SrcRowPitch is 0");
       return k_e_invalidarg;
     }
-    memcpy(dstp, src, src_row_pitch < cap ? src_row_pitch : cap);
-  } else {
-    const d3d12_box_t* b = (const d3d12_box_t*)box;
-    if (b->right < b->left || b->bottom < b->top || b->back < b->front) {
+    if (lay.offset >= cap) {
       char reason[128];
       snprintf(reason, sizeof(reason),
-               "D3D12_BOX is not monotonic (right %u < left %u, bottom %u < "
-               "top %u or back %u < front %u)",
-               b->right, b->left, b->bottom, b->top, b->back, b->front);
+               "Subresource %u offset %llu is beyond the %zu-byte backing",
+               subres, (unsigned long long)lay.offset, cap);
       view_fail(api, reason);
       return k_e_invalidarg;
     }
-    const u64 row_bytes = (u64)(b->right - b->left);
-    const u64 rows = (u64)(b->bottom - b->top);
-    const u64 slices = (u64)(b->back - b->front);
-    if (row_bytes == 0 || rows == 0 || slices == 0) return k_s_ok;  // empty box
-    // D3D12_BOX semantics: for a BUFFER, left/right are BYTE offsets in the
-    // subresource; for a texture they are texel offsets (the bridge's backing
-    // store is 4 bytes per texel, matching estimate_res_bytes).
-    const bool is_buffer = (r->desc.dimension == 1);
-    const u32 texel = is_buffer ? 1u : 4u;
-    const u64 row_bytes_b = row_bytes * texel;
-    if (src_row_pitch < row_bytes_b) {
+    u64 n = src_row_pitch;
+    if (n > lay.size) n = lay.size;
+    if (n > cap - lay.offset) n = cap - lay.offset;
+    memcpy(dstp + lay.offset, src, (size_t)n);
+  } else {
+    box_plan_t p;
+    if (!box_plan(lay, *(const d3d12_box_t*)box, &p, why, sizeof(why))) {
+      view_fail(api, why);
+      return k_e_invalidarg;
+    }
+    if (p.row_bytes == 0 || p.rows == 0 || p.slices == 0) return k_s_ok;
+    if (src_row_pitch < p.row_bytes) {
       char reason[128];
       snprintf(reason, sizeof(reason),
                "SrcRowPitch %u is smaller than the box row width %llu",
-               src_row_pitch, (unsigned long long)row_bytes_b);
+               src_row_pitch, (unsigned long long)p.row_bytes);
       view_fail(api, reason);
       return k_e_invalidarg;
     }
-    if (slices > 1 && (u64)src_depth_pitch < src_row_pitch * rows) {
+    if (p.slices > 1 && (u64)src_depth_pitch < (u64)src_row_pitch * p.rows) {
       char reason[160];
       snprintf(reason, sizeof(reason),
                "SrcDepthPitch %u is smaller than SrcRowPitch %u x %llu rows",
-               src_depth_pitch, src_row_pitch, (unsigned long long)rows);
+               src_depth_pitch, src_row_pitch, (unsigned long long)p.rows);
       view_fail(api, reason);
       return k_e_invalidarg;
     }
-    // Destination offset of row (z, y) within the backing store: box.left
-    // bytes into the row for a buffer, box.left texels for a texture; box
-    // top/front select the row/slice the box starts at.
-    const u64 row_stride =
-        is_buffer ? row_bytes_b : (u64)(r->desc.width ? r->desc.width : 1) * 4u;
-    const u64 slice_stride =
-        is_buffer ? row_bytes_b * rows
-                  : row_stride * (u64)(r->desc.height ? r->desc.height : 1);
-    for (u64 z = 0; z < slices; ++z) {
-      for (u64 y = 0; y < rows; ++y) {
-        const u64 off = (u64)b->left * texel + (u64)b->top * row_stride +
-                        (u64)b->front * slice_stride + y * row_stride +
-                        z * slice_stride;
-        if (off + row_bytes_b > (u64)cap) {
+    for (u64 z = 0; z < p.slices; ++z) {
+      for (u64 y = 0; y < p.rows; ++y) {
+        const u64 off = lay.offset + p.x_byte_off +
+                        (p.y0 + y) * p.row_stride + (p.z0 + z) * p.slice_stride;
+        if (off + p.row_bytes > (u64)cap) {
           char reason[160];
           snprintf(reason, sizeof(reason),
                    "box copy of %llu bytes at offset %llu exceeds the "
                    "%zu-byte subresource storage",
-                   (unsigned long long)row_bytes_b, (unsigned long long)off,
+                   (unsigned long long)p.row_bytes, (unsigned long long)off,
                    cap);
           view_fail(api, reason);
           return k_e_invalidarg;
         }
         memcpy(dstp + off,
                (const u8*)src + z * (u64)src_depth_pitch + y * (u64)src_row_pitch,
-               row_bytes_b);
+               (size_t)p.row_bytes);
       }
     }
   }
@@ -1707,14 +1942,30 @@ int TRT_GUEST_ABI res_write_sub(void* self, u32, const void* box,
 }
 
 int TRT_GUEST_ABI res_read_sub(void* self, void* dst, u32 dst_row_pitch,
-                               u32 dst_depth_pitch, u32, const void* box) {
+                               u32 dst_depth_pitch, u32 subres,
+                               const void* box) {
   auto* r = (d3d12_resource*)self;
   const char* api = "ReadFromSubresource";
   if (!dst) {
     view_fail(api, "pDstData is null");
     return k_e_invalidarg;
   }
-  if (r->backing.empty()) r->backing.resize(estimate_res_bytes(r->desc));
+  subres_layout_t lay;
+  u64 total = 0;
+  if (!compute_subres_layout(r->desc, subres, &lay, &total)) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "Subresource %u is outside the resource's %u subresources", subres,
+             resource_subresource_count(r->desc));
+    view_fail(api, reason);
+    return k_e_invalidarg;
+  }
+  std::lock_guard<std::mutex> lk(r->map_mu);
+  char why[160];
+  if (!ensure_backing_locked(r, why, sizeof(why))) {
+    view_fail(api, why);
+    return k_e_invalidarg;
+  }
   const size_t cap = r->backing.size();
   const u8* srcp = r->backing.data();
   if (!box) {
@@ -1722,65 +1973,57 @@ int TRT_GUEST_ABI res_read_sub(void* self, void* dst, u32 dst_row_pitch,
       view_fail(api, "DstRowPitch is 0");
       return k_e_invalidarg;
     }
-    memcpy(dst, srcp, dst_row_pitch < cap ? dst_row_pitch : cap);
-  } else {
-    const d3d12_box_t* b = (const d3d12_box_t*)box;
-    if (b->right < b->left || b->bottom < b->top || b->back < b->front) {
+    if (lay.offset >= cap) {
       char reason[128];
       snprintf(reason, sizeof(reason),
-               "D3D12_BOX is not monotonic (right %u < left %u, bottom %u < "
-               "top %u or back %u < front %u)",
-               b->right, b->left, b->bottom, b->top, b->back, b->front);
+               "Subresource %u offset %llu is beyond the %zu-byte backing",
+               subres, (unsigned long long)lay.offset, cap);
       view_fail(api, reason);
       return k_e_invalidarg;
     }
-    const u64 row_bytes = (u64)(b->right - b->left);
-    const u64 rows = (u64)(b->bottom - b->top);
-    const u64 slices = (u64)(b->back - b->front);
-    if (row_bytes == 0 || rows == 0 || slices == 0) return k_s_ok;  // empty box
-    // D3D12_BOX semantics, mirroring WriteToSubresource: buffer left/right
-    // are BYTE offsets, texture left/right are texel offsets (4-byte texels).
-    const bool is_buffer = (r->desc.dimension == 1);
-    const u32 texel = is_buffer ? 1u : 4u;
-    const u64 row_bytes_b = row_bytes * texel;
-    if (dst_row_pitch < row_bytes_b) {
+    u64 n = dst_row_pitch;
+    if (n > lay.size) n = lay.size;
+    if (n > cap - lay.offset) n = cap - lay.offset;
+    memcpy(dst, srcp + lay.offset, (size_t)n);
+  } else {
+    box_plan_t p;
+    if (!box_plan(lay, *(const d3d12_box_t*)box, &p, why, sizeof(why))) {
+      view_fail(api, why);
+      return k_e_invalidarg;
+    }
+    if (p.row_bytes == 0 || p.rows == 0 || p.slices == 0) return k_s_ok;
+    if (dst_row_pitch < p.row_bytes) {
       char reason[128];
       snprintf(reason, sizeof(reason),
                "DstRowPitch %u is smaller than the box row width %llu",
-               dst_row_pitch, (unsigned long long)row_bytes_b);
+               dst_row_pitch, (unsigned long long)p.row_bytes);
       view_fail(api, reason);
       return k_e_invalidarg;
     }
-    if (slices > 1 && (u64)dst_depth_pitch < dst_row_pitch * rows) {
+    if (p.slices > 1 && (u64)dst_depth_pitch < (u64)dst_row_pitch * p.rows) {
       char reason[160];
       snprintf(reason, sizeof(reason),
                "DstDepthPitch %u is smaller than DstRowPitch %u x %llu rows",
-               dst_depth_pitch, dst_row_pitch, (unsigned long long)rows);
+               dst_depth_pitch, dst_row_pitch, (unsigned long long)p.rows);
       view_fail(api, reason);
       return k_e_invalidarg;
     }
-    const u64 row_stride =
-        is_buffer ? row_bytes_b : (u64)(r->desc.width ? r->desc.width : 1) * 4u;
-    const u64 slice_stride =
-        is_buffer ? row_bytes_b * rows
-                  : row_stride * (u64)(r->desc.height ? r->desc.height : 1);
-    for (u64 z = 0; z < slices; ++z) {
-      for (u64 y = 0; y < rows; ++y) {
-        const u64 off = (u64)b->left * texel + (u64)b->top * row_stride +
-                        (u64)b->front * slice_stride + y * row_stride +
-                        z * slice_stride;
-        if (off + row_bytes_b > (u64)cap) {
+    for (u64 z = 0; z < p.slices; ++z) {
+      for (u64 y = 0; y < p.rows; ++y) {
+        const u64 off = lay.offset + p.x_byte_off +
+                        (p.y0 + y) * p.row_stride + (p.z0 + z) * p.slice_stride;
+        if (off + p.row_bytes > (u64)cap) {
           char reason[160];
           snprintf(reason, sizeof(reason),
                    "box copy of %llu bytes at offset %llu exceeds the "
                    "%zu-byte subresource storage",
-                   (unsigned long long)row_bytes_b, (unsigned long long)off,
+                   (unsigned long long)p.row_bytes, (unsigned long long)off,
                    cap);
           view_fail(api, reason);
           return k_e_invalidarg;
         }
         memcpy((u8*)dst + z * (u64)dst_depth_pitch + y * (u64)dst_row_pitch,
-               srcp + off, row_bytes_b);
+               srcp + off, (size_t)p.row_bytes);
       }
     }
   }
@@ -1793,6 +2036,361 @@ int TRT_GUEST_ABI res_get_heap_props(void* self, d3d12_heap_props_t* props, u32*
   if (props) *props = r->heap_props;
   if (flags) *flags = r->heap_flags;
   return k_s_ok;
+}
+
+static void resource_set_subresource_state(d3d12_resource* r, u32 subres,
+                                           u32 state) {
+  const u32 count = resource_subresource_count(r->desc);
+  if (subres == 0xffffffffu) {  // D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES
+    if (r->subresource_states.size() == count) {
+      for (auto& s : r->subresource_states) s = state;
+    } else if (r->subresource_states.empty() && count > 0 &&
+               count <= 65536) {
+      r->subresource_states.assign(count, state);
+    }
+    r->current_state = state;
+    return;
+  }
+  if (subres < r->subresource_states.size()) {
+    r->subresource_states[subres] = state;
+  }
+  if (subres == 0) r->current_state = state;
+}
+
+static u32 resource_get_subresource_state(const d3d12_resource* r, u32 subres) {
+  if (subres == 0xffffffffu) return r->current_state;
+  if (subres < r->subresource_states.size()) return r->subresource_states[subres];
+  return subres == 0 ? r->current_state : 0xffffffffu;
+}
+
+// ---- command-list copy execution -------------------------------------------
+// Copies recorded into a command list move the same backing bytes Map /
+// WriteToSubresource / ReadFromSubresource see, and execute in list order when
+// ExecuteCommandLists lands. Failures are logged loudly and skipped (never a
+// silent wrong-data copy).
+
+static void apply_copy_buffer_op(d3d12_resource* dst, u64 dst_off,
+                                 d3d12_resource* src, u64 src_off, u64 num) {
+  if (!dst || !src || num == 0) return;
+  if (!is_live_resource(dst) || !is_live_resource(src)) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyBufferRegion skipped - a resource "
+                   "was released before execution");
+    return;
+  }
+  resource_lock lk(dst, src);
+  char why[128];
+  if (!ensure_backing_locked(dst, why, sizeof(why)) ||
+      !ensure_backing_locked(src, why, sizeof(why))) {
+    char line[192];
+    snprintf(line, sizeof(line),
+             "d3d12: command-list CopyBufferRegion skipped: %s", why);
+    d3d12_log_once(31, line);
+    return;
+  }
+  const u64 ssize = src->backing.size();
+  const u64 dsize = dst->backing.size();
+  if (src_off > ssize || num > ssize - src_off || dst_off > dsize ||
+      num > dsize - dst_off) {
+    char line[224];
+    snprintf(line, sizeof(line),
+             "d3d12: command-list CopyBufferRegion out of range (dst %llu+%llu "
+             "vs %llu, src %llu+%llu vs %llu) - skipped",
+             (unsigned long long)dst_off, (unsigned long long)num,
+             (unsigned long long)dsize, (unsigned long long)src_off,
+             (unsigned long long)num, (unsigned long long)ssize);
+    d3d12_log_once(31, line);
+    return;
+  }
+  std::vector<u8> tmp((size_t)num);
+  memcpy(tmp.data(), src->backing.data() + src_off, (size_t)num);
+  memcpy(dst->backing.data() + dst_off, tmp.data(), (size_t)num);
+}
+
+static void apply_copy_resource_op(d3d12_resource* dst, d3d12_resource* src) {
+  if (!dst || !src) return;
+  if (!is_live_resource(dst) || !is_live_resource(src)) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyResource skipped - a resource was "
+                   "released before execution");
+    return;
+  }
+  resource_lock lk(dst, src);
+  char why[128];
+  if (!ensure_backing_locked(dst, why, sizeof(why)) ||
+      !ensure_backing_locked(src, why, sizeof(why))) {
+    char line[192];
+    snprintf(line, sizeof(line),
+             "d3d12: command-list CopyResource skipped: %s", why);
+    d3d12_log_once(31, line);
+    return;
+  }
+  const u64 n = dst->backing.size() < src->backing.size()
+                    ? dst->backing.size()
+                    : src->backing.size();
+  std::vector<u8> tmp((size_t)n);
+  if (n) memcpy(tmp.data(), src->backing.data(), (size_t)n);
+  if (n) memcpy(dst->backing.data(), tmp.data(), (size_t)n);
+}
+
+struct tex_loc_layout {
+  u64 base_offset = 0;
+  u64 row_stride = 0;
+  u64 slice_stride = 0;
+  u64 size = 0;
+  u32 width = 0;
+  u32 height = 0;
+  u32 depth = 0;
+  u32 row_bytes = 0;
+  u32 rows = 0;
+  u32 slices = 0;
+  u32 block_dim = 1;
+  u32 block_bytes = 1;
+  u32 format = 0;
+};
+
+static bool parse_tex_loc(const d3d12_tex_copy_loc_t* loc,
+                          tex_loc_layout* out, char* why, size_t why_sz) {
+  if (!loc || !loc->p_resource) {
+    snprintf(why, why_sz, "texture copy location has a null resource");
+    return false;
+  }
+  if (!is_live_resource(loc->p_resource)) {
+    snprintf(why, why_sz, "texture copy resource was not created by this device");
+    return false;
+  }
+  auto* r = (d3d12_resource*)loc->p_resource;
+  if (loc->type == 0) {  // D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
+    if (r->desc.dimension == 1) {
+      snprintf(why, why_sz,
+               "SUBRESOURCE copy location requires a texture resource");
+      return false;
+    }
+    const u32 sub = *(const u32*)loc->payload;
+    subres_layout_t lay;
+    u64 total = 0;
+    if (!compute_subres_layout(r->desc, sub, &lay, &total)) {
+      snprintf(why, why_sz,
+               "subresource %u is outside the resource's %u subresources", sub,
+               resource_subresource_count(r->desc));
+      return false;
+    }
+    *out = tex_loc_layout{};
+    out->base_offset = lay.offset;
+    out->row_stride = lay.row_bytes;
+    out->slice_stride = (u64)lay.row_bytes * lay.rows;
+    out->size = lay.size;
+    out->width = lay.width;
+    out->height = lay.height;
+    out->depth = lay.slices;
+    out->row_bytes = lay.row_bytes;
+    out->rows = lay.rows;
+    out->slices = lay.slices;
+    out->block_dim = lay.block_dim;
+    out->block_bytes = lay.block_bytes;
+    out->format = r->desc.format;
+    return true;
+  }
+  if (loc->type == 1) {  // D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
+    const u8* p = loc->payload;
+    const u64 off = *(const u64*)p;
+    const u32 fmt = *(const u32*)(p + 8);
+    const u32 w = *(const u32*)(p + 12);
+    const u32 h = *(const u32*)(p + 16);
+    const u32 d = *(const u32*)(p + 20);
+    const u32 pitch = *(const u32*)(p + 24);
+    if (w == 0 || h == 0 || d == 0) {
+      snprintf(why, why_sz, "placed footprint has a zero dimension");
+      return false;
+    }
+    if (fmt == 0) {
+      snprintf(why, why_sz, "placed footprint Format is DXGI_FORMAT_UNKNOWN");
+      return false;
+    }
+    if (pitch == 0) {
+      snprintf(why, why_sz, "placed footprint RowPitch is 0");
+      return false;
+    }
+    const auto fm = dxgi_format_metrics(fmt);
+    const u64 bw = ((u64)w + fm.block_dim - 1) / fm.block_dim;
+    const u64 bh = ((u64)h + fm.block_dim - 1) / fm.block_dim;
+    const u64 need_row = bw * fm.block_bytes;
+    if ((u64)pitch < need_row) {
+      snprintf(why, why_sz,
+               "placed footprint RowPitch %u is smaller than its %llu row bytes",
+               pitch, (unsigned long long)need_row);
+      return false;
+    }
+    *out = tex_loc_layout{};
+    out->base_offset = off;
+    out->row_stride = pitch;
+    out->slice_stride = (u64)pitch * bh;
+    out->size = (u64)pitch * bh * d;
+    out->width = w;
+    out->height = h;
+    out->depth = d;
+    out->row_bytes = (u32)need_row;
+    out->rows = (u32)bh;
+    out->slices = d;
+    out->block_dim = fm.block_dim;
+    out->block_bytes = fm.block_bytes;
+    out->format = fmt;
+    return true;
+  }
+  snprintf(why, why_sz, "TextureCopyType %u outside 0..1", loc->type);
+  return false;
+}
+
+static void apply_copy_texture_op(const d3d12_tex_copy_loc_t* dst_loc,
+                                  u32 dst_x, u32 dst_y, u32 dst_z,
+                                  const d3d12_tex_copy_loc_t* src_loc,
+                                  const d3d12_box_t* box) {
+  char why[192];
+  tex_loc_layout sl, dl;
+  if (!parse_tex_loc(src_loc, &sl, why, sizeof(why))) {
+    char line[224];
+    snprintf(line, sizeof(line),
+             "d3d12: command-list CopyTextureRegion skipped (src): %s", why);
+    d3d12_log_once(31, line);
+    return;
+  }
+  if (!parse_tex_loc(dst_loc, &dl, why, sizeof(why))) {
+    char line[224];
+    snprintf(line, sizeof(line),
+             "d3d12: command-list CopyTextureRegion skipped (dst): %s", why);
+    d3d12_log_once(31, line);
+    return;
+  }
+  if (sl.block_dim != dl.block_dim || sl.block_bytes != dl.block_bytes) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - source and "
+                   "destination formats have different texel sizes");
+    return;
+  }
+  d3d12_box_t b;
+  if (box) {
+    b = *box;
+  } else {
+    b = d3d12_box_t{0, 0, 0, sl.width, sl.height, sl.depth};
+  }
+  if (b.right < b.left || b.bottom < b.top || b.back < b.front) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - source box "
+                   "is not monotonic");
+    return;
+  }
+  if ((u64)b.right > sl.width || (u64)b.bottom > sl.height ||
+      (u64)b.back > sl.depth) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - source box "
+                   "exceeds the source dimensions");
+    return;
+  }
+  const u32 bd = sl.block_dim ? sl.block_dim : 1u;
+  const u64 bx0 = b.left / bd;
+  const u64 bx1 = ((u64)b.right + bd - 1) / bd;
+  const u64 by0 = b.top / bd;
+  const u64 by1 = ((u64)b.bottom + bd - 1) / bd;
+  const u64 rows = by1 - by0;
+  const u64 slices = (u64)(b.back - b.front);
+  const u64 row_bytes = (bx1 - bx0) * sl.block_bytes;
+  if (row_bytes == 0 || rows == 0 || slices == 0) return;
+  if ((dst_x % bd) != 0 || (dst_y % bd) != 0) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - destination "
+                   "offset is not block aligned");
+    return;
+  }
+  if ((u64)dst_x + (b.right - b.left) > dl.width ||
+      (u64)dst_y + (b.bottom - b.top) > dl.height ||
+      (u64)dst_z + (b.back - b.front) > dl.depth) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - destination "
+                   "region exceeds the destination dimensions");
+    return;
+  }
+  const u64 src_x = bx0 * sl.block_bytes;
+  const u64 dst_xb = (dst_x / bd) * dl.block_bytes;
+  const u64 dst_y0 = dst_y / bd;
+  auto* sr = (d3d12_resource*)src_loc->p_resource;
+  auto* dr = (d3d12_resource*)dst_loc->p_resource;
+  resource_lock lk(dr, sr);
+  char why2[128];
+  if (!ensure_backing_locked(sr, why2, sizeof(why2)) ||
+      !ensure_backing_locked(dr, why2, sizeof(why2))) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - no backing "
+                   "store for the copy resources");
+    return;
+  }
+  const u64 src_last = sl.base_offset + src_x + (by0 + rows - 1) * sl.row_stride +
+                       ((u64)b.front + slices - 1) * sl.slice_stride + row_bytes;
+  const u64 dst_last = dl.base_offset + dst_xb + (dst_y0 + rows - 1) * dl.row_stride +
+                       ((u64)dst_z + slices - 1) * dl.slice_stride + row_bytes;
+  if (src_last > sr->backing.size() || dst_last > dr->backing.size()) {
+    d3d12_log_once(31,
+                   "d3d12: command-list CopyTextureRegion skipped - copy range "
+                   "exceeds the backing store");
+    return;
+  }
+  std::vector<u8> tmp((size_t)(row_bytes * rows * slices));
+  u8* tp = tmp.data();
+  for (u64 z = 0; z < slices; ++z) {
+    for (u64 y = 0; y < rows; ++y) {
+      const u64 so = sl.base_offset + src_x + (by0 + y) * sl.row_stride +
+                     ((u64)b.front + z) * sl.slice_stride;
+      memcpy(tp, sr->backing.data() + so, (size_t)row_bytes);
+      tp += row_bytes;
+    }
+  }
+  tp = tmp.data();
+  for (u64 z = 0; z < slices; ++z) {
+    for (u64 y = 0; y < rows; ++y) {
+      const u64 doff = dl.base_offset + dst_xb + (dst_y0 + y) * dl.row_stride +
+                       ((u64)dst_z + z) * dl.slice_stride;
+      memcpy(dr->backing.data() + doff, tp, (size_t)row_bytes);
+      tp += row_bytes;
+    }
+  }
+}
+
+static void apply_barrier_op(const d3d12_barrier_t* b) {
+  if (!b || b->type != 0 || !b->p0) return;  // only transitions change state
+  if (!is_live_resource(b->p0)) return;
+  auto* r = (d3d12_resource*)b->p0;
+  const u32 subres = (u32)(uintptr_t)b->p1;
+  const u32 state_before = (u32)((u64)(uintptr_t)b->p1 >> 32);
+  const u32 state_after = b->s0;
+  std::lock_guard<std::mutex> lk(r->map_mu);
+  const u32 sub_count = resource_subresource_count(r->desc);
+  if (subres != 0xffffffffu && subres >= sub_count) return;
+  if (subres == 0xffffffffu) {
+    if ((b->flags & 3u) == 0) {
+      for (auto s : r->subresource_states) {
+        if (s != state_before) {
+          char line[160];
+          snprintf(line, sizeof(line),
+                   "d3d12: ResourceBarrier subresource StateBefore %u but tracked "
+                   "state is %u (accepted; transitions applied in order)",
+                   state_before, s);
+          d3d12_log_once(29, line);
+          break;
+        }
+      }
+    }
+    resource_set_subresource_state(r, 0xffffffffu, state_after);
+    return;
+  }
+  const u32 cur = resource_get_subresource_state(r, subres);
+  if ((b->flags & 3u) == 0 && cur != 0xffffffffu && cur != state_before) {
+    char line[160];
+    snprintf(line, sizeof(line),
+             "d3d12: ResourceBarrier subresource %u StateBefore %u but tracked "
+             "state is %u (accepted; transitions applied in order)",
+             subres, state_before, cur);
+    d3d12_log_once(29, line);
+  }
+  resource_set_subresource_state(r, subres, state_after);
 }
 
 // BUG-6 QI chain: IUnknown + Object + DeviceChild + Pageable + Resource.
@@ -2014,12 +2612,39 @@ struct d3d12_rect_t {
   i32 bottom;
 };
 
+// One state-changing command recorded in list order. Copies and barriers are
+// applied at ExecuteCommandLists time so recording alone never mutates a
+// resource; ordering between them is preserved.
+struct cmd_op {
+  enum Kind : u32 {
+    kCopyBuffer = 0,
+    kCopyTexture = 1,
+    kCopyResource = 2,
+    kBarrier = 3,
+  };
+  Kind kind = kCopyBuffer;
+  void* dst = nullptr;
+  void* src = nullptr;
+  u64 dst_off = 0;
+  u64 src_off = 0;
+  u64 num = 0;
+  d3d12_tex_copy_loc_t dst_loc{};
+  d3d12_tex_copy_loc_t src_loc{};
+  d3d12_box_t box{};
+  bool has_box = false;
+  u32 dst_x = 0;
+  u32 dst_y = 0;
+  u32 dst_z = 0;
+  d3d12_barrier_t barrier{};
+};
+
 struct d3d12_cmd_list : com_base {
   u32 type = 0;
   bool closed = false;
   u32 draws = 0;
   struct draw_rec { u32 verts, insts, sv, siv; u32 is_indexed; i32 base_vertex; };
   std::vector<draw_rec> recorded_draws;  // submission replay payload
+  std::vector<cmd_op> ops;               // ordered state-changing commands
   u32 dispatches = 0;
   u32 clears = 0;
   u32 barriers = 0;
@@ -2029,10 +2654,15 @@ struct d3d12_cmd_list : com_base {
   // every call, like the real API).
   std::vector<void*> bound_heaps;
   // Root-slot bindings recorded per call (slot, GPU handle/VA, graphics?).
+  // heap/heap_slot/kind are the soft-resolved descriptor the GPU handle points
+  // at (heap == nullptr when the handle is not on a live heap slot).
   struct root_table {
     u32 slot;
     u64 gpu;
     bool graphics;
+    void* heap;
+    u32 heap_slot;
+    int kind;
   };
   std::vector<root_table> root_tables;
   struct root_cbv {
@@ -2101,6 +2731,7 @@ static void cmdlist_clear_recorded_state(d3d12_cmd_list* cl, void* pso) {
   cl->draws = cl->dispatches = cl->clears = cl->barriers = 0;
   cl->copies = cl->resolves = 0;
   cl->recorded_draws.clear();
+  cl->ops.clear();
   cl->bound_heaps.clear();
   cl->root_tables.clear();
   cl->root_cbvs.clear();
@@ -2187,19 +2818,6 @@ void TRT_GUEST_ABI cmd_draw_idx(void* self, u32 count, u32 insts, u32 start_idx,
   trt_core_log(line);
 }
 void TRT_GUEST_ABI cmd_dispatch(void* self, u32, u32, u32) { ++((d3d12_cmd_list*)self)->dispatches; }
-// D3D12_RESOURCE_BARRIER (32 bytes): Type@0, Flags@4, union@8.
-//   TRANSITION: pResource@8, Subresource@16, StateBefore@20, StateAfter@24
-//   ALIASING:   pResourceBefore@8, pResourceAfter@16
-//   UAV:        pResource@8 (NULL = all UAV accesses)
-struct d3d12_barrier_t {
-  u32 type;
-  u32 flags;
-  void* p0;
-  void* p1;
-  u32 s0;
-  u32 s1;
-};
-static_assert(sizeof(d3d12_barrier_t) == 32, "D3D12_RESOURCE_BARRIER is 32 bytes");
 
 void TRT_GUEST_ABI cmd_barrier(void* self, u32 n, const void* barriers) {
   auto* cl = (d3d12_cmd_list*)self;
@@ -2250,15 +2868,29 @@ void TRT_GUEST_ABI cmd_barrier(void* self, u32 n, const void* barriers) {
         return;
       }
     }
-  }
-  // Apply validated transition states (D3D12_RESOURCE_BARRIER_TYPE_TRANSITION == 0).
-  // In D3D12_RESOURCE_TRANSITION_BARRIER: p0=pResource, low32(p1)=Subresource,
-  // high32(p1)=StateBefore, s0=StateAfter.
-  for (u32 i = 0; i < n; ++i) {
-    if (b[i].type == 0 && b[i].p0 && (b[i].flags & 1u) == 0) {
-      auto* res = (d3d12_resource*)b[i].p0;
-      res->current_state = b[i].s0;
+    if (b[i].type == 0) {
+      // In D3D12_RESOURCE_TRANSITION_BARRIER: p0=pResource, low32(p1)=Subresource,
+      // high32(p1)=StateBefore, s0=StateAfter.
+      const u32 subres = (u32)(uintptr_t)b[i].p1;
+      const u32 sub_count =
+          resource_subresource_count(((const d3d12_resource*)b[i].p0)->desc);
+      if (subres != 0xffffffffu && subres >= sub_count) {
+        snprintf(reason, sizeof(reason),
+                 "pBarriers[%u] TRANSITION Subresource %u is outside the "
+                 "resource's %u subresources",
+                 i, subres, sub_count);
+        view_fail("cl ResourceBarrier", reason);
+        return;
+      }
     }
+  }
+  // Transitions are recorded in order and applied when the list executes
+  // (ExecuteCommandLists); recording alone does not mutate resource state.
+  for (u32 i = 0; i < n; ++i) {
+    cmd_op op;
+    op.kind = cmd_op::kBarrier;
+    op.barrier = b[i];
+    cl->ops.push_back(op);
   }
   cl->barriers += n;
 }
@@ -2335,29 +2967,87 @@ void TRT_GUEST_ABI cmd_set_gfx_rootsig(void* self, void* rs) {
   }
   cl->gfx_rootsig = rs;
 }
-void TRT_GUEST_ABI cmd_set_comp_root_const(void* self, u32, u32, u32) {
-  ++((d3d12_cmd_list*)self)->root_consts;
+// Validates a root-slot binding against the bound root signature when its
+// layout is known (a blob this bridge serialized). Unknown/foreign blobs are
+// not introspectable, so they accept the binding as before.
+static bool cmd_root_param_ok(d3d12_cmd_list* cl, bool graphics, u32 slot,
+                              int want_type, const char* api) {
+  void* rs = graphics ? cl->gfx_rootsig : cl->comp_rootsig;
+  if (!rs) return true;
+  auto* rso = (const d3d12_simple_child*)rs;
+  if (rso->rs_num_params == 0) return true;
+  if (slot >= rso->rs_num_params) {
+    char reason[192];
+    snprintf(reason, sizeof(reason),
+             "%s slot %u is past the bound root signature's %u parameter%s",
+             graphics ? "Graphics" : "Compute", slot, rso->rs_num_params,
+             rso->rs_num_params == 1 ? "" : "s");
+    view_fail(api, reason);
+    return false;
+  }
+  if (want_type >= 0 && rso->rs_layout_store.params.size() > slot &&
+      (int)rso->rs_layout_store.params[slot].type != want_type) {
+    char reason[192];
+    snprintf(reason, sizeof(reason),
+             "%s slot %u binds parameter type %d but the root signature "
+             "declares type %u",
+             graphics ? "Graphics" : "Compute", slot, want_type,
+             rso->rs_layout_store.params[slot].type);
+    view_fail(api, reason);
+    return false;
+  }
+  return true;
 }
-void TRT_GUEST_ABI cmd_set_gfx_root_const(void* self, u32, u32, u32) {
-  ++((d3d12_cmd_list*)self)->root_consts;
+
+void TRT_GUEST_ABI cmd_set_comp_root_const(void* self, u32 slot, u32, u32) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, false, slot, 1, "SetComputeRoot32BitConstant"))
+    return;
+  ++cl->root_consts;
 }
-void TRT_GUEST_ABI cmd_set_comp_root_consts(void* self, u32, u32 n, const void*, u32) {
-  ((d3d12_cmd_list*)self)->root_consts += n;
+void TRT_GUEST_ABI cmd_set_gfx_root_const(void* self, u32 slot, u32, u32) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, true, slot, 1, "SetGraphicsRoot32BitConstant"))
+    return;
+  ++cl->root_consts;
 }
-void TRT_GUEST_ABI cmd_set_gfx_root_consts(void* self, u32, u32 n, const void*, u32) {
-  ((d3d12_cmd_list*)self)->root_consts += n;
+void TRT_GUEST_ABI cmd_set_comp_root_consts(void* self, u32 slot, u32 n,
+                                            const void*, u32) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, false, slot, 1, "SetComputeRoot32BitConstants"))
+    return;
+  cl->root_consts += n;
 }
-void TRT_GUEST_ABI cmd_set_comp_root_srv(void* self, u32, u64) {
-  ++((d3d12_cmd_list*)self)->root_srv_uav_binds;
+void TRT_GUEST_ABI cmd_set_gfx_root_consts(void* self, u32 slot, u32 n,
+                                           const void*, u32) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, true, slot, 1, "SetGraphicsRoot32BitConstants"))
+    return;
+  cl->root_consts += n;
 }
-void TRT_GUEST_ABI cmd_set_gfx_root_srv(void* self, u32, u64) {
-  ++((d3d12_cmd_list*)self)->root_srv_uav_binds;
+void TRT_GUEST_ABI cmd_set_comp_root_srv(void* self, u32 slot, u64) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, false, slot, 3, "SetComputeRootShaderResourceView"))
+    return;
+  ++cl->root_srv_uav_binds;
 }
-void TRT_GUEST_ABI cmd_set_comp_root_uav(void* self, u32, u64) {
-  ++((d3d12_cmd_list*)self)->root_srv_uav_binds;
+void TRT_GUEST_ABI cmd_set_gfx_root_srv(void* self, u32 slot, u64) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, true, slot, 3, "SetGraphicsRootShaderResourceView"))
+    return;
+  ++cl->root_srv_uav_binds;
 }
-void TRT_GUEST_ABI cmd_set_gfx_root_uav(void* self, u32, u64) {
-  ++((d3d12_cmd_list*)self)->root_srv_uav_binds;
+void TRT_GUEST_ABI cmd_set_comp_root_uav(void* self, u32 slot, u64) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, false, slot, 4, "SetComputeRootUnorderedAccessView"))
+    return;
+  ++cl->root_srv_uav_binds;
+}
+void TRT_GUEST_ABI cmd_set_gfx_root_uav(void* self, u32 slot, u64) {
+  auto* cl = (d3d12_cmd_list*)self;
+  if (!cmd_root_param_ok(cl, true, slot, 4, "SetGraphicsRootUnorderedAccessView"))
+    return;
+  ++cl->root_srv_uav_binds;
 }
 void TRT_GUEST_ABI cmd_ia_set_ib(void* self, const d3d12_ib_view_t* view) {
   auto* cl = (d3d12_cmd_list*)self;
@@ -2472,6 +3162,35 @@ void TRT_GUEST_ABI cmd_copy_buffer_region(void* self, void* dst, u64 dst_off,
     view_fail("cl CopyBufferRegion", reason);
     return;
   }
+  auto* dr = (d3d12_resource*)dst;
+  auto* sr = (d3d12_resource*)src;
+  if (dr->desc.dimension != 1 || sr->desc.dimension != 1) {
+    view_fail("cl CopyBufferRegion",
+              "pDstBuffer and pSrcBuffer must both be BUFFER resources");
+    return;
+  }
+  const u64 dw = dr->desc.width ? dr->desc.width : 1;
+  const u64 sw = sr->desc.width ? sr->desc.width : 1;
+  if (dst_off > dw || num > dw - dst_off || src_off > sw ||
+      num > sw - src_off) {
+    char reason[192];
+    snprintf(reason, sizeof(reason),
+             "copy range exceeds buffer bounds (dst %llu+%llu vs %llu, src "
+             "%llu+%llu vs %llu)",
+             (unsigned long long)dst_off, (unsigned long long)num,
+             (unsigned long long)dw, (unsigned long long)src_off,
+             (unsigned long long)num, (unsigned long long)sw);
+    view_fail("cl CopyBufferRegion", reason);
+    return;
+  }
+  cmd_op op;
+  op.kind = cmd_op::kCopyBuffer;
+  op.dst = dst;
+  op.src = src;
+  op.dst_off = dst_off;
+  op.src_off = src_off;
+  op.num = num;
+  cl->ops.push_back(op);
   ++cl->copies;
   char line[160];
   snprintf(line, sizeof(line),
@@ -2519,14 +3238,77 @@ void TRT_GUEST_ABI cmd_copy_texture_region(void* self,
     view_fail("cl CopyTextureRegion", reason);
     return;
   }
-  if (src_box &&
-      (src_box->right < src_box->left || src_box->bottom < src_box->top ||
-       src_box->back < src_box->front)) {
+  if (dst->type == 1 && src->type == 1) {
+    view_fail("cl CopyTextureRegion",
+              "both locations cannot be PLACED_FOOTPRINT");
+    return;
+  }
+  tex_loc_layout sl, dl;
+  char why[192];
+  if (!parse_tex_loc(src, &sl, why, sizeof(why))) {
+    view_fail("cl CopyTextureRegion", why);
+    return;
+  }
+  if (!parse_tex_loc(dst, &dl, why, sizeof(why))) {
+    view_fail("cl CopyTextureRegion", why);
+    return;
+  }
+  if (sl.block_dim != dl.block_dim || sl.block_bytes != dl.block_bytes) {
+    view_fail("cl CopyTextureRegion",
+              "source and destination formats have different texel sizes");
+    return;
+  }
+  d3d12_box_t eb;
+  if (src_box) {
+    eb = *src_box;
+  } else {
+    eb = d3d12_box_t{0, 0, 0, sl.width, sl.height, sl.depth};
+  }
+  if (eb.right < eb.left || eb.bottom < eb.top || eb.back < eb.front) {
     view_fail("cl CopyTextureRegion",
               "D3D12_BOX is not monotonic (right<left, bottom<top or "
               "back<front)");
     return;
   }
+  if ((u64)eb.right > sl.width || (u64)eb.bottom > sl.height ||
+      (u64)eb.back > sl.depth) {
+    char reason[160];
+    snprintf(reason, sizeof(reason),
+             "D3D12_BOX (right %u, bottom %u, back %u) exceeds source "
+             "dimensions (%u x %u x %u)",
+             eb.right, eb.bottom, eb.back, sl.width, sl.height, sl.depth);
+    view_fail("cl CopyTextureRegion", reason);
+    return;
+  }
+  const u32 bd = sl.block_dim ? sl.block_dim : 1u;
+  if ((dst_x % bd) != 0 || (dst_y % bd) != 0) {
+    view_fail("cl CopyTextureRegion",
+              "destination offset is not aligned to the format block size");
+    return;
+  }
+  if ((u64)dst_x + (eb.right - eb.left) > dl.width ||
+      (u64)dst_y + (eb.bottom - eb.top) > dl.height ||
+      (u64)dst_z + (eb.back - eb.front) > dl.depth) {
+    char reason[192];
+    snprintf(reason, sizeof(reason),
+             "destination region at %u,%u,%u exceeds destination dimensions "
+             "(%u x %u x %u)",
+             dst_x, dst_y, dst_z, dl.width, dl.height, dl.depth);
+    view_fail("cl CopyTextureRegion", reason);
+    return;
+  }
+  cmd_op op;
+  op.kind = cmd_op::kCopyTexture;
+  op.dst_loc = *dst;
+  op.src_loc = *src;
+  op.dst_x = dst_x;
+  op.dst_y = dst_y;
+  op.dst_z = dst_z;
+  if (src_box) {
+    op.has_box = true;
+    op.box = *src_box;
+  }
+  cl->ops.push_back(op);
   ++cl->copies;
   char line[160];
   snprintf(line, sizeof(line),
@@ -2553,6 +3335,29 @@ void TRT_GUEST_ABI cmd_copy_resource(void* self, void* dst, void* src) {
     view_fail("cl CopyResource", reason);
     return;
   }
+  const auto& dd = ((const d3d12_resource*)dst)->desc;
+  const auto& sd = ((const d3d12_resource*)src)->desc;
+  const u32 dsamp = dd.sample_count ? dd.sample_count : 1u;
+  const u32 ssamp = sd.sample_count ? sd.sample_count : 1u;
+  const u32 dmips = dd.mip_levels ? dd.mip_levels : 1u;
+  const u32 smips = sd.mip_levels ? sd.mip_levels : 1u;
+  const auto dfm = dxgi_format_metrics(dd.format);
+  const auto sfm = dxgi_format_metrics(sd.format);
+  // Typed/typeless and same-layout formats are byte-compatible for a copy.
+  if (dd.dimension != sd.dimension || dd.width != sd.width ||
+      dd.height != sd.height || dd.depth_or_array != sd.depth_or_array ||
+      dfm.block_bytes != sfm.block_bytes || dfm.block_dim != sfm.block_dim ||
+      dfm.planes != sfm.planes || dmips != smips || dsamp != ssamp) {
+    view_fail("cl CopyResource",
+              "pDstResource and pSrcResource descriptions do not match "
+              "(type/dimensions/format/mips/samples)");
+    return;
+  }
+  cmd_op op;
+  op.kind = cmd_op::kCopyResource;
+  op.dst = dst;
+  op.src = src;
+  cl->ops.push_back(op);
   ++cl->copies;
   char line[128];
   snprintf(line, sizeof(line),
@@ -2666,11 +3471,20 @@ void TRT_GUEST_ABI cmd_set_desc_heaps(void* self, u32 num,
 // (the real runtime only faults at draw time), not a hard failure.
 static void cmd_bind_root_table(d3d12_cmd_list* cl, u32 slot, u64 gpu,
                                 bool graphics) {
-  cl->root_tables.push_back({slot, gpu, graphics});
+  if (!cmd_root_param_ok(cl, graphics, slot, 0,
+                         graphics ? "SetGraphicsRootDescriptorTable"
+                                  : "SetComputeRootDescriptorTable"))
+    return;
   char reason[192];
   u32 idx = 0;
-  if (!resolve_gpu_handle(gpu, &idx, "RootDescriptorTable", reason,
-                          sizeof(reason))) {
+  d3d12_desc_heap* heap =
+      resolve_gpu_handle(gpu, &idx, "RootDescriptorTable", reason,
+                         sizeof(reason));
+  int kind = -1;
+  if (heap && idx < heap->records.size()) {
+    kind = (int)heap->records[idx].kind;
+  }
+  if (!heap) {
     char line[288];
     snprintf(line, sizeof(line),
              "d3d12: cl %s RootDescriptorTable GPU handle 0x%llx does not "
@@ -2678,6 +3492,7 @@ static void cmd_bind_root_table(d3d12_cmd_list* cl, u32 slot, u64 gpu,
              graphics ? "Graphics" : "Compute", (unsigned long long)gpu, reason);
     d3d12_log_once(12, line);
   }
+  cl->root_tables.push_back({slot, gpu, graphics, heap, idx, kind});
   char line[128];
   snprintf(line, sizeof(line),
            "d3d12: cl %s RootDescriptorTable recorded (slot %u gpu 0x%llx)",
@@ -2687,6 +3502,10 @@ static void cmd_bind_root_table(d3d12_cmd_list* cl, u32 slot, u64 gpu,
 
 static void cmd_bind_root_cbv(d3d12_cmd_list* cl, u32 slot, u64 va,
                               bool graphics) {
+  if (!cmd_root_param_ok(cl, graphics, slot, 2,
+                         graphics ? "SetGraphicsRootConstantBufferView"
+                                  : "SetComputeRootConstantBufferView"))
+    return;
   cl->root_cbvs.push_back({slot, va, graphics});
   if (va == 0) {
     d3d12_log_once(13,
@@ -2973,11 +3792,31 @@ int TRT_GUEST_ABI queue_qi(void* self, const void* riid, void** ppv) {
 [[maybe_unused]] void TRT_GUEST_ABI queue_update_tile(void*, void*, u32, const void*, const void*, void*, u32, const void*, const void*, const void*, u32) {}
 [[maybe_unused]] void TRT_GUEST_ABI queue_copy_tile(void*, void*, const void*, const void*, void*, u64, u32) {}
 
+static void apply_cmd_op(const cmd_op& op) {
+  switch (op.kind) {
+    case cmd_op::kCopyBuffer:
+      apply_copy_buffer_op((d3d12_resource*)op.dst, op.dst_off,
+                           (d3d12_resource*)op.src, op.src_off, op.num);
+      break;
+    case cmd_op::kCopyTexture:
+      apply_copy_texture_op(&op.dst_loc, op.dst_x, op.dst_y, op.dst_z,
+                            &op.src_loc, op.has_box ? &op.box : nullptr);
+      break;
+    case cmd_op::kCopyResource:
+      apply_copy_resource_op((d3d12_resource*)op.dst, (d3d12_resource*)op.src);
+      break;
+    case cmd_op::kBarrier:
+      apply_barrier_op(&op.barrier);
+      break;
+  }
+}
+
 void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
   auto* q = (d3d12_queue*)self;
   if (!count || !lists) return;
   q->executed_lists += count;
   std::vector<trt_d3d12_draw_desc> batch_draws;
+  std::vector<std::vector<cmd_op>> pending_ops;
   {
     std::lock_guard<std::mutex> lk(q->mu);
     constexpr size_t k_max_queue_history = 4096;
@@ -2995,13 +3834,23 @@ void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
         trt_core_log(bad);
         continue;
       }
+      auto* cl = (d3d12_cmd_list*)lists[i];
+      if (!cl->closed) {
+        char bad[176];
+        snprintf(bad, sizeof(bad),
+                 "d3d12: queue ExecuteCommandLists ppCommandLists[%u] = 0x%llx "
+                 "is not closed - skipped",
+                 i, (unsigned long long)(uintptr_t)lists[i]);
+        trt_core_log(bad);
+        continue;
+      }
       if (q->recorded_lists.size() >= k_max_queue_history) {
         q->recorded_lists.erase(q->recorded_lists.begin());
       }
       q->recorded_lists.push_back(lists[i]);
+      pending_ops.push_back(cl->ops);
       // Snapshot the list's recorded draws as a D3D11-equivalent submission.
       d3d12_submission sub;
-      auto* cl = (d3d12_cmd_list*)lists[i];
       sub.topology = cl->topology;
       sub.draws = cl->recorded_draws;
       for (const auto& dr : sub.draws) {
@@ -3013,6 +3862,11 @@ void TRT_GUEST_ABI queue_exec_lists(void* self, u32 count, void* const* lists) {
       }
       q->submissions.push_back(std::move(sub));
     }
+  }
+  // Apply the recorded copies/barriers in submission order (outside the queue
+  // mutex so resource-backed copies cannot block queue-state accessors).
+  for (const auto& list_ops : pending_ops) {
+    for (const auto& op : list_ops) apply_cmd_op(op);
   }
   // fail-visible: submission landed; the TRIANGLE GATE asserts this line.
   char line[80];
@@ -3832,6 +4686,15 @@ int TRT_GUEST_ABI dev_create_descheap(void* self, const d3d12_heap_desc_info_t* 
     trt_core_log(line);
     return k_e_invalidarg;
   }
+  if (desc->flags & ~1u) {  // only D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
+    char line[128];
+    snprintf(line, sizeof(line),
+             "d3d12: CreateDescriptorHeap -> E_INVALIDARG (flags 0x%x has bits "
+             "outside SHADER_VISIBLE)",
+             desc->flags);
+    trt_core_log(line);
+    return k_e_invalidarg;
+  }
   auto* h = new d3d12_desc_heap();
   h->vtbl = g_descheap_vtbl;
   h->device = (d3d12_device*)self;
@@ -3949,6 +4812,37 @@ static d3d12_desc_heap* resolve_gpu_handle(u64 h, u32* out_idx,
                             reason_sz);
 }
 
+// Views can only land in a descriptor heap of the matching type; a mismatch
+// fails VISIBLY and leaves the addressed slot untouched.
+static bool heap_type_ok(u32 heap_type, u32 kind, const char* api) {
+  const char* want = nullptr;
+  switch (kind) {
+    case 0: case 1: case 2:
+      want = "CBV_SRV_UAV (type 0)";
+      if (heap_type == 0) return true;
+      break;
+    case 3:
+      want = "RENDER_TARGET (type 2)";
+      if (heap_type == 2) return true;
+      break;
+    case 4:
+      want = "DEPTH_STENCIL (type 3)";
+      if (heap_type == 3) return true;
+      break;
+    case 5:
+      want = "SAMPLER (type 1)";
+      if (heap_type == 1) return true;
+      break;
+    default:
+      return true;
+  }
+  char reason[128];
+  snprintf(reason, sizeof(reason),
+           "descriptor heap type %u is not a %s heap", heap_type, want);
+  view_fail(api, reason);
+  return false;
+}
+
 static void view_fail(const char* api, const char* reason) {
   char line[256];
   snprintf(line, sizeof(line), "d3d12: %s -> E_INVALIDARG (%s)", api, reason);
@@ -3970,6 +4864,7 @@ void TRT_GUEST_ABI dev_create_cbv(void* self, const d3d12_cbv_desc_t* desc,
     view_fail("CreateConstantBufferView", reason);
     return;
   }
+  if (!heap_type_ok(heap->desc.type, 0, "CreateConstantBufferView")) return;
   if (desc->buffer_location == 0) {
     view_fail("CreateConstantBufferView",
               "D3D12_CONSTANT_BUFFER_VIEW_DESC.BufferLocation is 0 (a CBV "
@@ -4056,7 +4951,27 @@ void TRT_GUEST_ABI dev_create_srv(void* self, void* res,
   (void)self;
   char reason[192];
   u32 idx = 0;
-  if (!desc) return;  // null desc + null resource = null-descriptor init slot
+  if (!desc) {
+    if (!res) {
+      // D3D12 NULL-descriptor initialization: BOTH pResource and pDesc null.
+      auto* heap = resolve_cpu_handle(handle, &idx, "CreateShaderResourceView",
+                                      reason, sizeof(reason));
+      if (!heap) {
+        view_fail("CreateShaderResourceView", reason);
+        return;
+      }
+      if (!heap_type_ok(heap->desc.type, 1, "CreateShaderResourceView")) return;
+      heap->records[idx] = d3d12_view_record{};
+      heap->records[idx].kind = k_desc_kind_empty;
+      d3d12_log_once(30,
+                     "d3d12: CreateShaderResourceView initialized a NULL "
+                     "descriptor slot");
+      return;
+    }
+    view_fail("CreateShaderResourceView",
+              "pDesc is null with a non-null pResource");
+    return;
+  }
   if (!res) {
     view_fail("CreateShaderResourceView",
               "pResource is null with a non-null pDesc (a null-descriptor "
@@ -4076,6 +4991,7 @@ void TRT_GUEST_ABI dev_create_srv(void* self, void* res,
     view_fail("CreateShaderResourceView", reason);
     return;
   }
+  if (!heap_type_ok(heap->desc.type, 1, "CreateShaderResourceView")) return;
   d3d12_view_record r{};
   r.kind = 1;  // SRV
   r.format = desc->format;
@@ -4097,7 +5013,26 @@ void TRT_GUEST_ABI dev_create_uav(void* self, void* res, void* counter_res,
   (void)self;
   char reason[192];
   u32 idx = 0;
-  if (!desc) return;  // null-descriptor init slot
+  if (!desc) {
+    if (!res) {
+      auto* heap = resolve_cpu_handle(handle, &idx, "CreateUnorderedAccessView",
+                                      reason, sizeof(reason));
+      if (!heap) {
+        view_fail("CreateUnorderedAccessView", reason);
+        return;
+      }
+      if (!heap_type_ok(heap->desc.type, 2, "CreateUnorderedAccessView")) return;
+      heap->records[idx] = d3d12_view_record{};
+      heap->records[idx].kind = k_desc_kind_empty;
+      d3d12_log_once(30,
+                     "d3d12: CreateUnorderedAccessView initialized a NULL "
+                     "descriptor slot");
+      return;
+    }
+    view_fail("CreateUnorderedAccessView",
+              "pDesc is null with a non-null pResource");
+    return;
+  }
   if (!res) {
     view_fail("CreateUnorderedAccessView",
               "pResource is null with a non-null pDesc (a null-descriptor "
@@ -4124,6 +5059,7 @@ void TRT_GUEST_ABI dev_create_uav(void* self, void* res, void* counter_res,
     view_fail("CreateUnorderedAccessView", reason);
     return;
   }
+  if (!heap_type_ok(heap->desc.type, 2, "CreateUnorderedAccessView")) return;
   if (desc->view_dimension == 0 || desc->view_dimension > 8) {
     view_fail("CreateUnorderedAccessView",
               "UAV ViewDimension outside 1..8");
@@ -4179,6 +5115,7 @@ void TRT_GUEST_ABI dev_create_rtv(void* self, void* res,
     view_fail("CreateRenderTargetView", reason);
     return;
   }
+  if (!heap_type_ok(heap->desc.type, 3, "CreateRenderTargetView")) return;
   d3d12_view_record r{};
   r.kind = 3;  // RTV
   r.resource = res;
@@ -4240,6 +5177,7 @@ void TRT_GUEST_ABI dev_create_dsv(void* self, void* res,
     view_fail("CreateDepthStencilView", reason);
     return;
   }
+  if (!heap_type_ok(heap->desc.type, 4, "CreateDepthStencilView")) return;
   d3d12_view_record r{};
   r.kind = 4;  // DSV
   r.resource = res;
@@ -4288,6 +5226,7 @@ void TRT_GUEST_ABI dev_create_sampler(void* self,
     view_fail("CreateSampler", reason);
     return;
   }
+  if (!heap_type_ok(heap->desc.type, 5, "CreateSampler")) return;
   if (desc->filter > 0x1d5u) {  // D3D12_FILTER_MAXIMUM_ANISOTROPIC
     view_fail("CreateSampler", "Filter is not a valid D3D12_FILTER");
     return;
@@ -4668,6 +5607,29 @@ int TRT_GUEST_ABI dev_create_resource(void* self, const d3d12_heap_props_t* prop
                                       u32 heap_flags, const d3d12_resource_desc_t* desc,
                                       u32 init_state, const void*, const void*, void** out_res) {
   if (!desc || !out_res) return k_e_invalidarg;
+  if (desc->dimension < 1 || desc->dimension > 4) {
+    char reason[128];
+    snprintf(reason, sizeof(reason),
+             "resource Dimension %u is outside 1..4 (BUFFER/TEXTURE1D/2D/3D)",
+             desc->dimension);
+    view_fail("CreateCommittedResource", reason);
+    return k_e_invalidarg;
+  }
+  if (desc->width == 0) {
+    view_fail("CreateCommittedResource", "resource Width is 0");
+    return k_e_invalidarg;
+  }
+  if (desc->dimension != 1) {
+    if (desc->height == 0) {
+      view_fail("CreateCommittedResource", "texture Height is 0");
+      return k_e_invalidarg;
+    }
+    if (desc->format == 0) {
+      view_fail("CreateCommittedResource",
+                "texture Format is DXGI_FORMAT_UNKNOWN");
+      return k_e_invalidarg;
+    }
+  }
   auto* r = new d3d12_resource();
   r->vtbl = g_resource_vtbl;
   r->device = (d3d12_device*)self;
@@ -4676,6 +5638,10 @@ int TRT_GUEST_ABI dev_create_resource(void* self, const d3d12_heap_props_t* prop
   if (props) r->heap_props = *props;
   r->heap_flags = heap_flags;
   r->current_state = init_state;
+  const u32 sub_count = resource_subresource_count(*desc);
+  if (sub_count > 0 && sub_count <= 65536) {
+    r->subresource_states.assign(sub_count, init_state);
+  }
   const u64 sz = estimate_res_bytes(*desc);
   r->gpu_va = g_next_va.fetch_add(((sz + 65535ULL) & ~65535ULL) + 65536ULL);
   {
@@ -5208,6 +6174,20 @@ unsigned trt_d3d12_submission_instances(void* obj, int index, int draw) {
   return s->draws[(size_t)draw].insts;
 }
 
+unsigned trt_d3d12_submission_indexed(void* obj, int index, int draw) {
+  std::lock_guard<std::mutex> lk(g_track_mu);
+  const auto* s = d3d12_submission_at(obj, index);
+  if (!s || draw < 0 || draw >= (int)s->draws.size()) return 0;
+  return s->draws[(size_t)draw].is_indexed;
+}
+
+int trt_d3d12_submission_base_vertex(void* obj, int index, int draw) {
+  std::lock_guard<std::mutex> lk(g_track_mu);
+  const auto* s = d3d12_submission_at(obj, index);
+  if (!s || draw < 0 || draw >= (int)s->draws.size()) return 0;
+  return s->draws[(size_t)draw].base_vertex;
+}
+
 // ---- D3D11-equivalent submission descriptors ------------------------------
 // ExecuteCommandLists snapshots each list's recorded draws into a queue-local
 // vector. This is the replay payload a host D3D11 submission would consume;
@@ -5237,6 +6217,25 @@ u32 trt_d3d12_cmdlist_bound_heap_count(void* obj) {
 u32 trt_d3d12_cmdlist_root_table_count(void* obj) {
   if (!obj) return 0;
   return (u32)((d3d12_cmd_list*)obj)->root_tables.size();
+}
+
+void* trt_d3d12_cmdlist_root_table_heap(void* obj, unsigned idx) {
+  if (!obj) return nullptr;
+  const auto* cl = (const d3d12_cmd_list*)obj;
+  if (idx >= cl->root_tables.size()) return nullptr;
+  return cl->root_tables[idx].heap;
+}
+
+int trt_d3d12_cmdlist_root_table_kind(void* obj, unsigned idx) {
+  if (!obj) return -1;
+  const auto* cl = (const d3d12_cmd_list*)obj;
+  if (idx >= cl->root_tables.size()) return -1;
+  return cl->root_tables[idx].kind;
+}
+
+int trt_d3d12_cmdlist_closed(void* obj) {
+  if (!obj) return -1;
+  return ((const d3d12_cmd_list*)obj)->closed ? 1 : 0;
 }
 
 u32 trt_d3d12_cmdlist_root_cbv_count(void* obj) {
@@ -5311,7 +6310,16 @@ int trt_d3d12_resource_map_count(void* obj, unsigned subresource) {
 }
 unsigned trt_d3d12_resource_state(void* obj) {
   if (!obj || !is_live_resource(obj)) return 0xffffffffu;
-  return ((const d3d12_resource*)obj)->current_state;
+  auto* r = (d3d12_resource*)obj;
+  std::lock_guard<std::mutex> lk(r->map_mu);
+  return r->current_state;
+}
+
+unsigned trt_d3d12_resource_state_subresource(void* obj, unsigned subresource) {
+  if (!obj || !is_live_resource(obj)) return 0xffffffffu;
+  auto* r = (d3d12_resource*)obj;
+  std::lock_guard<std::mutex> lk(r->map_mu);
+  return resource_get_subresource_state(r, (u32)subresource);
 }
 unsigned trt_d3d12_alloc_reset_count(void* obj) {
   if (!obj || !is_live_alloc(obj)) return 0xffffffffu;
@@ -5357,6 +6365,7 @@ int trt_d3d12_offline_backbuffer(u32 buffer_idx, u32 width, u32 height,
   r->desc.sample_count = 1;
   r->desc.flags = 1;  // D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
   r->gpu_va = g_next_va.fetch_add(0x400000ULL);
+  r->subresource_states.assign(1, 0);
   {
     std::lock_guard<std::mutex> lk(g_live_mu);
     g_live_resources.insert(r);

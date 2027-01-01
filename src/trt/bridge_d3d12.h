@@ -99,6 +99,8 @@ int trt_d3d12_submission_count(void* queue);
 int trt_d3d12_submission_draws(void* queue, int index);
 unsigned trt_d3d12_submission_vertices(void* queue, int index, int draw);
 unsigned trt_d3d12_submission_instances(void* queue, int index, int draw);
+unsigned trt_d3d12_submission_indexed(void* queue, int index, int draw);
+int trt_d3d12_submission_base_vertex(void* queue, int index, int draw);
 
 // Descriptor-wave test accessors (host-side introspection; see
 // bridge_d3d12.cpp). Record kind: 0=CBV 1=SRV 2=UAV 3=RTV 4=DSV 5=SAMPLER
@@ -107,6 +109,12 @@ unsigned trt_d3d12_heap_record_count(void* heap);
 int trt_d3d12_heap_record_kind(void* heap, unsigned idx);
 unsigned trt_d3d12_cmdlist_bound_heap_count(void* cmdlist);
 unsigned trt_d3d12_cmdlist_root_table_count(void* cmdlist);
+// Root-table binding introspection: the live descriptor heap (null when the
+// GPU handle did not resolve) and the kind written in its first slot
+// (0=CBV 1=SRV 2=UAV 3=RTV 4=DSV 5=SAMPLER 0xffffffff=empty; -1 = bad args).
+void* trt_d3d12_cmdlist_root_table_heap(void* cmdlist, unsigned idx);
+int trt_d3d12_cmdlist_root_table_kind(void* cmdlist, unsigned idx);
+int trt_d3d12_cmdlist_closed(void* cmdlist);
 unsigned trt_d3d12_cmdlist_root_cbv_count(void* cmdlist);
 unsigned trt_d3d12_cmdlist_copy_count(void* cmdlist);
 unsigned trt_d3d12_cmdlist_topology(void* cmdlist);
@@ -126,6 +134,8 @@ int trt_d3d12_cmdlist_depth_bounds(void* cmdlist, float* out_min, float* out_max
 int trt_d3d12_cmdlist_stencil_refs(void* cmdlist, unsigned* out_front, unsigned* out_back);
 int trt_d3d12_resource_map_count(void* resource, unsigned subresource);
 unsigned trt_d3d12_resource_state(void* resource);
+// Per-subresource state (0xffffffff = all/unknown when unsupported).
+unsigned trt_d3d12_resource_state_subresource(void* resource, unsigned subresource);
 unsigned trt_d3d12_alloc_reset_count(void* alloc);
 
 // Root-signature layout recovered from the blob CreateRootSignature accepted.
