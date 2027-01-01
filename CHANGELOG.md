@@ -138,6 +138,18 @@
   checks): valid minimal unwind still restores rbp/rsp correctly, and malformed
   metadata, stale RSP, wild base, truncated header/slot table, unmapped
   SAVE_NONVOL frame and chained self-loop all stop cleanly with no signal.
+- **Terraria XNA/XACT path:** `third_party/fna` now builds the missing
+  `Microsoft.Xna.Framework.Xact` 4.0.0.0 type-forwarder assembly (7 XACT
+  audio types forwarded to the FNA core/FAudio), so Terraria's Windows exe
+  binds its XACT references instead of failing to load the assembly.
+  `tools/build-host.sh` requires it and packages it in `<install>/fna`.
+  New offline probes play a synthesized XACT engine/wave bank/sound bank
+  through `AudioEngine`/`WaveBank`/`SoundBank`/`Cue` under embedded Mono
+  (`tests/probe_xact.cs`, section 46a) and mirror Terraria's Steamworks
+  `RestartAppIfNecessary(105600)` -> `Init` order through the real
+  CSteamworks door (`tests/probe_steamworks.cs`, section 46b). Console
+  XACT output with Terraria's real content remains
+  console-verification-pending.
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and calls the shared `tools/check_mono_layout.sh`, which requires

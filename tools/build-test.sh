@@ -1471,6 +1471,50 @@ else
   echo "SKIP fna/platform: mcs or libmono missing"
 fi
 
+# --- 46a. FNA XACT forwarder: Terraria's Windows exe references the
+#          separate Microsoft.Xna.Framework.Xact assembly; FNA implements
+#          those types in its core. The probe is linked against all four
+#          XNA assemblies, proves the XACT types forward to the core, and
+#          plays a synthesized .xgs/.xwb/.xsb through
+#          AudioEngine/WaveBank/SoundBank/Cue under embedded Mono. FAudio's
+#          SDL2 backend gets SDL_AUDIODRIVER=dummy (no sound card/display);
+#          the cue's playing->stopped transition proves the mixer ran.
+#          SKIP when mcs or libmono is missing. ---
+if command -v mcs >/dev/null && [[ -f "$MONO_LIB" ]]; then
+  bash third_party/build-fna-stack.sh
+  mcs -out:"$out/probe_xact.exe" \
+    -r:"$here/third_party/fna/out/Microsoft.Xna.Framework.dll" \
+    -r:"$here/third_party/fna/out/Microsoft.Xna.Framework.Graphics.dll" \
+    -r:"$here/third_party/fna/out/Microsoft.Xna.Framework.Game.dll" \
+    -r:"$here/third_party/fna/out/Microsoft.Xna.Framework.Xact.dll" \
+    tests/probe_xact.cs
+  clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+    tests/test_fna_xact.cpp "$out/libtrt.a" -ldl -lpthread \
+    -o "$out/test_fna_xact"
+  LD_LIBRARY_PATH="$here/third_party/fna3d/out:$here/third_party/faudio/out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  SDL_AUDIODRIVER=dummy timeout 60 "$out/test_fna_xact" \
+    "$out/probe_xact.exe" "$here/third_party/fna/out" "$MONO_LIB"
+else
+  echo "SKIP fna/xact: mcs or libmono missing"
+fi
+
+# --- 46b. Terraria Steamworks: the managed probe mirrors Terraria's
+#          RestartAppIfNecessary(105600) -> Init order through CSteamworks
+#          mapped to the REAL libcsteamworks-real.so door (no Steam client
+#          or game files), then checks client/user/apps/utils and the
+#          placeholder SteamID. SKIP when mcs or libmono is missing. ---
+if command -v mcs >/dev/null && [[ -f "$MONO_LIB" ]]; then
+  bash third_party/build-fna-stack.sh
+  mcs -out:"$out/probe_steamworks.exe" tests/probe_steamworks.cs
+  clang++ -std=c++20 -O2 -Wall -Wextra -Werror -no-pie \
+    tests/test_mono_steam.cpp "$out/libtrt.a" -ldl -lpthread \
+    -o "$out/test_mono_steam"
+  timeout 30 "$out/test_mono_steam" "$out/probe_steamworks.exe" \
+    "$here/third_party/mono-bridges/out/libcsteamworks-real.so" "$MONO_LIB"
+else
+  echo "SKIP mono/steam: mcs or libmono missing"
+fi
+
 # --- 47. Autonomous Engine Synthesizer & Dynamic API Synthesizer:
 #         introspection, engine scoring, profile generation, Steam AppID
 #         auto-synthesis, adaptive thunk invocation, arity deduction ---

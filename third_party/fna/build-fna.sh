@@ -11,17 +11,20 @@
 #     is swapped for AssemblyInfo.core.cs (4.0.0.0). Mono binds the unsigned
 #     substitutes to Celeste.exe's strong-named references with no complaint
 #     (verified by the spike and by the probe at the end of this script).
-#   * .Graphics (95 types) and .Game (16 types, minus GamerServicesComponent
-#     — FNA has no GamerServices namespace and Celeste has 0 references to
-#     it) are type-forwarder assemblies: [assembly: TypeForwardedTo] for
-#     every top-level public type of the real XNA assemblies.
+#   * .Graphics (95 types), .Game (16 types, minus GamerServicesComponent
+#     — FNA has no GamerServices namespace) and .Xact (7 XACT audio types)
+#     are type-forwarder assemblies: [assembly: TypeForwardedTo] for every
+#     top-level public type of the real XNA assemblies. XACT is needed by
+#     Terraria (FNA implements AudioEngine/WaveBank/SoundBank/Cue in the
+#     core; the real Windows XNA put them in a separate Xact assembly).
 #   * Tiramisu backend (Path B step 2): FNAPlatform-tiramisu.patch adds a
 #     third dispatch branch (TIRAMISU_FNA_PLATFORM=1 or
 #     FNA_PLATFORM_BACKEND=TIRAMISU) to a COPY of FNAPlatform.cs in gen/,
 #     and Tiramisu_FNAPlatform.cs (host CoreWindow + host input, no SDL)
 #     is compiled into the core. SDL2/SDL3 backends are untouched.
 #
-# Outputs (kept in-tree): out/Microsoft.Xna.Framework{,.Graphics,.Game}.dll
+# Outputs (kept in-tree):
+#   out/Microsoft.Xna.Framework{,.Graphics,.Game,.Xact}.dll
 #   + out/Microsoft.Xna.Framework.dll.config (FNA's dllmap for FNA3D/FAudio/
 #   SDL2/SDL3, copied from upstream app.config).
 # Idempotent: rebuilds only when an input is newer than the outputs, or with
@@ -40,16 +43,17 @@ FORCE=0
 CORE="$OUT/Microsoft.Xna.Framework.dll"
 GFX="$OUT/Microsoft.Xna.Framework.Graphics.dll"
 GAME="$OUT/Microsoft.Xna.Framework.Game.dll"
+XACT="$OUT/Microsoft.Xna.Framework.Xact.dll"
 
 needs_build=0
 if [[ "$FORCE" == 1 ]]; then needs_build=1; fi
-for o in "$CORE" "$GFX" "$GAME"; do [[ -f "$o" ]] || needs_build=1; done
+for o in "$CORE" "$GFX" "$GAME" "$XACT"; do [[ -f "$o" ]] || needs_build=1; done
 if [[ "$needs_build" == 0 ]]; then
-  # Freshness reference: the newest output (the Game forwarder is built
+  # Freshness reference: the newest output (the Xact forwarder is built
   # last). Generated files under gen/ and out/ are NOT inputs — comparing
   # against them would rebuild on every run.
   newest_out="$GAME"
-  for o in "$CORE" "$GFX"; do
+  for o in "$CORE" "$GFX" "$XACT"; do
     [[ "$o" -nt "$newest_out" ]] && newest_out="$o"
   done
   newer=$(find "$SRC/src" "$SRC/Makefile" "$here" \
@@ -61,7 +65,7 @@ if [[ "$needs_build" == 0 ]]; then
 fi
 if [[ "$needs_build" == 0 ]]; then
   echo "fna: outputs up to date, skipping (use --force to rebuild)"
-  ls -l "$CORE" "$GFX" "$GAME"
+  ls -l "$CORE" "$GFX" "$GAME" "$XACT"
   exit 0
 fi
 
@@ -121,11 +125,15 @@ gen_forwarders "$here/graphics-types.txt" "$GEN/Forwarders.Graphics.cs" \
   "Microsoft.Xna.Framework.Graphics"
 gen_forwarders "$here/game-types.txt" "$GEN/Forwarders.Game.cs" \
   "Microsoft.Xna.Framework.Game"
+gen_forwarders "$here/xact-types.txt" "$GEN/Forwarders.Xact.cs" \
+  "Microsoft.Xna.Framework.Xact"
 
 [[ "$(grep -c 'TypeForwardedTo' "$GEN/Forwarders.Graphics.cs")" == 95 ]] \
   || { echo "ERROR: Graphics forwarder count != 95" >&2; exit 2; }
 [[ "$(grep -c 'TypeForwardedTo' "$GEN/Forwarders.Game.cs")" == 16 ]] \
   || { echo "ERROR: Game forwarder count != 16" >&2; exit 2; }
+[[ "$(grep -c 'TypeForwardedTo' "$GEN/Forwarders.Xact.cs")" == 7 ]] \
+  || { echo "ERROR: Xact forwarder count != 7" >&2; exit 2; }
 
 echo "fna: building Microsoft.Xna.Framework.Graphics.dll ..."
 mcs -target:library -optimize -out:"$GFX" -r:"$CORE" \
@@ -133,6 +141,9 @@ mcs -target:library -optimize -out:"$GFX" -r:"$CORE" \
 echo "fna: building Microsoft.Xna.Framework.Game.dll ..."
 mcs -target:library -optimize -out:"$GAME" -r:"$CORE" \
   "$GEN/Forwarders.Game.cs" "$here/AssemblyInfo.game.cs"
+echo "fna: building Microsoft.Xna.Framework.Xact.dll ..."
+mcs -target:library -optimize -out:"$XACT" -r:"$CORE" \
+  "$GEN/Forwarders.Xact.cs" "$here/AssemblyInfo.xact.cs"
 
 # --- 3. dllmap config + license ----------------------------------------------
 cp "$SRC/app.config" "$OUT/Microsoft.Xna.Framework.dll.config"
@@ -142,7 +153,7 @@ grep -q "Microsoft Public License" "$here/LICENSE-MS-PL" \
 
 # --- 4. verify ----------------------------------------------------------------
 echo "--- assembly identities ---"
-for a in "$CORE" "$GFX" "$GAME"; do
+for a in "$CORE" "$GFX" "$GAME" "$XACT"; do
   monodis --assembly "$a" | grep -E "Name:|Version:" | tr '\n' ' '
   echo " <= $(basename "$a")"
 done
@@ -151,9 +162,9 @@ monodis --assemblyref "$CORE"
 refs=$(monodis --assemblyref "$CORE" | grep -c "Version=4.0.0.0")
 [[ "$refs" == 2 ]] || { echo "ERROR: core has unexpected assembly refs" >&2; exit 2; }
 
-# Binding probe: load the three assemblies EXACTLY as Celeste.exe references
-# them (name + version 4.0.0.0 + MS public key token) and resolve one type
-# through each forwarder. This is the spike's binding proof, scripted.
+# Binding probe: load the four assemblies (Celeste's three + XACT for
+# Terraria) by name + version 4.0.0.0 + MS public key token and resolve one
+# type through each forwarder. This is the binding proof, scripted.
 cat > "$GEN/probe.cs" <<'EOF'
 using System;
 using System.Reflection;
@@ -163,6 +174,7 @@ class Probe {
       "Microsoft.Xna.Framework, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553",
       "Microsoft.Xna.Framework.Graphics, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553",
       "Microsoft.Xna.Framework.Game, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553",
+      "Microsoft.Xna.Framework.Xact, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553",
     };
     foreach (string n in names) {
       Assembly a = Assembly.Load(n);
@@ -174,6 +186,9 @@ class Probe {
     Type game = Type.GetType("Microsoft.Xna.Framework.Game, Microsoft.Xna.Framework.Game, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553");
     if (game == null) { Console.WriteLine("FORWARD-FAIL Game"); return 1; }
     Console.WriteLine("FORWARD-OK Game -> " + game.Assembly.GetName().Name);
+    Type engine = Type.GetType("Microsoft.Xna.Framework.Audio.AudioEngine, Microsoft.Xna.Framework.Xact, Version=4.0.0.0, Culture=neutral, PublicKeyToken=842cf8be1de50553");
+    if (engine == null) { Console.WriteLine("FORWARD-FAIL Xact AudioEngine"); return 1; }
+    Console.WriteLine("FORWARD-OK Xact AudioEngine -> " + engine.Assembly.GetName().Name);
     return 0;
   }
 }
@@ -193,4 +208,4 @@ else
 fi
 
 echo "fna: BUILD OK"
-ls -l "$CORE" "$GFX" "$GAME"
+ls -l "$CORE" "$GFX" "$GAME" "$XACT"

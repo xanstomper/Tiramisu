@@ -1,0 +1,13 @@
+# Top-level public types of the real Microsoft.Xna.Framework.Xact.dll
+# 4.0.0.0 (the XNA 4.0 XACT audio assembly). The list matches upstream
+# FNA's abi/Microsoft.Xna.Framework.Xact.cs type-forwarder set (MS-PL);
+# FNA defines these XACT types in the core Microsoft.Xna.Framework assembly.
+# Terraria uses XACT (AudioEngine/WaveBank/SoundBank/Cue); all 7 types are
+# forwarded to the FNA core.
+Microsoft.Xna.Framework.Audio.RendererDetail
+Microsoft.Xna.Framework.Audio.Cue
+Microsoft.Xna.Framework.Audio.AudioStopOptions
+Microsoft.Xna.Framework.Audio.SoundBank
+Microsoft.Xna.Framework.Audio.WaveBank
+Microsoft.Xna.Framework.Audio.AudioCategory
+Microsoft.Xna.Framework.Audio.AudioEngine

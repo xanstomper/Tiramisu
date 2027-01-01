@@ -11,10 +11,11 @@ strong-named XNA assemblies Celeste.exe references, so the game runs under
 | `build-fna.sh` | The build: core + forwarders + binding probe. Idempotent; `--force` rebuilds. |
 | `graphics-types.txt` | 95 top-level public types of real `Microsoft.Xna.Framework.Graphics` 4.0.0.0 |
 | `game-types.txt` | 16 top-level public types of real `Microsoft.Xna.Framework.Game` 4.0.0.0 (minus `GamerServicesComponent`) |
+| `xact-types.txt` | 7 top-level public types of real `Microsoft.Xna.Framework.Xact` 4.0.0.0 (Terraria) |
 | `AssemblyInfo.core.cs` | Substitute AssemblyInfo: version 4.0.0.0 (FNA's own is 26.11.0.0) |
-| `AssemblyInfo.graphics.cs`, `AssemblyInfo.game.cs` | Forwarder AssemblyInfos, version 4.0.0.0 |
+| `AssemblyInfo.graphics.cs`, `AssemblyInfo.game.cs`, `AssemblyInfo.xact.cs` | Forwarder AssemblyInfos, version 4.0.0.0 |
 | `gen/` | Generated forwarder sources + binding probe (build artifacts) |
-| `out/` | **Kept outputs**: the three DLLs + `Microsoft.Xna.Framework.dll.config` |
+| `out/` | **Kept outputs**: the four DLLs + `Microsoft.Xna.Framework.dll.config` |
 | `LICENSE-MS-PL` | FNA's license (Microsoft Public License), copied from upstream |
 
 Source clone: `../fna-src/` (FNA master `852e4af`, the commit the Path B
@@ -27,16 +28,21 @@ spike tested). The clone is never modified by the build.
    `-out:Microsoft.Xna.Framework.dll` (mcs names the assembly after the
    output file) with the substitute AssemblyInfo above. The netstandard2.0
    build does NOT run under mineplex Mono 6.8.0.105 (no netstandard facade).
-2. **Forwarders**: `Microsoft.Xna.Framework.Graphics.dll` (95 types) and
-   `Microsoft.Xna.Framework.Game.dll` (16 types) contain only
+2. **Forwarders**: `Microsoft.Xna.Framework.Graphics.dll` (95 types),
+   `Microsoft.Xna.Framework.Game.dll` (16 types) and
+   `Microsoft.Xna.Framework.Xact.dll` (7 types) contain only
    `[assembly: TypeForwardedTo]` entries pointing at the FNA core. Type
    lists were enumerated from the real XNA 4.0 GAC assemblies (from
    `xnafx40_redist.msi`) with `monodis --typedef`, filtered to top-level
-   public types (`(flags & 7) == 1`).
+   public types (`(flags & 7) == 1`). FNA implements the XACT types
+   (`AudioEngine`, `WaveBank`, `SoundBank`, `Cue`, `AudioCategory`,
+   `RendererDetail`, `AudioStopOptions`) in the core on top of FAudio's
+   FACT API, so the separate Xact assembly is only a forwarder.
 3. **Binding**: Mono 6.8.0.105 binds the unsigned substitutes to Celeste's
    strong-named references (name + 4.0.0.0 + MS public key token) with no
    strong-name complaint, and ignores Celeste.exe's ILONLY+32BITREQUIRED
-   flags. The build script's probe verifies this on every build.
+   flags. The build script's probe verifies this on every build, including
+   the XACT forwarder needed by Terraria.
 
 ## Exclusions (deliberate)
 
@@ -47,9 +53,10 @@ spike tested). The clone is never modified by the build.
   declaring types; C++/CLI artifacts (`<CrtImplementationDetails>`) and
   the real Game.dll's Win32 interop structs (`NativeMethods/*`) are not
   part of the XNA API surface and are not forwarded.
-- The other seven XNA assemblies (`.GamerServices`, `.Net`, `.Storage`,
-  `.Video`, `.Xact`, `.Avatar`, `.Input.Touch`) are not built: Celeste
-  references only the three built here.
+- The other six XNA assemblies (`.GamerServices`, `.Net`, `.Storage`,
+  `.Video`, `.Avatar`, `.Input.Touch`) are not built: Celeste and Terraria
+  reference only the four built here. If a future game needs one, add a
+  forwarder only after FNA implements a real type to forward to.
 
 ## Runtime notes
 
@@ -106,4 +113,9 @@ microphone, no touch, no gyro/accel, no settable window title.
 
 - Core DLL ~1,168,896 bytes (exact size varies per build: fresh MVID).
 - Core assembly refs: only `mscorlib` + `System`, both 4.0.0.0.
-- All three assemblies report Name + Version 4.0.0.0 via `monodis --assembly`.
+- All four assemblies report Name + Version 4.0.0.0 via `monodis --assembly`.
+- XACT playback is covered offline by `tests/probe_xact.cs` (section 46a):
+  a synthesized .xgs/.xwb/.xsb is played through the forwarded
+  AudioEngine/WaveBank/SoundBank/Cue types under embedded Mono with the
+  FAudio mixer on SDL's dummy audio driver. Audible console output and
+  Terraria's real content banks remain console-verification-pending.
