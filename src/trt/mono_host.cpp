@@ -494,6 +494,17 @@ int jit_init_filter(EXCEPTION_POINTERS* ep) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+
+// ReLogic.Native (Terraria IME): no IME on Xbox; honest no-ops so
+// WindowsIme construction succeeds and text input stays keyboard/pad.
+extern "C" {
+int ImeUi_Initialize(void* hwnd, int enabled) { (void)hwnd; (void)enabled; mono_log("relogic: ImeUi_Initialize -> 1 (no IME)"); return 1; }
+void ImeUi_Shutdown(void) {}
+void ImeUi_SetEnabled(int enabled) { (void)enabled; }
+int ImeUi_GetEnabled(void) { return 0; }
+void ImeUi_SetTextInputRect(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+int ImeUi_IsComposing(void) { return 0; }
+}
 void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   (void)user_data;
   MonoImage* image = mono_assembly_get_image(assembly);
@@ -523,6 +534,8 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   mono_dllmap_insert(nullptr, "fmod", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "fmodstudio", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "CSteamworks", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(nullptr, "ReLogic.Native", nullptr, "__Internal", nullptr);
+  mono_dllmap_insert(nullptr, "ReLogic.Native.dll", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "sdkencryptedappticket", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(nullptr, "System.Native", nullptr, "__Internal", nullptr);
   // Terraria's managed WindowsLaunch P/Invokes kernel32!LoadLibraryEx to

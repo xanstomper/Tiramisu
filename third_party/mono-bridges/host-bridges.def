@@ -7472,3 +7472,9 @@ EXPORTS
   SteamAPI_ISteamGameServerUtils_DismissGamepadTextInput
   ISteamGameServerUtils_ShowFloatingGamepadTextInput
   SteamAPI_ISteamGameServerUtils_ShowFloatingGamepadTextInput
+  ImeUi_Initialize
+  ImeUi_Shutdown
+  ImeUi_SetEnabled
+  ImeUi_GetEnabled
+  ImeUi_SetTextInputRect
+  ImeUi_IsComposing
