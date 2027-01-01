@@ -977,5 +977,21 @@ Celeste title screen.
 7. D3D12 submission, console audio, and a frame-time baseline remain the
    depth gaps; none of them is visible in the release notes yet.
 
+**2026-01-01 — guest-fault containment (offline-proven; console pending).**
+The uncontained-host-death shape behind #24/#20/#27 has one shared sink:
+`trt_contain_guest_fault(code, address, reason)` now names the fault (static
+reason literal + SEH code + faulting PC + thread id) on one `guest fault
+contained:` log line and, when armed, hands the details to
+`trt_guest_fault_trap` before the caller's terminal action. Wired into
+`crt_abort`, `nt_NtTerminateProcess`, `nt_RtlExitUserProcess`,
+`nt_RaiseFailFastException`, and the Mono `SIGABRT`/`std::terminate`/unhandled
+SEH handlers (the last no longer raw-`_exit` the UWP host; they route through
+`trt_boot_exit_trap`). `tests/test_fault_containment.cpp` proves abort /
+NtTerminateProcess / RtlExitUserProcess / pc=0 access violation are caught and
+named, and that a second clean guest still exits 0. **Not yet proven on
+hardware:** the Mono-handler path is Windows-only and cannot run offline, and
+the console host must install `trt_boot_exit_trap` on the guest thread for the
+containment to return to the dashboard rather than `_exit`.
+
 Do not bump the public tally from 9 rendered / 3 playable until a device run
 of the rebuilt package says so.

@@ -10,6 +10,16 @@
   so parallel Source/Steam threads cannot collide on a handle slot. Adds
   regression coverage in `tests/test_reg.cpp` for every predefined HKEY in both
   forms, HKCC subkeys, and concurrent open/close.
+- **Guest-fault containment (GAP-MAP #2):** a guest abort / `NtTerminateProcess`
+  / `RtlExitUserProcess` / `RaiseFailFastException` / access-violation now
+  records one named `guest fault contained: <reason> code=… at … tid=…` line
+  (SEH code, faulting PC, thread id) and can be handed to a harness sink before
+  the caller's terminal action. The Mono `SIGABRT`, `std::terminate` and
+  unhandled-SEH handlers no longer raw-`_exit` the process; they route through
+  the host exit trap so the UWP host can return to the dashboard. Offline proof:
+  `tests/test_fault_containment.cpp` catches and names all four shapes and lets
+  a second clean guest exit 0. Console proof still pending (Mono handlers are
+  Windows-only).
 - **Packaging (P0):** restore the Mono framework facades dropped from the 0.2.71.0
   MSIX. `tools/build-host.sh` now copies `/usr/lib/mono/{4.5,gac}` with `-L`
   (dereference) and fails if `mscorlib`, `System`, `System.Core` or `System.Xml`

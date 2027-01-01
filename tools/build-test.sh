@@ -1451,6 +1451,14 @@ clang++ -std=c++20 -O2 -Wall -no-pie \
   -o "$out/test_launch_guard"
 "$out/test_launch_guard"
 
+# --- 49a4. GAP #2 guest fault containment: a guest abort / terminate / AV is
+#          caught, named (reason+code+address+thread) via the contained-fault
+#          sink, and the offline run survives to start a second clean guest ---
+clang++ -std=c++20 -O2 -Wall -no-pie \
+  tests/test_fault_containment.cpp "$out/libtrt.a" -lpthread \
+  -o "$out/test_fault_containment"
+"$out/test_fault_containment"
+
 # --- 49a2. Launch loader stage machine: the real launch stages advance in
 #          order and never backwards, a failure freezes the bar at the failed
 #          stage with the stopped line, a first frame completes and dismisses

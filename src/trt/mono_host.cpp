@@ -20,6 +20,7 @@
 
 #include "fna_platform.h"
 #include "trt_trace.h"
+#include "trt.h"  // trt_contain_guest_fault / trt_boot_exit_trap (GAP #2)
 #include "bridge_fmod_studio.h"  // trt_fmod_studio_pcm_cache_bytes (watchdog memory line)
 
 #include <cstdint>
@@ -329,6 +330,15 @@ void sigabrt_handler(int sig) {
   (void)sig;
   trt_trace("TRACE SIGABRT (g_assert/abort) - process aborting");
   std::fflush(nullptr);
+  // GAP #2: name the fault (abort/terminate) and route it through the host's
+  // exit trap instead of _exit(3), which killed the whole UWP host process.
+  // The offline harness arms trt_guest_fault_trap and may longjmp out; the
+  // console host installs trt_boot_exit_trap. _exit is the last resort.
+  trt_contain_guest_fault(3, 0, "abort");
+  if (trt_boot_exit_trap) {
+    trt_boot_exit_trap(3);
+    return;
+  }
   _exit(3);
 }
 
@@ -337,18 +347,30 @@ void sigabrt_handler(int sig) {
 void tiramisu_terminate_handler() {
   trt_trace("TRACE std::terminate - process aborting");
   std::fflush(nullptr);
+  // GAP #2: see sigabrt_handler — contain instead of killing the host.
+  trt_contain_guest_fault(0, 0, "std::terminate");
+  if (trt_boot_exit_trap) {
+    trt_boot_exit_trap(4);
+    return;
+  }
   _exit(4);
 }
 
 LONG WINAPI unhandled_filter(EXCEPTION_POINTERS* ep) {
   if (ep && ep->ExceptionRecord) {
+    const unsigned long code = (unsigned long)ep->ExceptionRecord->ExceptionCode;
+    const u64 address =
+        (u64)(uintptr_t)ep->ExceptionRecord->ExceptionAddress;
     char line[160];
     std::snprintf(line, sizeof(line),
                   "TRACE UNHANDLED SEH 0x%08lX at %p",
-                  (unsigned long)ep->ExceptionRecord->ExceptionCode,
-                  ep->ExceptionRecord->ExceptionAddress);
+                  code, ep->ExceptionRecord->ExceptionAddress);
     trt_trace(line);
     std::fflush(nullptr);
+    // GAP #2: name the fault and hand it to the host trap so the UWP host
+    // survives; only fall back to EXCEPTION_EXECUTE_HANDLER when no trap.
+    trt_contain_guest_fault((u32)code, address, "unhandled SEH");
+    if (trt_boot_exit_trap) trt_boot_exit_trap((int)(code & 0xff));
   }
   return EXCEPTION_EXECUTE_HANDLER;
 }

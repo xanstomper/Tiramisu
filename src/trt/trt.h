@@ -426,6 +426,27 @@ void trt_set_pump(void (*fn)(void));
 extern void (*trt_boot_exit_trap)(int code);   // ExitProcess/TerminateProcess
 extern void (*trt_boot_raise_trap)(u32 code);  // RaiseException (no SEH walk)
 
+// ---- GAP #2: contained guest faults ----------------------------------------
+// One contained guest failure: a named, static reason plus the faulting
+// code, address and thread. `reason` is a compile-time literal at every
+// call site ("abort", "std::terminate", "access violation", ...), never
+// guest-controlled text, so it is safe to store and show on the dashboard.
+typedef struct trt_guest_fault {
+  u32 code;           // SEH/CRT status code; 0 when the reason has none
+  u64 address;        // faulting instruction or call site; 0 when unknown
+  u32 tid;            // faulting thread id
+  const char* reason; // static literal, never NULL
+} trt_guest_fault;
+// TEST-HARNESS ONLY. When set, a contained guest fault/abort/terminate runs
+// this sink with the details (the offline harness may longjmp out). The
+// console host leaves it NULL; there the caller still performs its terminal
+// action after trt_contain_guest_fault returns.
+extern void (*trt_guest_fault_trap)(const trt_guest_fault*);
+// Record one contained guest fault: log the named reason + code + address +
+// thread, then run trt_guest_fault_trap when armed. Returns so a console
+// caller can perform its terminal action; the offline sink may longjmp.
+void trt_contain_guest_fault(u32 code, u64 address, const char* reason);
+
 // TEST-HARNESS ONLY, spawn model: the offline EXE boot harness installs
 // this so CreateProcessW becomes a REAL forked child (PyInstaller's onefile
 // parent must re-spawn its own exe). The hook forks, re-boots the inherited

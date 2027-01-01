@@ -4553,6 +4553,29 @@ int TRT_GUEST_ABI trt_CreateProcessW(const u16* app, u16* cmdline, void* proc_at
 // (declared in trt.h) so the harness can install them.
 void (*trt_boot_exit_trap)(int code) = nullptr;
 void (*trt_boot_raise_trap)(u32 code) = nullptr;
+void (*trt_guest_fault_trap)(const trt_guest_fault*) = nullptr;
+
+// GAP #2: attribute every contained guest failure to the call/address/thread
+// that produced it, in one named line, before the caller's terminal action.
+// The offline harness arms trt_guest_fault_trap so a fault can be caught and
+// the run continued; the console leaves it NULL and the caller then exits.
+void trt_contain_guest_fault(u32 code, u64 address, const char* reason) {
+  const char* name = (reason && reason[0]) ? reason : trt_seh_name(code);
+  const u32 tid = trt_GetCurrentThreadId();
+  char line[256];
+  snprintf(line, sizeof(line),
+           "guest fault contained: %s code=0x%08x at 0x%llx tid=%u",
+           name, (unsigned)code, (unsigned long long)address, (unsigned)tid);
+  trt_core_log(line);
+  if (trt_guest_fault_trap) {
+    trt_guest_fault fault;
+    fault.code = code;
+    fault.address = address;
+    fault.tid = tid;
+    fault.reason = name;
+    trt_guest_fault_trap(&fault);
+  }
+}
 
 namespace {
 

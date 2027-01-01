@@ -504,6 +504,7 @@ void TRT_GUEST_ABI crt_quick_exit(i32 code) {
 void TRT_GUEST_ABI crt_abort(void) {
   const u64 caller = CRT_GUEST_CALLER();
   trt_core_log("msvcrt: abort() called -> ExitProcess(3)");
+  trt_contain_guest_fault(3, caller, "abort");
   crt_exit_via(3, caller, "abort");
 }
 
