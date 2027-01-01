@@ -460,6 +460,51 @@ int main(int argc, char** argv) {
     CHECK(strstr(ext_arb((void*)1), "WGL_ARB_create_context") != nullptr,
           "WGL extensions list WGL_ARB_create_context");
 
+    // Minecraft: Java Edition 1.17+ asks for a 3.2/3.3 core context through
+    // wglCreateContextAttribsARB. The request must be honored (core profile
+    // mask, version at least the request) and an impossible request must
+    // fail visibly instead of silently downgrading.
+    {
+      using p_getiv = void(TRT_GUEST_ABI*)(u32, i32*);
+      auto getiv = (p_getiv)gpa("glGetIntegerv");
+      CHECK(getiv != nullptr, "glGetIntegerv resolves");
+      auto make_ctx = [&](int major, int minor, int profile) {
+        const int attrs[] = {0x2091, major, 0x2092, minor, 0x9126, profile, 0};
+        return cctx_arb((void*)1, nullptr, attrs);
+      };
+      void* core33 = make_ctx(3, 3, 1);
+      CHECK(core33 != nullptr, "3.3 core profile context is created");
+      if (core33) {
+        CHECK(mkcur((void*)1, core33) == 1, "3.3 core context activates");
+        i32 major = 0, minor = 0, mask = 0;
+        if (getiv) {
+          getiv(0x821B, &major);
+          getiv(0x821C, &minor);
+          getiv(0x9126, &mask);
+        }
+        CHECK(major > 3 || (major == 3 && minor >= 3),
+              "core context reports at least GL 3.3");
+        CHECK(mask == 1, "GL_CONTEXT_PROFILE_MASK answers CORE for a core request");
+        CHECK(mkcur(nullptr, nullptr) == 1 && delctx(core33) == 1,
+              "3.3 core context deletes");
+      }
+      void* core32 = make_ctx(3, 2, 1);
+      CHECK(core32 != nullptr, "3.2 core profile context is created");
+      if (core32) {
+        CHECK(mkcur((void*)1, core32) == 1 && mkcur(nullptr, nullptr) == 1 &&
+                  delctx(core32) == 1,
+              "3.2 core context activates and deletes");
+      }
+      CHECK(make_ctx(4, 6, 1) == nullptr,
+            "request above the GL 4.3 ceiling fails visibly");
+      CHECK(make_ctx(3, 3, 3) == nullptr,
+            "an invalid profile mask is rejected");
+      void* compat = make_ctx(3, 3, 2);
+      CHECK(compat != nullptr, "an explicit compatibility request still succeeds");
+      if (compat) delctx(compat);
+      CHECK(mkcur((void*)1, ctx) == 1, "original context is current again");
+    }
+
     {
       auto render=(i32(TRT_GUEST_ABI*)(u32))gpa("glRenderMode");
       auto select=(void(TRT_GUEST_ABI*)(i32,u32*))gpa("glSelectBuffer");

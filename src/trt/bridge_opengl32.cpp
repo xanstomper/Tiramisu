@@ -771,6 +771,12 @@ struct wgl_ctx {
   void* hdc = nullptr;
   gl_share_group* share = nullptr;
   u32 last_error = GL_NO_ERROR_V;
+  // Requested context attributes (WGL_ARB_create_context_profile). The
+  // bridge is a 4.3 implementation, so the returned context is 4.3; the
+  // profile mask and debug/forward-compatible bits must still answer the
+  // caller's request, and a request above 4.3 fails visibly.
+  u32 profile_mask = 0x2;  // WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB
+  u32 context_flags = 0;   // WGL_CONTEXT_*_BIT_ARB
 
   // Per-context containers (VAOs & FBOs are non-shared per WGL spec)
   u32 next_vao = 1;
@@ -1860,6 +1866,79 @@ extern const gl_proc_entry k_all_gl_procs[];
 extern const size_t k_all_gl_proc_count;
 
 // ---- WGL Implementations ---------------------------------------------------
+// WGL_ARB_create_context / WGL_ARB_create_context_profile attributes.
+// Parsed defensively: an unknown attribute or an unsupported version fails
+// the request (the caller must see a null context, never a silently
+// downgraded one).
+namespace {
+constexpr int WGL_CONTEXT_MAJOR_VERSION_ARB = 0x2091;
+constexpr int WGL_CONTEXT_MINOR_VERSION_ARB = 0x2092;
+constexpr int WGL_CONTEXT_LAYER_PLANE_ARB = 0x2093;
+constexpr int WGL_CONTEXT_FLAGS_ARB = 0x2094;
+constexpr int WGL_CONTEXT_PROFILE_MASK_ARB = 0x9126;
+constexpr u32 WGL_CONTEXT_DEBUG_BIT_ARB = 0x0001;
+constexpr u32 WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB = 0x0002;
+constexpr u32 WGL_CONTEXT_CORE_PROFILE_BIT_ARB = 0x0001;
+constexpr u32 WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB = 0x0002;
+constexpr int TRT_GL_MAX_MAJOR = 4;
+constexpr int TRT_GL_MAX_MINOR = 3;
+
+int parse_context_attribs(const int* attribs, u32* profile_mask,
+                          u32* context_flags) {
+  int major = TRT_GL_MAX_MAJOR, minor = TRT_GL_MAX_MINOR;
+  bool have_major = false, have_minor = false;
+  u32 profile = 0, flags = 0;
+  if (attribs) {
+    for (int i = 0; attribs[i] != 0; i += 2) {
+      const int attr = attribs[i];
+      const int val = attribs[i + 1];
+      switch (attr) {
+        case WGL_CONTEXT_MAJOR_VERSION_ARB:
+          if (val < 1) return 0;
+          major = val;
+          have_major = true;
+          break;
+        case WGL_CONTEXT_MINOR_VERSION_ARB:
+          if (val < 0) return 0;
+          minor = val;
+          have_minor = true;
+          break;
+        case WGL_CONTEXT_LAYER_PLANE_ARB:
+          if (val != 0) return 0;  // no layer planes
+          break;
+        case WGL_CONTEXT_FLAGS_ARB: {
+          constexpr u32 kKnownFlags =
+              WGL_CONTEXT_DEBUG_BIT_ARB | WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB;
+          if (val < 0 || ((u32)val & ~kKnownFlags) != 0) return 0;
+          flags = (u32)val;
+          break;
+        }
+        case WGL_CONTEXT_PROFILE_MASK_ARB:
+          if (val != (int)WGL_CONTEXT_CORE_PROFILE_BIT_ARB &&
+              val != (int)WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB)
+            return 0;
+          profile = (u32)val;
+          break;
+        default:
+          return 0;  // unknown attribute (e.g. robust access) is a hard fail
+      }
+    }
+  }
+  if (!have_major) major = TRT_GL_MAX_MAJOR;
+  if (!have_minor) minor = TRT_GL_MAX_MINOR;
+  if (major > TRT_GL_MAX_MAJOR ||
+      (major == TRT_GL_MAX_MAJOR && minor > TRT_GL_MAX_MINOR))
+    return 0;
+  // A core profile only exists from 3.2 onward.
+  if (profile == WGL_CONTEXT_CORE_PROFILE_BIT_ARB &&
+      (major < 3 || (major == 3 && minor < 2)))
+    return 0;
+  *profile_mask = profile ? profile : WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB;
+  *context_flags = flags;
+  return 1;
+}
+}  // namespace
+
 static void* create_wgl_context(void* hdc, void* share_ctx) {
   std::lock_guard<std::mutex> lk(g_gl_mu);
   const auto share = find_wgl_context(share_ctx);
@@ -1901,8 +1980,21 @@ void* TRT_GUEST_ABI trt_wglCreateContextAttribsARB(void* hdc, void* share_ctx,
     if (icd.create_context)
       return icd.create_context(hdc, icd.user);
   }
-  (void)attrib_list;
-  return create_wgl_context(hdc, share_ctx);
+  u32 profile = WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB;
+  u32 flags = 0;
+  if (!parse_context_attribs(attrib_list, &profile, &flags)) {
+    opengl_log("opengl32: wglCreateContextAttribsARB: unsupported version or "
+               "profile attribute -> rejected (named failure)");
+    return nullptr;
+  }
+  void* handle = create_wgl_context(hdc, share_ctx);
+  if (!handle) return nullptr;
+  const auto it = find_wgl_context(handle);
+  if (it != g_contexts.end()) {
+    (*it)->profile_mask = profile;
+    (*it)->context_flags = flags;
+  }
+  return handle;
 }
 
 int TRT_GUEST_ABI trt_wglDeleteContext(void* hglrc) {
@@ -2203,8 +2295,11 @@ static int gl_scalar_integer(wgl_ctx* c, u32 pname) {
     case GL_TEXTURE_BINDING_2D_V:
       return c ? (int)c->bound_tex_2d[std::min(c->active_tex_unit, 31u)] : 0;
     case 0x8037: return 0; // GL_POLYGON_OFFSET_FILL (boolean; bridge never enables it)
-    case 0x821E: return 0; // GL_CONTEXT_FLAGS (non-debug context)
-    case 0x9126: return 2; // GL_CONTEXT_PROFILE_MASK = COMPATIBILITY
+    case 0x821E: // GL_CONTEXT_FLAGS
+      return c ? (int)c->context_flags : 0;
+    case 0x9126: // GL_CONTEXT_PROFILE_MASK
+      return c ? (int)c->profile_mask
+               : (int)WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB;
     default: return 0;
   }
 }
