@@ -347,6 +347,50 @@ void* ISteamClient_GetISteamNetworkingMessages(int user, int pipe, const char* v
 void* ISteamClient_GetISteamNetworkingSockets(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamNetworkingSockets placeholder"); return steam_client(); }
 void* ISteamClient_GetISteamNetworkingUtils(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamNetworkingUtils placeholder"); return steam_client(); }
 void* ISteamClient_GetISteamGameCoordinator(int user, int pipe, const char* version) { (void)user; (void)pipe; (void)version; trt_core_log("steam-door: GetISteamGameCoordinator placeholder"); return steam_client(); }
+// ---- ISteamInput (new Steamworks.NET names; self dropped by wrapper) ----
+int ISteamInput_Init(int explicitly) {
+  int r = st_input_Init(steam_input(), explicitly);
+  trt_core_log(r ? "steam-door: ISteamInput_Init -> 1" : "steam-door: ISteamInput_Init -> 0");
+  return r;
+}
+int ISteamInput_Shutdown(void) { return st_input_Shutdown(steam_input()); }
+void ISteamInput_RunFrame(int reserved) { st_input_RunFrame(steam_input(), reserved); }
+int ISteamInput_GetConnectedControllers(u64* handles) { return st_input_GetConnectedControllers(steam_input(), handles); }
+u64 ISteamInput_GetControllerForGamepadIndex(int index) { return st_input_GetControllerForGamepadIndex(steam_input(), index); }
+int ISteamInput_GetGamepadIndexForController(u64 handle) { return st_input_GetGamepadIndexForController(steam_input(), handle); }
+int ISteamInput_GetInputTypeForHandle(u64 handle) { return st_input_GetInputTypeForHandle(steam_input(), handle); }
+void ISteamInput_TriggerVibration(u64 handle, unsigned short left, unsigned short right) { st_input_TriggerVibration(steam_input(), handle, left, right); }
+void ISteamInput_TriggerVibrationExtended(u64 handle, unsigned short left, unsigned short right, unsigned short lt, unsigned short rt) { st_input_TriggerVibrationExtended(steam_input(), handle, left, right, lt, rt); }
+const char* ISteamInput_GetStringForDigitalActionName(u64 action) { return st_input_GetStringForDigitalActionName(steam_input(), action); }
+const char* ISteamInput_GetStringForAnalogActionName(u64 action) { return st_input_GetStringForAnalogActionName(steam_input(), action); }
+int ISteamInput_BWaitForData(int wait_forever, unsigned int timeout) { (void)wait_forever; (void)timeout; return 1; }
+int ISteamInput_BNewDataAvailable(void) { return 0; }
+u64 ISteamInput_GetActionSetHandle(const char* name) { (void)name; return 0; }
+void ISteamInput_ActivateActionSet(u64 handle, u64 set) { (void)handle; (void)set; }
+u64 ISteamInput_GetCurrentActionSet(u64 handle) { (void)handle; return 0; }
+void ISteamInput_ActivateActionSetLayer(u64 handle, u64 layer) { (void)handle; (void)layer; }
+void ISteamInput_DeactivateActionSetLayer(u64 handle, u64 layer) { (void)handle; (void)layer; }
+void ISteamInput_DeactivateAllActionSetLayers(u64 handle) { (void)handle; }
+int ISteamInput_GetActiveActionSetLayers(u64 handle, u64* layers) { (void)handle; (void)layers; return 0; }
+u64 ISteamInput_GetDigitalActionHandle(const char* name) { (void)name; return 0; }
+u64 ISteamInput_GetAnalogActionHandle(const char* name) { (void)name; return 0; }
+void ISteamInput_StopAnalogActionMomentum(u64 handle, u64 action) { (void)handle; (void)action; }
+int ISteamInput_GetMotionData(u64 handle, void* data) { (void)handle; if (data) memset(data, 0, 40); return 0; }
+void ISteamInput_TriggerHapticPulse(u64 handle, int pad, unsigned short duration) { (void)handle; (void)pad; (void)duration; }
+void ISteamInput_TriggerRepeatedHapticPulse(u64 handle, int pad, unsigned short duration, unsigned short off, unsigned short repeat, unsigned int flags) { (void)handle; (void)pad; (void)duration; (void)off; (void)repeat; (void)flags; }
+void ISteamInput_TriggerSimpleHapticEvent(u64 handle, int type, unsigned char intensity, char gain, unsigned char other_intensity, char other_gain) { (void)handle; (void)type; (void)intensity; (void)gain; (void)other_intensity; (void)other_gain; }
+void ISteamInput_SetLEDColor(u64 handle, unsigned char r, unsigned char g, unsigned char b, unsigned int flags) { (void)handle; (void)r; (void)g; (void)b; (void)flags; }
+void ISteamInput_Legacy_TriggerHapticPulse(u64 handle, int pad, unsigned short duration) { (void)handle; (void)pad; (void)duration; }
+void ISteamInput_Legacy_TriggerRepeatedHapticPulse(u64 handle, int pad, unsigned short duration, unsigned short off, unsigned short repeat, unsigned int flags) { (void)handle; (void)pad; (void)duration; (void)off; (void)repeat; (void)flags; }
+int ISteamInput_ShowBindingPanel(u64 handle) { (void)handle; return 0; }
+const char* ISteamInput_GetStringForXboxOrigin(int origin) { (void)origin; return ""; }
+const char* ISteamInput_GetStringForActionOrigin(u64 handle, u64 set, u64 action) { (void)handle; (void)set; (void)action; return ""; }
+int ISteamInput_TranslateActionOrigin(int input_type, int origin) { (void)input_type; return origin; }
+int ISteamInput_GetDeviceBindingRevision(u64 handle, int* major, int* minor) { (void)handle; if (major) *major = 0; if (minor) *minor = 0; return 0; }
+unsigned int ISteamInput_GetRemotePlaySessionID(u64 handle) { (void)handle; return 0; }
+unsigned short ISteamInput_GetSessionInputConfigurationSettings(void) { return 0; }
+void ISteamInput_SetDualSenseTriggerEffect(u64 handle, void* param) { (void)handle; (void)param; }
+
 // ---- ISteamController (old Steamworks.NET names for the input API) ----
 int ISteamController_Init(void) {
   // bExplicitlyCallRunFrame=false: the bridge runs its own frame pump.
@@ -1470,4 +1514,42 @@ uintptr_t SteamAPI_ISteamClient_GetISteamNetworkingMessages(void* self, uintptr_
 uintptr_t SteamAPI_ISteamClient_GetISteamNetworkingSockets(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamNetworkingSockets)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamClient_GetISteamNetworkingUtils(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamNetworkingUtils)(a, b, c, d, e, f); }
 uintptr_t SteamAPI_ISteamClient_GetISteamGameCoordinator(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamClient_GetISteamGameCoordinator)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_Init(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_Init)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_Shutdown(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_Shutdown)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_RunFrame(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_RunFrame)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetConnectedControllers(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetConnectedControllers)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetControllerForGamepadIndex(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetControllerForGamepadIndex)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetGamepadIndexForController(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetGamepadIndexForController)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetInputTypeForHandle(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetInputTypeForHandle)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_TriggerVibration(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_TriggerVibration)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_TriggerVibrationExtended(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_TriggerVibrationExtended)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetStringForDigitalActionName(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetStringForDigitalActionName)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetStringForAnalogActionName(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetStringForAnalogActionName)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_BWaitForData(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_BWaitForData)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_BNewDataAvailable(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_BNewDataAvailable)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetActionSetHandle(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetActionSetHandle)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_ActivateActionSet(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_ActivateActionSet)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetCurrentActionSet(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetCurrentActionSet)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_ActivateActionSetLayer(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_ActivateActionSetLayer)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_DeactivateActionSetLayer(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_DeactivateActionSetLayer)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_DeactivateAllActionSetLayers(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_DeactivateAllActionSetLayers)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetActiveActionSetLayers(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetActiveActionSetLayers)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetDigitalActionHandle(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetDigitalActionHandle)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetAnalogActionHandle(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetAnalogActionHandle)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_StopAnalogActionMomentum(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_StopAnalogActionMomentum)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetMotionData(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetMotionData)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_TriggerHapticPulse(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_TriggerHapticPulse)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_TriggerRepeatedHapticPulse(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_TriggerRepeatedHapticPulse)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_TriggerSimpleHapticEvent(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_TriggerSimpleHapticEvent)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_SetLEDColor(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_SetLEDColor)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_Legacy_TriggerHapticPulse(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_Legacy_TriggerHapticPulse)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_Legacy_TriggerRepeatedHapticPulse(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_Legacy_TriggerRepeatedHapticPulse)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_ShowBindingPanel(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_ShowBindingPanel)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetStringForXboxOrigin(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetStringForXboxOrigin)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetStringForActionOrigin(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetStringForActionOrigin)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_TranslateActionOrigin(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_TranslateActionOrigin)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetDeviceBindingRevision(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetDeviceBindingRevision)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetRemotePlaySessionID(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetRemotePlaySessionID)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_GetSessionInputConfigurationSettings(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_GetSessionInputConfigurationSettings)(a, b, c, d, e, f); }
+uintptr_t SteamAPI_ISteamInput_SetDualSenseTriggerEffect(void* self, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) { (void)self; return ((uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))&ISteamInput_SetDualSenseTriggerEffect)(a, b, c, d, e, f); }
 }  // extern "C"
