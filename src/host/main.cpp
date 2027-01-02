@@ -2327,6 +2327,8 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   trt_va_enable_deferred_data(1);
   const int def_thresh = longan::trt_settings_deferred_vmem_threshold_mb();
   trt_va_set_deferred_threshold((def_thresh > 0 ? (size_t)def_thresh : 16ULL) * 1024 * 1024);
+  const bool terraria_fna = _stricmp(name.c_str(), "Terraria") == 0;
+  if (terraria_fna) longan::log_line("Terraria: starting runtime bridges");
   trt_bridge_boot(&be);
   trt_bridge_register_kernel32();
   trt_bridge_register_nvapi();  // nvapi/nvml/atiadl honest not-supported stubs
@@ -2336,6 +2338,7 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
   trt_bridge_register_res();
   // BUILTIN graphics/media/GDI/D3D11/DXGI bridges remain registered from
   // trt_bridge_boot; only bind ws2_32 and bcrypt to real SYSTEM UWP DLLs.
+  if (terraria_fna) longan::log_line("Terraria: resource bridges ready");
   trt_module_register("ws2_32.dll", TRT_ROUTE_SYSTEM, nullptr, 0);
   trt_module_register("bcrypt.dll", TRT_ROUTE_SYSTEM, nullptr, 0);
   trt_set_system_loader(&system_bind);
@@ -2343,7 +2346,15 @@ guest_run_result run_game(const std::string& name, const std::string& exe,
     return system_bind_impl(module, nullptr, allow_load) != nullptr;
   });
   trt_set_pump(&host_pump);  // guests that pump keep CoreWindow/XInput alive
-  longan::swapchain_bind_d3d9();
+  // The launcher already owns the swapchain. Terraria uses the existing
+  // FNA3D device via trt_fna3d_attach_from_hooks below. Rebuilding the
+  // D3D9/GL/Vulkan backends from the guest worker can race dashboard
+  // presentation and is unnecessary for this managed title.
+  if (terraria_fna) {
+    longan::log_line("Terraria: retaining launcher device for FNA3D");
+  } else {
+    longan::swapchain_bind_d3d9();
+  }
 
   const std::string drive_c = g_local_state + "\\drive_c";
   const char* c_dirs[] = {
