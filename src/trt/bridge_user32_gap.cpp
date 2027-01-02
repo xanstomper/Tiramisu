@@ -2339,6 +2339,17 @@ using guest_wndproc_t = i64(TRT_GUEST_ABI*)(void* hwnd, u32 msg, u64 wp, i64 lp)
 i64 TRT_STDCALL trt_CallWindowProcW(void* lpPrevWndFunc, void* hWnd, u32 Msg,
                                     u64 wParam, i64 lParam) {
   if (!lpPrevWndFunc) return 0;
+  const u64 proc = (u64)(uintptr_t)lpPrevWndFunc;
+  const u32 low = (u32)proc;
+  const bool sign_or_zero_extended =
+      (proc >> 32) == 0 || (proc >> 32) == 0xFFFFFFFFull;
+  if (proc == 0x0DEF0001ull ||
+      (sign_or_zero_extended && low == (u32)(uintptr_t)&trt_DefWindowProcW)) {
+    char line[192];
+    snprintf(line, sizeof(line), "user32: CallWindowProcW token/truncated proc=%p msg=0x%x -> DefWindowProcW", lpPrevWndFunc, Msg);
+    LOG(line);
+    return trt_DefWindowProcW(hWnd, Msg, wParam, lParam);
+  }
   return ((guest_wndproc_t)lpPrevWndFunc)(hWnd, Msg, wParam, lParam);
 }
 i64 TRT_STDCALL trt_CallWindowProcA(void* lpPrevWndFunc, void* hWnd, u32 Msg,

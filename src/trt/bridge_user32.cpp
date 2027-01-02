@@ -1720,7 +1720,12 @@ i64 trt_user32_window_proc(u64 hwnd, const i64* replacement) {
     // arg0=0. Keep a per-handle proc slot for unknown handles and report
     // DefWindowProcW as the previous proc, matching Win32 subclassing.
     static std::unordered_map<u64, i64> unknown_procs;
-    const i64 fallback = (i64)(intptr_t)&trt_DefWindowProcW;
+    // ReLogic's WndProc interop is 32-bit-shaped (SetWindowLong): a full
+    // host pointer returned as "previous proc" is truncated/sign-extended
+    // by the marshal and handed back on the next subclass call. Return a
+    // small stable token instead; CallWindowProcW recognises it (and the
+    // truncated DefWindowProcW form) and forwards to DefWindowProcW.
+    const i64 fallback = 0x0DEF0001LL;
     auto it = unknown_procs.find(hwnd);
     const i64 previous = it == unknown_procs.end() ? fallback : it->second;
     if (replacement) unknown_procs[hwnd] = *replacement;
