@@ -597,7 +597,13 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
           DWORD old_prot = 0;
           VirtualProtect(w, 1, PAGE_READWRITE, &old_prot);
 #endif
-          w[0] = 0x2A;  // IL ret
+          // Keep ldarg.0 + call base-ctor (6 bytes) so IL verifies,
+          // then ret before any IME work.
+          if (code_size > 6 && w[0] == 0x02 && w[1] == 0x28) {
+            w[6] = 0x2A;  // IL ret after base ctor
+          } else {
+            w[0] = 0x2A;
+          }
 #ifdef _WIN32
           DWORD tmp = 0;
           VirtualProtect(w, 1, old_prot, &tmp);
