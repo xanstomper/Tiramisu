@@ -612,21 +612,43 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
       const char* name = mono_method_get_name(method);
       if (!name || std::strcmp(name, "SetBorderlessFormStyle") != 0) continue;
       auto* sig = mono_method_signature(method);
-      if (!sig || mono_type_get_type(mono_signature_get_return_type(sig)) != MONO_TYPE_VOID)
+      if (!sig) continue;
+      const int result = mono_type_get_type(mono_signature_get_return_type(sig));
+      if (result != MONO_TYPE_VOID && result != MONO_TYPE_BOOLEAN) {
+        mono_log("CoreWindow: unsupported border return type");
         continue;
+      }
       MonoMethodHeader* header = mono_method_get_header(method);
       if (!header) continue;
       uint32_t len = 0, stack = 0;
       const auto* body = mono_method_header_get_code(header, &len, &stack);
-      if (body && len && !mono_method_header_get_num_clauses(header)) {
-        auto* writable = const_cast<unsigned char*>(body);
-        DWORD old = 0, unused = 0;
-        if (VirtualProtect(writable, len, PAGE_READWRITE, &old)) {
-          std::memset(writable, 0, len - 1);
-          writable[len - 1] = 0x2a;
-          if (!VirtualProtect(writable, len, old, &unused))
-            mono_log("CoreWindow: cannot restore border method protection");
-          applied = true;
+      const int clauses = mono_method_header_get_num_clauses(header);
+      char msg[160];
+      std::snprintf(msg, sizeof(msg), "CoreWindow: border method len=%u clauses=%d result=%d",
+                    len, clauses, result);
+      mono_log(msg);
+      // Use a complete ECMA-335 tiny body for the desktop-only helper.
+      // A fat method can carry exception regions that must not point at
+      // replaced instructions. Validate the MethodDef RVA against Mono's
+      // parsed IL pointer before touching the in-memory method header.
+      const uint32_t token = mono_method_get_token(method);
+      const uint32_t row = token & 0xffffffu;
+      const auto* table = mono_image_get_table_info(image, MONO_TABLE_METHOD);
+      if (body && len && table && row && (token >> 24) == MONO_TABLE_METHOD) {
+        const auto rva = mono_metadata_decode_row_col(table, row - 1, 0);
+        auto* start = rva ? reinterpret_cast<unsigned char*>(mono_image_rva_map(image, rva)) : nullptr;
+        const unsigned count = result == MONO_TYPE_VOID ? 1u : 2u;
+        if (start && ((body == start + 1 && (start[0] & 3) == 2 && len >= count) ||
+                      (body == start + 12 && (start[0] & 3) == 3 && (start[1] >> 4) == 3))) {
+          DWORD old = 0, unused = 0;
+          if (VirtualProtect(start, count + 1, PAGE_READWRITE, &old)) {
+            start[0] = static_cast<unsigned char>((count << 2) | 2);
+            if (count == 2) start[1] = 0x16;  // ldc.i4.0: no style change
+            start[count] = 0x2a;  // ret
+            if (!VirtualProtect(start, count + 1, old, &unused))
+              mono_log("CoreWindow: cannot restore border method protection");
+            applied = true;
+          }
         }
       }
       mono_metadata_free_mh(header);
