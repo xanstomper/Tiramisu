@@ -574,7 +574,7 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
     const char* nm = mono_image_get_name(image);
     if (nm) {
       MonoClass* cls = mono_class_from_name(
-          image, "ReLogic.Localization.IME.Windows", "WindowsIme");
+          image, "ReLogic.Localization.IME", "WindowsIme");
       char line[320];
       if (!cls) {
         // WindowsIme lives in Terraria.exe, not ReLogic.dll; silent for
