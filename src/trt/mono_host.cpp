@@ -508,6 +508,7 @@ struct JitInitFault {
   ULONG_PTR info1 = 0;
   USHORT frames = 0;
   void* stack[24] = {};
+  void* managed_callers[6] = {};
 };
 JitInitFault g_jit_fault;
 int jit_init_filter(EXCEPTION_POINTERS* ep) {
@@ -519,12 +520,44 @@ int jit_init_filter(EXCEPTION_POINTERS* ep) {
     if (r->NumberParameters > 0) g_jit_fault.info0 = r->ExceptionInformation[0];
     if (r->NumberParameters > 1) g_jit_fault.info1 = r->ExceptionInformation[1];
   }
+  // Copy frame return addresses only while the exception context is
+  // valid. Resolve names after leaving the exception filter.
+  std::memset(g_jit_fault.managed_callers, 0, sizeof(g_jit_fault.managed_callers));
+  if (ep && ep->ContextRecord && g_jit_fault.code == EXCEPTION_ACCESS_VIOLATION) {
+    uintptr_t fp = ep->ContextRecord->Rbp;
+    const uintptr_t sp = ep->ContextRecord->Rsp;
+    __try {
+      for (auto& pc : g_jit_fault.managed_callers) {
+        if (fp < sp || fp - sp > 65536 || (fp & 7)) break;
+        const auto* frame = reinterpret_cast<const uintptr_t*>(fp);
+        if (frame[0] <= fp || frame[0] - fp > 65536) break;
+        pc = reinterpret_cast<void*>(frame[1]);
+        fp = frame[0];
+      }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      // A frame pointer is optional for optimized code.
+    }
+  }
   g_jit_fault.module_base = reinterpret_cast<void*>(GetModuleHandleW(nullptr));
   g_jit_fault.frames =
       CaptureStackBackTrace(0, 24, g_jit_fault.stack, nullptr);
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+
+void log_managed_frame(MonoDomain* domain, void* pc) {
+  if (!pc || !domain) return;
+  MonoJitInfo* ji = mono_jit_info_table_find(domain, pc);
+  MonoMethod* method = ji ? mono_jit_info_get_method(ji) : nullptr;
+  MonoClass* klass = method ? mono_method_get_class(method) : nullptr;
+  if (!klass) return;
+  char buf[320];
+  std::snprintf(buf, sizeof(buf), "managed frame: %s.%s::%s +0x%llx",
+                mono_class_get_namespace(klass), mono_class_get_name(klass),
+                mono_method_get_name(method),
+                (unsigned long long)((uintptr_t)pc - (uintptr_t)mono_jit_info_get_code_start(ji)));
+  mono_log(buf);
+}
 
 // ReLogic.Native (Terraria IME): no IME on Xbox; honest no-ops so
 // WindowsIme construction succeeds and text input stays keyboard/pad.
@@ -593,14 +626,31 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
         if (bs && mono_method_get_class(base) == mono_class_get_parent(cls) &&
             std::strcmp(mono_method_get_name(base), ".ctor") == 0 &&
             mono_signature_get_param_count(bs) == 0) {
-          auto* tail = const_cast<unsigned char*>(code) + 6;
+          // The managed window hook must outlive client initialization.
+          // Retain complete this.field = arg stores at the head of the
+          // constructor, stopping before native calls or event registration.
+          uint32_t keep = 6;
+          while (size - keep > 7 && code[keep] == 0x02 &&
+                 (code[keep + 1] == 0x03 || code[keep + 1] == 0x04) &&
+                 code[keep + 2] == 0x7d) {
+            uint32_t field_token = 0;
+            std::memcpy(&field_token, code + keep + 3, sizeof(field_token));
+            MonoClass* owner = nullptr;
+            MonoClassField* field = mono_field_from_token(image, field_token, &owner, nullptr);
+            if (!field || owner != cls) break;
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "ime: retained field %s", mono_field_get_name(field));
+            mono_log(msg);
+            keep += 7;
+          }
+          auto* tail = const_cast<unsigned char*>(code) + keep;
           DWORD old_prot = 0, tmp = 0;
-          if (VirtualProtect(tail, size - 6, PAGE_READWRITE, &old_prot)) {
+          if (VirtualProtect(tail, size - keep, PAGE_READWRITE, &old_prot)) {
             // Clear complete instructions, including operands, so Mono
             // never decodes stale token bytes after a one-byte ret.
-            std::memset(tail, 0x00, size - 7);  // nop
-            tail[size - 7] = 0x2a;  // ret
-            if (!VirtualProtect(tail, size - 6, old_prot, &tmp))
+            std::memset(tail, 0x00, size - keep - 1);  // nop
+            tail[size - keep - 1] = 0x2a;  // ret
+            if (!VirtualProtect(tail, size - keep, old_prot, &tmp))
               mono_log("ime: restoring IL page protection failed");
             ++patched;
           } else {
@@ -1456,6 +1506,8 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
                   (unsigned long)g_jit_fault.code, g_jit_fault.address);
     mono_log(ex);
     trt_trace(ex);
+    log_managed_frame(domain, g_jit_fault.address);
+    for (void* pc : g_jit_fault.managed_callers) log_managed_frame(domain, pc);
     mono_threads_request_thread_dump();
     exec_rc = -999;
   }
