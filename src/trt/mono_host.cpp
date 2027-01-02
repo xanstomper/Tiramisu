@@ -599,6 +599,41 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   // call in ReLogic's WindowsIme, but omit the desktop hook setup.
   // A ret at IL_0000 strands a call without its receiver (0.2.119).
   const char* image_name = mono_image_get_name(image);
+  // An Xbox CoreWindow has no desktop System.Windows.Forms.Form or
+  // non-client border. Keep all FNA resolution and swapchain decisions,
+  // omitting only Terraria's desktop window-decoration operation.
+  if (image_name && std::strcmp(image_name, "Terraria") == 0) {
+    MonoClass* main_cls = mono_class_from_name(image, "Terraria", "Main");
+    void* methods = nullptr;
+    bool applied = false;
+    while (main_cls) {
+      MonoMethod* method = mono_class_get_methods(main_cls, &methods);
+      if (!method) break;
+      const char* name = mono_method_get_name(method);
+      if (!name || std::strcmp(name, "SetBorderlessFormStyle") != 0) continue;
+      auto* sig = mono_method_signature(method);
+      if (!sig || mono_type_get_type(mono_signature_get_return_type(sig)) != MONO_TYPE_VOID)
+        continue;
+      MonoMethodHeader* header = mono_method_get_header(method);
+      if (!header) continue;
+      uint32_t len = 0, stack = 0;
+      const auto* body = mono_method_header_get_code(header, &len, &stack);
+      if (body && len && !mono_method_header_get_num_clauses(header)) {
+        auto* writable = const_cast<unsigned char*>(body);
+        DWORD old = 0, unused = 0;
+        if (VirtualProtect(writable, len, PAGE_READWRITE, &old)) {
+          std::memset(writable, 0, len - 1);
+          writable[len - 1] = 0x2a;
+          if (!VirtualProtect(writable, len, old, &unused))
+            mono_log("CoreWindow: cannot restore border method protection");
+          applied = true;
+        }
+      }
+      mono_metadata_free_mh(header);
+    }
+    mono_log(applied ? "CoreWindow: skipped desktop SetBorderlessFormStyle"
+                     : "CoreWindow: no compatible border method");
+  }
   if (image_name && std::strcmp(image_name, "ReLogic") == 0) {
     MonoClass* cls = mono_class_from_name(
         image, "ReLogic.Localization.IME", "WindowsIme");
