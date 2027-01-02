@@ -1696,9 +1696,36 @@ int TRT_STDCALL trt_WINNLSEnableIME(void* hwnd, int enable) {
 i64 trt_user32_window_proc(u64 hwnd, const i64* replacement) {
   std::lock_guard<std::mutex> lock(g_win_mu);
   auto* window = find_win_locked(hwnd);
-  if (!window) return 0;
+  if (!window) {
+    // Managed FNA/ReLogic can hand us a windowHandle that is not one of
+    // the host guest_window records (Terraria: a Mono-heap-shaped value).
+    // Returning 0 for GWLP_WNDPROC makes WindowsMessageHook store a null
+    // previous proc; the next managed call on that hook faults with
+    // arg0=0. Keep a per-handle proc slot for unknown handles and report
+    // DefWindowProcW as the previous proc, matching Win32 subclassing.
+    static std::unordered_map<u64, i64> unknown_procs;
+    const i64 fallback = (i64)(intptr_t)&trt_DefWindowProcW;
+    auto it = unknown_procs.find(hwnd);
+    const i64 previous = it == unknown_procs.end() ? fallback : it->second;
+    if (replacement) unknown_procs[hwnd] = *replacement;
+    char line[192];
+    snprintf(line, sizeof(line),
+             "user32: window_proc unknown hwnd=0x%llx replacement=%p -> previous=%p",
+             (unsigned long long)hwnd,
+             replacement ? (void*)(intptr_t)*replacement : nullptr,
+             (void*)(intptr_t)previous);
+    log_line(line);
+    return previous;
+  }
   const auto previous = window->proc;
   if (replacement) window->proc = *replacement;
+  char line[192];
+  snprintf(line, sizeof(line),
+           "user32: window_proc hwnd=0x%llx replacement=%p -> previous=%p",
+           (unsigned long long)hwnd,
+           replacement ? (void*)(intptr_t)*replacement : nullptr,
+           (void*)(intptr_t)previous);
+  log_line(line);
   return previous;
 }
 

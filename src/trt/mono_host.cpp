@@ -436,6 +436,15 @@ LONG WINAPI mono_veh(EXCEPTION_POINTERS* ep) {
       static volatile LONG s_av_dump = 0;
       if (InterlockedCompareExchange(&s_av_dump, 1, 0) == 0) {
         trt_trace("TRACE VEH: managed AV, requesting Mono thread dump");
+        void* frames[32] = {};
+        const USHORT n = CaptureStackBackTrace(0, 32, frames, nullptr);
+        char fline[192];
+        std::snprintf(fline, sizeof(fline), "TRACE VEH sync frames=%u", (unsigned)n);
+        trt_trace(fline);
+        for (USHORT i = 0; i < n; ++i) {
+          std::snprintf(fline, sizeof(fline), "  sync[%u] %p", (unsigned)i, frames[i]);
+          trt_trace(fline);
+        }
         mono_threads_request_thread_dump();
       }
     }
