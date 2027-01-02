@@ -329,6 +329,7 @@ extern "C" int trt_pe_is_managed(const u8* file, size_t file_size) {
 #include <mono/jit/jit.h>
 #include <mono/metadata/appdomain.h>
 #include <mono/metadata/assembly.h>
+#include <mono/metadata/class.h>
 #include <mono/metadata/blob.h>
 #include <mono/metadata/image.h>
 #include <mono/metadata/loader.h>
@@ -566,6 +567,48 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   // via GetProcAddress on the main module. Installed into EVERY image,
   // before any P/Invoke in it can resolve. FAudio is mapped the same way:
   // the core + Tiramisu UWP platform layer are compiled into the host.
+  // Terraria IME bypass: WindowsIme ctor dies after ImeUi_Initialize on
+  // UWP (managed null-receiver AV, 0.2.106-115). No IME on Xbox, so poke
+  // the ctor IL to ret at load time; interpreter reads patched IL.
+  {
+    const char* nm = mono_image_get_name(image);
+    if (nm && std::strstr(nm, "ReLogic")) {
+      MonoClass* cls = mono_class_from_name(
+          image, "ReLogic.Localization.IME.Windows", "WindowsIme");
+      char line[320];
+      if (!cls) {
+        std::snprintf(line, sizeof(line), "ime bypass: WindowsIme class not found in %s", nm);
+        mono_log(line);
+      } else {
+        void* iter = nullptr;
+        MonoMethod* m = nullptr;
+        int patched = 0;
+        while ((m = mono_class_get_methods(cls, &iter)) != nullptr) {
+          const char* mn = mono_method_get_name(m);
+          if (!mn || std::strcmp(mn, ".ctor") != 0) continue;
+          MonoMethodHeader* h = mono_method_get_header(m);
+          if (!h) continue;
+          uint32_t code_size = 0, max_stack = 0;
+          const unsigned char* code =
+              mono_method_header_get_code(h, &code_size, &max_stack);
+          if (!code || code_size < 1) continue;
+          unsigned char* w = const_cast<unsigned char*>(code);
+#ifdef _WIN32
+          DWORD old_prot = 0;
+          VirtualProtect(w, 1, PAGE_READWRITE, &old_prot);
+#endif
+          w[0] = 0x2A;  // IL ret
+#ifdef _WIN32
+          DWORD tmp = 0;
+          VirtualProtect(w, 1, old_prot, &tmp);
+#endif
+          ++patched;
+        }
+        std::snprintf(line, sizeof(line), "ime bypass: patched WindowsIme .ctor x%d in %s -> ret", patched, nm);
+        mono_log(line);
+      }
+    }
+  }
   mono_dllmap_insert(image, "FNA3D", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "FAudio", nullptr, "__Internal", nullptr);
 #ifdef _WIN32
