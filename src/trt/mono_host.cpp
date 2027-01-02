@@ -562,59 +562,62 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
     std::snprintf(line, sizeof(line), "mono image: %s", nm ? nm : "?");
     mono_log(line);
   }
+  // Xbox has no native IME. Preserve the verified parameterless base
+  // call in ReLogic's WindowsIme, but omit the desktop hook setup.
+  // A ret at IL_0000 strands a call without its receiver (0.2.119).
+  const char* image_name = mono_image_get_name(image);
+  if (image_name && std::strcmp(image_name, "ReLogic") == 0) {
+    MonoClass* cls = mono_class_from_name(
+        image, "ReLogic.Localization.IME", "WindowsIme");
+    void* iter = nullptr;
+    int patched = 0;
+    while (cls) {
+      MonoMethod* m = mono_class_get_methods(cls, &iter);
+      if (!m) break;
+      const char* name = mono_method_get_name(m);
+      if (!name || std::strcmp(name, ".ctor") != 0) continue;
+      MonoMethodSignature* sig = mono_method_signature(m);
+      if (!sig || mono_signature_get_param_count(sig) != 2) continue;
+      MonoMethodHeader* h = mono_method_get_header(m);
+      if (!h) continue;
+      uint32_t size = 0, stack = 0;
+      const unsigned char* code = mono_method_header_get_code(h, &size, &stack);
+      // Only rewrite ldarg.0; call <base::.ctor()>; ... with no EH
+      // regions. Leave other shapes alone instead of guessing offsets.
+      if (code && size > 6 && code[0] == 0x02 && code[1] == 0x28 &&
+          mono_method_header_get_num_clauses(h) == 0) {
+        uint32_t token = 0;
+        std::memcpy(&token, code + 2, sizeof(token));
+        MonoMethod* base = mono_get_method(image, token, nullptr);
+        MonoMethodSignature* bs = base ? mono_method_signature(base) : nullptr;
+        if (bs && mono_method_get_class(base) == mono_class_get_parent(cls) &&
+            std::strcmp(mono_method_get_name(base), ".ctor") == 0 &&
+            mono_signature_get_param_count(bs) == 0) {
+          auto* tail = const_cast<unsigned char*>(code) + 6;
+          DWORD old_prot = 0, tmp = 0;
+          if (VirtualProtect(tail, size - 6, PAGE_READWRITE, &old_prot)) {
+            // Clear complete instructions, including operands, so Mono
+            // never decodes stale token bytes after a one-byte ret.
+            std::memset(tail, 0x00, size - 7);  // nop
+            tail[size - 7] = 0x2a;  // ret
+            if (!VirtualProtect(tail, size - 6, old_prot, &tmp))
+              mono_log("ime: restoring IL page protection failed");
+            ++patched;
+          } else {
+            mono_log("ime: cannot make constructor IL writable");
+          }
+        }
+      }
+      mono_metadata_free_mh(h);
+    }
+    mono_log(patched ? "ime: WindowsIme base ctor retained, desktop setup skipped"
+                     : "ime: no matching WindowsIme constructor patched");
+  }
   // FNA3D is exported from the exe itself (FNA3DAPI __declspec(dllexport)
   // under _WIN32): map it to __Internal so Mono resolves the P/Invokes
   // via GetProcAddress on the main module. Installed into EVERY image,
   // before any P/Invoke in it can resolve. FAudio is mapped the same way:
   // the core + Tiramisu UWP platform layer are compiled into the host.
-  // Terraria IME bypass: WindowsIme ctor dies after ImeUi_Initialize on
-  // UWP (managed null-receiver AV, 0.2.106-115). No IME on Xbox, so poke
-  // the ctor IL to ret at load time; interpreter reads patched IL.
-  {
-    const char* nm = mono_image_get_name(image);
-    if (nm) {
-      MonoClass* cls = mono_class_from_name(
-          image, "ReLogic.Localization.IME", "WindowsIme");
-      char line[320];
-      if (!cls) {
-        // WindowsIme lives in Terraria.exe, not ReLogic.dll; silent for
-        // every other image.
-      } else {
-        void* iter = nullptr;
-        MonoMethod* m = nullptr;
-        int patched = 0;
-        while ((m = mono_class_get_methods(cls, &iter)) != nullptr) {
-          const char* mn = mono_method_get_name(m);
-          if (!mn || std::strcmp(mn, ".ctor") != 0) continue;
-          MonoMethodHeader* h = mono_method_get_header(m);
-          if (!h) continue;
-          uint32_t code_size = 0, max_stack = 0;
-          const unsigned char* code =
-              mono_method_header_get_code(h, &code_size, &max_stack);
-          if (!code || code_size < 1) continue;
-          unsigned char* w = const_cast<unsigned char*>(code);
-#ifdef _WIN32
-          DWORD old_prot = 0;
-          VirtualProtect(w, 1, PAGE_READWRITE, &old_prot);
-#endif
-          // Keep ldarg.0 + call base-ctor (6 bytes) so IL verifies,
-          // then ret before any IME work.
-          if (code_size > 6 && w[0] == 0x02 && w[1] == 0x28) {
-            w[6] = 0x2A;  // IL ret after base ctor
-          } else {
-            w[0] = 0x2A;
-          }
-#ifdef _WIN32
-          DWORD tmp = 0;
-          VirtualProtect(w, 1, old_prot, &tmp);
-#endif
-          ++patched;
-        }
-        std::snprintf(line, sizeof(line), "ime bypass: patched WindowsIme .ctor x%d in %s -> ret", patched, nm);
-        mono_log(line);
-      }
-    }
-  }
   mono_dllmap_insert(image, "FNA3D", nullptr, "__Internal", nullptr);
   mono_dllmap_insert(image, "FAudio", nullptr, "__Internal", nullptr);
 #ifdef _WIN32
