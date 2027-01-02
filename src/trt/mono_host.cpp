@@ -1071,8 +1071,9 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   // snapshots the interpreter request during early startup.
   SetEnvironmentVariableW(L"MONO_ENV_OPTIONS", L"--interpreter --trace=ReLogic,Terraria");
   {
-    char* opt_argv[2] = {(char*)"tiramisu-mono", (char*)"--interpreter"};
-    mono_jit_parse_options(2, opt_argv);
+    char* opt_argv[3] = {(char*)"tiramisu-mono", (char*)"--interpreter",
+                         (char*)"--trace=ReLogic,Terraria"};
+    mono_jit_parse_options(3, opt_argv);
     mono_log("mode: interpreter requested before mono_set_dirs (MONO_ENV_OPTIONS=--interpreter --trace=ReLogic,Terraria)");
   }
 

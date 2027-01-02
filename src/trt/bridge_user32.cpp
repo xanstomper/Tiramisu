@@ -155,7 +155,24 @@ u64 resolve_corewindow(u64 hwnd) {
       if (g_wins[i - 1].handle) { mapped = g_wins[i - 1].handle; break; }
     }
   }
-  if (!mapped) return hwnd;
+  if (!mapped) {
+    // FNA platform backend never CreateWindowExs a guest window, so there
+    // is no record to resolve to. Create the host top-level record now.
+    std::lock_guard<std::mutex> lk(g_win_mu);
+    guest_window w = {};
+    w.handle = 0x10101;
+    w.proc = 0x0DEF0001LL;
+    int dw = 1920, dh = 1080;
+    trt_display_size(&dw, &dh);
+    w.cx = dw; w.cy = dh;
+    g_wins.push_back(w);
+    mapped = w.handle;
+    char line[192];
+    snprintf(line, sizeof(line), "user32: corewindow hwnd=0x%llx -> created host window=0x%llx %dx%d",
+             (unsigned long long)hwnd, (unsigned long long)mapped, dw, dh);
+    log_line(line);
+    return mapped;
+  }
   static std::atomic<u64> s_logged{0};
   if (s_logged.exchange(mapped, std::memory_order_relaxed) != mapped) {
     char line[192];
