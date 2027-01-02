@@ -139,6 +139,7 @@ guest_window* find_win_locked(u64 hwnd) {
 }
 
 extern "C" u32 TRT_STDCALL trt_GetCurrentThreadId(void);
+extern "C" void* trt_fna_window_handle(void) __attribute__((weak));
 extern "C" i64 TRT_STDCALL trt_SetWindowLongPtrW(u64 hwnd, int idx, i64 value);
 extern "C" i64 TRT_STDCALL trt_GetWindowLongPtrW(u64 hwnd, int idx);
 
@@ -1505,6 +1506,9 @@ void TRT_STDCALL trt_PostQuitMessage(i32 code) {
 // Focus notifications go directly to the old and new window procedures.
 void* TRT_STDCALL trt_GetFocus(void) {
   std::lock_guard<std::mutex> lock(g_win_mu);
+  char line[128];
+  snprintf(line, sizeof(line), "user32: GetFocus -> %p", g_focus_window);
+  log_line(line);
   return g_focus_window;
 }
 
@@ -1515,8 +1519,20 @@ void* TRT_STDCALL trt_SetFocus(void* hwnd) {
   {
     std::lock_guard<std::mutex> lock(g_win_mu);
     if (hwnd && !find_win_locked(target)) {
-      trt_SetLastError(1400);  // ERROR_INVALID_WINDOW_HANDLE
-      return nullptr;
+      // Host CoreWindow handle handed to managed FNA/ReLogic is not a
+      // guest_window record; accept exactly that handle as the focus
+      // window. Other unknown handles keep Win32 invalid-handle semantics.
+      void* host_window = trt_fna_window_handle ? trt_fna_window_handle() : nullptr;
+      if (!host_window || hwnd != host_window) {
+        trt_SetLastError(1400);  // ERROR_INVALID_WINDOW_HANDLE
+        return nullptr;
+      }
+      previous = g_focus_window;
+      g_focus_window = hwnd;
+      char line[160];
+      snprintf(line, sizeof(line), "user32: SetFocus host hwnd=%p -> previous=%p", hwnd, previous);
+      log_line(line);
+      return previous;
     }
     previous = g_focus_window;
     if (previous == hwnd) return previous;
@@ -1842,8 +1858,18 @@ int trt_user32_client_size(void* hwnd, i32* w, i32* h) {
 int TRT_STDCALL trt_GetClientRect(void* hwnd, void* rect) {
   if (!rect) return 0;
   auto* r = static_cast<int*>(rect);
-  if (!hwnd || !window_client_size((u64)(uintptr_t)hwnd, &r[2], &r[3]))
-    return 0;  // invalid handle: fail without writing the rect
+  if (!hwnd) return 0;
+  if (!window_client_size((u64)(uintptr_t)hwnd, &r[2], &r[3])) {
+    // Only the host CoreWindow pointer managed FNA exposes as
+    // GameWindow.Handle gets the display rect; other unknown handles
+    // keep Win32 invalid-handle semantics (fail without writing).
+    void* host_window = trt_fna_window_handle ? trt_fna_window_handle() : nullptr;
+    if (!host_window || hwnd != host_window) return 0;
+    trt_display_size(&r[2], &r[3]);
+    char line[192];
+    snprintf(line, sizeof(line), "user32: GetClientRect host hwnd=%p -> %dx%d", hwnd, r[2], r[3]);
+    log_line(line);
+  }
   r[0] = 0;
   r[1] = 0;
   return 1;

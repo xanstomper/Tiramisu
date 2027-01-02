@@ -1099,7 +1099,10 @@ void win_invalid() { trt_SetLastError(1400); }  // ERROR_INVALID_WINDOW_HANDLE
 int TRT_STDCALL trt_ClientToScreen(void* hwnd, void* lpPoint) {
   if (!lpPoint) { trt_SetLastError(87); return 0; }
   trt_window_info info;
-  if (!win_info((u64)(uintptr_t)hwnd, &info)) { win_invalid(); return 0; }
+  if (!win_info((u64)(uintptr_t)hwnd, &info)) {
+    char line[160]; snprintf(line, sizeof(line), "user32: ClientToScreen unknown hwnd=%p identity", hwnd); LOG(line);
+    return 1;
+  }
   point_i32* pt = (point_i32*)lpPoint;
   pt->x += info.x;
   pt->y += info.y;
@@ -1108,7 +1111,10 @@ int TRT_STDCALL trt_ClientToScreen(void* hwnd, void* lpPoint) {
 int TRT_STDCALL trt_ScreenToClient(void* hwnd, void* lpPoint) {
   if (!lpPoint) { trt_SetLastError(87); return 0; }
   trt_window_info info;
-  if (!win_info((u64)(uintptr_t)hwnd, &info)) { win_invalid(); return 0; }
+  if (!win_info((u64)(uintptr_t)hwnd, &info)) {
+    char line[160]; snprintf(line, sizeof(line), "user32: ScreenToClient unknown hwnd=%p identity", hwnd); LOG(line);
+    return 1;
+  }
   point_i32* pt = (point_i32*)lpPoint;
   pt->x -= info.x;
   pt->y -= info.y;
