@@ -572,13 +572,13 @@ void assembly_load_hook_uwp(MonoAssembly* assembly, void* user_data) {
   // the ctor IL to ret at load time; interpreter reads patched IL.
   {
     const char* nm = mono_image_get_name(image);
-    if (nm && std::strstr(nm, "ReLogic")) {
+    if (nm) {
       MonoClass* cls = mono_class_from_name(
           image, "ReLogic.Localization.IME.Windows", "WindowsIme");
       char line[320];
       if (!cls) {
-        std::snprintf(line, sizeof(line), "ime bypass: WindowsIme class not found in %s", nm);
-        mono_log(line);
+        // WindowsIme lives in Terraria.exe, not ReLogic.dll; silent for
+        // every other image.
       } else {
         void* iter = nullptr;
         MonoMethod* m = nullptr;
