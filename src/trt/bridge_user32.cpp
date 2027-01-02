@@ -140,6 +140,38 @@ guest_window* find_win_locked(u64 hwnd) {
 
 extern "C" u32 TRT_STDCALL trt_GetCurrentThreadId(void);
 extern "C" void* trt_fna_window_handle(void) __attribute__((weak));
+// Managed FNA exposes the UWP CoreWindow ABI pointer as GameWindow.Handle;
+// ReLogic passes that value to user32 subclassing/geometry. Resolve it to
+// the host's own top-level guest window so those calls take the normal
+// window path instead of the unknown-handle fallback.
+u64 resolve_corewindow(u64 hwnd) {
+  if (!hwnd || !trt_fna_window_handle) return hwnd;
+  void* core = trt_fna_window_handle();
+  if (!core || (u64)(uintptr_t)core != hwnd) return hwnd;
+  u64 mapped = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_win_mu);
+    for (size_t i = g_wins.size(); i > 0; --i) {
+      if (g_wins[i - 1].handle) { mapped = g_wins[i - 1].handle; break; }
+    }
+  }
+  if (!mapped) return hwnd;
+  static std::atomic<u64> s_logged{0};
+  if (s_logged.exchange(mapped, std::memory_order_relaxed) != mapped) {
+    char line[192];
+    snprintf(line, sizeof(line), "user32: corewindow hwnd=0x%llx -> host window=0x%llx",
+             (unsigned long long)hwnd, (unsigned long long)mapped);
+    log_line(line);
+  }
+  return mapped;
+}
+bool proc_looks_32bit(i64 p) {
+  // Only sign-extended negative values are certainly truncated: a
+  // zero-extended low address can be a real guest/host proc (offline
+  // test binaries and Mono delegate thunks both live below 4 GiB).
+  if (p == 0) return false;
+  return ((u64)p >> 32) == 0xFFFFFFFFull;
+}
 extern "C" i64 TRT_STDCALL trt_SetWindowLongPtrW(u64 hwnd, int idx, i64 value);
 extern "C" i64 TRT_STDCALL trt_GetWindowLongPtrW(u64 hwnd, int idx);
 
@@ -190,8 +222,14 @@ i64 dispatch(u64 hwnd, u32 msg, u64 wp, i64 lp, bool sent = false) {
     if (trt_comctl_dispatch(hwnd, class_name, msg, wp, lp, proc, &out))
       return out;
   }
-  if (proc) {
+  if (proc && proc != 0x0DEF0001LL && !proc_looks_32bit(proc)) {
     return (i64)trt_call_guest((void*)(uintptr_t)proc, hwnd, msg, wp, (u64)lp);
+  }
+  if (proc) {
+    char line[192];
+    snprintf(line, sizeof(line), "user32: dispatch refused token/truncated proc=%p hwnd=0x%llx msg=0x%x -> DefWindowProcW",
+             (void*)(uintptr_t)proc, (unsigned long long)hwnd, msg);
+    log_line(line);
   }
   // Builtin-class windows (Edit/ComboBox/Static/...) have no guest
   // proc: default processing owns their text record.
@@ -1710,6 +1748,7 @@ int TRT_STDCALL trt_WINNLSEnableIME(void* hwnd, int enable) {
 }
 
 i64 trt_user32_window_proc(u64 hwnd, const i64* replacement) {
+  hwnd = resolve_corewindow(hwnd);
   std::lock_guard<std::mutex> lock(g_win_mu);
   auto* window = find_win_locked(hwnd);
   if (!window) {
@@ -1861,6 +1900,7 @@ int trt_user32_client_size(void* hwnd, i32* w, i32* h) {
 }
 
 int TRT_STDCALL trt_GetClientRect(void* hwnd, void* rect) {
+  hwnd = (void*)(uintptr_t)resolve_corewindow((u64)(uintptr_t)hwnd);
   if (!rect) return 0;
   auto* r = static_cast<int*>(rect);
   if (!hwnd) return 0;

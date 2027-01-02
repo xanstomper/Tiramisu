@@ -436,6 +436,20 @@ LONG WINAPI mono_veh(EXCEPTION_POINTERS* ep) {
       static volatile LONG s_av_dump = 0;
       if (InterlockedCompareExchange(&s_av_dump, 1, 0) == 0) {
         trt_trace("TRACE VEH: managed AV, requesting Mono thread dump");
+        if (ep->ContextRecord) {
+          const CONTEXT* ctx = ep->ContextRecord;
+          char r[320];
+          std::snprintf(r, sizeof(r),
+                        "TRACE VEH regs rip=%p rsp=%p rbp=%p rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx r8=%llx r9=%llx r10=%llx r11=%llx",
+                        (void*)ctx->Rip, (void*)ctx->Rsp, (void*)ctx->Rbp,
+                        (unsigned long long)ctx->Rax, (unsigned long long)ctx->Rbx,
+                        (unsigned long long)ctx->Rcx, (unsigned long long)ctx->Rdx,
+                        (unsigned long long)ctx->Rsi, (unsigned long long)ctx->Rdi,
+                        (unsigned long long)ctx->R8, (unsigned long long)ctx->R9,
+                        (unsigned long long)ctx->R10, (unsigned long long)ctx->R11);
+          trt_trace(r);
+          mono_log(r);
+        }
         void* frames[32] = {};
         const USHORT n = CaptureStackBackTrace(0, 32, frames, nullptr);
         char fline[192];
@@ -1055,11 +1069,11 @@ extern "C" int trt_mono_run(const trt_mono_config* cfg,
   // Terraria still faulted in JIT/trampoline heap code. Put the flag in
   // MONO_ENV_OPTIONS and parse it before mono_set_dirs so the runtime
   // snapshots the interpreter request during early startup.
-  SetEnvironmentVariableW(L"MONO_ENV_OPTIONS", L"--interpreter");
+  SetEnvironmentVariableW(L"MONO_ENV_OPTIONS", L"--interpreter --trace=ReLogic,Terraria");
   {
     char* opt_argv[2] = {(char*)"tiramisu-mono", (char*)"--interpreter"};
     mono_jit_parse_options(2, opt_argv);
-    mono_log("mode: interpreter requested before mono_set_dirs (MONO_ENV_OPTIONS=--interpreter)");
+    mono_log("mode: interpreter requested before mono_set_dirs (MONO_ENV_OPTIONS=--interpreter --trace=ReLogic,Terraria)");
   }
 
   // Dirs FIRST, then the machine config: mono_config_parse(nullptr)
