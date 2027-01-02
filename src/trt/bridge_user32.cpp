@@ -239,14 +239,11 @@ i64 dispatch(u64 hwnd, u32 msg, u64 wp, i64 lp, bool sent = false) {
     if (trt_comctl_dispatch(hwnd, class_name, msg, wp, lp, proc, &out))
       return out;
   }
-  if (proc && proc != 0x0DEF0001LL && !proc_looks_32bit(proc)) {
-    return (i64)trt_call_guest((void*)(uintptr_t)proc, hwnd, msg, wp, (u64)lp);
-  }
-  if (proc) {
-    char line[192];
-    snprintf(line, sizeof(line), "user32: dispatch refused token/truncated proc=%p hwnd=0x%llx msg=0x%x -> DefWindowProcW",
-             (void*)(uintptr_t)proc, (unsigned long long)hwnd, msg);
-    log_line(line);
+  if (proc && proc != 0x0DEF0001LL) {
+    // Mono delegate thunks arrive sign-extended from 32-bit interop;
+    // zero-extend to the real low address and call it (WM_PAINT etc).
+    const u64 target = proc_looks_32bit(proc) ? (u64)(u32)proc : (u64)proc;
+    return (i64)trt_call_guest((void*)(uintptr_t)target, hwnd, msg, wp, (u64)lp);
   }
   // Builtin-class windows (Edit/ComboBox/Static/...) have no guest
   // proc: default processing owns their text record.
